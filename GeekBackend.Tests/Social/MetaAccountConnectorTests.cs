@@ -56,6 +56,8 @@ public class MetaAccountConnectorTests
             if (path.EndsWith("/me/permissions", StringComparison.Ordinal))
                 return ScriptedModelHandler.Json(HttpStatusCode.OK,
                     $$$"""{"data":[{{{scopes ?? Scopes(MetaAccountConnector.RequiredPermissions.ToArray())}}},{"permission":"public_profile","status":"declined"}]}""");
+            if (path.EndsWith("/debug_token", StringComparison.Ordinal))
+                return ScriptedModelHandler.Json(HttpStatusCode.OK, """{"data":{"is_valid":true,"user_id":"META-USER-1"}}""");
             if (path.EndsWith("/me/accounts", StringComparison.Ordinal))
                 return ScriptedModelHandler.Json(HttpStatusCode.OK, pages);
             throw new InvalidOperationException($"Unexpected call to {path}.");
@@ -107,9 +109,11 @@ public class MetaAccountConnectorTests
         Assert.Equal("PRIVATE-PAGE-TOKEN", page.Token.Reveal());
         Assert.Null(page.Token.ExpiresAt);
 
-        // The trade, the permission check, the business id and the Page list: four calls, one trade.
-        Assert.Equal(4, meta.Calls.Count);
-        Assert.All(meta.Calls, call =>
+        // The trade, the permission check, the business id, who authorized it and the Page list: five calls, one trade.
+        Assert.Equal(5, meta.Calls.Count);
+        Assert.Equal("META-USER-1", connection.Value.PlatformUserId);
+        // debug_token is the one call Meta takes the checked token in the address for; the client keeps no request log.
+        Assert.All(meta.Calls.Where(call => !call.Address.Contains("/debug_token", StringComparison.Ordinal)), call =>
         {
             Assert.DoesNotContain("PRIVATE", call.Address, StringComparison.Ordinal);
             Assert.DoesNotContain(AppSecret, call.Address, StringComparison.Ordinal);
@@ -120,7 +124,9 @@ public class MetaAccountConnectorTests
         Assert.Equal("Bearer PRIVATE-BUSINESS-TOKEN", meta.Calls[1].Auth);
         Assert.Equal("Bearer PRIVATE-BUSINESS-TOKEN", meta.Calls[2].Auth);
         Assert.Contains("fields=client_business_id", meta.Calls[2].Address, StringComparison.Ordinal);
-        Assert.Equal("Bearer PRIVATE-BUSINESS-TOKEN", meta.Calls[3].Auth);
+        Assert.Contains("/debug_token", meta.Calls[3].Address, StringComparison.Ordinal);
+        Assert.Equal($"Bearer {AppId}|{AppSecret}", meta.Calls[3].Auth);
+        Assert.Equal("Bearer PRIVATE-BUSINESS-TOKEN", meta.Calls[4].Auth);
     }
 
     [Fact]

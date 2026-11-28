@@ -12,6 +12,9 @@ public sealed class SocialAccountRow
     public string PlatformAccountId { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
+
+    /// <summary>The platform's id for the person who authorized the account, or null when it was connected before the id was read.</summary>
+    public string? PlatformUserId { get; set; }
     public bool SendsDisabled { get; set; }
     public byte[] TokenCipher { get; set; } = Array.Empty<byte>();
     public byte[] TokenIv { get; set; } = Array.Empty<byte>();
@@ -138,4 +141,12 @@ public sealed class SocialTenantRow
     public string Name { get; set; } = string.Empty;
     public DateTime? AiConsentAcceptedAt { get; set; }
     public DateTime CreatedAt { get; set; }
+}
+
+public sealed class MetaDeletionRequestRow
+{
+    public string ConfirmationCode { get; set; } = string.Empty;
+    public DateTime RequestedAt { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public int AccountsRemoved { get; set; }
 }

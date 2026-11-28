@@ -164,6 +164,7 @@ public static class SocialServiceRegistration
         services.AddScoped<SocialOperatorActions>();
         services.AddScoped<ShortPostService>();
         services.AddScoped<SocialDisconnectService>();
+        services.AddScoped<MetaDeletionService>();
         services.AddScoped<SocialConnectService>();
         return services;
     }

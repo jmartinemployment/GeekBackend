@@ -110,8 +110,34 @@ drafts, comments and posts are deleted, and the account with its encrypted token
 "comments", "posts", "actionRows" } }`. When Meta did not confirm the removal (the account needed reconnecting, the
 token could not be used, Meta refused or was unreachable), the deletion still happens and `subscriptionRemoved` is
 `false` with `subscriptionNote` saying why. A deletion that fails is `503` and leaves everything as it was. Another
-tenant's account is `404`. Not built yet: Meta's deauthorization and data-deletion callbacks, which need the Meta app's
+tenant's account is `404`. The Meta deauthorize and data-deletion callbacks are in the next section.
 callback addresses and a way to find a tenant from a Meta user id.
+
+## Meta deauthorize and data deletion
+
+Public routes Meta calls; `ApiKeyMiddleware` lets exactly these paths through and the `signed_request` in each POST
+(form-encoded) is checked against `GEEK_SOCIAL_META_APP_SECRET` (HMAC-SHA256, constant-time) before it is read.
+A request that fails the check deletes nothing: `403` for a bad signature, `400` for a malformed one, `503` when the
+app secret is not set.
+
+- `POST api/social/webhooks/meta/data-deletion` deletes every account the named Meta user authorized, for every tenant,
+  with its comments, drafts, posts, action rows and token, and answers Meta's JSON `{ "url", "confirmation_code" }`.
+- `POST api/social/webhooks/meta/deauthorize` does the same when a person removes the app, with no code.
+- `GET api/social/webhooks/meta/data-deletion-status?code=...` shows `status` (`completed` or `nothing_found`),
+  `requested_at` and `accounts_removed`. It holds no user id, tenant or name, and the record is deleted after 30 days.
+
+Meta names the person only by an app-scoped user id. At connect GeekSocial reads that id from Meta's `debug_token` for
+the login and stores it on each account (`social_accounts.platform_user_id`, migration 0096). An account connected before
+that has no id, and a callback cannot find it. A callback that finds nothing is never answered as a deletion: the
+status is `nothing_found` and a step failure `no_account_for_meta_user` is recorded for the status page, because the
+owner then has to disconnect that account from the Accounts page.
+
+**Unverified:** that the `user_id` in Meta's callbacks is the same id `debug_token` returns for a Facebook Login for
+Business token. Meta's pages describe `user_id` as the app-scoped id; nothing has been run against a real login. The
+first real connect and a test deletion from the Meta dashboard settle it.
+
+**To do in the Meta app dashboard (Jeff):** set the Data Deletion Request URL to the data-deletion route and the
+Deauthorize Callback URL to the deauthorize route, on the deployed GeekAPI host.
 
 ## Connecting a Facebook Page
 

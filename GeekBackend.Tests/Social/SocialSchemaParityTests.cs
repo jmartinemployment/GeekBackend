@@ -32,10 +32,11 @@ public class SocialSchemaParityTests
         "0093_geek_social_business_connections.sql",
         "0094_geek_social_content_sources.sql",
         "0095_geek_social_content_profile_ctas.sql",
+        "0096_geek_social_meta_deletion.sql",
     };
 
     /// <summary>
-    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped), 0073 (kept step failures), 0093 (business logins), 0094 (content sources) and 0095 (content profile and CTAs), with their comments
+    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped), 0073 (kept step failures), 0093 (business logins), 0094 (content sources) and 0095 (content profile and CTAs), 0096 (Meta data deletion), with their comments
     /// removed, so prose that names a constraint cannot satisfy a test.
     /// </summary>
     private static string Sql => Regex.Replace(
@@ -150,6 +151,7 @@ public class SocialSchemaParityTests
         new object[] { typeof(ActionAuditRow), "action_audit" },
         new object[] { typeof(SocialStepFailureRow), "step_failures" },
         new object[] { typeof(BusinessConnectionRow), "business_connections" },
+        new object[] { typeof(MetaDeletionRequestRow), "meta_deletion_requests" },
         new object[] { typeof(BusinessAssetRow), "business_assets" },
     };
 
@@ -159,7 +161,7 @@ public class SocialSchemaParityTests
         Assert.True(block.Success, $"geek_social.{table} is not created by 0043.");
         var created = Regex.Matches(block.Groups[1].Value, @"^ {4}([a-z_]+)\s+(?:uuid|text\[\]|text|boolean|integer|bytea|timestamptz)\b", RegexOptions.Multiline)
             .Select(m => m.Groups[1].Value);
-        var added = Regex.Matches(Sql, $@"ALTER TABLE geek_social\.{table}\s+ADD COLUMN IF NOT EXISTS ([a-z_]+)\s+uuid\b")
+        var added = Regex.Matches(Sql, $@"ALTER TABLE geek_social\.{table}\s+ADD COLUMN IF NOT EXISTS ([a-z_]+)\s+(?:uuid|text)\b")
             .Select(m => m.Groups[1].Value);
         var dropped = Regex.Matches(Sql, $@"ALTER TABLE geek_social\.{table}\s+DROP COLUMN IF EXISTS ([a-z_]+)\s*;")
             .Select(m => m.Groups[1].Value)

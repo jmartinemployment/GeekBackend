@@ -28,6 +28,7 @@ public sealed class SocialDbContext(DbContextOptions<SocialDbContext> options) :
     public DbSet<ReplyDraftRow> Drafts => Set<ReplyDraftRow>();
     public DbSet<ActionAuditRow> Audit => Set<ActionAuditRow>();
     public DbSet<SocialStepFailureRow> StepFailures => Set<SocialStepFailureRow>();
+    public DbSet<MetaDeletionRequestRow> MetaDeletionRequests => Set<MetaDeletionRequestRow>();
     public DbSet<ContentSourceRow> ContentSources => Set<ContentSourceRow>();
     public DbSet<ContentProfileRow> ContentProfiles => Set<ContentProfileRow>();
     public DbSet<ContentCallToActionRow> ContentCtas => Set<ContentCallToActionRow>();
@@ -96,6 +97,7 @@ public sealed class SocialDbContext(DbContextOptions<SocialDbContext> options) :
             e.HasKey(x => x.Id);
         });
 
+        modelBuilder.Entity<MetaDeletionRequestRow>(e => { e.ToTable("meta_deletion_requests", Schema); e.HasKey(x => x.ConfirmationCode); });
         modelBuilder.Entity<ContentSourceRow>(e =>
         {
             e.ToTable("content_sources", Schema);

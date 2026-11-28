@@ -247,6 +247,9 @@ public sealed class SocialConnection
     /// </summary>
     public string? BusinessId { get; set; }
 
+    /// <summary>The platform's id for the person who authorized this connection, or null when the platform did not say. Kept so the platform's deletion request can find what it names.</summary>
+    public string? PlatformUserId { get; set; }
+
     /// <summary>The token that reaches <see cref="BusinessId"/>'s assets, with the expiry the platform gave it, or null when <see cref="BusinessId"/> is null.</summary>
     public SocialToken? BusinessToken { get; set; }
 }

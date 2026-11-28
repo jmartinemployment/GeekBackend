@@ -212,6 +212,7 @@ public sealed class SocialConnectService
                 DisplayName = granted.DisplayName,
                 Token = sealedToken.Value!,
                 ConnectedAt = now,
+                PlatformUserId = login.PlatformUserId,
             }, ct).ConfigureAwait(false);
             if (!stored.IsSuccess)
             {

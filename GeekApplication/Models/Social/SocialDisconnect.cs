@@ -23,3 +23,30 @@ public sealed class SocialDisconnectOutcome
     public string? SubscriptionNote { get; set; }
     public SocialDisconnectCounts Deleted { get; set; } = new();
 }
+
+/// <summary>The states of a platform's data-deletion request.</summary>
+public static class SocialDeletionStatuses
+{
+    public const string Completed = "completed";
+    public const string NothingFound = "nothing_found";
+}
+
+/// <summary>What the platform's status page for a deletion request shows. It carries no one's id, tenant or name.</summary>
+public sealed class SocialDeletionRequest
+{
+    public string ConfirmationCode { get; set; } = string.Empty;
+    public DateTime RequestedAt { get; set; }
+
+    /// <summary>A <see cref="SocialDeletionStatuses"/> value.</summary>
+    public string Status { get; set; } = SocialDeletionStatuses.Completed;
+    public int AccountsRemoved { get; set; }
+}
+
+/// <summary>The body GeekAPI sends GeekRepository to delete what a platform's person authorized.</summary>
+public sealed class RemoveByPlatformUserBody
+{
+    public string Platform { get; set; } = string.Empty;
+    public string PlatformUserId { get; set; } = string.Empty;
+    public string? ConfirmationCode { get; set; }
+    public DateTime At { get; set; }
+}

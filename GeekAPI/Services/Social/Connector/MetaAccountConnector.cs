@@ -127,10 +127,15 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
         if (!businessId.IsSuccess)
             return Result<SocialConnection>.Failure(businessId.Error!, businessId.ErrorCode!);
 
+        var userId = await AuthorizingUserIdAsync(user, ct).ConfigureAwait(false);
+        if (!userId.IsSuccess)
+            return Result<SocialConnection>.Failure(userId.Error!, userId.ErrorCode!);
+
         var connection = new SocialConnection
         {
             BusinessId = businessId.Value,
             BusinessToken = user,
+            PlatformUserId = userId.Value,
         };
         string? after = null;
         for (var read = 0; read < MaxPageReads; read++)
@@ -439,6 +444,26 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
             return Result<bool>.Failure("Meta answered without confirming the subscription was removed.", SocialFailureCodes.PlatformRejected);
 
         return Result<bool>.Success(true);
+    }
+
+    /// <summary>
+    /// The app-scoped id of the person who authorized the login, from Meta's <c>debug_token</c>, which is the id Meta's
+    /// deauthorize and data-deletion callbacks name. Null when Meta's answer has no <c>user_id</c>; the callback then
+    /// cannot find this connection and records that, so it is seen.
+    /// </summary>
+    private async Task<Result<string?>> AuthorizingUserIdAsync(SocialToken token, CancellationToken ct)
+    {
+        var answer = await _graph.GetWithAppTokenAsync(
+            "debug_token",
+            $"{_options.AppId}|{_options.AppSecret}",
+            new[] { new KeyValuePair<string, string>("input_token", token.Reveal()) },
+            ct).ConfigureAwait(false);
+        if (!answer.IsSuccess)
+            return Result<string?>.Failure($"Meta did not say who authorized the login. {answer.Error}", answer.ErrorCode!);
+        if (!answer.Value.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+            return Result<string?>.Failure("Meta answered the login check without saying anything about it.", SocialFailureCodes.PlatformRejected);
+
+        return Result<string?>.Success(StringOf(data, "user_id"));
     }
 
     private string? Missing(bool includeLoginConfig)

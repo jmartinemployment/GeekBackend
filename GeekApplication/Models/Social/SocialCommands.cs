@@ -23,6 +23,9 @@ public sealed class ConnectSocialAccountCommand
     public string DisplayName { get; set; } = string.Empty;
     public SocialEncryptedToken Token { get; set; } = new();
     public DateTime ConnectedAt { get; set; }
+
+    /// <summary>The platform's id for the person who authorized the account, so a deletion request naming only that id can find it. Null when the platform did not give one.</summary>
+    public string? PlatformUserId { get; set; }
 }
 
 /// <summary>Records a customer's business login after its owner authorized it, or replaces the token of one already connected.</summary>
@@ -141,6 +144,9 @@ public sealed class SocialPurgeResult
 
     /// <summary>Kept step failures deleted because they were older than <see cref="SocialStepFailures.Retention"/>.</summary>
     public int FailuresDeleted { get; set; }
+
+    /// <summary>Platform deletion-request records deleted because they were older than <see cref="SocialStepFailures.Retention"/>.</summary>
+    public int DeletionRequestsDeleted { get; set; }
 }
 
 /// <summary>

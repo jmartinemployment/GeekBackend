@@ -253,6 +253,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
 
             row.DisplayName = command.DisplayName.Trim();
             row.Status = SocialAccountStatuses.Connected;
+            if (!string.IsNullOrWhiteSpace(command.PlatformUserId)) row.PlatformUserId = command.PlatformUserId.Trim();
             ApplyToken(row, command.Token);
             row.ConnectedAt = SocialTime.Normalize(command.ConnectedAt);
 
@@ -1011,21 +1012,82 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
             var exists = await _db.Accounts.AsNoTracking().AnyAsync(a => a.Id == accountId && a.TenantId == tenantId, ct).ConfigureAwait(false);
             if (!exists) return NotFound<SocialDisconnectCounts>("No such account.");
 
-            // Children first: an action row points at a draft and at the account, a draft at a comment and at the account.
             await using var transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
-            var counts = new SocialDisconnectCounts
-            {
-                ActionRows = await _db.Audit.Where(a => a.TenantId == tenantId && a.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
-                ReplyDrafts = await _db.Drafts.Where(d => d.TenantId == tenantId && d.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
-                Comments = await _db.Events.Where(e => e.TenantId == tenantId && e.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
-                Posts = await _db.Posts.Where(p => p.TenantId == tenantId && p.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
-            };
-            var removed = await _db.Accounts.Where(a => a.Id == accountId && a.TenantId == tenantId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-            if (removed != 1)
+            var counts = await DeleteAccountRowsAsync(tenantId, accountId, ct).ConfigureAwait(false);
+            if (counts is null)
                 return Result<SocialDisconnectCounts>.Failure("The account was not removed, so nothing was deleted.", SocialFailureCodes.Conflict);
 
             await transaction.CommitAsync(ct).ConfigureAwait(false);
             return Result<SocialDisconnectCounts>.Success(counts);
+        }, ct);
+
+    /// <summary>Children first: an action row points at a draft and at the account, a draft at a comment and at the account. Null when the account row itself was not there to delete. Call inside a transaction.</summary>
+    private async Task<SocialDisconnectCounts?> DeleteAccountRowsAsync(Guid tenantId, Guid accountId, CancellationToken ct)
+    {
+        var counts = new SocialDisconnectCounts
+        {
+            ActionRows = await _db.Audit.Where(a => a.TenantId == tenantId && a.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
+            ReplyDrafts = await _db.Drafts.Where(d => d.TenantId == tenantId && d.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
+            Comments = await _db.Events.Where(e => e.TenantId == tenantId && e.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
+            Posts = await _db.Posts.Where(p => p.TenantId == tenantId && p.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
+        };
+        var removed = await _db.Accounts.Where(a => a.Id == accountId && a.TenantId == tenantId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        return removed == 1 ? counts : null;
+    }
+
+    public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(
+        string platform, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default) =>
+        GuardAsync("remove a platform user's accounts", async () =>
+        {
+            if (!SocialPlatforms.IsKnown(platform)) return Invalid<int>($"Unknown platform '{platform}'.");
+            if (string.IsNullOrWhiteSpace(platformUserId)) return Invalid<int>("A platform user id is required.");
+            if (at == default) return Invalid<int>("at is required.");
+            if (confirmationCode is not null && (confirmationCode.Length is < 8 or > 64)) return Invalid<int>("A confirmation code is 8 to 64 characters.");
+
+            var userId = platformUserId.Trim();
+            var targets = await _db.Accounts.AsNoTracking()
+                .Where(a => a.Platform == platform && a.PlatformUserId == userId)
+                .Select(a => new { a.Id, a.TenantId })
+                .ToListAsync(ct).ConfigureAwait(false);
+
+            await using var transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+            foreach (var target in targets)
+            {
+                if (await DeleteAccountRowsAsync(target.TenantId, target.Id, ct).ConfigureAwait(false) is null)
+                    return Result<int>.Failure("An account was not removed, so nothing was deleted.", SocialFailureCodes.Conflict);
+            }
+
+            if (confirmationCode is not null)
+            {
+                _db.MetaDeletionRequests.Add(new MetaDeletionRequestRow
+                {
+                    ConfirmationCode = confirmationCode,
+                    RequestedAt = SocialTime.Normalize(at),
+                    Status = targets.Count > 0 ? SocialDeletionStatuses.Completed : SocialDeletionStatuses.NothingFound,
+                    AccountsRemoved = targets.Count,
+                });
+                await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+            }
+
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+            return Result<int>.Success(targets.Count);
+        }, ct);
+
+    public Task<Result<SocialDeletionRequest>> GetDeletionRequestAsync(string confirmationCode, CancellationToken ct = default) =>
+        GuardAsync("read a deletion request", async () =>
+        {
+            if (string.IsNullOrWhiteSpace(confirmationCode)) return Invalid<SocialDeletionRequest>("A confirmation code is required.");
+
+            var row = await _db.MetaDeletionRequests.AsNoTracking().FirstOrDefaultAsync(r => r.ConfirmationCode == confirmationCode, ct).ConfigureAwait(false);
+            return row is null
+                ? NotFound<SocialDeletionRequest>("No such deletion request.")
+                : Result<SocialDeletionRequest>.Success(new SocialDeletionRequest
+                {
+                    ConfirmationCode = row.ConfirmationCode,
+                    RequestedAt = DateTime.SpecifyKind(row.RequestedAt, DateTimeKind.Utc),
+                    Status = row.Status,
+                    AccountsRemoved = row.AccountsRemoved,
+                });
         }, ct);
 
     // ----- Retention and recovery -----
@@ -1049,7 +1111,11 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
                 DELETE FROM geek_social.step_failures WHERE occurred_at <= {failuresBefore}
                 """, ct).ConfigureAwait(false);
 
-            return Result<SocialPurgeResult>.Success(new SocialPurgeResult { EventsScrubbed = scrubbed, FailuresDeleted = failuresDeleted });
+            var requestsDeleted = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                DELETE FROM geek_social.meta_deletion_requests WHERE requested_at <= {failuresBefore}
+                """, ct).ConfigureAwait(false);
+
+            return Result<SocialPurgeResult>.Success(new SocialPurgeResult { EventsScrubbed = scrubbed, FailuresDeleted = failuresDeleted, DeletionRequestsDeleted = requestsDeleted });
         }, ct);
 
     public Task<Result<SocialInterruptedSends>> FailInterruptedSendsAsync(DateTime at, CancellationToken ct = default) =>
