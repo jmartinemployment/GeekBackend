@@ -60,9 +60,11 @@ These are fixed. Anything written for GeekSocial, including a question to a plat
 
 1. **Tenant ownership.** Each customer (tenant) connects their own social or Google Business Profile accounts
    through OAuth. The tenant is the owner or administrator of those accounts.
-2. **A human approves every reply and post.** The product drafts AI-written replies to incoming comments and
-   reviews; a person (the business owner or their staff) must review and approve each one before it is posted. It
-   is not an autonomous or unattended posting bot.
+2. **A human approves every reply and post, at first.** The product drafts AI-written replies to incoming comments and
+   reviews; a person (the business owner or their staff) must review and approve each one before it is posted. At
+   first it is not an autonomous or unattended posting bot. Autonomous sending may come later (Jeff, 2026-11-28:
+   "initially no happening but maybe"). Everything below that rests on a person approving each send, the platform
+   consent rules in 1b item 1 among it, would have to be checked again before any autonomous send is built.
 3. **A 30-day window.** Triage of a comment or review happens within 30 days of receiving it. Incoming reviews and
    comments are stored in our own database only to power an instant approval inbox (the platform's API is never
    queried live on page load). Content older than 30 days is not needed and is purged on a rolling 30-day
@@ -85,7 +87,7 @@ items inside the 30-day window, so a purged item cannot be fetched and drafted a
 
 ## 1b. Gate 7a findings that need Jeff's decision
 
-1. **No autonomous sending. DECIDED (Jeff, 2026-11-16, replacing the earlier opt-in decision):** care must be
+1. **No autonomous sending at first. DECIDED (Jeff, 2026-11-16, replacing the earlier opt-in decision); it may change later (Jeff, 2026-11-28: "initially no happening but maybe"):** care must be
    given to prevent AI hallucinations, spam and similar content from being posted, so nothing is sent to any
    platform without a person approving that individual reply or post. There is no auto-send. Consequences: the
    platform consent rules for automation (Google and YouTube "prior specific and express consent", X's express
