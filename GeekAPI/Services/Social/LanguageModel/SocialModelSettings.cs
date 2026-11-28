@@ -9,30 +9,30 @@ namespace GeekAPI.Services.Social.LanguageModel;
 /// </summary>
 /// <remarks>
 /// <para>
-/// GeekSocial reads its provider from <see cref="ProviderVariable"/> and its model from
-/// <see cref="ModelVariableName"/>. Neither falls back to Content Creator or Receptionist settings. An
-/// unset provider registers <see cref="UnconfiguredSocialModelClient"/>, so every GeekSocial model call
-/// fails not_configured and nothing is sent, while the rest of GeekAPI runs. A value that names no provider
-/// throws when the service starts: a typo must not quietly call nothing, or the wrong company.
+/// The provider is <see cref="ProviderVariable"/>, the setting Content Creator also reads, so one
+/// setting chooses the provider for both. GeekSocial reads the raw variable and takes no default: the
+/// "OpenAi" that <c>LlmProvidersOptions.DefaultProvider</c> falls back to when the setting is absent is
+/// not used here. An unset provider registers <see cref="UnconfiguredSocialModelClient"/>, so every
+/// GeekSocial model call fails not_configured and nothing is sent, while the rest of GeekAPI runs. A
+/// value that names no provider throws when the service starts: a typo must not quietly call nothing,
+/// or the wrong company.
 /// </para>
 /// <para>
-/// The provider key comes from its <c>LlmProviders__{Section}__ApiKey</c> setting; the model comes only
-/// from <see cref="ModelVariableName"/>. A missing key or model fails each call not_configured and names
-/// the missing setting. Anthropic's key falls back to <see cref="AnthropicKeyVariable"/>.
+/// The model comes from the provider's own <c>LlmProviders__{Section}__Model</c>. The key is GeekSocial's
+/// own, <see cref="KeyVariableName"/>: no provider-wide key and not <see cref="AnthropicKeyVariable"/> stands
+/// in for it. A missing key or model fails each call not_configured, naming the setting.
 /// </para>
 /// </remarks>
 public sealed class SocialModelSettings
 {
-    public const string ProviderVariable = "LlmProviders__GeekSocial__Provider";
-    public const string ModelVariableName = "LlmProviders__GeekSocial__Model";
+    public const string ProviderVariable = "LlmProviders__DefaultProvider";
+    public const string AnthropicKeyVariable = "ANTHROPIC_API_KEY";
 
     /// <summary>
-    /// The provider setting shared with Content Creator. GeekSocial does not read it. The receptionist does, through
-    /// <see cref="From(Func{string, string?}, string?, bool)"/> with <c>sharedDefaults</c> set, so changing GeekSocial's provider
-    /// or model never changes the receptionist's.
+    /// GeekSocial's own key, a setting named GeekSocial, as the receptionist's is named <c>receptionist</c> (Jeff, 2026-11-28). It is read from
+    /// this setting whichever provider is chosen, and no provider-wide key and no <see cref="AnthropicKeyVariable"/> stands in for it.
     /// </summary>
-    public const string SharedProviderVariable = "LlmProviders__DefaultProvider";
-    public const string AnthropicKeyVariable = "ANTHROPIC_API_KEY";
+    public const string KeyVariableName = "GeekSocial";
     private const int DefaultTimeoutSeconds = 120;
     private const string DefaultAnthropicVersion = "2023-06-01";
 
@@ -56,41 +56,29 @@ public sealed class SocialModelSettings
     public string KeyVariable => KeyVariableOverride
         ?? (Provider is null ? ProviderVariable : $"LlmProviders__{SocialModelProviders.SettingsSection(Provider)}__ApiKey");
 
-    /// <summary>Set when the settings were read from the shared provider and model settings instead of GeekSocial's own.</summary>
-    private bool SharedDefaults { get; init; }
-
     /// <summary>The setting that holds the model, named in a not_configured message.</summary>
-    public string ModelVariable => SharedDefaults && Provider is not null
-        ? $"LlmProviders__{SocialModelProviders.SettingsSection(Provider)}__Model"
-        : SharedDefaults ? SharedProviderVariable : ModelVariableName;
+    public string ModelVariable => Provider is null ? ProviderVariable : $"LlmProviders__{SocialModelProviders.SettingsSection(Provider)}__Model";
 
     public static SocialModelSettings FromEnvironment() => From(Environment.GetEnvironmentVariable);
 
     /// <summary>Reads the settings through <paramref name="read"/>, so a test supplies values without touching the environment.</summary>
-    public static SocialModelSettings From(Func<string, string?> read) => From(read, keyVariable: null);
+    public static SocialModelSettings From(Func<string, string?> read) => From(read, KeyVariableName);
 
     /// <summary>
     /// As <see cref="From(Func{string, string?})"/>, but the key is read from <paramref name="keyVariable"/> alone when one is given:
     /// that use has a key of its own, so neither the provider-wide key nor <see cref="AnthropicKeyVariable"/> stands in for it.
     /// </summary>
-    public static SocialModelSettings From(Func<string, string?> read, string? keyVariable) => From(read, keyVariable, sharedDefaults: false);
-
-    /// <summary>
-    /// As above, and when <paramref name="sharedDefaults"/> is true the provider is read from <see cref="SharedProviderVariable"/> and the model from
-    /// that provider's own <c>LlmProviders__{Section}__Model</c>, which is what the receptionist uses. GeekSocial passes false and reads only its own settings.
-    /// </summary>
-    public static SocialModelSettings From(Func<string, string?> read, string? keyVariable, bool sharedDefaults)
+    public static SocialModelSettings From(Func<string, string?> read, string? keyVariable)
     {
         ArgumentNullException.ThrowIfNull(read);
 
-        var providerVariable = sharedDefaults ? SharedProviderVariable : ProviderVariable;
-        var raw = read(providerVariable);
+        var raw = read(ProviderVariable);
         if (string.IsNullOrWhiteSpace(raw))
             return new SocialModelSettings();
 
         var provider = ParseProvider(raw)
             ?? throw new InvalidOperationException(
-                $"{providerVariable} is '{raw.Trim()}', which is not an AI provider GeekSocial can call. Use one of: {string.Join(", ", SocialModelProviders.All)} (any case).");
+                $"{ProviderVariable} is '{raw.Trim()}', which is not an AI provider GeekSocial can call. Use one of: {string.Join(", ", SocialModelProviders.All)} (any case).");
 
         var section = SocialModelProviders.SettingsSection(provider);
         string Setting(string name) => read($"LlmProviders__{section}__{name}")?.Trim() ?? string.Empty;
@@ -114,8 +102,7 @@ public sealed class SocialModelSettings
             Provider = provider,
             KeyVariableOverride = keyVariable,
             ApiKey = key,
-            Model = sharedDefaults ? Setting("Model") : read(ModelVariableName)?.Trim() ?? string.Empty,
-            SharedDefaults = sharedDefaults,
+            Model = Setting("Model"),
             BaseUrl = baseUrl.Length > 0 ? baseUrl : DefaultBaseUrl(provider),
             TimeoutSeconds = timeout,
             AnthropicVersion = version.Length > 0 ? version : DefaultAnthropicVersion,
@@ -123,8 +110,9 @@ public sealed class SocialModelSettings
     }
 
     /// <summary>
-    /// The provider values accepted by GeekSocial. The legacy enum spellings and numeric values remain
-    /// accepted for compatibility; Gemini and Perplexity are GeekSocial's additional providers.
+    /// The provider a setting names. Every value Content Creator's <see cref="LlmProviderType"/> accepts
+    /// is accepted the same way (a name in any case, or its number), so the one setting never starts
+    /// one product and stops the other; Gemini and Perplexity are GeekSocial's own additions.
     /// </summary>
     private static string? ParseProvider(string raw)
     {

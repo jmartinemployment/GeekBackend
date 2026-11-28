@@ -33,8 +33,8 @@ public class SocialModelClientContractTests
         return new Dictionary<string, string?>
         {
             [SocialModelSettings.ProviderVariable] = provider,
-            [$"LlmProviders__{section}__ApiKey"] = apiKey,
-            [SocialModelSettings.ModelVariableName] = model,
+            [SocialModelSettings.KeyVariableName] = apiKey,
+            [$"LlmProviders__{section}__Model"] = model,
             [$"LlmProviders__{section}__BaseUrl"] = $"https://{provider}.test/endpoint",
             [$"LlmProviders__{section}__TimeoutSeconds"] = "30",
         };
@@ -367,9 +367,8 @@ public class SocialModelClientContractTests
         Assert.Equal(SocialFailureCodes.NotConfigured, result.ErrorCode);
         Assert.Equal(0, built.Handler.Calls);
         AssertOneErrorWithNothingPrivate(built, result.Error);
-        var setting = $"LlmProviders__{SocialModelProviders.SettingsSection(provider)}__ApiKey";
         Assert.DoesNotContain("LlmProviders", result.Error, StringComparison.Ordinal);
-        Assert.Contains(setting, built.Log()[0].Message, StringComparison.Ordinal);
+        Assert.Contains(SocialModelSettings.KeyVariableName, built.Log()[0].Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -383,7 +382,7 @@ public class SocialModelClientContractTests
         Assert.Equal(SocialFailureCodes.NotConfigured, result.ErrorCode);
         Assert.Equal(0, built.Handler.Calls);
         AssertOneErrorWithNothingPrivate(built, result.Error);
-        Assert.Contains(SocialModelSettings.ModelVariableName, built.Log()[0].Message, StringComparison.Ordinal);
+        Assert.Contains("__Model", built.Log()[0].Message, StringComparison.Ordinal);
         Assert.Null(built.Client.Model);
     }
 
@@ -418,19 +417,19 @@ public class SocialModelClientContractTests
     }
 
     [Fact]
-    public async Task Anthropic_reads_its_key_from_ANTHROPIC_API_KEY_when_the_setting_is_empty()
+    public async Task Anthropic_does_not_borrow_ANTHROPIC_API_KEY_when_the_GeekSocial_key_is_empty()
     {
         var values = Settings(SocialModelProviders.Anthropic, apiKey: "");
         values[SocialModelSettings.AnthropicKeyVariable] = "env-key";
         var settings = SocialModelSettings.From(name => values.GetValueOrDefault(name));
-        var handler = new ScriptedModelHandler((_, _) => Good(SocialModelProviders.Anthropic, GoodAnswer));
+        var handler = new ScriptedModelHandler((_, _) => throw new InvalidOperationException("must not send"));
         var client = new AnthropicSocialModelClient(
             new HttpClient(handler), settings, new LlmConcurrencyGate(1), TimeProvider.System, new RecordingLog<AnthropicSocialModelClient>());
 
         var result = await client.AnswerAsync(Request());
 
-        Assert.True(result.IsSuccess, result.Error);
-        Assert.Equal("env-key", handler.LastRequest!.Headers.GetValues("x-api-key").Single());
+        Assert.Equal(SocialFailureCodes.NotConfigured, result.ErrorCode);
+        Assert.Equal(0, handler.Calls);
     }
 
     [Fact]

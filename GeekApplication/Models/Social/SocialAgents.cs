@@ -248,8 +248,9 @@ public sealed class SocialModelAnswer
 
 /// <summary>
 /// The AI providers GeekSocial can call. GeekSocial selects its provider and model with
-/// <c>LlmProviders__GeekSocial__Provider</c> and <c>LlmProviders__GeekSocial__Model</c>, independently
-/// of Content Creator and Receptionist. It accepts OpenAi, Anthropic, Groq, Gemini and Perplexity.
+/// <c>LlmProviders__DefaultProvider</c> and that provider's <c>LlmProviders__{Section}__Model</c>, as Content Creator
+/// and the receptionist do, and calls with its own key, a setting named <c>GeekSocial</c>. It accepts OpenAi,
+/// Anthropic, Groq, Gemini and Perplexity.
 /// </summary>
 public static class SocialModelProviders
 {

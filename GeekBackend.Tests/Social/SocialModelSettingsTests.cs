@@ -57,19 +57,20 @@ public class SocialModelSettingsTests
     }
 
     [Fact]
-    public void The_key_and_model_come_from_the_providers_own_section()
+    public void The_model_comes_from_the_providers_own_section_and_the_key_from_the_GeekSocial_setting()
     {
         var settings = With(
             (SocialModelSettings.ProviderVariable, "gemini"),
-            ("LlmProviders__Gemini__ApiKey", " gemini-key "),
-            (SocialModelSettings.ModelVariableName, "gemini-model"),
+            (SocialModelSettings.KeyVariableName, " gemini-key "),
+            ("LlmProviders__Gemini__Model", "gemini-model"),
+            ("LlmProviders__Gemini__ApiKey", "providers-shared-key"),
             ("LlmProviders__OpenAi__ApiKey", "openai-key"));
 
         Assert.Equal("gemini-key", settings.ApiKey);
         Assert.Equal("gemini-model", settings.Model);
         Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models", settings.BaseUrl);
-        Assert.Equal("LlmProviders__Gemini__ApiKey", settings.KeyVariable);
-        Assert.Equal(SocialModelSettings.ModelVariableName, settings.ModelVariable);
+        Assert.Equal("GeekSocial", settings.KeyVariable);
+        Assert.Equal("LlmProviders__Gemini__Model", settings.ModelVariable);
     }
 
     [Theory]
@@ -88,10 +89,11 @@ public class SocialModelSettingsTests
     }
 
     [Fact]
-    public void Only_anthropic_falls_back_to_ANTHROPIC_API_KEY()
+    public void No_provider_wide_key_and_not_ANTHROPIC_API_KEY_stands_in_for_the_GeekSocial_key()
     {
-        Assert.Equal("env-key", With((SocialModelSettings.ProviderVariable, "anthropic"), (SocialModelSettings.AnthropicKeyVariable, "env-key")).ApiKey);
-        Assert.Equal(string.Empty, With((SocialModelSettings.ProviderVariable, "openai"), (SocialModelSettings.AnthropicKeyVariable, "env-key")).ApiKey);
+        Assert.Equal(string.Empty, With((SocialModelSettings.ProviderVariable, "anthropic"), (SocialModelSettings.AnthropicKeyVariable, "env-key")).ApiKey);
+        Assert.Equal(string.Empty, With((SocialModelSettings.ProviderVariable, "openai"), ("LlmProviders__OpenAi__ApiKey", "shared-key")).ApiKey);
+        Assert.Equal("own-key", With((SocialModelSettings.ProviderVariable, "openai"), (SocialModelSettings.KeyVariableName, "own-key")).ApiKey);
     }
 
     [Theory]
@@ -159,29 +161,5 @@ public class SocialModelSettingsTests
             (SocialAiClearance.RetiredVariable, SocialPlatforms.Facebook)));
 
         Assert.Contains(SocialAiClearance.Variable, ex.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Changing_GeekSocials_provider_and_model_leaves_the_receptionists_untouched()
-    {
-        var env = new Dictionary<string, string>
-        {
-            [SocialModelSettings.SharedProviderVariable] = "openai",
-            ["LlmProviders__OpenAi__Model"] = "shared-model",
-            ["receptionist"] = "receptionist-key",
-            [SocialModelSettings.ProviderVariable] = "anthropic",
-            [SocialModelSettings.ModelVariableName] = "social-model",
-            ["LlmProviders__Anthropic__ApiKey"] = "social-key",
-        };
-        string? Read(string name) => env.GetValueOrDefault(name);
-
-        var social = SocialModelSettings.From(Read);
-        var receptionist = GeekAPI.Services.Receptionist.Relay.ReceptionistModelSettings.From(Read);
-
-        Assert.Equal(SocialModelProviders.Anthropic, social.Provider);
-        Assert.Equal("social-model", social.Model);
-        Assert.True(receptionist.IsConfigured, receptionist.Reason);
-        Assert.Equal(SocialModelProviders.OpenAi, receptionist.Model!.Provider);
-        Assert.Equal("shared-model", receptionist.Model.Model);
     }
 }
