@@ -42,6 +42,14 @@ public sealed class MetaGraphClient
         return await SendAsync(request, write: false, ct).ConfigureAwait(false);
     }
 
+    /// <summary>DELETE <c>/{version}/{path}</c> as the holder of <paramref name="token"/>, for a call that takes a setup down (a webhook subscription). A failure is read the way a read's is.</summary>
+    public async Task<Result<JsonElement>> DeleteAsync(string path, SocialToken token, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Delete, $"{MetaOptions.GraphVersion}/{path.TrimStart('/')}");
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Reveal());
+        return await SendAsync(request, write: false, ct).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// POST that creates something people see (a post, a reply, a like). It is one attempt. Any answer
     /// that does not prove Meta refused the call is outcome_unknown: a timeout, a connection that broke

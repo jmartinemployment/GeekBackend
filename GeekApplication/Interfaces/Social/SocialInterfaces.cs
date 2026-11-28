@@ -91,6 +91,13 @@ public interface ISocialAccountConnector
         SocialAccount account, SocialToken token, Uri callbackUrl, CancellationToken ct = default);
 }
 
+/// <summary>Stops the platform sending an account's events to GeekSocial. A separate contract so a platform without a webhook has none to implement.</summary>
+public interface ISocialWebhookRemover
+{
+    /// <summary>Removes the app's subscription for the account. Success means the platform confirmed it.</summary>
+    Task<Result<bool>> RemoveWebhookSubscriptionAsync(SocialAccount account, SocialToken token, CancellationToken ct = default);
+}
+
 /// <summary>
 /// A platform's business login: the token that belongs to the customer's business, and the ad accounts,
 /// pixels and catalogs it reaches. It is separate from <see cref="ISocialAccountConnector"/> because a

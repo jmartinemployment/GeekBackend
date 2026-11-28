@@ -1,0 +1,25 @@
+namespace GeekApplication.Models.Social;
+
+/// <summary>What removing an account deleted from the store, by kind. Counts only; no text.</summary>
+public sealed class SocialDisconnectCounts
+{
+    public int ReplyDrafts { get; set; }
+    public int Comments { get; set; }
+    public int Posts { get; set; }
+    public int ActionRows { get; set; }
+}
+
+/// <summary>
+/// What disconnecting an account did. The account, its token and everything the platform gave GeekSocial about it are
+/// gone from the store whenever this is returned. <see cref="SubscriptionRemoved"/> says whether the platform was also
+/// told to stop sending events; when it was not, <see cref="SubscriptionNote"/> says why, and the caller shows it.
+/// </summary>
+public sealed class SocialDisconnectOutcome
+{
+    public Guid AccountId { get; set; }
+    public string DisplayName { get; set; } = string.Empty;
+    public string Platform { get; set; } = string.Empty;
+    public bool SubscriptionRemoved { get; set; }
+    public string? SubscriptionNote { get; set; }
+    public SocialDisconnectCounts Deleted { get; set; } = new();
+}

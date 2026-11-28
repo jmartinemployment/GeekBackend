@@ -103,6 +103,16 @@ rather than half-applied.
 `POST api/social/accounts/{id}/resync` reads the comments under the account's stored posts and stores
 any the webhooks missed. Returns `{ "postsRead": 3, "commentsRead": 40, "stored": 2 }`.
 
+`DELETE api/social/accounts/{id}` disconnects the account. Meta is told to stop sending the Page's events first,
+while GeekSocial still holds a token to say so with; then, in one transaction, the account's action rows, reply
+drafts, comments and posts are deleted, and the account with its encrypted token. Nothing is kept. Returns
+`{ "accountId", "displayName", "platform", "subscriptionRemoved", "subscriptionNote", "deleted": { "replyDrafts",
+"comments", "posts", "actionRows" } }`. When Meta did not confirm the removal (the account needed reconnecting, the
+token could not be used, Meta refused or was unreachable), the deletion still happens and `subscriptionRemoved` is
+`false` with `subscriptionNote` saying why. A deletion that fails is `503` and leaves everything as it was. Another
+tenant's account is `404`. Not built yet: Meta's deauthorization and data-deletion callbacks, which need the Meta app's
+callback addresses and a way to find a tenant from a Meta user id.
+
 ## Connecting a Facebook Page
 
 1. `POST api/social/connect/meta/start` with `{ "redirectUri": "https://geek-social.geekatyourspot.com/connect/meta/callback" }`

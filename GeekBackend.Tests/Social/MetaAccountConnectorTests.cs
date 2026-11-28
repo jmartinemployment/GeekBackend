@@ -231,4 +231,38 @@ public class MetaAccountConnectorTests
         Assert.EndsWith("/PAGE1/subscribed_apps", new Uri(good.Calls[0].Address).AbsolutePath, StringComparison.Ordinal);
         Assert.Equal(SocialFailureCodes.PlatformRejected, missing.ErrorCode);
     }
+
+    [Fact]
+    public async Task Removing_the_webhook_deletes_the_pages_subscription_and_counts_only_when_meta_confirms()
+    {
+        var page = new SocialAccount { Id = Guid.NewGuid(), Platform = SocialPlatforms.Facebook, PlatformAccountId = "PAGE1" };
+        var confirmed = new Recorder { Respond = (_, _) => ScriptedModelHandler.Json(HttpStatusCode.OK, """{"success":true}""") };
+        var unconfirmed = new Recorder { Respond = (_, _) => ScriptedModelHandler.Json(HttpStatusCode.OK, """{"success":false}""") };
+        var refused = new Recorder { Respond = (_, _) => ScriptedModelHandler.Json(HttpStatusCode.BadRequest, """{"error":{"message":"nope","type":"OAuthException","code":100}}""") };
+
+        var ok = await Connector(confirmed).RemoveWebhookSubscriptionAsync(page, new SocialToken("PRIVATE-PAGE-TOKEN"));
+        var notConfirmed = await Connector(unconfirmed).RemoveWebhookSubscriptionAsync(page, new SocialToken("PRIVATE-PAGE-TOKEN"));
+        var rejected = await Connector(refused).RemoveWebhookSubscriptionAsync(page, new SocialToken("PRIVATE-PAGE-TOKEN"));
+
+        Assert.True(ok.IsSuccess, ok.Error);
+        var call = Assert.Single(confirmed.Calls);
+        Assert.Equal(HttpMethod.Delete, call.Method);
+        Assert.EndsWith("/PAGE1/subscribed_apps", new Uri(call.Address).AbsolutePath, StringComparison.Ordinal);
+        Assert.False(notConfirmed.IsSuccess);
+        Assert.Equal(SocialFailureCodes.PlatformRejected, notConfirmed.ErrorCode);
+        Assert.False(rejected.IsSuccess);
+        Assert.DoesNotContain("PRIVATE-PAGE-TOKEN", rejected.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Removing_the_webhook_refuses_another_platform_without_calling_meta()
+    {
+        var meta = new Recorder { Respond = (_, _) => throw new InvalidOperationException("must not call") };
+        var instagram = new SocialAccount { Platform = SocialPlatforms.Instagram, PlatformAccountId = "IG1" };
+
+        var result = await Connector(meta).RemoveWebhookSubscriptionAsync(instagram, new SocialToken("t"));
+
+        Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Empty(meta.Calls);
+    }
 }

@@ -101,6 +101,7 @@ public static class ServiceRegistration
         // injected so retention deadlines and a draft's creation time are testable.
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<ISocialStore, SocialRepository>();
+        services.AddScoped<ISocialAccountRemover>(sp => (SocialRepository)sp.GetRequiredService<ISocialStore>());
         services.AddScoped<IContentSourceStore, ContentSourceRepository>();
         services.AddScoped<IContentProfileStore, ContentProfileRepository>();
 

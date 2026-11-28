@@ -15,7 +15,7 @@ namespace GeekAPI.Services.Social.Connector;
 /// and every token travel in a form body or an Authorization header, never in an address, with one
 /// exception Meta imposes: <see cref="GetTokenStatusAsync"/>.
 /// </summary>
-public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusinessConnector
+public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusinessConnector, ISocialWebhookRemover
 {
     /// <summary>
     /// The edges of the customer's business that list what the business token reaches: the kind, whether the
@@ -425,6 +425,20 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
                 "Meta confirmed the subscription and does not list the feed field for this app.", SocialFailureCodes.PlatformRejected);
 
         return Result<SocialWebhookSubscription>.Success(new SocialWebhookSubscription { Active = true, Fields = fields });
+    }
+
+    public async Task<Result<bool>> RemoveWebhookSubscriptionAsync(SocialAccount account, SocialToken token, CancellationToken ct = default)
+    {
+        if (account.Platform != SocialPlatforms.Facebook)
+            return Result<bool>.Failure("This connector serves Facebook Pages only.", SocialFailureCodes.InvalidRequest);
+
+        var removed = await _graph.DeleteAsync($"{Uri.EscapeDataString(account.PlatformAccountId)}/subscribed_apps", token, ct).ConfigureAwait(false);
+        if (!removed.IsSuccess)
+            return Result<bool>.Failure($"Meta did not remove the Page's subscription. {removed.Error}", removed.ErrorCode!);
+        if (!(removed.Value.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.True))
+            return Result<bool>.Failure("Meta answered without confirming the subscription was removed.", SocialFailureCodes.PlatformRejected);
+
+        return Result<bool>.Success(true);
     }
 
     private string? Missing(bool includeLoginConfig)

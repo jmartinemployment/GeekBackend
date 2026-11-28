@@ -32,6 +32,7 @@ public static class SocialServiceRegistration
             var logger = sp.GetRequiredService<ILogger<HttpSocialRepository>>();
             return new HttpSocialRepository(httpClient, logger);
         });
+        services.AddScoped<ISocialAccountRemover>(sp => (HttpSocialRepository)sp.GetRequiredService<ISocialStore>());
         services.AddScoped<IContentSourceStore>(sp =>
             new HttpContentSourceRepository(sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository")));
         services.AddScoped<IContentProfileStore>(sp =>
@@ -148,6 +149,9 @@ public static class SocialServiceRegistration
             SocialPlatforms.Facebook,
             (sp, _) => (MetaAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.Facebook));
         services.AddScoped<SocialBusinessService>();
+        services.AddKeyedScoped<ISocialWebhookRemover>(
+            SocialPlatforms.Facebook,
+            (sp, _) => (MetaAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.Facebook));
         services.AddKeyedScoped<ISocialPublisher>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));
@@ -159,6 +163,7 @@ public static class SocialServiceRegistration
         services.AddScoped<ISocialSendStep, SocialSendStep>();
         services.AddScoped<SocialOperatorActions>();
         services.AddScoped<ShortPostService>();
+        services.AddScoped<SocialDisconnectService>();
         services.AddScoped<SocialConnectService>();
         return services;
     }

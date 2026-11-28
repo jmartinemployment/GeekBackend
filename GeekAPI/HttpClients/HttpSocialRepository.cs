@@ -17,7 +17,7 @@ namespace GeekAPI.HttpClients;
 /// Logs carry the status and the route, never a body or a query string: the body is a comment, a
 /// token's ciphertext or a person's name.
 /// </summary>
-public sealed class HttpSocialRepository : ISocialStore
+public sealed class HttpSocialRepository : ISocialStore, ISocialAccountRemover
 {
     /// <summary>The header every tenant-scoped call carries; GeekRepository refuses a call without it.</summary>
     public const string TenantHeader = "X-Social-Tenant-Id";
@@ -75,6 +75,9 @@ public sealed class HttpSocialRepository : ISocialStore
 
     public Task<Result<SocialAccount>> UpdateSettingsAsync(Guid tenantId, Guid accountId, UpdateSocialAccountSettingsCommand command, CancellationToken ct = default) =>
         SendAsync<SocialAccount>(tenantId, HttpMethod.Put, $"repo/social/accounts/{accountId}/settings", command, ct);
+
+    public Task<Result<SocialDisconnectCounts>> RemoveAccountAsync(Guid tenantId, Guid accountId, CancellationToken ct = default) =>
+        SendAsync<SocialDisconnectCounts>(tenantId, HttpMethod.Delete, $"repo/social/accounts/{accountId}", null, ct);
 
     // ----- Business logins -----
 

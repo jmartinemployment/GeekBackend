@@ -26,7 +26,7 @@ namespace GeekRepository.Repositories.Social;
 /// switch is on or that needs reconnecting. A comment's text and a commenter's name are never read
 /// back past their retention deadline, whether or not the purge has run.
 /// </remarks>
-public sealed class SocialRepository : ISocialStore
+public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
 {
     public const int DefaultListLimit = 50;
     public const int MaxListLimit = 200;
@@ -999,6 +999,33 @@ public sealed class SocialRepository : ISocialStore
                 Drafts = drafts,
                 Failures = failures.ToList(),
             });
+        }, ct);
+
+    // ----- Removing an account -----
+
+    public Task<Result<SocialDisconnectCounts>> RemoveAccountAsync(Guid tenantId, Guid accountId, CancellationToken ct = default) =>
+        GuardAsync("remove an account", async () =>
+        {
+            if (tenantId == Guid.Empty || accountId == Guid.Empty) return Invalid<SocialDisconnectCounts>("A tenant and an account are required.");
+
+            var exists = await _db.Accounts.AsNoTracking().AnyAsync(a => a.Id == accountId && a.TenantId == tenantId, ct).ConfigureAwait(false);
+            if (!exists) return NotFound<SocialDisconnectCounts>("No such account.");
+
+            // Children first: an action row points at a draft and at the account, a draft at a comment and at the account.
+            await using var transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+            var counts = new SocialDisconnectCounts
+            {
+                ActionRows = await _db.Audit.Where(a => a.TenantId == tenantId && a.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
+                ReplyDrafts = await _db.Drafts.Where(d => d.TenantId == tenantId && d.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
+                Comments = await _db.Events.Where(e => e.TenantId == tenantId && e.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
+                Posts = await _db.Posts.Where(p => p.TenantId == tenantId && p.AccountId == accountId).ExecuteDeleteAsync(ct).ConfigureAwait(false),
+            };
+            var removed = await _db.Accounts.Where(a => a.Id == accountId && a.TenantId == tenantId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+            if (removed != 1)
+                return Result<SocialDisconnectCounts>.Failure("The account was not removed, so nothing was deleted.", SocialFailureCodes.Conflict);
+
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+            return Result<SocialDisconnectCounts>.Success(counts);
         }, ct);
 
     // ----- Retention and recovery -----
