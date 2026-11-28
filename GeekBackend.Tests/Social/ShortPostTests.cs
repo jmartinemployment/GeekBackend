@@ -342,4 +342,55 @@ public class ShortPostTests
 
         Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
     }
+
+    // ----- The profile's refusals, before the database -----
+
+    private static ContentProfileRepository NewProfileStore() => new(
+        new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql("Host=localhost;Database=never-opened").Options),
+        new FakeTimeProvider(new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero)));
+
+    private static SaveContentProfileCommand EmptyProfile() => new();
+
+    [Fact]
+    public async Task A_profile_field_over_the_limit_is_refused_by_name_and_never_cut()
+    {
+        var command = EmptyProfile();
+        command.Offers = new string('o', ContentProfileLimits.MaxFieldCharacters + 1);
+
+        var result = await NewProfileStore().SaveProfileAsync(Guid.NewGuid(), command);
+
+        Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Contains("'What you offer'", result.Error, StringComparison.Ordinal);
+        Assert.Contains("Nothing was cut", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_profile_field_that_is_missing_is_refused_by_name()
+    {
+        var command = EmptyProfile();
+        command.PreferredVoice = null!;
+
+        var result = await NewProfileStore().SaveProfileAsync(Guid.NewGuid(), command);
+
+        Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Contains("'How it should sound'", result.Error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(121, "Do it.", "https://example.test/a", "label is longer")]
+    [InlineData(5, "", "https://example.test/a", "needs a label and purpose")]
+    [InlineData(5, "Do it.", "", "https address")]
+    [InlineData(5, "Do it.", "http://example.test/a", "https address")]
+    public async Task A_call_to_action_that_the_database_would_reject_is_refused_first(int labelLength, string purpose, string url, string expected)
+    {
+        var result = await NewProfileStore().CreateCtaAsync(Guid.NewGuid(), new CreateContentCallToActionCommand
+        {
+            Label = new string('l', labelLength),
+            Purpose = purpose,
+            TargetUrl = url,
+        });
+
+        Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Contains(expected, result.Error, StringComparison.Ordinal);
+    }
 }

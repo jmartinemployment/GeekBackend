@@ -18,6 +18,19 @@ public sealed class ContentProfileRepository(SocialDbContext db, TimeProvider ti
     public async Task<Result<ContentProfile>> SaveProfileAsync(Guid tenantId, SaveContentProfileCommand command, CancellationToken ct = default)
     {
         if (tenantId == Guid.Empty || command is null) return Result<ContentProfile>.Failure("A content profile is required.", SocialFailureCodes.InvalidRequest);
+        var fields = new (string Name, string? Value)[]
+        {
+            ("Who it serves", command.TargetAudiences), ("Results they want", command.DesiredOutcomes),
+            ("What gets in their way", command.RecurringObstacles), ("What you offer", command.Offers),
+            ("Proof", command.Evidence), ("How it should sound", command.PreferredVoice),
+        };
+        foreach (var (name, value) in fields)
+        {
+            if (value is null)
+                return Result<ContentProfile>.Failure($"'{name}' is required, even if empty.", SocialFailureCodes.InvalidRequest);
+            if (value.Trim().Length > ContentProfileLimits.MaxFieldCharacters)
+                return Result<ContentProfile>.Failure($"'{name}' is longer than {ContentProfileLimits.MaxFieldCharacters} characters. Nothing was cut.", SocialFailureCodes.InvalidRequest);
+        }
         var row = await db.ContentProfiles.FirstOrDefaultAsync(x => x.TenantId == tenantId, ct);
         if (row is null) { row = new ContentProfileRow { TenantId = tenantId }; db.ContentProfiles.Add(row); }
         row.TargetAudiences = command.TargetAudiences.Trim(); row.DesiredOutcomes = command.DesiredOutcomes.Trim();
@@ -32,8 +45,14 @@ public sealed class ContentProfileRepository(SocialDbContext db, TimeProvider ti
     {
         if (tenantId == Guid.Empty || command is null || string.IsNullOrWhiteSpace(command.Label) || string.IsNullOrWhiteSpace(command.Purpose))
             return Result<ContentCallToAction>.Failure("A CTA needs a label and purpose.", SocialFailureCodes.InvalidRequest);
-        if (!Uri.TryCreate(command.TargetUrl.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+        if (command.Label.Trim().Length > ContentProfileLimits.MaxCtaLabelCharacters)
+            return Result<ContentCallToAction>.Failure($"The label is longer than {ContentProfileLimits.MaxCtaLabelCharacters} characters.", SocialFailureCodes.InvalidRequest);
+        if (command.Purpose.Trim().Length > ContentProfileLimits.MaxCtaPurposeCharacters)
+            return Result<ContentCallToAction>.Failure($"The purpose is longer than {ContentProfileLimits.MaxCtaPurposeCharacters} characters.", SocialFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(command.TargetUrl) || !Uri.TryCreate(command.TargetUrl.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
             return Result<ContentCallToAction>.Failure("A CTA target must be an absolute https address.", SocialFailureCodes.InvalidRequest);
+        if (uri.ToString().Length > ContentProfileLimits.MaxCtaUrlCharacters)
+            return Result<ContentCallToAction>.Failure("The CTA address is too long.", SocialFailureCodes.InvalidRequest);
         var row = new ContentCallToActionRow { Id = Guid.NewGuid(), TenantId = tenantId, Label = command.Label.Trim(), Purpose = command.Purpose.Trim(), TargetUrl = uri.ToString(), IsActive = true };
         db.ContentCtas.Add(row); await db.SaveChangesAsync(ct); return Result<ContentCallToAction>.Success(ToCta(row));
     }
