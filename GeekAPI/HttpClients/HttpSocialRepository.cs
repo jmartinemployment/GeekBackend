@@ -76,6 +76,31 @@ public sealed class HttpSocialRepository : ISocialStore
     public Task<Result<SocialAccount>> UpdateSettingsAsync(Guid tenantId, Guid accountId, UpdateSocialAccountSettingsCommand command, CancellationToken ct = default) =>
         SendAsync<SocialAccount>(tenantId, HttpMethod.Put, $"repo/social/accounts/{accountId}/settings", command, ct);
 
+    // ----- Business logins -----
+
+    public Task<Result<BusinessConnection>> ConnectBusinessAsync(Guid tenantId, ConnectBusinessCommand command, CancellationToken ct = default) =>
+        SendAsync<BusinessConnection>(tenantId, HttpMethod.Post, "repo/social/businesses", command, ct);
+
+    public async Task<Result<IReadOnlyList<BusinessAsset>>> ReplaceBusinessAssetsAsync(
+        Guid tenantId, Guid businessConnectionId, ReplaceBusinessAssetsCommand command, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<BusinessAsset>>(
+            tenantId, HttpMethod.Put, $"repo/social/businesses/{businessConnectionId}/assets", command, ct).ConfigureAwait(false));
+
+    public async Task<Result<IReadOnlyList<BusinessConnection>>> ListBusinessConnectionsAsync(Guid tenantId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<BusinessConnection>>(tenantId, HttpMethod.Get, "repo/social/businesses", null, ct).ConfigureAwait(false));
+
+    public async Task<Result<IReadOnlyList<BusinessAsset>>> ListBusinessAssetsAsync(Guid tenantId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<BusinessAsset>>(tenantId, HttpMethod.Get, "repo/social/businesses/assets", null, ct).ConfigureAwait(false));
+
+    public Task<Result<BusinessCredential>> GetBusinessCredentialAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default) =>
+        SendAsync<BusinessCredential>(tenantId, HttpMethod.Get, $"repo/social/businesses/{businessConnectionId}/credential", null, ct);
+
+    public Task<Result<BusinessConnection>> StoreBusinessTokenAsync(Guid tenantId, Guid businessConnectionId, StoreSocialTokenCommand command, CancellationToken ct = default) =>
+        SendAsync<BusinessConnection>(tenantId, HttpMethod.Put, $"repo/social/businesses/{businessConnectionId}/token", command, ct);
+
+    public Task<Result<BusinessConnection>> MarkBusinessReconnectRequiredAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default) =>
+        SendAsync<BusinessConnection>(tenantId, HttpMethod.Post, $"repo/social/businesses/{businessConnectionId}/reconnect-required", new { }, ct);
+
     // ----- Posts -----
 
     public Task<Result<SocialPost>> RecordPostAsync(Guid tenantId, RecordSocialPostCommand command, CancellationToken ct = default) =>

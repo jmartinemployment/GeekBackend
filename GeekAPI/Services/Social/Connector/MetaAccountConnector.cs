@@ -15,8 +15,22 @@ namespace GeekAPI.Services.Social.Connector;
 /// and every token travel in a form body or an Authorization header, never in an address, with one
 /// exception Meta imposes: <see cref="GetTokenStatusAsync"/>.
 /// </summary>
-public sealed class MetaAccountConnector : ISocialAccountConnector
+public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusinessConnector
 {
+    /// <summary>
+    /// The edges of the customer's business that list what the business token reaches: the kind, whether the
+    /// business owns it or is shared it, and the Graph edge (Meta's Business reference).
+    /// </summary>
+    private static readonly (string Kind, string Relation, string Edge)[] BusinessEdges =
+    {
+        (BusinessAssetKinds.AdAccount, BusinessAssetRelations.Owned, "owned_ad_accounts"),
+        (BusinessAssetKinds.AdAccount, BusinessAssetRelations.Client, "client_ad_accounts"),
+        (BusinessAssetKinds.Pixel, BusinessAssetRelations.Owned, "owned_pixels"),
+        (BusinessAssetKinds.Pixel, BusinessAssetRelations.Client, "client_pixels"),
+        (BusinessAssetKinds.Catalog, BusinessAssetRelations.Owned, "owned_product_catalogs"),
+        (BusinessAssetKinds.Catalog, BusinessAssetRelations.Client, "client_product_catalogs"),
+    };
+
     /// <summary>The permissions the login configuration must grant: reading the Pages and their comments, posting, replying and the webhook.</summary>
     public static readonly IReadOnlyList<string> RequiredPermissions = new[]
     {
@@ -77,35 +91,28 @@ public sealed class MetaAccountConnector : ISocialAccountConnector
         if (string.IsNullOrWhiteSpace(code))
             return Result<SocialConnection>.Failure("The code Meta sent back is missing.", SocialFailureCodes.InvalidRequest);
 
-        var shortLived = await _graph.PostAsAppAsync("oauth/access_token", new[]
+        // A business login (the configuration's system-user token) is one trade: the code becomes the
+        // customer's business token, which is already long-lived. There is no second, longer trade.
+        var traded = await _graph.PostAsAppAsync("oauth/access_token", new[]
         {
             new KeyValuePair<string, string>("client_id", _options.AppId!),
             new("client_secret", _options.AppSecret!),
             new("redirect_uri", redirectUri.ToString()),
             new("code", code),
         }, ct).ConfigureAwait(false);
-        if (!shortLived.IsSuccess)
-            return Result<SocialConnection>.Failure($"Meta did not accept the login code. {shortLived.Error}", shortLived.ErrorCode!);
+        if (!traded.IsSuccess)
+            return Result<SocialConnection>.Failure($"Meta did not accept the login code. {traded.Error}", traded.ErrorCode!);
 
-        var userToken = StringOf(shortLived.Value, "access_token");
-        if (userToken is null)
+        var businessTokenText = StringOf(traded.Value, "access_token");
+        if (businessTokenText is null)
             return Result<SocialConnection>.Failure("Meta answered the login without a token.", SocialFailureCodes.PlatformRejected);
 
-        var longLived = await _graph.PostAsAppAsync("oauth/access_token", new[]
-        {
-            new KeyValuePair<string, string>("grant_type", "fb_exchange_token"),
-            new("client_id", _options.AppId!),
-            new("client_secret", _options.AppSecret!),
-            new("fb_exchange_token", userToken),
-        }, ct).ConfigureAwait(false);
-        if (!longLived.IsSuccess)
-            return Result<SocialConnection>.Failure($"Meta did not extend the login. {longLived.Error}", longLived.ErrorCode!);
+        DateTime? businessTokenExpiresAt = null;
+        if (traded.Value.TryGetProperty("expires_in", out var expiresIn) && expiresIn.ValueKind == JsonValueKind.Number
+            && expiresIn.TryGetInt64(out var lifetimeSeconds) && lifetimeSeconds > 0)
+            businessTokenExpiresAt = _clock.GetUtcNow().UtcDateTime.AddSeconds(lifetimeSeconds);
 
-        var longToken = StringOf(longLived.Value, "access_token");
-        if (longToken is null)
-            return Result<SocialConnection>.Failure("Meta extended the login without a token.", SocialFailureCodes.PlatformRejected);
-
-        var user = new SocialToken(longToken);
+        var user = new SocialToken(businessTokenText, businessTokenExpiresAt);
         var granted = await GrantedPermissionsAsync(user, ct).ConfigureAwait(false);
         if (!granted.IsSuccess)
             return Result<SocialConnection>.Failure(granted.Error!, granted.ErrorCode!);
@@ -116,7 +123,15 @@ public sealed class MetaAccountConnector : ISocialAccountConnector
                 $"The login did not grant {string.Join(", ", lacking)}. Add them to the Facebook Login for Business configuration and connect again.",
                 SocialFailureCodes.Forbidden);
 
-        var connection = new SocialConnection();
+        var businessId = await ClientBusinessIdAsync(user, ct).ConfigureAwait(false);
+        if (!businessId.IsSuccess)
+            return Result<SocialConnection>.Failure(businessId.Error!, businessId.ErrorCode!);
+
+        var connection = new SocialConnection
+        {
+            BusinessId = businessId.Value,
+            BusinessToken = user,
+        };
         string? after = null;
         for (var read = 0; read < MaxPageReads; read++)
         {
@@ -173,6 +188,24 @@ public sealed class MetaAccountConnector : ISocialAccountConnector
         return Result<SocialConnection>.Success(connection);
     }
 
+    /// <summary>
+    /// The customer's business portfolio id, read from the business token with <c>me?fields=client_business_id</c>
+    /// (Meta's Login for Business documentation). A token that answers without it is refused: the ad
+    /// accounts, pixels and catalogs cannot be listed without it.
+    /// </summary>
+    private async Task<Result<string>> ClientBusinessIdAsync(SocialToken business, CancellationToken ct)
+    {
+        var answer = await _graph.GetAsync("me", business,
+            new[] { new KeyValuePair<string, string>("fields", "client_business_id") }, ct).ConfigureAwait(false);
+        if (!answer.IsSuccess)
+            return Result<string>.Failure($"Meta did not give the business the login belongs to. {answer.Error}", answer.ErrorCode!);
+
+        var id = StringOf(answer.Value, "client_business_id");
+        return id is null
+            ? Result<string>.Failure("Meta answered the login without a business id.", SocialFailureCodes.PlatformRejected)
+            : Result<string>.Success(id);
+    }
+
     /// <summary>The permissions the login holds now, read with the token in the Authorization header.</summary>
     private async Task<Result<HashSet<string>>> GrantedPermissionsAsync(SocialToken user, CancellationToken ct)
     {
@@ -191,6 +224,115 @@ public sealed class MetaAccountConnector : ISocialAccountConnector
         }
 
         return Result<HashSet<string>>.Success(granted);
+    }
+
+    /// <summary>
+    /// Renews the business token with Meta's documented refresh for an expiring system-user token: the token
+    /// is traded at <c>oauth/access_token</c> for a new one that lasts 60 days from now, and the old one keeps
+    /// working until its own expiry. Meta's page documents the call as a GET; it is sent as a form POST here, as
+    /// the code trade is, so the app secret and the token stay out of the address. Meta does not say that a token
+    /// made by the login (rather than by the Business Settings page) can be renewed this way: if it refuses, the
+    /// refusal is returned as it is and the customer connects again.
+    /// </summary>
+    public async Task<Result<SocialToken>> RefreshBusinessTokenAsync(SocialToken token, CancellationToken ct = default)
+    {
+        var missing = Missing(includeLoginConfig: false);
+        if (missing is not null)
+            return Result<SocialToken>.Failure(missing, SocialFailureCodes.NotConfigured);
+
+        var renewed = await _graph.PostAsAppAsync("oauth/access_token", new[]
+        {
+            new KeyValuePair<string, string>("grant_type", "fb_exchange_token"),
+            new("client_id", _options.AppId!),
+            new("client_secret", _options.AppSecret!),
+            new("fb_exchange_token", token.Reveal()),
+            new("set_token_expires_in_60_days", "true"),
+        }, ct).ConfigureAwait(false);
+        if (!renewed.IsSuccess)
+            return Result<SocialToken>.Failure($"Meta did not renew the business token. {renewed.Error}", renewed.ErrorCode!);
+
+        var text = StringOf(renewed.Value, "access_token");
+        if (text is null)
+            return Result<SocialToken>.Failure("Meta renewed the business token without giving one.", SocialFailureCodes.PlatformRejected);
+
+        if (!(renewed.Value.TryGetProperty("expires_in", out var expiresIn) && expiresIn.ValueKind == JsonValueKind.Number
+            && expiresIn.TryGetInt64(out var seconds) && seconds > 0))
+            return Result<SocialToken>.Failure(
+                "Meta renewed the business token without saying when it expires.", SocialFailureCodes.PlatformRejected);
+
+        return Result<SocialToken>.Success(new SocialToken(text, _clock.GetUtcNow().UtcDateTime.AddSeconds(seconds)));
+    }
+
+    /// <summary>
+    /// Lists the ad accounts, pixels and catalogs the business token reaches, from the six Business edges.
+    /// An edge Meta refuses for a missing permission or share (<see cref="SocialFailureCodes.Forbidden"/>) is
+    /// reported as not granted; every other failure stops the listing, so what is stored is never half a list.
+    /// </summary>
+    public async Task<Result<BusinessAssetListing>> ListBusinessAssetsAsync(string businessId, SocialToken token, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(businessId))
+            return Result<BusinessAssetListing>.Failure("A business id is required.", SocialFailureCodes.InvalidRequest);
+
+        var listing = new BusinessAssetListing();
+        var seen = new HashSet<(string Kind, string Id)>();
+        foreach (var (kind, relation, edge) in BusinessEdges)
+        {
+            string? after = null;
+            for (var read = 0; read < MaxPageReads; read++)
+            {
+                var query = new List<KeyValuePair<string, string>>
+                {
+                    new("fields", "id,name"),
+                    new("limit", PagesPerRead.ToString(CultureInfo.InvariantCulture)),
+                };
+                if (after is not null)
+                    query.Add(new("after", after));
+
+                var answer = await _graph.GetAsync($"{Uri.EscapeDataString(businessId)}/{edge}", token, query, ct).ConfigureAwait(false);
+                if (!answer.IsSuccess)
+                {
+                    if (answer.ErrorCode == SocialFailureCodes.Forbidden)
+                    {
+                        listing.NotGranted.Add(new BusinessAssetShortfall
+                        {
+                            Kind = kind, Relation = relation, Code = answer.ErrorCode!, Error = answer.Error!,
+                        });
+                        break;
+                    }
+
+                    return Result<BusinessAssetListing>.Failure($"Meta did not list the business's {edge}. {answer.Error}", answer.ErrorCode!);
+                }
+
+                if (!answer.Value.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+                    return Result<BusinessAssetListing>.Failure($"Meta listed {edge} without a data list.", SocialFailureCodes.PlatformRejected);
+
+                foreach (var item in data.EnumerateArray())
+                {
+                    var id = StringOf(item, "id");
+                    var name = StringOf(item, "name");
+                    if (id is null || name is null)
+                        return Result<BusinessAssetListing>.Failure(
+                            $"Meta listed an entry of {edge} without its id or name.", SocialFailureCodes.PlatformRejected);
+
+                    // An asset the business owns can also be listed as shared; it is kept once, as the first listing says.
+                    if (seen.Add((kind, id)))
+                        listing.Assets.Add(new BusinessAssetEntry { Kind = kind, PlatformAssetId = id, DisplayName = name, Relation = relation });
+                }
+
+                after = answer.Value.TryGetProperty("paging", out var paging)
+                    && paging.TryGetProperty("next", out _)
+                    && paging.TryGetProperty("cursors", out var cursors)
+                        ? StringOf(cursors, "after")
+                        : null;
+                if (after is null)
+                    break;
+                if (read == MaxPageReads - 1)
+                    return Result<BusinessAssetListing>.Failure(
+                        $"The business lists more than {PagesPerRead * MaxPageReads} entries in {edge}.", SocialFailureCodes.InvalidRequest);
+            }
+        }
+
+        return Result<BusinessAssetListing>.Success(listing);
     }
 
     /// <summary>A Page token made from a long-lived user token has no expiry and no renewal; there is nothing to renew.</summary>

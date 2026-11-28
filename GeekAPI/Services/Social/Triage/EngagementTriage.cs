@@ -107,6 +107,7 @@ public sealed class EngagementTriage : IEngagementTriage
 
         var answer = await _model.AnswerAsync(new SocialModelRequest
         {
+            TenantId = request.TenantId,
             Purpose = "triage",
             SystemPrompt = SystemPrompt,
             UserMessage = UserMessage(request),

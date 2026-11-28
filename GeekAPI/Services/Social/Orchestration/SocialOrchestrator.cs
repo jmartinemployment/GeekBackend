@@ -316,6 +316,7 @@ public sealed class SocialOrchestrator : BackgroundService
         // 4. Triage.
         var triage = await services.GetRequiredService<IEngagementTriage>().TriageAsync(new TriageRequest
         {
+            TenantId = ev.TenantId,
             Platform = ev.Platform,
             AccountDisplayName = account.Value!.DisplayName,
             CommentText = ev.Text,
@@ -347,6 +348,7 @@ public sealed class SocialOrchestrator : BackgroundService
             var approvedLinks = string.IsNullOrWhiteSpace(post?.LinkUrl) ? new List<string>() : new List<string> { post!.LinkUrl! };
             var written = await services.GetRequiredService<IReplyDrafter>().DraftAsync(new ReplyDraftRequest
             {
+                TenantId = ev.TenantId,
                 Platform = ev.Platform,
                 AccountDisplayName = account.Value!.DisplayName,
                 Category = decision.Category,

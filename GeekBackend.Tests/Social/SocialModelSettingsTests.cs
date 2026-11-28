@@ -8,10 +8,9 @@ using Microsoft.Extensions.DependencyInjection;
 namespace GeekBackend.Tests.Social;
 
 /// <summary>
-/// Which provider GeekSocial calls is GeekAPI's <c>LlmProviders__DefaultProvider</c>, the setting
-/// Content Creator also reads. There is no default: unset, every call fails not_configured and the
-/// service still starts. A value that names no provider stops the service from starting, and every
-/// value Content Creator accepts is accepted.
+/// GeekSocial owns provider and model settings separate from Content Creator and Receptionist. There
+/// is no default: unset, every call fails not_configured and the service still starts. An invalid
+/// provider stops the service from starting.
 /// </summary>
 public class SocialModelSettingsTests
 {
@@ -63,14 +62,14 @@ public class SocialModelSettingsTests
         var settings = With(
             (SocialModelSettings.ProviderVariable, "gemini"),
             ("LlmProviders__Gemini__ApiKey", " gemini-key "),
-            ("LlmProviders__Gemini__Model", "gemini-model"),
+            (SocialModelSettings.ModelVariableName, "gemini-model"),
             ("LlmProviders__OpenAi__ApiKey", "openai-key"));
 
         Assert.Equal("gemini-key", settings.ApiKey);
         Assert.Equal("gemini-model", settings.Model);
         Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models", settings.BaseUrl);
         Assert.Equal("LlmProviders__Gemini__ApiKey", settings.KeyVariable);
-        Assert.Equal("LlmProviders__Gemini__Model", settings.ModelVariable);
+        Assert.Equal(SocialModelSettings.ModelVariableName, settings.ModelVariable);
     }
 
     [Theory]
@@ -160,5 +159,29 @@ public class SocialModelSettingsTests
             (SocialAiClearance.RetiredVariable, SocialPlatforms.Facebook)));
 
         Assert.Contains(SocialAiClearance.Variable, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Changing_GeekSocials_provider_and_model_leaves_the_receptionists_untouched()
+    {
+        var env = new Dictionary<string, string>
+        {
+            [SocialModelSettings.SharedProviderVariable] = "openai",
+            ["LlmProviders__OpenAi__Model"] = "shared-model",
+            ["receptionist"] = "receptionist-key",
+            [SocialModelSettings.ProviderVariable] = "anthropic",
+            [SocialModelSettings.ModelVariableName] = "social-model",
+            ["LlmProviders__Anthropic__ApiKey"] = "social-key",
+        };
+        string? Read(string name) => env.GetValueOrDefault(name);
+
+        var social = SocialModelSettings.From(Read);
+        var receptionist = GeekAPI.Services.Receptionist.Relay.ReceptionistModelSettings.From(Read);
+
+        Assert.Equal(SocialModelProviders.Anthropic, social.Provider);
+        Assert.Equal("social-model", social.Model);
+        Assert.True(receptionist.IsConfigured, receptionist.Reason);
+        Assert.Equal(SocialModelProviders.OpenAi, receptionist.Model!.Provider);
+        Assert.Equal("shared-model", receptionist.Model.Model);
     }
 }

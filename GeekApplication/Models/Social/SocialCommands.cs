@@ -25,6 +25,41 @@ public sealed class ConnectSocialAccountCommand
     public DateTime ConnectedAt { get; set; }
 }
 
+/// <summary>Records a customer's business login after its owner authorized it, or replaces the token of one already connected.</summary>
+public sealed class ConnectBusinessCommand
+{
+    public string Platform { get; set; } = string.Empty;
+    public string BusinessId { get; set; } = string.Empty;
+    public SocialEncryptedToken Token { get; set; } = new();
+    public DateTime ConnectedAt { get; set; }
+}
+
+/// <summary>One ad account, pixel or catalog the platform listed under a business.</summary>
+public sealed class BusinessAssetEntry
+{
+    public string Kind { get; set; } = string.Empty;
+    public string PlatformAssetId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string Relation { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// The whole set of assets the platform listed under a business at one connection. It replaces what was stored:
+/// an asset the customer stopped sharing is gone from the set, so the store never holds one the platform no longer lists.
+/// </summary>
+public sealed class ReplaceBusinessAssetsCommand
+{
+    public List<BusinessAssetEntry> Assets { get; set; } = new();
+    public DateTime ListedAt { get; set; }
+}
+
+/// <summary>A business login's stored token, for GeekAPI to decrypt and use.</summary>
+public sealed class BusinessCredential
+{
+    public Guid BusinessConnectionId { get; set; }
+    public SocialEncryptedToken Token { get; set; } = new();
+}
+
 /// <summary>An account's stored token, for GeekAPI to decrypt and use.</summary>
 public sealed class SocialAccountCredential
 {

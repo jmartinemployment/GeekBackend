@@ -29,10 +29,13 @@ public class SocialSchemaParityTests
         "0064_geek_social_tenants.sql",
         "0072_geek_social_drop_auto_send.sql",
         "0073_geek_social_step_failures.sql",
+        "0093_geek_social_business_connections.sql",
+        "0094_geek_social_content_sources.sql",
+        "0095_geek_social_content_profile_ctas.sql",
     };
 
     /// <summary>
-    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped) and 0073 (kept step failures), with their comments
+    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped), 0073 (kept step failures), 0093 (business logins), 0094 (content sources) and 0095 (content profile and CTAs), with their comments
     /// removed, so prose that names a constraint cannot satisfy a test.
     /// </summary>
     private static string Sql => Regex.Replace(
@@ -56,6 +59,7 @@ public class SocialSchemaParityTests
     [InlineData("ck_engagement_events_platform")]
     [InlineData("ck_reply_drafts_platform")]
     [InlineData("ck_action_audit_platform")]
+    [InlineData("ck_business_connections_platform")]
     public void Every_platform_check_lists_exactly_the_platforms_the_code_knows(string constraint) =>
         Assert.Equal(Sorted(SocialPlatforms.All), CheckList(constraint));
 
@@ -69,6 +73,9 @@ public class SocialSchemaParityTests
         Assert.Equal(Sorted(ReplyDraftStatuses.All), CheckList("ck_reply_drafts_status"));
         Assert.Equal(Sorted(ActionKinds.All), CheckList("ck_action_audit_action"));
         Assert.Equal(Sorted(ActionOutcomes.All), CheckList("ck_action_audit_outcome"));
+        Assert.Equal(Sorted(SocialAccountStatuses.All), CheckList("ck_business_connections_status"));
+        Assert.Equal(Sorted(BusinessAssetKinds.All), CheckList("ck_business_assets_kind"));
+        Assert.Equal(Sorted(BusinessAssetRelations.All), CheckList("ck_business_assets_relation"));
     }
 
     private static readonly string[] StepFailureColumns = { "code", "id", "occurred_at", "step", "tenant_id" };
@@ -142,6 +149,8 @@ public class SocialSchemaParityTests
         new object[] { typeof(ReplyDraftRow), "reply_drafts" },
         new object[] { typeof(ActionAuditRow), "action_audit" },
         new object[] { typeof(SocialStepFailureRow), "step_failures" },
+        new object[] { typeof(BusinessConnectionRow), "business_connections" },
+        new object[] { typeof(BusinessAssetRow), "business_assets" },
     };
 
     private static string[] ScriptColumns(string table)
@@ -204,6 +213,8 @@ public class SocialSchemaParityTests
         yield return new object[] { "DraftColumns", "DraftReadRow", "reply_drafts" };
         yield return new object[] { "AuditColumns", nameof(ActionAudit), "action_audit" };
         yield return new object[] { "FailureColumns", nameof(SocialStepFailure), "step_failures" };
+        yield return new object[] { "BusinessConnectionColumns", nameof(BusinessConnection), "business_connections" };
+        yield return new object[] { "BusinessAssetColumns", nameof(BusinessAsset), "business_assets" };
     }
 
     private static Type ModelNamed(string name) =>

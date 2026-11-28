@@ -181,6 +181,7 @@ public sealed class SocialOperatorActions
                 "Accept the AI terms before GeekSocial sends an article to the AI provider.", SocialFailureCodes.Forbidden);
         }
 
+        request.TenantId = tenantId;
         return await _postWriter.WriteAsync(tenant.Value.Name, request, ct).ConfigureAwait(false);
     }
 

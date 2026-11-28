@@ -23,6 +23,14 @@ internal sealed class FakeSocialStore : ISocialStore
     public Func<Guid, StoreSocialTokenCommand, Result<SocialAccount>>? OnStoreToken { get; set; }
     public Func<Guid, Result<SocialAccount>>? OnMarkReconnectRequired { get; set; }
     public Func<ConnectSocialAccountCommand, Result<SocialAccount>>? OnConnectAccount { get; set; }
+    public Func<ConnectBusinessCommand, Result<BusinessConnection>>? OnConnectBusiness { get; set; }
+    public Func<Guid, ReplaceBusinessAssetsCommand, Result<IReadOnlyList<BusinessAsset>>>? OnReplaceBusinessAssets { get; set; }
+
+    /// <summary>Every business login the store was asked to keep, in order.</summary>
+    public List<ConnectBusinessCommand> BusinessConnects { get; } = new();
+
+    /// <summary>Every asset set the store was asked to keep, in order, with the business it was for.</summary>
+    public List<(Guid BusinessConnectionId, ReplaceBusinessAssetsCommand Command)> BusinessAssetReplacements { get; } = new();
     public Func<ActionAudit, Result<ActionAudit>>? OnRecordAudit { get; set; }
     public Func<Guid, int, Result<IReadOnlyList<SocialPost>>>? OnListPosts { get; set; }
     public Func<Guid, RecordTriageOutcomeCommand, Result<EngagementEvent>>? OnRecordTriageOutcome { get; set; }
@@ -106,6 +114,52 @@ internal sealed class FakeSocialStore : ISocialStore
     }
 
     public Task<Result<IReadOnlyList<SocialAccount>>> ListAccountsAsync(Guid tenantId, CancellationToken ct = default) => NotUsed<IReadOnlyList<SocialAccount>>();
+
+    public Task<Result<BusinessConnection>> ConnectBusinessAsync(Guid tenantId, ConnectBusinessCommand command, CancellationToken ct = default)
+    {
+        BusinessConnects.Add(command);
+        return Seen(tenantId, Scripted(OnConnectBusiness, nameof(ConnectBusinessAsync))(command));
+    }
+
+    public Task<Result<IReadOnlyList<BusinessAsset>>> ReplaceBusinessAssetsAsync(
+        Guid tenantId, Guid businessConnectionId, ReplaceBusinessAssetsCommand command, CancellationToken ct = default)
+    {
+        BusinessAssetReplacements.Add((businessConnectionId, command));
+        return Seen(tenantId, Scripted(OnReplaceBusinessAssets, nameof(ReplaceBusinessAssetsAsync))(businessConnectionId, command));
+    }
+
+    public Func<Result<IReadOnlyList<BusinessConnection>>>? OnListBusinessConnections { get; set; }
+    public Func<Guid, Result<BusinessCredential>>? OnGetBusinessCredential { get; set; }
+    public Func<Guid, StoreSocialTokenCommand, Result<BusinessConnection>>? OnStoreBusinessToken { get; set; }
+    public Func<Guid, Result<BusinessConnection>>? OnMarkBusinessReconnectRequired { get; set; }
+
+    /// <summary>Every renewed business token the store was asked to keep, in order, with the business it was for.</summary>
+    public List<(Guid BusinessConnectionId, StoreSocialTokenCommand Command)> BusinessTokenStores { get; } = new();
+
+    /// <summary>Every business marked reconnect_required, in order.</summary>
+    public List<Guid> BusinessReconnects { get; } = new();
+
+    public Task<Result<IReadOnlyList<BusinessConnection>>> ListBusinessConnectionsAsync(Guid tenantId, CancellationToken ct = default) =>
+        Seen(tenantId, Scripted(OnListBusinessConnections, nameof(ListBusinessConnectionsAsync))());
+
+    public Task<Result<IReadOnlyList<BusinessAsset>>> ListBusinessAssetsAsync(Guid tenantId, CancellationToken ct = default) =>
+        NotUsed<IReadOnlyList<BusinessAsset>>();
+
+    public Task<Result<BusinessCredential>> GetBusinessCredentialAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default) =>
+        Seen(tenantId, Scripted(OnGetBusinessCredential, nameof(GetBusinessCredentialAsync))(businessConnectionId));
+
+    public Task<Result<BusinessConnection>> StoreBusinessTokenAsync(Guid tenantId, Guid businessConnectionId, StoreSocialTokenCommand command, CancellationToken ct = default)
+    {
+        BusinessTokenStores.Add((businessConnectionId, command));
+        return Seen(tenantId, Scripted(OnStoreBusinessToken, nameof(StoreBusinessTokenAsync))(businessConnectionId, command));
+    }
+
+    public Task<Result<BusinessConnection>> MarkBusinessReconnectRequiredAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default)
+    {
+        BusinessReconnects.Add(businessConnectionId);
+        return Seen(tenantId, Scripted(OnMarkBusinessReconnectRequired, nameof(MarkBusinessReconnectRequiredAsync))(businessConnectionId));
+    }
+
     public Task<Result<SocialAccount>> UpdateSettingsAsync(Guid tenantId, Guid accountId, UpdateSocialAccountSettingsCommand command, CancellationToken ct = default) =>
         Seen(tenantId, Scripted(OnUpdateSettings, nameof(UpdateSettingsAsync))(accountId, command));
     public Task<Result<SocialPost>> RecordPostAsync(Guid tenantId, RecordSocialPostCommand command, CancellationToken ct = default)

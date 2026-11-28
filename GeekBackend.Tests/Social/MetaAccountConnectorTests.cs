@@ -44,15 +44,15 @@ public class MetaAccountConnectorTests
     private static string Scopes(params string[] scopes) =>
         string.Join(",", scopes.Select(s => $"{{\"permission\":\"{s}\",\"status\":\"granted\"}}"));
 
-    private static Recorder Meta(string? scopes = null, string pages = """{"data":[{"id":"PAGE1","name":"Geek @ Your Spot","access_token":"PRIVATE-PAGE-TOKEN","tasks":["MODERATE"]}]}""") => new()
+    private static Recorder Meta(string? scopes = null, string? businessId = null, string pages ="""{"data":[{"id":"PAGE1","name":"Geek @ Your Spot","access_token":"PRIVATE-PAGE-TOKEN","tasks":["MODERATE"]}]}""") => new()
     {
         Respond = (request, body) =>
         {
             var path = request.RequestUri!.AbsolutePath;
             if (path.EndsWith("/oauth/access_token", StringComparison.Ordinal))
-                return body!.Contains("fb_exchange_token=", StringComparison.Ordinal)
-                    ? ScriptedModelHandler.Json(HttpStatusCode.OK, """{"access_token":"PRIVATE-LONG-TOKEN","expires_in":5184000}""")
-                    : ScriptedModelHandler.Json(HttpStatusCode.OK, """{"access_token":"PRIVATE-SHORT-TOKEN","expires_in":3600}""");
+                return ScriptedModelHandler.Json(HttpStatusCode.OK, """{"access_token":"PRIVATE-BUSINESS-TOKEN","expires_in":5184000}""");
+            if (path.EndsWith("/me", StringComparison.Ordinal))
+                return ScriptedModelHandler.Json(HttpStatusCode.OK, businessId ?? """{"client_business_id":"BUSINESS1","id":"SYSTEMUSER1"}""");
             if (path.EndsWith("/me/permissions", StringComparison.Ordinal))
                 return ScriptedModelHandler.Json(HttpStatusCode.OK,
                     $$$"""{"data":[{{{scopes ?? Scopes(MetaAccountConnector.RequiredPermissions.ToArray())}}},{"permission":"public_profile","status":"declined"}]}""");
@@ -107,6 +107,7 @@ public class MetaAccountConnectorTests
         Assert.Equal("PRIVATE-PAGE-TOKEN", page.Token.Reveal());
         Assert.Null(page.Token.ExpiresAt);
 
+        // The trade, the permission check, the business id and the Page list: four calls, one trade.
         Assert.Equal(4, meta.Calls.Count);
         Assert.All(meta.Calls, call =>
         {
@@ -115,9 +116,31 @@ public class MetaAccountConnectorTests
         });
         Assert.Contains("code=CODE1", meta.Calls[0].Body, StringComparison.Ordinal);
         Assert.Contains("client_secret=PRIVATE-APP-SECRET", meta.Calls[0].Body, StringComparison.Ordinal);
-        Assert.Contains("fb_exchange_token=PRIVATE-SHORT-TOKEN", meta.Calls[1].Body, StringComparison.Ordinal);
-        Assert.Equal("Bearer PRIVATE-LONG-TOKEN", meta.Calls[2].Auth);
-        Assert.Equal("Bearer PRIVATE-LONG-TOKEN", meta.Calls[3].Auth);
+        Assert.DoesNotContain(meta.Calls, call => call.Body?.Contains("fb_exchange_token", StringComparison.Ordinal) == true);
+        Assert.Equal("Bearer PRIVATE-BUSINESS-TOKEN", meta.Calls[1].Auth);
+        Assert.Equal("Bearer PRIVATE-BUSINESS-TOKEN", meta.Calls[2].Auth);
+        Assert.Contains("fields=client_business_id", meta.Calls[2].Address, StringComparison.Ordinal);
+        Assert.Equal("Bearer PRIVATE-BUSINESS-TOKEN", meta.Calls[3].Auth);
+    }
+
+    [Fact]
+    public async Task The_login_carries_the_customers_business_id_and_the_business_token_with_its_expiry()
+    {
+        var connection = await Connector(Meta()).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.True(connection.IsSuccess, connection.Error);
+        Assert.Equal("BUSINESS1", connection.Value!.BusinessId);
+        Assert.Equal("PRIVATE-BUSINESS-TOKEN", connection.Value.BusinessToken!.Reveal());
+        Assert.Equal(Now.UtcDateTime.AddSeconds(5184000), connection.Value.BusinessToken.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task A_login_whose_token_names_no_business_is_refused_and_not_connected()
+    {
+        var connection = await Connector(Meta(businessId: """{"id":"SYSTEMUSER1"}""")).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.Equal(SocialFailureCodes.PlatformRejected, connection.ErrorCode);
+        Assert.Contains("business id", connection.Error, StringComparison.Ordinal);
     }
 
     [Fact]

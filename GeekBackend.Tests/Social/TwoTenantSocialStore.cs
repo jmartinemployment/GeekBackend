@@ -46,6 +46,9 @@ internal sealed class TwoTenantSocialStore : ISocialStore
     private readonly List<SocialTenant> _tenants = new();
     private readonly List<SocialAccount> _accounts = new();
     private readonly Dictionary<Guid, SocialEncryptedToken> _credentials = new();
+    private readonly List<BusinessConnection> _businesses = new();
+    private readonly Dictionary<Guid, SocialEncryptedToken> _businessCredentials = new();
+    private readonly List<BusinessAsset> _businessAssets = new();
     private readonly List<EngagementEvent> _events = new();
     private readonly List<ReplyDraft> _drafts = new();
     private readonly List<(Guid TenantId, SocialPost Post)> _posts = new();
@@ -251,6 +254,67 @@ internal sealed class TwoTenantSocialStore : ISocialStore
             return NotFound<SocialAccount>("account");
         account.SendsDisabled = command.SendsDisabled;
         return Answer(Result<SocialAccount>.Success(account));
+    }
+
+    // ----- Business logins -----
+
+    private BusinessConnection? OwnedBusiness(Guid tenantId, Guid businessConnectionId) =>
+        _businesses.FirstOrDefault(b => b.Id == businessConnectionId && b.TenantId == Asked(tenantId));
+
+    public Task<Result<BusinessConnection>> ConnectBusinessAsync(Guid tenantId, ConnectBusinessCommand command, CancellationToken ct = default)
+    {
+        var business = new BusinessConnection
+        {
+            Id = Guid.NewGuid(), TenantId = Asked(tenantId), Platform = command.Platform, BusinessId = command.BusinessId,
+            Status = SocialAccountStatuses.Connected, TokenExpiresAt = command.Token.ExpiresAt, ConnectedAt = command.ConnectedAt,
+        };
+        _businesses.Add(business);
+        _businessCredentials[business.Id] = command.Token;
+        return Answer(Result<BusinessConnection>.Success(business));
+    }
+
+    public Task<Result<IReadOnlyList<BusinessAsset>>> ReplaceBusinessAssetsAsync(
+        Guid tenantId, Guid businessConnectionId, ReplaceBusinessAssetsCommand command, CancellationToken ct = default)
+    {
+        if (OwnedBusiness(tenantId, businessConnectionId) is not { } business)
+            return NotFound<IReadOnlyList<BusinessAsset>>("business");
+        _businessAssets.RemoveAll(a => a.BusinessConnectionId == business.Id);
+        var added = command.Assets.Select(entry => new BusinessAsset
+        {
+            Id = Guid.NewGuid(), TenantId = business.TenantId, BusinessConnectionId = business.Id, Kind = entry.Kind,
+            PlatformAssetId = entry.PlatformAssetId, DisplayName = entry.DisplayName, Relation = entry.Relation, ListedAt = command.ListedAt,
+        }).ToList();
+        _businessAssets.AddRange(added);
+        return Answer(Result<IReadOnlyList<BusinessAsset>>.Success(added));
+    }
+
+    public Task<Result<IReadOnlyList<BusinessConnection>>> ListBusinessConnectionsAsync(Guid tenantId, CancellationToken ct = default) =>
+        Answer(Result<IReadOnlyList<BusinessConnection>>.Success(_businesses.Where(b => b.TenantId == Asked(tenantId)).ToList()));
+
+    public Task<Result<IReadOnlyList<BusinessAsset>>> ListBusinessAssetsAsync(Guid tenantId, CancellationToken ct = default) =>
+        Answer(Result<IReadOnlyList<BusinessAsset>>.Success(_businessAssets.Where(a => a.TenantId == Asked(tenantId)).ToList()));
+
+    public Task<Result<BusinessCredential>> GetBusinessCredentialAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default) =>
+        OwnedBusiness(tenantId, businessConnectionId) is { } business && _businessCredentials.TryGetValue(business.Id, out var token)
+            ? Answer(Result<BusinessCredential>.Success(new BusinessCredential { BusinessConnectionId = business.Id, Token = token }))
+            : NotFound<BusinessCredential>("business");
+
+    public Task<Result<BusinessConnection>> StoreBusinessTokenAsync(Guid tenantId, Guid businessConnectionId, StoreSocialTokenCommand command, CancellationToken ct = default)
+    {
+        if (OwnedBusiness(tenantId, businessConnectionId) is not { } business)
+            return NotFound<BusinessConnection>("business");
+        _businessCredentials[business.Id] = command.Token;
+        business.TokenExpiresAt = command.Token.ExpiresAt;
+        business.Status = SocialAccountStatuses.Connected;
+        return Answer(Result<BusinessConnection>.Success(business));
+    }
+
+    public Task<Result<BusinessConnection>> MarkBusinessReconnectRequiredAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default)
+    {
+        if (OwnedBusiness(tenantId, businessConnectionId) is not { } business)
+            return NotFound<BusinessConnection>("business");
+        business.Status = SocialAccountStatuses.ReconnectRequired;
+        return Answer(Result<BusinessConnection>.Success(business));
     }
 
     // ----- Posts -----

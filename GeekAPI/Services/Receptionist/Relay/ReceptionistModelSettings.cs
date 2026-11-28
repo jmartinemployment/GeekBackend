@@ -45,7 +45,7 @@ public sealed class ReceptionistModelSettings
         SocialModelSettings settings;
         try
         {
-            settings = SocialModelSettings.From(read, KeyVariable);
+            settings = SocialModelSettings.From(read, KeyVariable, sharedDefaults: true);
         }
         catch (InvalidOperationException ex)
         {
@@ -53,10 +53,10 @@ public sealed class ReceptionistModelSettings
         }
 
         if (settings.Provider is null)
-            return new ReceptionistModelSettings(null, $"{SocialModelSettings.ProviderVariable} is not set.");
+            return new ReceptionistModelSettings(null, $"{SocialModelSettings.SharedProviderVariable} is not set.");
         if (!Supported.Contains(settings.Provider))
             return new ReceptionistModelSettings(null,
-                $"{SocialModelSettings.ProviderVariable} names {settings.Provider}, which the receptionist cannot call. It can call: {string.Join(", ", Supported)}.");
+                $"{SocialModelSettings.SharedProviderVariable} names {settings.Provider}, which the receptionist cannot call. It can call: {string.Join(", ", Supported)}.");
         if (settings.ApiKey.Length == 0)
             return new ReceptionistModelSettings(null, $"{settings.KeyVariable} is not set.");
         if (settings.Model.Length == 0)

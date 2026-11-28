@@ -43,6 +43,27 @@ public sealed class SocialRepository : ISocialStore
         connected_at AS ConnectedAt
         """;
 
+    private const string BusinessConnectionColumns = """
+        id AS Id,
+        tenant_id AS TenantId,
+        platform AS Platform,
+        business_id AS BusinessId,
+        status AS Status,
+        token_expires_at AS TokenExpiresAt,
+        connected_at AS ConnectedAt
+        """;
+
+    private const string BusinessAssetColumns = """
+        id AS Id,
+        tenant_id AS TenantId,
+        business_connection_id AS BusinessConnectionId,
+        kind AS Kind,
+        platform_asset_id AS PlatformAssetId,
+        display_name AS DisplayName,
+        relation AS Relation,
+        listed_at AS ListedAt
+        """;
+
     private const string PostColumns = """
         id AS Id,
         account_id AS AccountId,
@@ -320,6 +341,177 @@ public sealed class SocialRepository : ISocialStore
             row.Version++;
             await _db.SaveChangesAsync(ct).ConfigureAwait(false);
             return Result<SocialAccount>.Success(ToAccount(row));
+        }, ct);
+
+    // ----- Business logins -----
+
+    public Task<Result<BusinessConnection>> ConnectBusinessAsync(Guid tenantId, ConnectBusinessCommand command, CancellationToken ct = default) =>
+        GuardAsync("connect a business", async () =>
+        {
+            if (command is null) return Invalid<BusinessConnection>("A business is required.");
+            if (!SocialPlatforms.IsKnown(command.Platform)) return Invalid<BusinessConnection>($"Unknown platform '{command.Platform}'.");
+            if (string.IsNullOrWhiteSpace(command.BusinessId)) return Invalid<BusinessConnection>("businessId is required.");
+            if (TokenProblem(command.Token) is { } tokenProblem) return Invalid<BusinessConnection>(tokenProblem);
+
+            var businessId = command.BusinessId.Trim();
+            var row = await _db.BusinessConnections
+                .FirstOrDefaultAsync(b => b.Platform == command.Platform && b.BusinessId == businessId, ct)
+                .ConfigureAwait(false);
+
+            // One business belongs to one tenant. Another tenant's business is never taken over and never named.
+            if (row is not null && row.TenantId != tenantId)
+                return Conflict<BusinessConnection>("That business is already connected to another customer.");
+
+            if (row is null)
+            {
+                row = new BusinessConnectionRow
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = tenantId,
+                    Platform = command.Platform,
+                    BusinessId = businessId,
+                };
+                _db.BusinessConnections.Add(row);
+            }
+            else
+            {
+                row.Version++;
+            }
+
+            row.Status = SocialAccountStatuses.Connected;
+            row.TokenCipher = command.Token.Cipher;
+            row.TokenIv = command.Token.Iv;
+            row.TokenTag = command.Token.Tag;
+            row.TokenExpiresAt = command.Token.ExpiresAt is { } expires ? SocialTime.Normalize(expires) : null;
+            row.ConnectedAt = SocialTime.Normalize(command.ConnectedAt);
+
+            await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return Result<BusinessConnection>.Success(ToBusinessConnection(row));
+        }, ct);
+
+    public Task<Result<IReadOnlyList<BusinessAsset>>> ReplaceBusinessAssetsAsync(
+        Guid tenantId, Guid businessConnectionId, ReplaceBusinessAssetsCommand command, CancellationToken ct = default) =>
+        GuardAsync("replace a business's assets", async () =>
+        {
+            if (command is null) return Invalid<IReadOnlyList<BusinessAsset>>("Assets are required.");
+            if (command.ListedAt == default) return Invalid<IReadOnlyList<BusinessAsset>>("listedAt is required.");
+
+            // Every entry is checked before anything is deleted, so a bad list changes nothing. Nothing is
+            // skipped or defaulted: an asset the platform listed without a name is refused, not renamed.
+            var seen = new HashSet<(string Kind, string Id)>();
+            foreach (var entry in command.Assets)
+            {
+                if (entry is null) return Invalid<IReadOnlyList<BusinessAsset>>("An asset entry is empty.");
+                if (!BusinessAssetKinds.IsKnown(entry.Kind)) return Invalid<IReadOnlyList<BusinessAsset>>($"Unknown asset kind '{entry.Kind}'.");
+                if (!BusinessAssetRelations.IsKnown(entry.Relation)) return Invalid<IReadOnlyList<BusinessAsset>>($"Unknown asset relation '{entry.Relation}'.");
+                if (string.IsNullOrWhiteSpace(entry.PlatformAssetId)) return Invalid<IReadOnlyList<BusinessAsset>>("platformAssetId is required.");
+                if (string.IsNullOrWhiteSpace(entry.DisplayName)) return Invalid<IReadOnlyList<BusinessAsset>>("displayName is required.");
+                if (!seen.Add((entry.Kind, entry.PlatformAssetId.Trim())))
+                    return Invalid<IReadOnlyList<BusinessAsset>>($"The {entry.Kind} '{entry.PlatformAssetId.Trim()}' is listed twice.");
+            }
+
+            var owned = await _db.BusinessConnections.AsNoTracking()
+                .AnyAsync(b => b.Id == businessConnectionId && b.TenantId == tenantId, ct).ConfigureAwait(false);
+            if (!owned) return NotFound<IReadOnlyList<BusinessAsset>>("No such business.");
+
+            var listedAt = SocialTime.Normalize(command.ListedAt);
+            await using var transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await _db.BusinessAssets
+                .Where(a => a.BusinessConnectionId == businessConnectionId && a.TenantId == tenantId)
+                .ExecuteDeleteAsync(ct).ConfigureAwait(false);
+
+            var rows = command.Assets.Select(entry => new BusinessAssetRow
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                BusinessConnectionId = businessConnectionId,
+                Kind = entry.Kind,
+                PlatformAssetId = entry.PlatformAssetId.Trim(),
+                DisplayName = entry.DisplayName.Trim(),
+                Relation = entry.Relation,
+                ListedAt = listedAt,
+            }).ToList();
+            _db.BusinessAssets.AddRange(rows);
+            await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+
+            return Result<IReadOnlyList<BusinessAsset>>.Success(rows.Select(ToBusinessAsset).ToList());
+        }, ct);
+
+    public Task<Result<IReadOnlyList<BusinessConnection>>> ListBusinessConnectionsAsync(Guid tenantId, CancellationToken ct = default) =>
+        GuardAsync("list business connections", async () =>
+        {
+            using var conn = await OpenAsync(ct).ConfigureAwait(false);
+            var rows = await conn.QueryAsync<BusinessConnection>(new CommandDefinition(
+                $"SELECT {BusinessConnectionColumns} FROM geek_social.business_connections WHERE tenant_id = @tenantId ORDER BY business_id",
+                new { tenantId }, cancellationToken: ct)).ConfigureAwait(false);
+            return Result<IReadOnlyList<BusinessConnection>>.Success(rows.ToList());
+        }, ct);
+
+    public Task<Result<IReadOnlyList<BusinessAsset>>> ListBusinessAssetsAsync(Guid tenantId, CancellationToken ct = default) =>
+        GuardAsync("list business assets", async () =>
+        {
+            using var conn = await OpenAsync(ct).ConfigureAwait(false);
+            var rows = await conn.QueryAsync<BusinessAsset>(new CommandDefinition(
+                $"SELECT {BusinessAssetColumns} FROM geek_social.business_assets WHERE tenant_id = @tenantId ORDER BY kind, display_name, platform_asset_id",
+                new { tenantId }, cancellationToken: ct)).ConfigureAwait(false);
+            return Result<IReadOnlyList<BusinessAsset>>.Success(rows.ToList());
+        }, ct);
+
+    public Task<Result<BusinessCredential>> GetBusinessCredentialAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default) =>
+        GuardAsync("get a business credential", async () =>
+        {
+            using var conn = await OpenAsync(ct).ConfigureAwait(false);
+            var row = await conn.QuerySingleOrDefaultAsync<CredentialReadRow>(new CommandDefinition(
+                """
+                SELECT id AS Id, token_cipher AS TokenCipher, token_iv AS TokenIv, token_tag AS TokenTag, token_expires_at AS TokenExpiresAt
+                FROM geek_social.business_connections WHERE id = @businessConnectionId AND tenant_id = @tenantId
+                """, new { businessConnectionId, tenantId }, cancellationToken: ct)).ConfigureAwait(false);
+
+            return row is null
+                ? NotFound<BusinessCredential>("No such business.")
+                : Result<BusinessCredential>.Success(new BusinessCredential
+                {
+                    BusinessConnectionId = row.Id,
+                    Token = new SocialEncryptedToken
+                    {
+                        Cipher = row.TokenCipher,
+                        Iv = row.TokenIv,
+                        Tag = row.TokenTag,
+                        ExpiresAt = row.TokenExpiresAt,
+                    },
+                });
+        }, ct);
+
+    public Task<Result<BusinessConnection>> StoreBusinessTokenAsync(Guid tenantId, Guid businessConnectionId, StoreSocialTokenCommand command, CancellationToken ct = default) =>
+        GuardAsync("store a business token", async () =>
+        {
+            if (command is null) return Invalid<BusinessConnection>("A token is required.");
+            if (TokenProblem(command.Token) is { } tokenProblem) return Invalid<BusinessConnection>(tokenProblem);
+
+            var row = await _db.BusinessConnections.FirstOrDefaultAsync(b => b.Id == businessConnectionId && b.TenantId == tenantId, ct).ConfigureAwait(false);
+            if (row is null) return NotFound<BusinessConnection>("No such business.");
+
+            row.TokenCipher = command.Token.Cipher;
+            row.TokenIv = command.Token.Iv;
+            row.TokenTag = command.Token.Tag;
+            row.TokenExpiresAt = command.Token.ExpiresAt is { } expires ? SocialTime.Normalize(expires) : null;
+            row.Status = SocialAccountStatuses.Connected;
+            row.Version++;
+            await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return Result<BusinessConnection>.Success(ToBusinessConnection(row));
+        }, ct);
+
+    public Task<Result<BusinessConnection>> MarkBusinessReconnectRequiredAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default) =>
+        GuardAsync("mark a business for reconnection", async () =>
+        {
+            var row = await _db.BusinessConnections.FirstOrDefaultAsync(b => b.Id == businessConnectionId && b.TenantId == tenantId, ct).ConfigureAwait(false);
+            if (row is null) return NotFound<BusinessConnection>("No such business.");
+
+            row.Status = SocialAccountStatuses.ReconnectRequired;
+            row.Version++;
+            await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return Result<BusinessConnection>.Success(ToBusinessConnection(row));
         }, ct);
 
     // ----- Posts -----
@@ -986,6 +1178,29 @@ public sealed class SocialRepository : ISocialStore
         Name = row.Name,
         AiConsentAcceptedAt = row.AiConsentAcceptedAt,
         CreatedAt = row.CreatedAt,
+    };
+
+    private static BusinessConnection ToBusinessConnection(BusinessConnectionRow row) => new()
+    {
+        Id = row.Id,
+        TenantId = row.TenantId,
+        Platform = row.Platform,
+        BusinessId = row.BusinessId,
+        Status = row.Status,
+        TokenExpiresAt = row.TokenExpiresAt,
+        ConnectedAt = row.ConnectedAt,
+    };
+
+    private static BusinessAsset ToBusinessAsset(BusinessAssetRow row) => new()
+    {
+        Id = row.Id,
+        TenantId = row.TenantId,
+        BusinessConnectionId = row.BusinessConnectionId,
+        Kind = row.Kind,
+        PlatformAssetId = row.PlatformAssetId,
+        DisplayName = row.DisplayName,
+        Relation = row.Relation,
+        ListedAt = row.ListedAt,
     };
 
     private static SocialAccount ToAccount(SocialAccountRow row) => new()

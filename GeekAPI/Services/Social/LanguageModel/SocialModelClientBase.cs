@@ -60,7 +60,7 @@ public abstract class SocialModelClientBase : ISocialModelClient
     public async Task<Result<SocialModelAnswer>> AnswerAsync(SocialModelRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var call = new CallFacts(string.IsNullOrWhiteSpace(request.Purpose) ? "unnamed" : request.Purpose.Trim());
+        var call = new CallFacts(string.IsNullOrWhiteSpace(request.Purpose) ? "unnamed" : request.Purpose.Trim(), request.TenantId);
 
         if (string.IsNullOrWhiteSpace(request.UserMessage)
             || string.IsNullOrWhiteSpace(request.SystemPrompt)
@@ -174,11 +174,18 @@ public abstract class SocialModelClientBase : ISocialModelClient
                 return Fail(call, SocialFailureCodes.ModelFailed, read.Error!);
 
             var reply = read.Value!;
+            call.InputTokens = reply.InputTokens;
+            call.OutputTokens = reply.OutputTokens;
+            call.Model = string.IsNullOrWhiteSpace(reply.ServedModel) ? Settings.Model : reply.ServedModel;
+            _logger.LogInformation(
+                "Social model call for tenant {TenantId}, {Purpose}, to {Provider} succeeded with model {Model}: {InputTokens} input tokens, {OutputTokens} output tokens, {ElapsedMs} ms.",
+                call.TenantId, call.Purpose, Settings.Provider, call.Model, call.InputTokens, call.OutputTokens,
+                (long)call.Elapsed.TotalMilliseconds);
             return Result<SocialModelAnswer>.Success(new SocialModelAnswer
             {
                 Answer = reply.Answer.Clone(),
                 Provider = Settings.Provider!,
-                Model = string.IsNullOrWhiteSpace(reply.ServedModel) ? Settings.Model : reply.ServedModel,
+                Model = call.Model ?? Settings.Model,
                 InputTokens = reply.InputTokens,
                 OutputTokens = reply.OutputTokens,
             });
@@ -267,9 +274,9 @@ public abstract class SocialModelClientBase : ISocialModelClient
     private Result<SocialModelAnswer> Fail(CallFacts call, string code, string reason, string? setting = null)
     {
         _logger.LogError(
-            "Social model call {Purpose} to {Provider} failed ({Code}): {Reason} Setting {Setting}, model {Model}, HTTP {Status}, error type {ErrorType}, stop reason {StopReason}, output {Output}, {ElapsedMs} ms.",
-            call.Purpose, Settings.Provider, code, reason, setting ?? "none", call.Model ?? "not set", call.Status?.ToString() ?? "none",
-            call.ErrorType ?? "none", call.StopReason ?? "none", call.Output ?? "none",
+            "Social model call for tenant {TenantId}, {Purpose}, to {Provider} failed ({Code}): {Reason} Setting {Setting}, model {Model}, HTTP {Status}, error type {ErrorType}, stop reason {StopReason}, output {Output}, {InputTokens} input tokens, {OutputTokens} output tokens, {ElapsedMs} ms.",
+            call.TenantId, call.Purpose, Settings.Provider, code, reason, setting ?? "none", call.Model ?? "not set", call.Status?.ToString() ?? "none",
+            call.ErrorType ?? "none", call.StopReason ?? "none", call.Output ?? "none", call.InputTokens, call.OutputTokens,
             (long)call.Elapsed.TotalMilliseconds);
         return Result<SocialModelAnswer>.Failure(reason, code);
     }
@@ -284,10 +291,13 @@ public abstract class SocialModelClientBase : ISocialModelClient
     }
 
     /// <summary>What a log line may say about one call. It holds no text from the request or the answer.</summary>
-    protected sealed class CallFacts(string purpose)
+    protected sealed class CallFacts(string purpose, Guid tenantId)
     {
+        public Guid? TenantId { get; } = tenantId == Guid.Empty ? null : tenantId;
         public string Purpose { get; } = purpose;
         public string? Model { get; set; }
+        public int InputTokens { get; set; }
+        public int OutputTokens { get; set; }
         public int? Status { get; set; }
         public string? ErrorType { get; set; }
         public string? StopReason { get; set; }

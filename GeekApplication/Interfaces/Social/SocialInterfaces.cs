@@ -91,6 +91,29 @@ public interface ISocialAccountConnector
         SocialAccount account, SocialToken token, Uri callbackUrl, CancellationToken ct = default);
 }
 
+/// <summary>
+/// A platform's business login: the token that belongs to the customer's business, and the ad accounts,
+/// pixels and catalogs it reaches. It is separate from <see cref="ISocialAccountConnector"/> because a
+/// business token is kept per business, not per account, and only some platforms have one.
+/// </summary>
+public interface ISocialBusinessConnector
+{
+    string Platform { get; }
+
+    /// <summary>
+    /// Renews a business token that expires, before it does. The platform's answer is the new token;
+    /// a platform that will not renew it fails the call and the customer connects again.
+    /// </summary>
+    Task<Result<SocialToken>> RefreshBusinessTokenAsync(SocialToken token, CancellationToken ct = default);
+
+    /// <summary>
+    /// Lists the ad accounts, pixels and catalogs the business token reaches, owned and shared. A kind the
+    /// platform refuses for lack of a permission or a share is reported in the listing's not-granted list;
+    /// any other failure (the platform down, a rejected token, an answer that cannot be read) fails the call.
+    /// </summary>
+    Task<Result<BusinessAssetListing>> ListBusinessAssetsAsync(string businessId, SocialToken token, CancellationToken ct = default);
+}
+
 // The agents below are each one responsibility, and none calls another: the orchestrator carries one
 // agent's result to the next. Triage, the drafter and the post writer are the only three that call
 // Claude. A comment's text reaches only Triage and the drafter.

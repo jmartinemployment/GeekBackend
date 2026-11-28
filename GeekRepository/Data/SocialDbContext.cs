@@ -21,11 +21,16 @@ public sealed class SocialDbContext(DbContextOptions<SocialDbContext> options) :
 
     public DbSet<SocialTenantRow> Tenants => Set<SocialTenantRow>();
     public DbSet<SocialAccountRow> Accounts => Set<SocialAccountRow>();
+    public DbSet<BusinessConnectionRow> BusinessConnections => Set<BusinessConnectionRow>();
+    public DbSet<BusinessAssetRow> BusinessAssets => Set<BusinessAssetRow>();
     public DbSet<SocialPostRow> Posts => Set<SocialPostRow>();
     public DbSet<EngagementEventRow> Events => Set<EngagementEventRow>();
     public DbSet<ReplyDraftRow> Drafts => Set<ReplyDraftRow>();
     public DbSet<ActionAuditRow> Audit => Set<ActionAuditRow>();
     public DbSet<SocialStepFailureRow> StepFailures => Set<SocialStepFailureRow>();
+    public DbSet<ContentSourceRow> ContentSources => Set<ContentSourceRow>();
+    public DbSet<ContentProfileRow> ContentProfiles => Set<ContentProfileRow>();
+    public DbSet<ContentCallToActionRow> ContentCtas => Set<ContentCallToActionRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -42,6 +47,21 @@ public sealed class SocialDbContext(DbContextOptions<SocialDbContext> options) :
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.Platform, x.PlatformAccountId }).IsUnique().HasDatabaseName("ux_social_accounts_platform_account");
             e.Property(x => x.Version).IsConcurrencyToken();
+        });
+
+        modelBuilder.Entity<BusinessConnectionRow>(e =>
+        {
+            e.ToTable("business_connections", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.Platform, x.BusinessId }).IsUnique().HasDatabaseName("ux_business_connections_platform_business");
+            e.Property(x => x.Version).IsConcurrencyToken();
+        });
+
+        modelBuilder.Entity<BusinessAssetRow>(e =>
+        {
+            e.ToTable("business_assets", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.BusinessConnectionId, x.Kind, x.PlatformAssetId }).IsUnique().HasDatabaseName("ux_business_assets_connection_kind_asset");
         });
 
         modelBuilder.Entity<SocialPostRow>(e =>
@@ -75,6 +95,15 @@ public sealed class SocialDbContext(DbContextOptions<SocialDbContext> options) :
             e.ToTable("step_failures", Schema);
             e.HasKey(x => x.Id);
         });
+
+        modelBuilder.Entity<ContentSourceRow>(e =>
+        {
+            e.ToTable("content_sources", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.TenantId, x.CanonicalUrl }).IsUnique().HasDatabaseName("ux_content_sources_tenant_url");
+        });
+        modelBuilder.Entity<ContentProfileRow>(e => { e.ToTable("content_profiles", Schema); e.HasKey(x => x.TenantId); });
+        modelBuilder.Entity<ContentCallToActionRow>(e => { e.ToTable("content_ctas", Schema); e.HasKey(x => x.Id); });
 
         // One rule for every column name: the snake_case of the property, as the script writes it.
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

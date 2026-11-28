@@ -114,7 +114,8 @@ public class SocialRouteTenantIsolationTests
             new PostWriter(model, new RecordingLog<PostWriter>()), realtime, clock, new RecordingLog<SocialOperatorActions>());
         var orchestrator = new SocialOrchestrator(
             new SocialWake(), services.GetRequiredService<IServiceScopeFactory>(), realtime, clock, new RecordingLog<SocialOrchestrator>());
-        var connect = new SocialConnectService(services, store, protector, new EphemeralDataProtectionProvider(), realtime, clock,
+        var connect = new SocialConnectService(services, store, protector, new EphemeralDataProtectionProvider(), realtime,
+            new SocialBusinessService(store, protector, services, clock, new RecordingLog<SocialBusinessService>()), clock,
             new RecordingLog<SocialConnectService>());
 
         return new Harness

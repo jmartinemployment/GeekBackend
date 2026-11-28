@@ -34,7 +34,7 @@ public class SocialModelClientContractTests
         {
             [SocialModelSettings.ProviderVariable] = provider,
             [$"LlmProviders__{section}__ApiKey"] = apiKey,
-            [$"LlmProviders__{section}__Model"] = model,
+            [SocialModelSettings.ModelVariableName] = model,
             [$"LlmProviders__{section}__BaseUrl"] = $"https://{provider}.test/endpoint",
             [$"LlmProviders__{section}__TimeoutSeconds"] = "30",
         };
@@ -186,7 +186,12 @@ public class SocialModelClientContractTests
         Assert.Equal(11, result.Value.InputTokens);
         Assert.Equal(7, result.Value.OutputTokens);
         Assert.Equal(1, built.Handler.Calls);
-        Assert.Empty(built.Log());
+        var line = Assert.Single(built.Log());
+        Assert.Equal(LogLevel.Information, line.Level);
+        Assert.Contains("served-model", line.Message, StringComparison.Ordinal);
+        Assert.Contains("11 input tokens", line.Message, StringComparison.Ordinal);
+        Assert.Contains("7 output tokens", line.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Thanks for asking.", line.Message, StringComparison.Ordinal);
         Assert.Equal(provider, built.Client.Provider);
         Assert.Equal("test-model", built.Client.Model);
     }
@@ -378,7 +383,7 @@ public class SocialModelClientContractTests
         Assert.Equal(SocialFailureCodes.NotConfigured, result.ErrorCode);
         Assert.Equal(0, built.Handler.Calls);
         AssertOneErrorWithNothingPrivate(built, result.Error);
-        Assert.Contains($"LlmProviders__{SocialModelProviders.SettingsSection(provider)}__Model", built.Log()[0].Message, StringComparison.Ordinal);
+        Assert.Contains(SocialModelSettings.ModelVariableName, built.Log()[0].Message, StringComparison.Ordinal);
         Assert.Null(built.Client.Model);
     }
 

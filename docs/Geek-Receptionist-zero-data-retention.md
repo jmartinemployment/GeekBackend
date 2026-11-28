@@ -285,7 +285,7 @@ books with whatever it was given rather than a set of fields chosen here.
 
 ## Vendor retention, read 2026-11-18
 
-Read from each vendor's own pages after the AI went live on the shared `LlmProviders__DefaultProvider` setting (OpenAI,
+Read from each vendor's own pages after Geek-Receptionist AI went live on `LlmProviders__DefaultProvider` (OpenAI,
 `gpt-4.1`). Until each line below says "confirmed", the product may say that **Geek @ Your Spot** keeps no call content,
 not that no one does.
 

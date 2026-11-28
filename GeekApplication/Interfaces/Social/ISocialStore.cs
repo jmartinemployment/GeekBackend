@@ -32,6 +32,25 @@ public interface ISocialStore
     Task<Result<SocialAccount>> MarkReconnectRequiredAsync(Guid tenantId, Guid accountId, CancellationToken ct = default);
     Task<Result<SocialAccount>> UpdateSettingsAsync(Guid tenantId, Guid accountId, UpdateSocialAccountSettingsCommand command, CancellationToken ct = default);
 
+    // Business logins. A customer's business token (Meta's system-user token) and the ad accounts, pixels and
+    // catalogs it reaches. The token is only ever ciphertext here. A business belongs to one tenant.
+
+    /// <summary>Stores the business login, or replaces the token of one already connected. Another tenant's business is a conflict, never named.</summary>
+    Task<Result<BusinessConnection>> ConnectBusinessAsync(Guid tenantId, ConnectBusinessCommand command, CancellationToken ct = default);
+
+    /// <summary>Replaces the whole set of assets stored under the business with the set the platform just listed.</summary>
+    Task<Result<IReadOnlyList<BusinessAsset>>> ReplaceBusinessAssetsAsync(Guid tenantId, Guid businessConnectionId, ReplaceBusinessAssetsCommand command, CancellationToken ct = default);
+
+    Task<Result<IReadOnlyList<BusinessConnection>>> ListBusinessConnectionsAsync(Guid tenantId, CancellationToken ct = default);
+    Task<Result<IReadOnlyList<BusinessAsset>>> ListBusinessAssetsAsync(Guid tenantId, CancellationToken ct = default);
+    Task<Result<BusinessCredential>> GetBusinessCredentialAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default);
+
+    /// <summary>Replaces the business token with a renewed one and marks the business connected.</summary>
+    Task<Result<BusinessConnection>> StoreBusinessTokenAsync(Guid tenantId, Guid businessConnectionId, StoreSocialTokenCommand command, CancellationToken ct = default);
+
+    /// <summary>Marks the business reconnect_required: its platform refused the token, so nothing is read with it until the customer connects again.</summary>
+    Task<Result<BusinessConnection>> MarkBusinessReconnectRequiredAsync(Guid tenantId, Guid businessConnectionId, CancellationToken ct = default);
+
     // Posts
     Task<Result<SocialPost>> RecordPostAsync(Guid tenantId, RecordSocialPostCommand command, CancellationToken ct = default);
     Task<Result<IReadOnlyList<SocialPost>>> ListPostsAsync(Guid tenantId, Guid accountId, int limit, CancellationToken ct = default);

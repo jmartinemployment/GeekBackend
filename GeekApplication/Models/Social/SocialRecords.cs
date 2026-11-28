@@ -239,6 +239,102 @@ public sealed class SocialConnectedAccount
 public sealed class SocialConnection
 {
     public List<SocialConnectedAccount> Accounts { get; set; } = new();
+
+    /// <summary>
+    /// The customer's business portfolio id, when the platform's login is a business login (Meta's
+    /// system-user token). Null for a platform whose login belongs to a person. The ad accounts, pixels
+    /// and catalogs the customer granted are listed under this id.
+    /// </summary>
+    public string? BusinessId { get; set; }
+
+    /// <summary>The token that reaches <see cref="BusinessId"/>'s assets, with the expiry the platform gave it, or null when <see cref="BusinessId"/> is null.</summary>
+    public SocialToken? BusinessToken { get; set; }
+}
+
+/// <summary>The kinds of business asset a business login reaches besides Pages and Instagram accounts.</summary>
+public static class BusinessAssetKinds
+{
+    public const string AdAccount = "ad_account";
+    public const string Pixel = "pixel";
+    public const string Catalog = "catalog";
+
+    public static readonly IReadOnlyList<string> All = new[] { AdAccount, Pixel, Catalog };
+
+    public static bool IsKnown(string? kind) => kind is not null && All.Contains(kind);
+}
+
+/// <summary>How the business holds an asset, as the platform's own listing says: it owns it, holds it for a client, or can reach it.</summary>
+public static class BusinessAssetRelations
+{
+    public const string Owned = "owned";
+    public const string Client = "client";
+    public const string Accessible = "accessible";
+
+    public static readonly IReadOnlyList<string> All = new[] { Owned, Client, Accessible };
+
+    public static bool IsKnown(string? relation) => relation is not null && All.Contains(relation);
+}
+
+/// <summary>A customer's business login as stored. The token is never a member; it stays ciphertext in the store.</summary>
+public sealed class BusinessConnection
+{
+    public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
+    public string Platform { get; set; } = string.Empty;
+
+    /// <summary>The business portfolio's id on the platform.</summary>
+    public string BusinessId { get; set; } = string.Empty;
+
+    public string Status { get; set; } = SocialAccountStatuses.Connected;
+    public DateTime? TokenExpiresAt { get; set; }
+    public DateTime ConnectedAt { get; set; }
+}
+
+/// <summary>A kind of asset the platform would not list for this login, and why. The customer fixes it on the platform, then connects again.</summary>
+public sealed class BusinessAssetShortfall
+{
+    /// <summary>A <see cref="BusinessAssetKinds"/> value.</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>A <see cref="BusinessAssetRelations"/> value.</summary>
+    public string Relation { get; set; } = string.Empty;
+
+    public string Code { get; set; } = string.Empty;
+    public string Error { get; set; } = string.Empty;
+}
+
+/// <summary>What the platform listed under a business: the assets, and each kind it refused.</summary>
+public sealed class BusinessAssetListing
+{
+    public List<BusinessAssetEntry> Assets { get; set; } = new();
+    public List<BusinessAssetShortfall> NotGranted { get; set; } = new();
+}
+
+/// <summary>The result of listing a business's assets and storing them: what is now stored and what the platform refused.</summary>
+public sealed class BusinessAssetSync
+{
+    public Guid BusinessConnectionId { get; set; }
+    public List<BusinessAsset> Assets { get; set; } = new();
+    public List<BusinessAssetShortfall> NotGranted { get; set; } = new();
+}
+
+/// <summary>An ad account, pixel or catalog the customer's business login reaches.</summary>
+public sealed class BusinessAsset
+{
+    public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
+    public Guid BusinessConnectionId { get; set; }
+
+    /// <summary>A <see cref="BusinessAssetKinds"/> value.</summary>
+    public string Kind { get; set; } = BusinessAssetKinds.AdAccount;
+
+    public string PlatformAssetId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+
+    /// <summary>A <see cref="BusinessAssetRelations"/> value.</summary>
+    public string Relation { get; set; } = BusinessAssetRelations.Owned;
+
+    public DateTime ListedAt { get; set; }
 }
 
 /// <summary>What the platform says about a token right now.</summary>
@@ -341,6 +437,7 @@ public sealed class ReplyDraft
 /// <summary>What the drafter is given for one comment: only what the reply needs.</summary>
 public sealed class ReplyDraftRequest
 {
+    public Guid TenantId { get; set; }
     public string Platform { get; set; } = string.Empty;
     public string AccountDisplayName { get; set; } = string.Empty;
 

@@ -21,6 +21,33 @@ public sealed class SocialAccountRow
     public int Version { get; set; }
 }
 
+public sealed class BusinessConnectionRow
+{
+    public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
+    public string Platform { get; set; } = string.Empty;
+    public string BusinessId { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public byte[] TokenCipher { get; set; } = Array.Empty<byte>();
+    public byte[] TokenIv { get; set; } = Array.Empty<byte>();
+    public byte[] TokenTag { get; set; } = Array.Empty<byte>();
+    public DateTime? TokenExpiresAt { get; set; }
+    public DateTime ConnectedAt { get; set; }
+    public int Version { get; set; }
+}
+
+public sealed class BusinessAssetRow
+{
+    public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
+    public Guid BusinessConnectionId { get; set; }
+    public string Kind { get; set; } = string.Empty;
+    public string PlatformAssetId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string Relation { get; set; } = string.Empty;
+    public DateTime ListedAt { get; set; }
+}
+
 public sealed class SocialPostRow
 {
     public Guid Id { get; set; }

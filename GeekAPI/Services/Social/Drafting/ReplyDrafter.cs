@@ -71,6 +71,7 @@ public sealed class ReplyDrafter : IReplyDrafter
 
         var answer = await _model.AnswerAsync(new SocialModelRequest
         {
+            TenantId = request.TenantId,
             Purpose = "draft a reply",
             SystemPrompt = SystemPrompt(request),
             UserMessage = UserMessage(request),

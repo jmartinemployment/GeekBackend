@@ -38,6 +38,7 @@ public sealed class PostWriter : IPostWriter
         var platforms = request.Platforms.Distinct(StringComparer.Ordinal).ToList();
         var answer = await _model.AnswerAsync(new SocialModelRequest
         {
+            TenantId = request.TenantId,
             Purpose = "write post copy",
             SystemPrompt = SystemPrompt(request, platforms),
             UserMessage = UserMessage(businessName, request),

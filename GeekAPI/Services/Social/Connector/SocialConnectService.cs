@@ -7,9 +7,20 @@ using Microsoft.AspNetCore.DataProtection;
 
 namespace GeekAPI.Services.Social.Connector;
 
-/// <summary>What one finished connection stored, Page by Page.</summary>
+/// <summary>What one finished connection stored: the customer's business login when the platform's login is a business login, and each account, Page by Page.</summary>
 public sealed class SocialConnectResult
 {
+    /// <summary>The business login that was stored, or null when the platform's login belongs to a person.</summary>
+    public BusinessConnection? Business { get; set; }
+
+    /// <summary>The ad accounts, pixels and catalogs the business reaches and the kinds Meta refused, or null when none was listed.</summary>
+    public BusinessAssetSync? BusinessAssets { get; set; }
+
+    /// <summary>Why the business's assets could not be listed. The login is still connected; null when they were listed or there is no business.</summary>
+    public string? BusinessAssetsError { get; set; }
+
+    public string? BusinessAssetsErrorCode { get; set; }
+
     public List<SocialAccount> Accounts { get; set; } = new();
     public List<SocialConnectSubscription> Subscriptions { get; set; } = new();
 }
@@ -40,6 +51,7 @@ public sealed class SocialConnectService
     private readonly SocialCredentialProtector _protector;
     private readonly IDataProtector _state;
     private readonly ISocialRealtime _realtime;
+    private readonly SocialBusinessService _business;
     private readonly TimeProvider _clock;
     private readonly ILogger<SocialConnectService> _logger;
 
@@ -49,9 +61,11 @@ public sealed class SocialConnectService
         SocialCredentialProtector protector,
         IDataProtectionProvider dataProtection,
         ISocialRealtime realtime,
+        SocialBusinessService business,
         TimeProvider clock,
         ILogger<SocialConnectService> logger)
     {
+        _business = business;
         _services = services;
         _store = store;
         _protector = protector;
@@ -131,7 +145,58 @@ public sealed class SocialConnectService
         }
 
         var result = new SocialConnectResult();
-        foreach (var granted in exchanged.Value!.Accounts)
+
+        // A business login is stored before any account: its token is what reaches the ad accounts, pixels and
+        // catalogs, and a connection that cannot keep it is refused here, never half-kept without it.
+        var login = exchanged.Value!;
+        if (login.BusinessId is not null)
+        {
+            if (login.BusinessToken is null)
+            {
+                _logger.LogError("A {Platform} login named business {BusinessId} and carried no token for it.", platform, login.BusinessId);
+                return Result<SocialConnectResult>.Failure(
+                    "The login named a business and gave no token for it.", SocialFailureCodes.PlatformRejected);
+            }
+
+            var sealedBusiness = _protector.Protect(login.BusinessToken);
+            if (!sealedBusiness.IsSuccess)
+            {
+                _logger.LogError("A {Platform} business token could not be encrypted: {Code}.", platform, sealedBusiness.ErrorCode);
+                return Result<SocialConnectResult>.Failure(sealedBusiness.Error!, sealedBusiness.ErrorCode!);
+            }
+
+            var business = await _store.ConnectBusinessAsync(tenantId, new ConnectBusinessCommand
+            {
+                Platform = platform,
+                BusinessId = login.BusinessId,
+                Token = sealedBusiness.Value!,
+                ConnectedAt = now,
+            }, ct).ConfigureAwait(false);
+            if (!business.IsSuccess)
+            {
+                _logger.LogError("A connected {Platform} business could not be stored: {Code}. {Error}", platform, business.ErrorCode, business.Error);
+                await AuditAsync(tenantId, null, platform, ActionKinds.Connect, business.ErrorCode, business.Error, login.BusinessId, userId, now, ct).ConfigureAwait(false);
+                return Result<SocialConnectResult>.Failure(business.Error!, business.ErrorCode ?? SocialFailureCodes.StoreUnavailable);
+            }
+
+            result.Business = business.Value;
+            await AuditAsync(tenantId, null, platform, ActionKinds.Connect, null, null, login.BusinessId, userId, now, ct).ConfigureAwait(false);
+
+            // The business is connected whether or not its assets can be listed; a listing that fails is
+            // shown with the connection and never hidden, and nothing is stored from a partial list.
+            var assets = await _business.SyncAssetsAsync(business.Value!, login.BusinessToken, ct).ConfigureAwait(false);
+            if (assets.IsSuccess)
+            {
+                result.BusinessAssets = assets.Value;
+            }
+            else
+            {
+                result.BusinessAssetsError = assets.Error;
+                result.BusinessAssetsErrorCode = assets.ErrorCode;
+            }
+        }
+
+        foreach (var granted in login.Accounts)
         {
             var sealedToken = _protector.Protect(granted.Token);
             if (!sealedToken.IsSuccess)

@@ -46,6 +46,7 @@ public static class TriageOutcomes
 /// <summary>What Triage is given for one comment: only what it needs to decide what the comment is.</summary>
 public sealed class TriageRequest
 {
+    public Guid TenantId { get; set; }
     public string Platform { get; set; } = string.Empty;
     public string AccountDisplayName { get; set; } = string.Empty;
 
@@ -161,6 +162,9 @@ public sealed class OutboundTextReview
 /// <summary>What the Post Writer is given for one article or link.</summary>
 public sealed class PostCopyRequest
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid TenantId { get; set; }
+
     public string ArticleUrl { get; set; } = string.Empty;
     public string ArticleTitle { get; set; } = string.Empty;
     public string ArticleSummary { get; set; } = string.Empty;
@@ -195,6 +199,9 @@ public sealed class PostCopySuggestion
 /// </summary>
 public sealed class SocialModelRequest
 {
+    /// <summary>The authenticated tenant; used only in usage logs, never sent to the provider.</summary>
+    public Guid TenantId { get; set; }
+
     /// <summary>A short name for the step making the call (for example "triage"), used in log lines in place of any text.</summary>
     public string Purpose { get; set; } = string.Empty;
 
@@ -240,9 +247,9 @@ public sealed class SocialModelAnswer
 }
 
 /// <summary>
-/// The AI providers GeekSocial can call. The provider is chosen by <c>LlmProviders__DefaultProvider</c>
-/// on GeekAPI, the setting Content Creator also reads; GeekSocial accepts every value Content Creator
-/// does (OpenAi, Anthropic, Groq, in any case) plus Gemini and Perplexity. No provider is a default.
+/// The AI providers GeekSocial can call. GeekSocial selects its provider and model with
+/// <c>LlmProviders__GeekSocial__Provider</c> and <c>LlmProviders__GeekSocial__Model</c>, independently
+/// of Content Creator and Receptionist. It accepts OpenAi, Anthropic, Groq, Gemini and Perplexity.
 /// </summary>
 public static class SocialModelProviders
 {
