@@ -9,6 +9,7 @@ GeekSocial is a social media management product for small businesses. It is paid
   - Facebook, Instagram, LinkedIn (page and profile), Google Business Profile, X, TikTok, YouTube and Pinterest.
   - Nextdoor: posts are planned and approved in GeekSocial. There is no Share Plugin; publishing goes through Nextdoor's API once access exists.
 - **Email:** what Constant Contact and Mailchimp do: subscriber lists, campaigns, sending, and email ↔ social repurposing.
+- **Ads:** in scope, added 2026-11-28 at the owner's direction. What ads covers (which networks, whether GeekSocial creates, launches or only reports on them) is not decided. The Meta app already has the Marketing API use case, and its login configuration already requests `ads_management`, `ads_read`, ad accounts, pixels and catalogs; those stay.
 - **Billing:** a paid SaaS through PayPal.
 - **AI:**
   - **Replaceable provider:** GeekSocial reaches its AI through one interface, and the provider is chosen by configuration: Anthropic, OpenAI, Gemini, Perplexity, Groq or another.
@@ -38,6 +39,7 @@ GeekSocial is a social media management product for small businesses. It is paid
 | Analytics | Per-network and cross-network, PDF, scheduled report emails | Orchestrator counters (in memory, global across tenants) |
 | Team and agency | Members, roles, invitations; brands later | One owner per tenant |
 | Billing | PayPal subscriptions by tier | None |
-| Listening, ads, link-in-bio | Not planned yet | None |
+| Ads | In scope (2026-11-28); what it covers is open | None |
+| Listening, link-in-bio | Not planned yet | None |
 
 The "Built" column changes as the roadmap's phases ship. Update it in the same commit as the code.
