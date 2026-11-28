@@ -16,6 +16,12 @@ public sealed class HttpContentSourceRepository(HttpClient http) : IContentSourc
         return await SendAsync<ContentSource>(request, ct).ConfigureAwait(false);
     }
 
+    public async Task<Result<ContentSource>> GetAsync(Guid tenantId, Guid sourceId, CancellationToken ct = default)
+    {
+        using var request = Request(HttpMethod.Get, $"repo/social/content/sources/{sourceId}", tenantId);
+        return await SendAsync<ContentSource>(request, ct).ConfigureAwait(false);
+    }
+
     public async Task<Result<IReadOnlyList<ContentSource>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default)
     {
         using var request = Request(HttpMethod.Get, $"repo/social/content/sources?limit={limit}", tenantId);

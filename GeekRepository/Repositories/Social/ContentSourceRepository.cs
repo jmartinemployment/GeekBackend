@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GeekRepository.Repositories.Social;
 
-/// <summary>Source Library persistence. A URL enters the library before extraction, never as fake extracted content.</summary>
+/// <summary>Source Library persistence. A URL enters the library before extraction, or with the text its owner gave; never as invented extracted content.</summary>
 public sealed class ContentSourceRepository : IContentSourceStore
 {
     private const int MaxListLimit = 200;
@@ -29,6 +29,20 @@ public sealed class ContentSourceRepository : IContentSourceStore
 
         var canonicalUrl = uri.GetComponents(UriComponents.HttpRequestUrl, UriFormat.UriEscaped).TrimEnd('/');
         if (canonicalUrl.Length > 2048) return Result<ContentSource>.Failure("A source URL is too long.", SocialFailureCodes.InvalidRequest);
+        var now = _time.GetUtcNow().UtcDateTime;
+        var title = command.Title?.Trim();
+        var text = command.Text?.Trim();
+        var hasText = !string.IsNullOrEmpty(text);
+        if (hasText)
+        {
+            if (string.IsNullOrEmpty(title))
+                return Result<ContentSource>.Failure("A source with text needs a title.", SocialFailureCodes.InvalidRequest);
+            if (text!.Length > ContentSourceLimits.MaxTextCharacters)
+                return Result<ContentSource>.Failure($"The text is longer than {ContentSourceLimits.MaxTextCharacters} characters. Nothing was cut; shorten it or split it.", SocialFailureCodes.InvalidRequest);
+        }
+        if (title is { Length: > ContentSourceLimits.MaxTitleCharacters })
+            return Result<ContentSource>.Failure($"The title is longer than {ContentSourceLimits.MaxTitleCharacters} characters.", SocialFailureCodes.InvalidRequest);
+
         var existing = await _db.ContentSources.AsNoTracking()
             .FirstOrDefaultAsync(x => x.TenantId == tenantId && x.CanonicalUrl == canonicalUrl, ct).ConfigureAwait(false);
         if (existing is not null) return Result<ContentSource>.Failure("That source is already in this library.", SocialFailureCodes.Conflict);
@@ -39,12 +53,24 @@ public sealed class ContentSourceRepository : IContentSourceStore
             TenantId = tenantId,
             Kind = ContentSourceKinds.Url,
             CanonicalUrl = canonicalUrl,
-            Status = ContentSourceStatuses.PendingExtraction,
-            CreatedAt = _time.GetUtcNow().UtcDateTime,
+            Status = hasText ? ContentSourceStatuses.Ready : ContentSourceStatuses.PendingExtraction,
+            Title = string.IsNullOrEmpty(title) ? null : title,
+            ExtractedText = hasText ? text : null,
+            CreatedAt = now,
+            RetrievedAt = hasText ? now : null,
         };
         _db.ContentSources.Add(row);
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
         return Result<ContentSource>.Success(ToModel(row));
+    }
+
+    public async Task<Result<ContentSource>> GetAsync(Guid tenantId, Guid sourceId, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty) return Result<ContentSource>.Failure("A tenant is required.", SocialFailureCodes.InvalidRequest);
+        var row = await _db.ContentSources.AsNoTracking().FirstOrDefaultAsync(x => x.Id == sourceId && x.TenantId == tenantId, ct).ConfigureAwait(false);
+        return row is null
+            ? Result<ContentSource>.Failure("No such source.", SocialFailureCodes.NotFound)
+            : Result<ContentSource>.Success(ToModel(row));
     }
 
     public async Task<Result<IReadOnlyList<ContentSource>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default)

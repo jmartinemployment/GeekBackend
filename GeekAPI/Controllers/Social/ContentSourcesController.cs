@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using GeekAPI.Auth;
+using GeekAPI.Services.Social.Publishing;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
 using Microsoft.AspNetCore.Authorization;
@@ -11,7 +12,7 @@ namespace GeekAPI.Controllers.Social;
 [ApiController]
 [Route("api/social/content/sources")]
 [Authorize(Policy = GeekSocialAuthConstants.ManagePolicy)]
-public sealed class ContentSourcesController(IContentSourceStore sources, ISocialStore social) : ControllerBase
+public sealed class ContentSourcesController(IContentSourceStore sources, ISocialStore social, ShortPostService shortPosts) : ControllerBase
 {
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateContentSourceCommand command, CancellationToken ct)
@@ -19,6 +20,15 @@ public sealed class ContentSourcesController(IContentSourceStore sources, ISocia
         var (tenantId, refusal) = await TenantAsync(this, social, ct);
         if (refusal is not null) return refusal;
         return Answer(await sources.CreateAsync(tenantId, command, ct));
+    }
+
+    /// <summary>Proposes short posts from one source. Nothing is stored or sent; a person takes a proposal into the post form.</summary>
+    [HttpPost("{id:guid}/short-posts")]
+    public async Task<IActionResult> ShortPosts(Guid id, [FromBody] ShortPostRequest? request, CancellationToken ct)
+    {
+        var (tenantId, refusal) = await TenantAsync(this, social, ct);
+        if (refusal is not null) return refusal;
+        return Answer(await shortPosts.GenerateAsync(tenantId, id, request?.Count ?? ShortPostLimits.DefaultCount, ct));
     }
 
     [HttpGet]
@@ -43,6 +53,8 @@ public sealed class ContentSourcesController(IContentSourceStore sources, ISocia
         SocialFailureCodes.InvalidRequest => BadRequest(new { error = message, code }),
         SocialFailureCodes.NotFound => NotFound(new { error = message, code }),
         SocialFailureCodes.Conflict => Conflict(new { error = message, code }),
+        SocialFailureCodes.Forbidden => StatusCode(StatusCodes.Status403Forbidden, new { error = message, code }),
+        SocialFailureCodes.ModelFailed => StatusCode(StatusCodes.Status502BadGateway, new { error = message, code }),
         _ => StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = message, code = code ?? SocialFailureCodes.StoreUnavailable }),
     };
 }

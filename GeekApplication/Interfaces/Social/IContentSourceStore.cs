@@ -7,5 +7,6 @@ namespace GeekApplication.Interfaces.Social;
 public interface IContentSourceStore
 {
     Task<Result<ContentSource>> CreateAsync(Guid tenantId, CreateContentSourceCommand command, CancellationToken ct = default);
+    Task<Result<ContentSource>> GetAsync(Guid tenantId, Guid sourceId, CancellationToken ct = default);
     Task<Result<IReadOnlyList<ContentSource>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default);
 }

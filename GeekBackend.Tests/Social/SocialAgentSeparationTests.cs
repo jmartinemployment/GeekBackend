@@ -19,7 +19,7 @@ public class SocialAgentSeparationTests
 {
     private static readonly Type[] AgentContracts =
     {
-        typeof(IEngagementTriage), typeof(IReplyDrafter), typeof(IPostWriter), typeof(IOutboundTextReviewer),
+        typeof(IEngagementTriage), typeof(IReplyDrafter), typeof(IPostWriter), typeof(IShortPostWriter), typeof(IOutboundTextReviewer),
     };
 
     private static IEnumerable<Type> SocialTypes() =>
@@ -35,10 +35,10 @@ public class SocialAgentSeparationTests
         SocialTypes().Where(t => Taken(t).Contains(dependency)).ToList();
 
     [Fact]
-    public void Only_triage_the_drafter_and_the_post_writer_reach_the_language_model()
+    public void Only_triage_the_drafter_and_the_two_post_writers_reach_the_language_model()
     {
         Assert.Equal(
-            new[] { typeof(ReplyDrafter), typeof(EngagementTriage), typeof(PostWriter) }.OrderBy(t => t.Name),
+            new[] { typeof(ReplyDrafter), typeof(EngagementTriage), typeof(PostWriter), typeof(ShortPostWriter) }.OrderBy(t => t.Name),
             TypesTaking(typeof(ISocialModelClient)).OrderBy(t => t.Name));
     }
 

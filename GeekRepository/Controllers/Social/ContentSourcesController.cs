@@ -18,6 +18,13 @@ public sealed class ContentSourcesController(IContentSourceStore sources) : Cont
         return SocialResults.ToAction(this, await sources.CreateAsync(tenantId, command, ct));
     }
 
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> Get(Guid id, CancellationToken ct)
+    {
+        if (!SocialResults.TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return SocialResults.ToAction(this, await sources.GetAsync(tenantId, id, ct));
+    }
+
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] int limit = 50, CancellationToken ct = default)
     {

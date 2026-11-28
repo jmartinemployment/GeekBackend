@@ -90,6 +90,7 @@ public static class SocialServiceRegistration
         services.AddScoped<IEngagementTriage, EngagementTriage>();
         services.AddScoped<IReplyDrafter, ReplyDrafter>();
         services.AddScoped<IPostWriter, PostWriter>();
+        services.AddScoped<IShortPostWriter, ShortPostWriter>();
         return services;
     }
 
@@ -157,6 +158,7 @@ public static class SocialServiceRegistration
         services.AddScoped<SocialSender>();
         services.AddScoped<ISocialSendStep, SocialSendStep>();
         services.AddScoped<SocialOperatorActions>();
+        services.AddScoped<ShortPostService>();
         services.AddScoped<SocialConnectService>();
         return services;
     }

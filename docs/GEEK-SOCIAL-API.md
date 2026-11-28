@@ -189,6 +189,20 @@ A comment view:
   "linkTitle": null, "linkDescription": null, "imageUrl": null, "scheduledFor": null } }` checks the text
   with the Reviewer (422 `review_refused`), publishes it once and returns the stored post.
 
+## Content sources and short posts
+
+- `POST api/social/content/sources` with `{ "url": "https://...", "title": "...", "text": "..." }` adds a long-form source
+  the business owns. `title` and `text` are optional together: with a text the source is `ready` at once; without one it is
+  `pending_extraction`, and reading a page from its address is not connected. A text needs a title; a text over 30,000
+  characters, or a title over 300, is refused 400 and never cut. A second source with the same address is 409 `conflict`.
+- `GET api/social/content/sources?limit=50` lists the tenant's sources, newest first.
+- `POST api/social/content/sources/{id}/short-posts` with `{ "count": 3 }` (1 to 5) returns
+  `{ "sourceId", "sourceTitle", "linkUrl", "posts": [ { "hook", "body", "text" } ] }`. A proposal only: nothing is stored or
+  posted. The source's text and the business profile go to the AI provider, only once the tenant has accepted the AI terms
+  (403 `forbidden` until then). A source with no text is 409. Every proposal is checked in code: distinct hooks, a hook of at
+  most 140 characters, no number the article does not contain, and the Reviewer's rules. One that fails stops the call,
+  502 `model_failed`, with the reason. The caller attaches `linkUrl`; the text never carries a link.
+
 ## Audit
 
 `GET api/social/audit?accountId=<uuid>&limit=50` returns one row per call that changed something on a platform:
