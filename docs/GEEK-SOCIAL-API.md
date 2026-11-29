@@ -264,7 +264,7 @@ A draft view:
   "sentPlatformCommentId": null, "failureCode": null,
   "createdAt": "...", "decidedAt": null, "sendingStartedAt": null,
   "comment": { "eventId": "uuid", "text": "the comment, or null once scrubbed", "authorDisplayName": "or null",
-               "platformPostId": "...", "platformCommentId": "...", "occurredAt": "..." }
+               "authorExpiresAt": "or null", "platformPostId": "...", "platformCommentId": "...", "occurredAt": "..." }
 }
 ```
 
@@ -295,9 +295,12 @@ A comment view:
 
 ```json
 { "id": "uuid", "accountId": "uuid", "platform": "facebook", "kind": "comment_created",
-  "platformPostId": "...", "platformCommentId": "...", "authorDisplayName": "or null", "text": "or null",
-  "occurredAt": "...", "triageOutcome": "blocked_no_clearance", "triageFailureCode": null, "triagedAt": "..." }
+  "platformPostId": "...", "platformCommentId": "...", "authorDisplayName": "or null", "authorExpiresAt": "or null",
+  "text": "or null", "occurredAt": "...", "triageOutcome": "blocked_no_clearance", "triageFailureCode": null, "triagedAt": "..." }
 ```
+`authorExpiresAt` is when the commenter's name must be gone (LinkedIn: 24 hours), or null where no limit applies. A null
+name with a null `authorExpiresAt` was never given by the network (a LinkedIn comment names no commenter); a null name
+with a past `authorExpiresAt` was removed after its retention period.
 
 - `GET api/social/comments?state=blocked_no_clearance&accountId=<uuid>&limit=50`: `state` is one of
   `untriaged`, `reply_needed`, `no_reply_needed`, `blocked_no_clearance`, `failed` (required).
