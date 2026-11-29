@@ -315,12 +315,31 @@ with a past `authorExpiresAt` was removed after its retention period.
   `{ "id", "accountId", "platform", "platformPostId", "kind", "text", "linkUrl", "scheduledFor", "publishedAt", "createdAt" }`.
 - `GET api/social/platforms` returns what a post may carry on each platform, from the capability matrix
   (`SocialPlatformCapabilities`): `[ { "platform": "facebook", "publishKinds": ["link"], "linkPostNeedsTitle": false,
-  "linkPostTakesPreview": false, "linkPostTakesPicture": false, "postNeedsImageUrl": false, "canSchedulePosts": true, "canHoldPosts": true }, ... ]`, one row per platform. `canSchedulePosts` is whether the network schedules natively; `canHoldPosts` is whether GeekSocial can hold a post for it, which does not depend on the network.
+  "linkPostTakesPreview": false, "linkPostTakesPicture": false, "postNeedsImageUrl": false, "takesMediaUploads": false, "canSchedulePosts": true, "canHoldPosts": true }, ... ]`, one row per platform. `takesMediaUploads` is true only for a LinkedIn Page: its picture or video may be a file from the person's computer (see "Files from your computer"). `canSchedulePosts` is whether the network schedules natively; `canHoldPosts` is whether GeekSocial can hold a post for it, which does not depend on the network.
   `linkPostTakesPreview` false means the platform reads a link's title, description and picture from the linked page,
   and a post that carries any of them is refused 422 `not_supported`. `linkPostTakesPicture` false where the platform
   takes a link's title and description but not a picture (a LinkedIn profile); a link post carrying one is refused 422
   `not_supported`. A LinkedIn Page's is true: GeekSocial uploads the picture as the article's thumbnail. `publishKinds`
   lists `video` only for a LinkedIn Page. The post form offers only these fields.
+- **Files from your computer.** A LinkedIn Page's picture post, video post or link post's picture may be a file the
+  person chose rather than a public address. Vercel stops a request body at 4.5 MB, so the app sends the file in pieces:
+  - `POST api/social/uploads` with `{ "kind": "picture" | "video", "contentType": "image/png", "length": 1234567 }`
+    answers `{ "uploadId": "uuid", "kind", "length", "maxPartBytes": 8388608, "expiresAt": "..." }`. A picture is a JPG,
+    PNG or GIF of at most 20 MB; a video an MP4 of 75 KB to 500 MB. Anything else is 400 `invalid_request`, nothing kept.
+    A tenant holds at most 3 files at once, and all tenants 2 GB, otherwise 429 `rate_limited`.
+  - `PUT api/social/uploads/{uploadId}?offset=<byte>` with the piece as the raw body (`application/octet-stream`, at
+    most 8 MB) answers `{ "uploadId", "received", "length", "complete" }`. A piece that does not start where the last one
+    ended is 409 `conflict` and nothing is written. The first piece is checked against the stated type (a PNG must begin
+    as a PNG, an MP4 with its `ftyp` box), and a piece past the stated size ends the upload; either deletes what arrived.
+  - The post then carries `"mediaUploadId": "<uploadId>"` in place of `imageUrl` (picture post, link post's picture) or
+    `videoUrl` (video post), never beside it (400). Only the tenant that sent the file can post it; another tenant's id,
+    or one whose hour is up, is 404 `not_found` and nothing is posted. A post carrying one cannot be scheduled (400): the
+    file is kept only an hour.
+  - GeekAPI writes the file to its own disk and nowhere else: no storage service. Each file is deleted one hour after its
+    upload started, posted or not, by a timer of its own, and files left by an earlier run are deleted when GeekAPI
+    starts. Posting does not delete it, so a failed post can be tried again within the hour. Known limits: every piece
+    must reach the same GeekAPI container (it runs as one), a redeploy deletes files not yet posted, and Railway's disk
+    size for the container was not checked. Not proven against LinkedIn.
 - `POST api/social/posts/copy` with
   `{ "articleUrl": "https://...", "articleTitle": "...", "articleSummary": "...", "platforms": ["facebook"], "imageUrl": null }`
   returns `{ "copies": [ { "platform": "facebook", "post": { "kind": "link", "text": "...", "linkUrl": "...",
@@ -329,7 +348,7 @@ with a past `authorExpiresAt` was removed after its retention period.
   sharing it, only once the tenant has accepted the AI terms; until then the route answers 403 `forbidden` and
   nothing is sent.
 - `POST api/social/posts` with `{ "accountId": "uuid", "post": { "kind": "link", "text": "...", "linkUrl": "...",
-  "linkTitle": null, "linkDescription": null, "imageUrl": null, "videoUrl": null, "scheduledFor": null } }` checks the text
+  "linkTitle": null, "linkDescription": null, "imageUrl": null, "videoUrl": null, "mediaUploadId": null, "scheduledFor": null } }` checks the text
   with the Reviewer (422 `review_refused`), publishes it once and returns the stored post.
   An Instagram account takes `{ "kind": "image", "text": "<caption>", "imageUrl": "https://..." }` instead: a caption is
   required, the image must be a public https address Instagram can fetch, and there is no link, text-only or scheduled

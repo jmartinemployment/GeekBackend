@@ -5,6 +5,7 @@ using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Media;
 using GeekAPI.Services.Social.Sending;
 using GeekApplication.Models.Social;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GeekBackend.Tests.Social;
 
@@ -93,7 +94,8 @@ public class LinkedInPublisherTests
 
     private static (LinkedInPublisher Publisher, Seen Seen) Publisher(
         Func<HttpRequestMessage, HttpResponseMessage>? respond = null,
-        Func<HttpRequestMessage, HttpResponseMessage>? files = null)
+        Func<HttpRequestMessage, HttpResponseMessage>? files = null,
+        SocialUploads? sent = null)
     {
         var seen = new Seen();
         var linkedIn = new ScriptedModelHandler((request, body) =>
@@ -108,8 +110,13 @@ public class LinkedInPublisherTests
             seen.Fetches.Add(request.RequestUri!.ToString());
             return (files ?? Files)(request);
         })));
-        return (new LinkedInPublisher(api, uploads, fetcher, new MetaEngagementReaderTests.FixedClock(Now)), seen);
+        return (new LinkedInPublisher(api, uploads, fetcher, sent ?? NothingSent, new MetaEngagementReaderTests.FixedClock(Now)), seen);
     }
+
+    /// <summary>No file sent from a computer: the holder every test uses unless it sends one.</summary>
+    private static readonly SocialUploads NothingSent = new(
+        TimeProvider.System, NullLogger<SocialUploads>.Instance,
+        Path.Combine(Path.GetTempPath(), "geeksocial-uploads-tests-" + Guid.NewGuid().ToString("N")));
 
     private static SocialPostRequest Text(string text = "Open Saturday, 9 to 1.") => new() { Kind = SocialPostKinds.Text, Text = text };
 
@@ -431,5 +438,76 @@ public class LinkedInPublisherTests
         Assert.Contains("HTTP 404", published.Error, StringComparison.Ordinal);
         Assert.Contains("Nothing was posted", published.Error, StringComparison.Ordinal);
         Assert.Empty(seen.Calls);
+    }
+
+    // --- A file sent from the person's computer ------------------------------------------------------------------------
+
+    private static async Task<(SocialUploads Uploads, string Folder, Guid Id)> SentPicture(Guid tenant, byte[] bytes)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "geeksocial-uploads-tests-" + Guid.NewGuid().ToString("N"));
+        var uploads = new SocialUploads(TimeProvider.System, NullLogger<SocialUploads>.Instance, folder);
+        var id = uploads.Start(tenant, "picture", "image/png", bytes.Length).Value!.UploadId;
+        var sent = await uploads.AppendAsync(tenant, id, 0, new MemoryStream(bytes), CancellationToken.None);
+        Assert.True(sent.Value!.Complete, sent.Error);
+        return (uploads, folder, id);
+    }
+
+    private static byte[] PngBytes()
+    {
+        var bytes = new byte[1_500];
+        new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.CopyTo(bytes, 0);
+        for (var i = 8; i < bytes.Length; i++)
+            bytes[i] = (byte)('a' + i % 26);
+        return bytes;
+    }
+
+    [Fact]
+    public async Task A_picture_sent_from_the_computer_is_uploaded_to_LinkedIn_and_nothing_is_fetched()
+    {
+        var tenant = Guid.NewGuid();
+        var (sentFiles, folder, id) = await SentPicture(tenant, PngBytes());
+        try
+        {
+            var (publisher, seen) = Publisher(sent: sentFiles);
+            var page = new SocialAccount { TenantId = tenant, Platform = SocialPlatforms.LinkedInOrganization, PlatformAccountId = "111" };
+
+            var published = await publisher.PublishAsync(page, Token,
+                new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "Our new office.", MediaUploadId = id });
+
+            Assert.True(published.IsSuccess, published.Error);
+            Assert.Empty(seen.Fetches);
+            var (upload, _) = seen.Calls[1];
+            Assert.Equal(HttpMethod.Put, upload.Method);
+            Assert.Equal("www.linkedin.com", upload.RequestUri!.Host);
+            Assert.Equal(ImageUrn, PostBody(seen).GetProperty("content").GetProperty("media").GetProperty("id").GetString());
+        }
+        finally
+        {
+            sentFiles.Dispose();
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_file_another_tenant_sent_or_one_no_longer_held_posts_nothing()
+    {
+        var (sentFiles, folder, id) = await SentPicture(Guid.NewGuid(), PngBytes());
+        try
+        {
+            var (publisher, seen) = Publisher(sent: sentFiles);
+            var page = new SocialAccount { TenantId = Guid.NewGuid(), Platform = SocialPlatforms.LinkedInOrganization, PlatformAccountId = "111" };
+
+            var published = await publisher.PublishAsync(page, Token,
+                new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "Our new office.", MediaUploadId = id });
+
+            Assert.Equal(SocialFailureCodes.NotFound, published.ErrorCode);
+            Assert.EndsWith("Nothing was posted.", published.Error, StringComparison.Ordinal);
+            Assert.Empty(seen.Calls);
+        }
+        finally
+        {
+            sentFiles.Dispose();
+            Directory.Delete(folder, recursive: true);
+        }
     }
 }

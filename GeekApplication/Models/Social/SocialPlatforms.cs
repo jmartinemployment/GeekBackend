@@ -159,6 +159,13 @@ public sealed class SocialPlatformCapabilities
     /// <summary>A post needs a public image URL (Instagram publishes from a hosted file).</summary>
     public bool PostNeedsImageUrl { get; init; }
 
+    /// <summary>
+    /// A picture or video may come from the person's computer rather than a public address. True on a LinkedIn Page, which
+    /// takes a picture or video only as uploaded bytes, so GeekSocial passes on the file it was sent. False where the network
+    /// fetches the file from a public address itself (Instagram) or where GeekSocial sends no file (Facebook today).
+    /// </summary>
+    public bool TakesMediaUploads { get; init; }
+
     /// <summary>How far ahead a post may be scheduled, or null when the platform has no documented scheduling.</summary>
     public TimeSpan? SchedulingMinLeadTime { get; init; }
     public TimeSpan? SchedulingMaxLeadTime { get; init; }
@@ -238,6 +245,7 @@ public sealed class SocialPlatformCapabilities
                 LinkPostNeedsTitle = true,
                 LinkPostTakesPreview = true,
                 LinkPostTakesPicture = true,
+                TakesMediaUploads = true,
                 CanReadComments = true,
                 CanReplyToComments = true,
                 ReactionTypes = LinkedInReactions,

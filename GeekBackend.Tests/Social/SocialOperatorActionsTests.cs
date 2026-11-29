@@ -355,6 +355,21 @@ public class SocialOperatorActionsTests
     }
 
     [Fact]
+    public async Task A_post_carrying_a_file_from_the_computer_is_not_held_because_the_file_is_kept_only_an_hour()
+    {
+        var rig = Build();
+        var post = HeldPostRequest();
+        post.MediaUploadId = Guid.NewGuid();
+
+        var result = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, post, "user-1", CancellationToken.None);
+
+        Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Equal(SocialUploadRules.NotHeld, result.Error);
+        Assert.Empty(rig.Store.HeldPostCalls);
+        Assert.Empty(rig.Scheduler.Registered);
+    }
+
+    [Fact]
     public async Task A_scheduled_post_the_network_could_never_take_the_reviewer_refuses_or_a_paused_account_is_not_held()
     {
         var rig = Build();

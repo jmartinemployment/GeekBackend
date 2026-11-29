@@ -128,6 +128,7 @@ public sealed class SocialController : ControllerBase
             c.LinkPostTakesPreview,
             c.LinkPostTakesPicture,
             c.PostNeedsImageUrl,
+            c.TakesMediaUploads,
             c.CanSchedulePosts,
             // GeekSocial holds a post and sends it at its time on every network, so a schedule needs no help from the network.
             CanHoldPosts = c.PublishKinds.Count > 0,
@@ -583,20 +584,30 @@ public sealed class SocialController : ControllerBase
     /// The tenant the signed-in person owns, or the refusal to answer with. A person with no tenant is told to sign
     /// up; a tenant is never made on the way past, so a read can never create one.
     /// </summary>
-    private async Task<(Guid TenantId, IActionResult? Refusal)> TenantAsync(CancellationToken ct)
-    {
-        var owner = OwnerId();
-        if (owner is null)
-            return (Guid.Empty, Failure("The token's subject is not a user id.", SocialFailureCodes.Forbidden));
+    private Task<(Guid TenantId, IActionResult? Refusal)> TenantAsync(CancellationToken ct) => ResolveTenantAsync(this, _store, ct);
 
-        var tenant = await _store.GetTenantByOwnerAsync(owner.Value, ct);
+    /// <summary>
+    /// The tenant the signed-in person on <paramref name="controller"/> owns, or the refusal to answer with, in words. Every
+    /// GeekSocial controller that acts on a tenant finds it here, so they all refuse the same way.
+    /// </summary>
+    internal static async Task<(Guid TenantId, IActionResult? Refusal)> ResolveTenantAsync(ControllerBase controller, ISocialStore store, CancellationToken ct)
+    {
+        var subject = controller.User.FindFirstValue("sub") ?? controller.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!Guid.TryParse(subject, out var owner) || owner == Guid.Empty)
+            return (Guid.Empty, Refuse(controller, "The token's subject is not a user id.", SocialFailureCodes.Forbidden));
+
+        var tenant = await store.GetTenantByOwnerAsync(owner, ct);
         if (tenant.IsSuccess)
             return (tenant.Value!.Id, null);
 
         return tenant.ErrorCode == SocialFailureCodes.NotFound
-            ? (Guid.Empty, Failure("Sign up for GeekSocial before using it.", SocialFailureCodes.Forbidden))
-            : (Guid.Empty, Failure(tenant.Error!, tenant.ErrorCode));
+            ? (Guid.Empty, Refuse(controller, "Sign up for GeekSocial before using it.", SocialFailureCodes.Forbidden))
+            : (Guid.Empty, Refuse(controller, tenant.Error!, tenant.ErrorCode));
     }
+
+    /// <summary>A failure as every GeekSocial route answers it: <c>{ error, code }</c> with the status the code maps to.</summary>
+    internal static ObjectResult Refuse(ControllerBase controller, string error, string? code) =>
+        controller.StatusCode(StatusFor(code), new { error, code });
 
     private string UserId() =>
         User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier)

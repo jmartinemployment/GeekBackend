@@ -26,9 +26,28 @@ public static class SocialPostRequestValidator
         if (request.Kind != SocialPostKinds.Video && !string.IsNullOrWhiteSpace(request.VideoUrl))
             return Result.Failure("Only a video post carries a video.", SocialFailureCodes.InvalidRequest);
 
+        var uploaded = request.MediaUploadId is not null;
+        if (uploaded)
+        {
+            if (request.MediaUploadId == Guid.Empty)
+                return Result.Failure("The file's upload id is empty.", SocialFailureCodes.InvalidRequest);
+            if (!capabilities.TakesMediaUploads)
+                return Result.Failure(
+                    $"{platform} takes a picture or video only from a public address; GeekSocial cannot pass it a file from your computer.",
+                    SocialFailureCodes.NotSupported);
+            if (request.Kind == SocialPostKinds.Text)
+                return Result.Failure("A text post carries no picture or video.", SocialFailureCodes.InvalidRequest);
+            if (request.Kind == SocialPostKinds.Link && !capabilities.LinkPostTakesPicture)
+                return Result.Failure($"GeekSocial does not send a link's picture to {platform}.", SocialFailureCodes.NotSupported);
+            if (!string.IsNullOrWhiteSpace(request.ImageUrl) || !string.IsNullOrWhiteSpace(request.VideoUrl))
+                return Result.Failure("Give a public address or choose a file from your computer, not both.", SocialFailureCodes.InvalidRequest);
+            if (request.ScheduledFor is not null)
+                return Result.Failure(SocialUploadRules.NotHeld, SocialFailureCodes.InvalidRequest);
+        }
+
         if (request.Kind == SocialPostKinds.Video)
         {
-            if (!IsHttpsUrl(request.VideoUrl))
+            if (!uploaded && !IsHttpsUrl(request.VideoUrl))
                 return Result.Failure("A video post needs a publicly reachable https video address.", SocialFailureCodes.InvalidRequest);
             if (!string.IsNullOrWhiteSpace(request.LinkUrl)
                 || !string.IsNullOrWhiteSpace(request.LinkTitle)
@@ -74,7 +93,7 @@ public static class SocialPostRequestValidator
                 return Result.Failure("A picture post carries no link.", SocialFailureCodes.InvalidRequest);
         }
 
-        if (request.Kind == SocialPostKinds.Image || capabilities.PostNeedsImageUrl)
+        if ((request.Kind == SocialPostKinds.Image && !uploaded) || capabilities.PostNeedsImageUrl)
         {
             if (!IsHttpsUrl(request.ImageUrl))
                 return Result.Failure($"{platform} needs a publicly reachable https image address.", SocialFailureCodes.InvalidRequest);
@@ -107,6 +126,14 @@ public static class SocialPostRequestValidator
 
     private static string Describe(TimeSpan span) =>
         span.TotalDays >= 1 ? $"{span.TotalDays:0} days" : $"{span.TotalMinutes:0} minutes";
+}
+
+/// <summary>What is said about a file chosen from the person's computer, wherever it is refused.</summary>
+public static class SocialUploadRules
+{
+    /// <summary>A post carrying an uploaded file is sent now: GeekSocial keeps the file an hour at most, so nothing can hold it.</summary>
+    public const string NotHeld =
+        "A file chosen from your computer is posted now, and GeekSocial keeps it no more than an hour, so it cannot be held for a later time. To schedule the post, give the file's public address instead.";
 }
 
 public static class SocialReplyRequestValidator

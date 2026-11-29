@@ -58,6 +58,14 @@ public sealed class SocialPostRequest
     /// <summary>A publicly reachable MP4 a video post carries. GeekSocial fetches it and uploads it to LinkedIn.</summary>
     public string? VideoUrl { get; set; }
 
+    /// <summary>
+    /// A picture or video the person chose from their computer, sent to GeekSocial in pieces (<c>api/social/uploads</c>)
+    /// and kept at most an hour. It stands in place of <see cref="ImageUrl"/> (a picture post, or a link post's picture)
+    /// or <see cref="VideoUrl"/> (a video post), never beside it, and only where the network takes one
+    /// (<see cref="SocialPlatformCapabilities.TakesMediaUploads"/>). A post carrying one is sent now, never held.
+    /// </summary>
+    public Guid? MediaUploadId { get; set; }
+
     /// <summary>When to publish, in UTC, or null to publish now.</summary>
     public DateTime? ScheduledFor { get; set; }
 }

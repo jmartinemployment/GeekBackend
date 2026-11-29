@@ -368,4 +368,38 @@ public class SocialRequestValidatorTests
         noTarget.PlatformTargetId = "";
         AssertFails(SocialReactionRequestValidator.Validate(SocialPlatforms.Facebook, noTarget), SocialFailureCodes.InvalidRequest);
     }
+
+    [Fact]
+    public void A_file_from_the_computer_stands_in_for_a_LinkedIn_Pages_picture_or_video_address()
+    {
+        var id = Guid.NewGuid();
+
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization,
+            new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "A caption.", MediaUploadId = id }, Now).IsSuccess);
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization,
+            new SocialPostRequest { Kind = SocialPostKinds.Video, Text = "A tour.", MediaUploadId = id }, Now).IsSuccess);
+        var link = Link();
+        link.MediaUploadId = id;
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, link, Now).IsSuccess);
+        Assert.True(SocialPlatformCapabilities.For(SocialPlatforms.LinkedInOrganization).TakesMediaUploads);
+    }
+
+    [Fact]
+    public void A_file_from_the_computer_is_refused_where_the_network_needs_an_address_beside_an_address_on_a_text_post_or_with_a_time()
+    {
+        var id = Guid.NewGuid();
+        var both = new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "A caption.", ImageUrl = "https://geekatyourspot.com/a.png", MediaUploadId = id };
+        var text = new SocialPostRequest { Kind = SocialPostKinds.Text, Text = "Hello.", MediaUploadId = id };
+        var scheduled = new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "A caption.", MediaUploadId = id, ScheduledFor = Now.AddDays(1) };
+        var empty = new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "A caption.", MediaUploadId = Guid.Empty };
+
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Instagram,
+            new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "A caption.", MediaUploadId = id }, Now), SocialFailureCodes.NotSupported);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, both, Now), SocialFailureCodes.InvalidRequest);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, text, Now), SocialFailureCodes.InvalidRequest);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, scheduled, Now), SocialFailureCodes.InvalidRequest);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, empty, Now), SocialFailureCodes.InvalidRequest);
+        Assert.Equal(new[] { SocialPlatforms.LinkedInOrganization },
+            SocialPlatforms.All.Where(p => SocialPlatformCapabilities.For(p).TakesMediaUploads).ToArray());
+    }
 }
