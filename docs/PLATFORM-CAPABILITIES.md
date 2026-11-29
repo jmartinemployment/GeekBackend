@@ -234,7 +234,7 @@ the API. Meta documents three setups for the same account:
 | Publish an image, video, reel, carousel or story | `POST /<IG_ID>/media` (container; `image_url` or `video_url`, `caption`, `media_type`), then `POST /<IG_ID>/media_publish` with `creation_id`; carousels hold up to 20 items; images must be JPEG; the media must be on a publicly reachable server | Instagram Login: `instagram_business_basic` + `instagram_business_content_publish`. Unified Login: `instagram_basic` + `instagram_content_publish`. Facebook Login adds `pages_read_engagement` | Standard (own account) | CONFIRMED |
 | Publish a link post or a text-only post | none documented | n/a | n/a | BLOCKED |
 | Schedule a post | none documented | n/a | n/a | BLOCKED |
-| Publishing limit | `GET /<IG_ID>/content_publishing_limit` returns the live figure | n/a | n/a | UNVERIFIED: one page says 100 API-published posts per 24 hours, another says 50 (I2) |
+| Publishing limit | `GET /<IG_ID>/content_publishing_limit` returns the live figure | n/a | n/a | UNVERIFIED on Meta's pages (one says 100 API-published posts per 24 hours, another says 50, I2). Read live 2026-11-29 for Jeff's Creator account `geekatyourspot`: `quota_total` 50, `quota_duration` 86400. The publisher reads it before every publish and refuses when it is spent |
 | Read, reply to and hide comments | the comments edges of the media object | `instagram_business_manage_comments` ("comment reading, moderation, and replies") | Standard | CONFIRMED permission; the endpoints were not read (I4) |
 | React to a comment | none documented | n/a | n/a | BLOCKED |
 | Webhook: comments, mentions | subscription on the app; payloads must be signature-validated | field availability depends on the setup; `/documentation/instagram-platform/webhooks/fields` lists them | Standard | UNVERIFIED: fields not read, delivery in development mode not known (I3) |
@@ -244,6 +244,18 @@ short-lived token (1 hour), then for a long-lived token (60 days). A long-lived 
 `graph.instagram.com/refresh_access_token` once it is 24 hours old and not expired; each refresh gives
 another 60 days, and a token not refreshed within 60 days cannot be refreshed. Exchanging and refreshing
 happen on the server only.
+
+**Built 2026-11-29 (publishing only).** GeekAPI uses the Facebook Login setup: each Page the login granted is asked for
+its linked `instagram_business_account`, which is stored as an `instagram` account holding the Page's token, and
+`InstagramPublisher` publishes an image through `graph.facebook.com`. The login must grant `instagram_basic` and
+`instagram_content_publish` (Meta's Content Publishing page names the second one; the dashboard's "API setup with Facebook
+login" page labels it `instagram_content_publishing`, so a login that does not grant the first spelling is told in the
+connect notice). Not built: the Instagram Login and Unified Login setups, reading comments, replying, webhooks,
+Stories, Reels and carousels. The same endpoints were run by hand on 2026-11-29 through Instagram Login
+(`graph.instagram.com`) against a Creator account: the container reached `FINISHED` and `media_publish` returned a media
+id. Meta's API refused to delete that post (`Unsupported delete request`), so a published post is removed in Instagram.
+Whether a post published through the API is also shared to Facebook by Accounts Center was tried once and not seen after
+12 minutes; it is not relied on (plans/geek-social-instagram-plan-2026-11-29.md, Step 1 result).
 
 **Access tier.** Standard Access, the default, serves accounts the app owner owns or manages and has
 added to the app in the dashboard. Advanced Access (App Review and Business Verification) is for

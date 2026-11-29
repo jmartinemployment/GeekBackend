@@ -17,6 +17,8 @@ public sealed class MetaDeletionService(
     TimeProvider clock,
     ILogger<MetaDeletionService> logger)
 {
+    private static readonly IReadOnlyList<string> MetaPlatforms = new[] { SocialPlatforms.Facebook, SocialPlatforms.Instagram };
+
     /// <summary>Deletes what the person authorized and returns the confirmation code the status page answers to.</summary>
     public async Task<Result<string>> DataDeletionAsync(string metaUserId, CancellationToken ct)
     {
@@ -32,7 +34,8 @@ public sealed class MetaDeletionService(
     private async Task<Result<int>> RemoveAsync(string metaUserId, string? code, string step, CancellationToken ct)
     {
         var now = clock.GetUtcNow().UtcDateTime;
-        var removed = await accounts.RemoveAccountsOfPlatformUserAsync(SocialPlatforms.Facebook, metaUserId, code, now, ct).ConfigureAwait(false);
+        // A Meta login carries Facebook Pages and the Instagram accounts linked to them, so both are deleted.
+        var removed = await accounts.RemoveAccountsOfPlatformUserAsync(MetaPlatforms, metaUserId, code, now, ct).ConfigureAwait(false);
         if (!removed.IsSuccess)
         {
             logger.LogError("Meta's deletion callback could not delete ({Code}): {Reason}", removed.ErrorCode, removed.Error);

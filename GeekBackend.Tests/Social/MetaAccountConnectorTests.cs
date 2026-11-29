@@ -264,9 +264,164 @@ public class MetaAccountConnectorTests
     public async Task Removing_the_webhook_refuses_another_platform_without_calling_meta()
     {
         var meta = new Recorder { Respond = (_, _) => throw new InvalidOperationException("must not call") };
+        var linkedIn = new SocialAccount { Platform = SocialPlatforms.LinkedInOrganization, PlatformAccountId = "ORG1" };
+
+        var result = await Connector(meta).RemoveWebhookSubscriptionAsync(linkedIn, new SocialToken("t"));
+
+        Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Empty(meta.Calls);
+    }
+
+    // ----- Instagram accounts that ride on the Page login -----
+
+    private static string PageWithInstagram(string igId = "IG1", string username = "geekatyourspot") =>
+        $$"""{"instagram_business_account":{"id":"{{igId}}","username":"{{username}}"},"id":"PAGE1"}""";
+
+    private static Recorder MetaWithInstagram(string? scopes, Func<string> pageRead) => new()
+    {
+        Respond = (request, body) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/PAGE1", StringComparison.Ordinal))
+                return ScriptedModelHandler.Json(HttpStatusCode.OK, pageRead());
+            return Meta(scopes).Respond(request, body);
+        },
+    };
+
+    private static string[] WithInstagramPermissions() =>
+        MetaAccountConnector.RequiredPermissions.Concat(MetaAccountConnector.InstagramPermissions).ToArray();
+
+    [Fact]
+    public async Task A_page_that_links_an_instagram_account_gives_that_account_too_with_the_pages_token()
+    {
+        var meta = MetaWithInstagram(Scopes(WithInstagramPermissions()), () => PageWithInstagram());
+
+        var connection = await Connector(meta).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.True(connection.IsSuccess, connection.Error);
+        Assert.Equal(2, connection.Value!.Accounts.Count);
+        var page = connection.Value.Accounts[0];
+        var instagram = connection.Value.Accounts[1];
+        Assert.Equal(SocialPlatforms.Facebook, page.Platform);
+        Assert.Equal(SocialPlatforms.Instagram, instagram.Platform);
+        Assert.Equal("IG1", instagram.PlatformAccountId);
+        Assert.Equal("geekatyourspot", instagram.DisplayName);
+        Assert.Equal("PRIVATE-PAGE-TOKEN", instagram.Token.Reveal());
+        Assert.Empty(connection.Value.Notices);
+
+        var read = Assert.Single(meta.Calls, call => new Uri(call.Address).AbsolutePath.EndsWith("/PAGE1", StringComparison.Ordinal));
+        Assert.Equal(HttpMethod.Get, read.Method);
+        Assert.Equal("Bearer PRIVATE-PAGE-TOKEN", read.Auth);
+        Assert.Contains("instagram_business_account", Uri.UnescapeDataString(read.Address), StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE", read.Address, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_page_with_no_linked_instagram_account_is_connected_alone_and_that_is_not_a_notice()
+    {
+        var meta = MetaWithInstagram(Scopes(WithInstagramPermissions()), () => """{"id":"PAGE1"}""");
+
+        var connection = await Connector(meta).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.True(connection.IsSuccess, connection.Error);
+        Assert.Equal(SocialPlatforms.Facebook, Assert.Single(connection.Value!.Accounts).Platform);
+        Assert.Empty(connection.Value.Notices);
+    }
+
+    [Fact]
+    public async Task Without_the_instagram_permissions_no_instagram_call_is_made_and_the_missing_ones_are_named()
+    {
+        var meta = Meta();
+
+        var connection = await Connector(meta).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.True(connection.IsSuccess, connection.Error);
+        Assert.Equal(SocialPlatforms.Facebook, Assert.Single(connection.Value!.Accounts).Platform);
+        var notice = Assert.Single(connection.Value.Notices);
+        Assert.StartsWith("No Instagram account was connected", notice, StringComparison.Ordinal);
+        foreach (var permission in MetaAccountConnector.InstagramPermissions)
+            Assert.Contains(permission, notice, StringComparison.Ordinal);
+        Assert.DoesNotContain(meta.Calls, call => new Uri(call.Address).AbsolutePath.EndsWith("/PAGE1", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task One_missing_instagram_permission_is_named_alone()
+    {
+        var meta = Meta(Scopes(MetaAccountConnector.RequiredPermissions.Append("instagram_basic").ToArray()));
+
+        var connection = await Connector(meta).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        var notice = Assert.Single(connection.Value!.Notices);
+        Assert.Contains("instagram_content_publish", notice, StringComparison.Ordinal);
+        Assert.DoesNotContain("instagram_basic", notice, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_instagram_read_meta_refuses_leaves_that_account_out_says_so_and_keeps_the_page()
+    {
+        var meta = new Recorder
+        {
+            Respond = (request, body) => request.RequestUri!.AbsolutePath.EndsWith("/PAGE1", StringComparison.Ordinal)
+                ? ScriptedModelHandler.Json(HttpStatusCode.BadRequest, """{"error":{"message":"Permissions error","type":"OAuthException","code":10}}""")
+                : Meta(Scopes(WithInstagramPermissions())).Respond(request, body),
+        };
+
+        var connection = await Connector(meta).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.True(connection.IsSuccess, connection.Error);
+        Assert.Equal(SocialPlatforms.Facebook, Assert.Single(connection.Value!.Accounts).Platform);
+        var notice = Assert.Single(connection.Value.Notices);
+        Assert.Contains("Geek @ Your Spot", notice, StringComparison.Ordinal);
+        Assert.Contains("could not be read", notice, StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE", notice, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_linked_account_without_an_id_is_left_out_and_said()
+    {
+        var meta = MetaWithInstagram(Scopes(WithInstagramPermissions()), () => """{"instagram_business_account":{"username":"x"},"id":"PAGE1"}""");
+
+        var connection = await Connector(meta).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.Equal(SocialPlatforms.Facebook, Assert.Single(connection.Value!.Accounts).Platform);
+        Assert.Contains("without its id", Assert.Single(connection.Value.Notices), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_instagram_account_is_not_subscribed_to_any_event_and_no_call_is_made_for_it()
+    {
+        var meta = new Recorder { Respond = (_, _) => throw new InvalidOperationException("must not call") };
+        var instagram = new SocialAccount { Platform = SocialPlatforms.Instagram, PlatformAccountId = "IG1" };
+
+        var subscribed = await Connector(meta).EnsureWebhookSubscriptionAsync(
+            instagram, new SocialToken("t"), new Uri("https://api.example.test/api/social/webhooks/meta"));
+
+        Assert.True(subscribed.IsSuccess, subscribed.Error);
+        Assert.False(subscribed.Value!.Active);
+        Assert.Empty(subscribed.Value.Fields);
+        Assert.Empty(meta.Calls);
+    }
+
+    [Fact]
+    public async Task Removing_an_instagram_accounts_webhook_has_nothing_to_remove_and_calls_nothing()
+    {
+        var meta = new Recorder { Respond = (_, _) => throw new InvalidOperationException("must not call") };
         var instagram = new SocialAccount { Platform = SocialPlatforms.Instagram, PlatformAccountId = "IG1" };
 
         var result = await Connector(meta).RemoveWebhookSubscriptionAsync(instagram, new SocialToken("t"));
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Empty(meta.Calls);
+    }
+
+    [Fact]
+    public async Task Subscribing_refuses_another_platform_without_calling_meta()
+    {
+        var meta = new Recorder { Respond = (_, _) => throw new InvalidOperationException("must not call") };
+        var linkedIn = new SocialAccount { Platform = SocialPlatforms.LinkedInOrganization, PlatformAccountId = "ORG1" };
+
+        var result = await Connector(meta).EnsureWebhookSubscriptionAsync(
+            linkedIn, new SocialToken("t"), new Uri("https://api.example.test/api/social/webhooks/meta"));
 
         Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
         Assert.Empty(meta.Calls);

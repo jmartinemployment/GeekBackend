@@ -252,6 +252,13 @@ public sealed class SocialConnection
 
     /// <summary>The token that reaches <see cref="BusinessId"/>'s assets, with the expiry the platform gave it, or null when <see cref="BusinessId"/> is null.</summary>
     public SocialToken? BusinessToken { get; set; }
+
+    /// <summary>
+    /// What the connect could not do and the customer should know, in words: an account the login could have
+    /// carried and did not (a missing permission, a link the platform would not read). The connect itself
+    /// still succeeded; an empty list means nothing was left out.
+    /// </summary>
+    public List<string> Notices { get; set; } = new();
 }
 
 /// <summary>The kinds of business asset a business login reaches besides Pages and Instagram accounts.</summary>

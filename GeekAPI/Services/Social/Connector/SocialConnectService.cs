@@ -23,6 +23,9 @@ public sealed class SocialConnectResult
 
     public List<SocialAccount> Accounts { get; set; } = new();
     public List<SocialConnectSubscription> Subscriptions { get; set; } = new();
+
+    /// <summary>What the connect left out and the customer should know, in words (see <see cref="SocialConnection.Notices"/>). Empty when nothing was left out.</summary>
+    public List<string> Notices { get; set; } = new();
 }
 
 /// <summary>Whether a connected Page's webhook subscription is in place. A failed one carries its reason.</summary>
@@ -145,6 +148,7 @@ public sealed class SocialConnectService
         }
 
         var result = new SocialConnectResult();
+        result.Notices.AddRange(exchanged.Value!.Notices);
 
         // A business login is stored before any account: its token is what reaches the ad accounts, pixels and
         // catalogs, and a connection that cannot keep it is refused here, never half-kept without it.
@@ -223,11 +227,11 @@ public sealed class SocialConnectService
 
             var account = stored.Value!;
             result.Accounts.Add(account);
-            await AuditAsync(tenantId, account.Id, platform, ActionKinds.Connect, null, null, account.PlatformAccountId, userId, now, ct).ConfigureAwait(false);
+            await AuditAsync(tenantId, account.Id, account.Platform, ActionKinds.Connect, null, null, account.PlatformAccountId, userId, now, ct).ConfigureAwait(false);
             await _realtime.AccountChangedAsync(tenantId, account.Id, account.Status, ct).ConfigureAwait(false);
 
             var subscribed = await connector.EnsureWebhookSubscriptionAsync(account, granted.Token, webhookUrl, ct).ConfigureAwait(false);
-            await AuditAsync(tenantId, account.Id, platform, ActionKinds.SubscribeWebhook,
+            await AuditAsync(tenantId, account.Id, account.Platform, ActionKinds.SubscribeWebhook,
                 subscribed.IsSuccess ? null : subscribed.ErrorCode, subscribed.Error, account.PlatformAccountId, userId, now, ct).ConfigureAwait(false);
             if (!subscribed.IsSuccess)
             {

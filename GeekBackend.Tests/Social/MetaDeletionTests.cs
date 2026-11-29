@@ -96,14 +96,14 @@ public class MetaDeletionTests
     {
         public int Found { get; set; } = 1;
         public Result<int>? Failure { get; set; }
-        public List<(string Platform, string UserId, string? Code)> Calls { get; } = new();
+        public List<(IReadOnlyList<string> Platforms, string UserId, string? Code)> Calls { get; } = new();
 
         public Task<Result<SocialDisconnectCounts>> RemoveAccountAsync(Guid tenantId, Guid accountId, CancellationToken ct = default) =>
             throw new InvalidOperationException("not used");
 
-        public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(string platform, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default)
+        public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(IReadOnlyList<string> platforms, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default)
         {
-            Calls.Add((platform, platformUserId, confirmationCode));
+            Calls.Add((platforms, platformUserId, confirmationCode));
             return Task.FromResult(Failure ?? Result<int>.Success(Found));
         }
 
@@ -136,7 +136,9 @@ public class MetaDeletionTests
         var answer = Assert.IsType<OkObjectResult>(await controller.DataDeletion(Valid(), CancellationToken.None));
 
         var call = Assert.Single(accounts.Calls);
-        Assert.Equal((SocialPlatforms.Facebook, "META-USER-1"), (call.Platform, call.UserId));
+        // A Meta login carries Facebook Pages and the Instagram accounts linked to them: both are deleted, in one call.
+        Assert.Equal(new[] { SocialPlatforms.Facebook, SocialPlatforms.Instagram }, call.Platforms);
+        Assert.Equal("META-USER-1", call.UserId);
         Assert.NotNull(call.Code);
         var json = System.Text.Json.JsonSerializer.Serialize(answer.Value);
         Assert.Contains($"\"confirmation_code\":\"{call.Code}\"", json, StringComparison.Ordinal);
@@ -228,12 +230,14 @@ public class MetaDeletionTests
             new GeekRepository.Data.SocialDbContext(new DbContextOptionsBuilder<GeekRepository.Data.SocialDbContext>().UseNpgsql("Host=localhost;Database=never-opened").Options),
             new ThrowingFactory(), TimeProvider.System, NullLogger<SocialRepository>.Instance);
 
-        var noUser = await repository.RemoveAccountsOfPlatformUserAsync(SocialPlatforms.Facebook, " ", null, DateTime.UtcNow);
-        var badPlatform = await repository.RemoveAccountsOfPlatformUserAsync("myspace", "u", null, DateTime.UtcNow);
-        var shortCode = await repository.RemoveAccountsOfPlatformUserAsync(SocialPlatforms.Facebook, "u", "abc", DateTime.UtcNow);
+        var noUser = await repository.RemoveAccountsOfPlatformUserAsync(new[] { SocialPlatforms.Facebook }, " ", null, DateTime.UtcNow);
+        var badPlatform = await repository.RemoveAccountsOfPlatformUserAsync(new[] { SocialPlatforms.Facebook, "myspace" }, "u", null, DateTime.UtcNow);
+        var noPlatform = await repository.RemoveAccountsOfPlatformUserAsync(Array.Empty<string>(), "u", null, DateTime.UtcNow);
+        var shortCode = await repository.RemoveAccountsOfPlatformUserAsync(new[] { SocialPlatforms.Facebook }, "u", "abc", DateTime.UtcNow);
 
         Assert.Equal(SocialFailureCodes.InvalidRequest, noUser.ErrorCode);
         Assert.Equal(SocialFailureCodes.InvalidRequest, badPlatform.ErrorCode);
+        Assert.Equal(SocialFailureCodes.InvalidRequest, noPlatform.ErrorCode);
         Assert.Equal(SocialFailureCodes.InvalidRequest, shortCode.ErrorCode);
     }
 

@@ -42,6 +42,17 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
         "pages_manage_engagement",
     };
 
+    /// <summary>
+    /// The permissions that let a Page's linked Instagram professional account be read and published to
+    /// (docs/PLATFORM-CAPABILITIES.md 2d). They are not required: a login without them still connects its
+    /// Pages, and the connection says in words that no Instagram account was connected.
+    /// </summary>
+    public static readonly IReadOnlyList<string> InstagramPermissions = new[]
+    {
+        "instagram_basic",
+        "instagram_content_publish",
+    };
+
     /// <summary>The webhook field each Page is subscribed to.</summary>
     public const string FeedField = "feed";
 
@@ -137,6 +148,16 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
             BusinessToken = user,
             PlatformUserId = userId.Value,
         };
+
+        // Instagram rides on the Page login: each Page can link one Instagram professional account, read with
+        // the Page's own token. Without the two permissions no Instagram account is read, and that is said.
+        var lackingInstagram = InstagramPermissions.Where(p => !granted.Value!.Contains(p)).ToList();
+        var readInstagram = lackingInstagram.Count == 0;
+        if (!readInstagram)
+            connection.Notices.Add(
+                $"No Instagram account was connected: the login did not grant {string.Join(", ", lackingInstagram)}. "
+                + "Add them to the Facebook Login for Business configuration and connect again.");
+
         string? after = null;
         for (var read = 0; read < MaxPageReads; read++)
         {
@@ -172,6 +193,15 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
                     DisplayName = name,
                     Token = new SocialToken(pageToken),
                 });
+
+                if (readInstagram)
+                {
+                    var instagram = await InstagramOfPageAsync(id, name, new SocialToken(pageToken), ct).ConfigureAwait(false);
+                    if (instagram.Account is not null)
+                        connection.Accounts.Add(instagram.Account);
+                    if (instagram.Notice is not null)
+                        connection.Notices.Add(instagram.Notice);
+                }
             }
 
             after = pages.Value.TryGetProperty("paging", out var paging)
@@ -191,6 +221,37 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
                 "The login granted no Page. Choose at least one Page on Meta's consent screen.", SocialFailureCodes.InvalidRequest);
 
         return Result<SocialConnection>.Success(connection);
+    }
+
+    /// <summary>
+    /// The Instagram professional account a Page links, read with the Page's token: <c>GET /{page-id}?fields=instagram_business_account</c>.
+    /// A Page with no linked account gives neither an account nor a notice, because that is an ordinary Page. A read
+    /// Meta refuses, or an answer without the account's id, gives no account and a notice in words, so the customer
+    /// sees which Page's Instagram was left out and why; the Page itself is still connected. The account is kept
+    /// with the Page's token, which is what publishing to it uses.
+    /// </summary>
+    private async Task<(SocialConnectedAccount? Account, string? Notice)> InstagramOfPageAsync(
+        string pageId, string pageName, SocialToken pageToken, CancellationToken ct)
+    {
+        var answer = await _graph.GetAsync(Uri.EscapeDataString(pageId), pageToken,
+            new[] { new KeyValuePair<string, string>("fields", "instagram_business_account{id,username}") }, ct).ConfigureAwait(false);
+        if (!answer.IsSuccess)
+            return (null, $"The Instagram account linked to the Page {pageName} could not be read, so it was not connected. {answer.Error}");
+
+        if (!answer.Value.TryGetProperty("instagram_business_account", out var linked) || linked.ValueKind != JsonValueKind.Object)
+            return (null, null);
+
+        var instagramId = StringOf(linked, "id");
+        if (instagramId is null)
+            return (null, $"Meta listed the Instagram account linked to the Page {pageName} without its id, so it was not connected.");
+
+        return (new SocialConnectedAccount
+        {
+            Platform = SocialPlatforms.Instagram,
+            PlatformAccountId = instagramId,
+            DisplayName = StringOf(linked, "username") ?? $"Instagram account of {pageName}",
+            Token = pageToken,
+        }, null);
     }
 
     /// <summary>
@@ -392,8 +453,14 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
     public async Task<Result<SocialWebhookSubscription>> EnsureWebhookSubscriptionAsync(
         SocialAccount account, SocialToken token, Uri callbackUrl, CancellationToken ct = default)
     {
+        // An Instagram account is not subscribed to any event yet: GeekSocial reads Page notifications only, and
+        // Meta sends Instagram's under a different object that GeekAPI refuses. The answer says so (Active false,
+        // no fields) instead of subscribing to something that would only be refused and retried.
+        if (account.Platform == SocialPlatforms.Instagram)
+            return Result<SocialWebhookSubscription>.Success(new SocialWebhookSubscription { Active = false, Fields = new List<string>() });
+
         if (account.Platform != SocialPlatforms.Facebook)
-            return Result<SocialWebhookSubscription>.Failure("This connector serves Facebook Pages only.", SocialFailureCodes.InvalidRequest);
+            return Result<SocialWebhookSubscription>.Failure("This connector serves Facebook Pages and Instagram accounts only.", SocialFailureCodes.InvalidRequest);
 
         // The callback address itself is set once in the Meta app's dashboard, with the verify token;
         // a Page subscription names only the fields. callbackUrl is checked so a wrong deployment is seen.
@@ -434,8 +501,13 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
 
     public async Task<Result<bool>> RemoveWebhookSubscriptionAsync(SocialAccount account, SocialToken token, CancellationToken ct = default)
     {
+        // An Instagram account was never subscribed to an event (see EnsureWebhookSubscriptionAsync), so Meta has
+        // nothing to stop sending for it.
+        if (account.Platform == SocialPlatforms.Instagram)
+            return Result<bool>.Success(true);
+
         if (account.Platform != SocialPlatforms.Facebook)
-            return Result<bool>.Failure("This connector serves Facebook Pages only.", SocialFailureCodes.InvalidRequest);
+            return Result<bool>.Failure("This connector serves Facebook Pages and Instagram accounts only.", SocialFailureCodes.InvalidRequest);
 
         var removed = await _graph.DeleteAsync($"{Uri.EscapeDataString(account.PlatformAccountId)}/subscribed_apps", token, ct).ConfigureAwait(false);
         if (!removed.IsSuccess)

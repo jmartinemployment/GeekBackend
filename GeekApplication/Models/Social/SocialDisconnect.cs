@@ -45,7 +45,8 @@ public sealed class SocialDeletionRequest
 /// <summary>The body GeekAPI sends GeekRepository to delete what a platform's person authorized.</summary>
 public sealed class RemoveByPlatformUserBody
 {
-    public string Platform { get; set; } = string.Empty;
+    /// <summary>The platforms whose accounts the person authorized and are to be deleted.</summary>
+    public List<string> Platforms { get; set; } = new();
     public string PlatformUserId { get; set; } = string.Empty;
     public string? ConfirmationCode { get; set; }
     public DateTime At { get; set; }

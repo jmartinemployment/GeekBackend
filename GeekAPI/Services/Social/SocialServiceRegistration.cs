@@ -132,8 +132,9 @@ public static class SocialServiceRegistration
 
     /// <summary>
     /// The Connector, the Sender and the send step, and the operator's actions. The Connector, the
-    /// publisher and the writer are registered under the platform string, as the reader is. Only
-    /// Facebook has them today; a platform without one answers not_supported or not_configured.
+    /// publisher and the writer are registered under the platform string, as the reader is. Facebook has
+    /// all of them; Instagram has a publisher and a webhook remover (its accounts connect through the
+    /// Facebook login). A platform without one answers not_supported or not_configured.
     /// </summary>
     public static IServiceCollection AddSocialSending(this IServiceCollection services)
     {
@@ -152,9 +153,17 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialWebhookRemover>(
             SocialPlatforms.Facebook,
             (sp, _) => (MetaAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.Facebook));
+        // Instagram has no sign-in of its own: its accounts come with the Page login, so the Facebook connector
+        // connects them and is also the one that stops an Instagram account's events.
+        services.AddKeyedScoped<ISocialWebhookRemover>(
+            SocialPlatforms.Instagram,
+            (sp, _) => (MetaAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.Facebook));
         services.AddKeyedScoped<ISocialPublisher>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));
+        services.AddKeyedScoped<ISocialPublisher>(
+            SocialPlatforms.Instagram,
+            (sp, _) => new InstagramPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));
         services.AddKeyedScoped<ISocialEngagementWriter>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaEngagementWriter(sp.GetRequiredService<MetaGraphClient>()));

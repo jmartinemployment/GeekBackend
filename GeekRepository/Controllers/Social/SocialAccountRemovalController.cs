@@ -14,7 +14,7 @@ public sealed class SocialAccountRemovalController(ISocialAccountRemover account
     /// <summary>Deletes every account a platform's person authorized, for every tenant. A platform's callback names no tenant, so this route takes no tenant header.</summary>
     [HttpPost("remove-by-platform-user")]
     public async Task<IActionResult> RemoveByPlatformUser([FromBody] RemoveByPlatformUserBody body, CancellationToken ct) =>
-        SocialResults.ToAction(this, await accounts.RemoveAccountsOfPlatformUserAsync(body.Platform, body.PlatformUserId, body.ConfirmationCode, body.At, ct));
+        SocialResults.ToAction(this, await accounts.RemoveAccountsOfPlatformUserAsync(body.Platforms, body.PlatformUserId, body.ConfirmationCode, body.At, ct));
 
     /// <summary>Deletes the account, its token and everything held about it for the tenant in the header. Not found for another tenant's account.</summary>
     [HttpDelete("{id:guid}")]

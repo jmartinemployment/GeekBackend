@@ -82,6 +82,8 @@ public class SocialApiTests
         Assert.IsType<SocialSendStep>(scope.ServiceProvider.GetRequiredService<ISocialSendStep>());
         Assert.IsType<PostWriter>(scope.ServiceProvider.GetRequiredService<IPostWriter>());
         Assert.IsType<MetaPublisher>(scope.ServiceProvider.GetRequiredKeyedService<ISocialPublisher>(SocialPlatforms.Facebook));
+        Assert.IsType<InstagramPublisher>(scope.ServiceProvider.GetRequiredKeyedService<ISocialPublisher>(SocialPlatforms.Instagram));
+        Assert.IsType<MetaAccountConnector>(scope.ServiceProvider.GetRequiredKeyedService<ISocialWebhookRemover>(SocialPlatforms.Instagram));
         Assert.IsType<MetaEngagementWriter>(scope.ServiceProvider.GetRequiredKeyedService<ISocialEngagementWriter>(SocialPlatforms.Facebook));
         Assert.IsType<MetaAccountConnector>(scope.ServiceProvider.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.Facebook));
         Assert.IsType<SocialRealtimeNotifier>(provider.GetRequiredService<ISocialRealtime>());

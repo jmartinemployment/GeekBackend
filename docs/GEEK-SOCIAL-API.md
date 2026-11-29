@@ -120,7 +120,7 @@ Public routes Meta calls; `ApiKeyMiddleware` lets exactly these paths through an
 A request that fails the check deletes nothing: `403` for a bad signature, `400` for a malformed one, `503` when the
 app secret is not set.
 
-- `POST api/social/webhooks/meta/data-deletion` deletes every account the named Meta user authorized, for every tenant,
+- `POST api/social/webhooks/meta/data-deletion` deletes every account (Facebook Pages and Instagram accounts) the named Meta user authorized, for every tenant,
   with its comments, drafts, posts, action rows and token, and answers Meta's JSON `{ "url", "confirmation_code" }`.
 - `POST api/social/webhooks/meta/deauthorize` does the same when a person removes the app, with no code.
 - `GET api/social/webhooks/meta/data-deletion-status?code=...` shows `status` (`completed` or `nothing_found`),
@@ -146,7 +146,16 @@ Deauthorize Callback URL to the deauthorize route, on the deployed GeekAPI host.
    signed up is refused 403, as on every route, so a connect cannot start with nowhere to put the account.
 2. Meta sends the browser back to `redirectUri` with `?code=...&state=...` (or `?error=...`).
 3. `POST api/social/connect/meta/complete` with `{ "code": "...", "state": "...", "redirectUri": "<the same address>" }`
-   returns `{ "accounts": [ <account>, ... ], "subscriptions": [ { "accountId": "uuid", "active": true } ] }`.
+   returns `{ "accounts": [ <account>, ... ], "subscriptions": [ { "accountId": "uuid", "active": true } ], "notices": [ "..." ] }`.
+
+**Instagram comes with the Page login.** For each Page the login granted, GeekAPI reads the Instagram professional
+account linked to it (`GET /{page-id}?fields=instagram_business_account{id,username}`, with the Page's token) and, when
+there is one, stores it as a second account with `platform` `instagram` and the Page's token. This needs the login to
+grant `instagram_basic` and `instagram_content_publish`. A login that does not grant them still connects its Pages, and
+`notices` says, in words, that no Instagram account was connected and which permission is missing. A Page with no linked
+Instagram account is an ordinary Page and gives no notice. A Page whose Instagram link Meta would not read is connected
+without it, and `notices` names the Page and why. `notices` is empty when nothing was left out. An Instagram account's
+subscription is `active: false`: GeekSocial reads Page notifications only, and no Instagram event is subscribed.
 
 The state is valid for 15 minutes and only for the signed-in user who started it. The redirect
 address must be listed under "Valid OAuth Redirect URIs" in the Meta app.
@@ -224,6 +233,13 @@ A comment view:
 - `POST api/social/posts` with `{ "accountId": "uuid", "post": { "kind": "link", "text": "...", "linkUrl": "...",
   "linkTitle": null, "linkDescription": null, "imageUrl": null, "scheduledFor": null } }` checks the text
   with the Reviewer (422 `review_refused`), publishes it once and returns the stored post.
+  An Instagram account takes `{ "kind": "image", "text": "<caption>", "imageUrl": "https://..." }` instead: a caption is
+  required, the image must be a public https address Instagram can fetch, and there is no link, text-only or scheduled
+  Instagram post. Publishing reads the account's `content_publishing_limit` first and refuses in words (`rate_limited`)
+  when it is spent, makes a media container, reads the container's status every 10 seconds up to 30 times until it is
+  `FINISHED` (`ERROR`, `EXPIRED` and a container still in progress after the last read are refusals and publish nothing),
+  then publishes once. An answer to that last call that does not prove Meta refused it is `outcome_unknown`; it is never
+  sent again. Instagram's API cannot delete a post, so a published post is removed in Instagram.
 
 ## Content sources and short posts
 

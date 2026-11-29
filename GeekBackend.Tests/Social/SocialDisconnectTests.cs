@@ -51,7 +51,7 @@ public class SocialDisconnectTests
             return Task.FromResult(Answer);
         }
 
-        public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(string platform, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default) =>
+        public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(IReadOnlyList<string> platforms, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default) =>
             throw new InvalidOperationException("not used");
 
         public Task<Result<SocialDeletionRequest>> GetDeletionRequestAsync(string confirmationCode, CancellationToken ct = default) =>

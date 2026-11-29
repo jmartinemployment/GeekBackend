@@ -16,12 +16,14 @@ public interface ISocialAccountRemover
     Task<Result<SocialDisconnectCounts>> RemoveAccountAsync(Guid tenantId, Guid accountId, CancellationToken ct = default);
 
     /// <summary>
-    /// Deletes, for every tenant, each account the platform's person authorized, with everything held about it, in one
-    /// transaction. When <paramref name="confirmationCode"/> is given the request is recorded under it, with how many accounts
+    /// Deletes, for every tenant, each account on any of <paramref name="platforms"/> that the platform's person authorized,
+    /// with everything held about it, in one transaction. One login can authorize accounts on more than one platform (a Meta
+    /// login carries Facebook Pages and Instagram accounts), so the platforms are named together and the request is recorded once.
+    /// When <paramref name="confirmationCode"/> is given the request is recorded under it, with how many accounts
     /// were removed and no id of the person. Returns how many accounts were removed; zero is a legitimate answer the caller must surface.
     /// </summary>
     Task<Result<int>> RemoveAccountsOfPlatformUserAsync(
-        string platform, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default);
+        IReadOnlyList<string> platforms, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default);
 
     /// <summary>One recorded deletion request, or not found for a code that was never issued or has been deleted.</summary>
     Task<Result<SocialDeletionRequest>> GetDeletionRequestAsync(string confirmationCode, CancellationToken ct = default);

@@ -84,6 +84,15 @@ internal static class MetaAnswers
             ? id.GetString()
             : null;
 
+    /// <summary>The text of the named member, or null when the answer has none.</summary>
+    public static string? StringOf(JsonElement answer, string name) =>
+        answer.ValueKind == JsonValueKind.Object
+        && answer.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.String
+        && !string.IsNullOrWhiteSpace(value.GetString())
+            ? value.GetString()
+            : null;
+
     /// <summary>True when Meta answered <c>{"success": true}</c>.</summary>
     public static bool Succeeded(JsonElement answer) =>
         answer.ValueKind == JsonValueKind.Object

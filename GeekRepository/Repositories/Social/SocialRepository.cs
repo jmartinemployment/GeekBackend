@@ -1036,17 +1036,23 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
     }
 
     public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(
-        string platform, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default) =>
+        IReadOnlyList<string> platforms, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default) =>
         GuardAsync("remove a platform user's accounts", async () =>
         {
-            if (!SocialPlatforms.IsKnown(platform)) return Invalid<int>($"Unknown platform '{platform}'.");
+            if (platforms is null || platforms.Count == 0) return Invalid<int>("At least one platform is required.");
+            foreach (var platform in platforms)
+            {
+                if (!SocialPlatforms.IsKnown(platform)) return Invalid<int>($"Unknown platform '{platform}'.");
+            }
+
             if (string.IsNullOrWhiteSpace(platformUserId)) return Invalid<int>("A platform user id is required.");
             if (at == default) return Invalid<int>("at is required.");
             if (confirmationCode is not null && (confirmationCode.Length is < 8 or > 64)) return Invalid<int>("A confirmation code is 8 to 64 characters.");
 
             var userId = platformUserId.Trim();
+            var platformNames = platforms.Distinct().ToList();
             var targets = await _db.Accounts.AsNoTracking()
-                .Where(a => a.Platform == platform && a.PlatformUserId == userId)
+                .Where(a => platformNames.Contains(a.Platform) && a.PlatformUserId == userId)
                 .Select(a => new { a.Id, a.TenantId })
                 .ToListAsync(ct).ConfigureAwait(false);
 

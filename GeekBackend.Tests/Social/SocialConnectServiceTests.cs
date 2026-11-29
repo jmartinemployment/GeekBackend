@@ -52,6 +52,9 @@ public class SocialConnectServiceTests
         public string? LastState { get; private set; }
         public int Exchanges { get; private set; }
 
+        /// <summary>When set, the login this returns instead of the one-Page default.</summary>
+        public Func<SocialConnection>? Login { get; set; }
+
         /// <summary>When set, the login is a business login: the id and the token that reaches it.</summary>
         public string? BusinessId { get; set; }
         public SocialToken? BusinessToken { get; set; }
@@ -67,6 +70,9 @@ public class SocialConnectServiceTests
         public Task<Result<SocialConnection>> ExchangeAuthorizationCodeAsync(string code, Uri redirectUri, CancellationToken ct = default)
         {
             Exchanges++;
+            if (Login is not null)
+                return Task.FromResult(Result<SocialConnection>.Success(Login()));
+
             return Task.FromResult(Result<SocialConnection>.Success(new SocialConnection
             {
                 BusinessId = BusinessId,
@@ -186,6 +192,44 @@ public class SocialConnectServiceTests
         Assert.All(rig.Store.Audits, a => Assert.Equal("user-1", a.ActorUserId));
         Assert.Contains(("accountChanged", account.Id, account.Id, SocialAccountStatuses.Connected), rig.Realtime.Sent);
         Assert.DoesNotContain(rig.Log.Messages, m => m.Contains("PRIVATE", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_instagram_account_the_login_carries_is_stored_audited_under_instagram_and_its_notices_are_returned()
+    {
+        var rig = Build();
+        rig.Connector.Login = () => new SocialConnection
+        {
+            Accounts =
+            {
+                new SocialConnectedAccount { Platform = SocialPlatforms.Facebook, PlatformAccountId = "PAGE1", DisplayName = "Geek @ Your Spot", Token = new SocialToken("PRIVATE-PAGE-TOKEN") },
+                new SocialConnectedAccount { Platform = SocialPlatforms.Instagram, PlatformAccountId = "IG1", DisplayName = "geekatyourspot", Token = new SocialToken("PRIVATE-PAGE-TOKEN") },
+            },
+            Notices = { "The Instagram account linked to the Page Other could not be read, so it was not connected." },
+        };
+        var state = StartedState(rig);
+
+        var result = await rig.Service.CompleteAsync(TestTenant.Id, SocialPlatforms.Facebook, "user-1", "CODE1", state, Redirect, Webhook, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(new[] { SocialPlatforms.Facebook, SocialPlatforms.Instagram }, result.Value!.Accounts.Select(a => a.Platform));
+        Assert.Equal(new[] { SocialPlatforms.Facebook, SocialPlatforms.Instagram }, rig.Connected.Select(c => c.Platform));
+        Assert.Equal(
+            new[] { SocialPlatforms.Facebook, SocialPlatforms.Facebook, SocialPlatforms.Instagram, SocialPlatforms.Instagram },
+            rig.Store.Audits.Select(a => a.Platform));
+        Assert.Equal(2, result.Value.Subscriptions.Count);
+        Assert.Equal("The Instagram account linked to the Page Other could not be read, so it was not connected.", Assert.Single(result.Value.Notices));
+    }
+
+    [Fact]
+    public async Task A_login_with_nothing_left_out_returns_no_notices()
+    {
+        var rig = Build();
+        var state = StartedState(rig);
+
+        var result = await rig.Service.CompleteAsync(TestTenant.Id, SocialPlatforms.Facebook, "user-1", "CODE1", state, Redirect, Webhook, CancellationToken.None);
+
+        Assert.Empty(result.Value!.Notices);
     }
 
     [Fact]

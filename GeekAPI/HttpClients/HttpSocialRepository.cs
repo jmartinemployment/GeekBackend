@@ -79,9 +79,9 @@ public sealed class HttpSocialRepository : ISocialStore, ISocialAccountRemover
     public Task<Result<SocialDisconnectCounts>> RemoveAccountAsync(Guid tenantId, Guid accountId, CancellationToken ct = default) =>
         SendAsync<SocialDisconnectCounts>(tenantId, HttpMethod.Delete, $"repo/social/accounts/{accountId}", null, ct);
 
-    public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(string platform, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default) =>
+    public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(IReadOnlyList<string> platforms, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default) =>
         SendAsync<int>(null, HttpMethod.Post, "repo/social/accounts/remove-by-platform-user",
-            new RemoveByPlatformUserBody { Platform = platform, PlatformUserId = platformUserId, ConfirmationCode = confirmationCode, At = at }, ct);
+            new RemoveByPlatformUserBody { Platforms = platforms.ToList(), PlatformUserId = platformUserId, ConfirmationCode = confirmationCode, At = at }, ct);
 
     public Task<Result<SocialDeletionRequest>> GetDeletionRequestAsync(string confirmationCode, CancellationToken ct = default) =>
         SendAsync<SocialDeletionRequest>(null, HttpMethod.Get, $"repo/social/deletion-requests/{Uri.EscapeDataString(confirmationCode)}", null, ct);
