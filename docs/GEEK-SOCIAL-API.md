@@ -153,12 +153,37 @@ account linked to it (`GET /{page-id}?fields=instagram_business_account{id,usern
 there is one, stores it as a second account with `platform` `instagram` and the Page's token. This needs the login to
 grant `instagram_basic` and `instagram_content_publish`. A login that does not grant them still connects its Pages, and
 `notices` says, in words, that no Instagram account was connected and which permission is missing. A Page with no linked
-Instagram account is an ordinary Page and gives no notice. A Page whose Instagram link Meta would not read is connected
+Instagram account is connected, and `notices` names the Page and says to link the account in Meta and connect again. A Page whose Instagram link Meta would not read is connected
 without it, and `notices` names the Page and why. `notices` is empty when nothing was left out. An Instagram account's
 subscription is `active: false`: GeekSocial reads Page notifications only, and no Instagram event is subscribed.
 
 The state is valid for 15 minutes and only for the signed-in user who started it. The redirect
 address must be listed under "Valid OAuth Redirect URIs" in the Meta app.
+
+## Connecting a LinkedIn company Page
+
+Built and unit-tested against LinkedIn's documented answers; **not yet proven against LinkedIn**, because no LinkedIn app
+with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN_CLIENT_ID` and
+`GEEK_SOCIAL_LINKEDIN_CLIENT_SECRET`, both routes answer `not_configured`, naming the missing variables.
+
+1. `POST api/social/connect/linkedin/start` with `{ "redirectUri": "https://geek-social.geekatyourspot.com/connect/linkedin/callback" }`
+   returns `{ "authorizationUrl": "https://www.linkedin.com/oauth/v2/authorization?..." }`. It asks for
+   `w_organization_social` and `rw_organization_admin`.
+2. LinkedIn sends the browser back to `redirectUri` with `?code=...&state=...` (or `?error=...`).
+3. `POST api/social/connect/linkedin/complete` with `{ "code": "...", "state": "...", "redirectUri": "<the same address>" }`
+   answers as the Facebook connect does. Each company Page the person is an approved ADMINISTRATOR of
+   (`GET /rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED`) is stored as an account with `platform`
+   `linkedin_organization`, its numeric organization id and its `localizedName`, holding the person's token.
+
+- A sign-in whose token answer does not grant both scopes is refused `forbidden`, naming the scope.
+- A login that administers no Page is refused `forbidden`.
+- A Page LinkedIn will not describe (403 or 404) is left out, and `notices` names it.
+- Every subscription is `active: false`: LinkedIn sends Page events only to apps with Standard access, and nothing is subscribed.
+- The token lasts 60 days and is not renewed (GeekSocial keeps no LinkedIn refresh token), so the Page asks to be
+  reconnected when it expires.
+- Posting to LinkedIn is not built yet.
+
+The redirect address must be listed under the LinkedIn app's Auth tab, Authorized redirect URLs.
 
 ## Inbox (reply drafts)
 

@@ -1,0 +1,172 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using GeekApplication.Models.Social;
+using GeekApplication.Results;
+
+namespace GeekAPI.Services.Social.LinkedIn;
+
+/// <summary>
+/// One HTTP call to LinkedIn. Every versioned call carries <c>Linkedin-Version</c> and <c>X-Restli-Protocol-Version:
+/// 2.0.0</c> (LinkedIn's versioning and Posts API pages: "All APIs require" both). The token travels in the Authorization
+/// header and the client secret in a form body, never in an address. A failure is a failed Result carrying a
+/// <see cref="SocialFailureCodes"/> value; its message names the HTTP status and nothing LinkedIn put in the body, because
+/// LinkedIn's pages do not state the error envelope's fields and a body can carry a person's name.
+/// </summary>
+public sealed partial class LinkedInClient
+{
+    /// <summary>The API version every call names (LinkedIn supports 202610 until 2027-10-15). Pinned so a change is a reviewed edit.</summary>
+    public const string ApiVersion = "202610";
+
+    /// <summary>LinkedIn's token endpoint (authorization-code flow, step 3).</summary>
+    public static readonly Uri TokenEndpoint = new("https://www.linkedin.com/oauth/v2/accessToken");
+
+    private const string UnknownAdvice = " It may have been applied: check the LinkedIn Page before doing it again.";
+
+    private readonly HttpClient _http;
+
+    /// <param name="http">Points at https://api.linkedin.com/.</param>
+    public LinkedInClient(HttpClient http) => _http = http;
+
+    /// <summary>POSTs the form to the token endpoint. The answer is the token response's JSON.</summary>
+    public async Task<Result<JsonElement>> TokenAsync(IEnumerable<KeyValuePair<string, string>> form, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, TokenEndpoint) { Content = new FormUrlEncodedContent(form) };
+        return await ReadAsync(request, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>GET <c>/rest/{pathAndQuery}</c> as the holder of <paramref name="token"/>.</summary>
+    public async Task<Result<JsonElement>> GetAsync(string pathAndQuery, SocialToken token, CancellationToken ct)
+    {
+        using var request = Versioned(HttpMethod.Get, pathAndQuery, token);
+        return await ReadAsync(request, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// POST that creates something people see (a post). One attempt. LinkedIn answers 201 with the new entity's URN in the
+    /// <c>x-restli-id</c> header (Posts API). Any answer that does not prove LinkedIn refused the call is outcome_unknown:
+    /// a timeout, a connection that broke after the request left, a 5xx, or a success with no URN.
+    /// </summary>
+    public async Task<Result<string>> CreateAsync(string path, string jsonBody, SocialToken token, CancellationToken ct)
+    {
+        using var request = Versioned(HttpMethod.Post, path, token);
+        request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            return NeverLeft(ex)
+                ? Result<string>.Failure("LinkedIn could not be reached.", SocialFailureCodes.PlatformUnavailable)
+                : Result<string>.Failure("The connection to LinkedIn broke during the call." + UnknownAdvice, SocialFailureCodes.OutcomeUnknown);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result<string>.Failure("LinkedIn did not answer in time." + UnknownAdvice, SocialFailureCodes.OutcomeUnknown);
+        }
+
+        using (response)
+        {
+            if (response.IsSuccessStatusCode)
+            {
+                var id = response.Headers.TryGetValues("x-restli-id", out var values) ? values.FirstOrDefault() : null;
+                return string.IsNullOrWhiteSpace(id)
+                    ? Result<string>.Failure(
+                        $"LinkedIn answered HTTP {(int)response.StatusCode} and returned no post id." + UnknownAdvice, SocialFailureCodes.OutcomeUnknown)
+                    : Result<string>.Success(id.Trim());
+            }
+
+            var code = CodeFor(response.StatusCode);
+            return code == SocialFailureCodes.PlatformUnavailable
+                ? Result<string>.Failure(Describe(response.StatusCode) + UnknownAdvice, SocialFailureCodes.OutcomeUnknown)
+                : Result<string>.Failure(Describe(response.StatusCode), code);
+        }
+    }
+
+    private static HttpRequestMessage Versioned(HttpMethod method, string pathAndQuery, SocialToken token)
+    {
+        var request = new HttpRequestMessage(method, $"rest/{pathAndQuery.TrimStart('/')}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Reveal());
+        request.Headers.Add("Linkedin-Version", ApiVersion);
+        request.Headers.Add("X-Restli-Protocol-Version", "2.0.0");
+        return request;
+    }
+
+    private async Task<Result<JsonElement>> ReadAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            return Result<JsonElement>.Failure("LinkedIn could not be reached.", SocialFailureCodes.PlatformUnavailable);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result<JsonElement>.Failure("LinkedIn did not answer in time.", SocialFailureCodes.PlatformUnavailable);
+        }
+
+        using (response)
+        {
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            JsonElement root = default;
+            var parsed = false;
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+                root = document.RootElement.Clone();
+                parsed = true;
+            }
+            catch (JsonException)
+            {
+            }
+
+            if (response.IsSuccessStatusCode)
+            {
+                return parsed
+                    ? Result<JsonElement>.Success(root)
+                    : Result<JsonElement>.Failure("LinkedIn answered with a body that is not JSON.", SocialFailureCodes.PlatformRejected);
+            }
+
+            // The token endpoint answers an OAuth error code (for example invalid_request); it is a fixed word, not a
+            // person's data, so it is named. The description beside it is not.
+            var oauthError = parsed && root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String
+                && error.GetString() is { } word && OAuthErrorWord().IsMatch(word)
+                    ? word
+                    : null;
+            var described = oauthError is null ? Describe(response.StatusCode) : $"LinkedIn refused the call (HTTP {(int)response.StatusCode}, {oauthError}).";
+            return Result<JsonElement>.Failure(described, CodeFor(response.StatusCode));
+        }
+    }
+
+    /// <summary>The failure a status means. LinkedIn's Posts API lists 401 for a missing or bad token, 403 ACCESS_DENIED, 404, 429 and 5xx.</summary>
+    public static string CodeFor(HttpStatusCode status) => status switch
+    {
+        HttpStatusCode.Unauthorized => SocialFailureCodes.TokenInvalid,
+        HttpStatusCode.Forbidden => SocialFailureCodes.Forbidden,
+        HttpStatusCode.NotFound => SocialFailureCodes.NotFound,
+        HttpStatusCode.TooManyRequests => SocialFailureCodes.RateLimited,
+        >= HttpStatusCode.InternalServerError => SocialFailureCodes.PlatformUnavailable,
+        _ => SocialFailureCodes.PlatformRejected,
+    };
+
+    private static string Describe(HttpStatusCode status) => $"LinkedIn refused the call (HTTP {(int)status}).";
+
+    /// <summary>True when the request cannot have reached LinkedIn: the name did not resolve or no connection was made.</summary>
+    private static bool NeverLeft(HttpRequestException ex) => ex.HttpRequestError is
+        HttpRequestError.NameResolutionError
+        or HttpRequestError.ConnectionError
+        or HttpRequestError.SecureConnectionError
+        or HttpRequestError.ProxyTunnelError;
+
+    [GeneratedRegex("^[a-z_]{1,64}$")]
+    private static partial Regex OAuthErrorWord();
+}

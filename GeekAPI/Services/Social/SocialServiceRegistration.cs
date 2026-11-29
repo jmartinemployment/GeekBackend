@@ -3,6 +3,7 @@ using GeekAPI.Services.Social.Connector;
 using GeekAPI.Services.Social.Drafting;
 using GeekAPI.Services.Social.LanguageModel;
 using GeekAPI.Services.Social.Listener;
+using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.Orchestration;
 using GeekAPI.Services.Social.Publishing;
@@ -160,6 +161,23 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialWebhookRemover>(
             SocialPlatforms.Instagram,
             (sp, _) => (MetaAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.Facebook));
+        // LinkedIn company Pages: the connect only, until LinkedIn grants the app Community Management access and a
+        // first real connect proves it. Its client logs nothing itself, as Meta's does; every failure is logged by the caller.
+        services.AddSingleton(LinkedInOptions.FromEnvironment());
+        services.AddHttpClient<LinkedInClient>(client =>
+        {
+            client.BaseAddress = new Uri("https://api.linkedin.com/");
+            client.Timeout = TimeSpan.FromSeconds(20);
+        }).RemoveAllLoggers();
+        services.AddKeyedScoped<ISocialAccountConnector>(
+            SocialPlatforms.LinkedInOrganization,
+            (sp, _) => new LinkedInAccountConnector(
+                sp.GetRequiredService<LinkedInOptions>(),
+                sp.GetRequiredService<LinkedInClient>(),
+                sp.GetRequiredService<TimeProvider>()));
+        services.AddKeyedScoped<ISocialWebhookRemover>(
+            SocialPlatforms.LinkedInOrganization,
+            (sp, _) => (LinkedInAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.LinkedInOrganization));
         services.AddKeyedScoped<ISocialPublisher>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));

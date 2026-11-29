@@ -193,6 +193,8 @@ public class SocialRouteTenantIsolationTests
         "POST tenant/ai-terms",
         "POST connect/meta/start",
         "POST connect/meta/complete",
+        "POST connect/linkedin/start",
+        "POST connect/linkedin/complete",
         "POST posts/copy",
         "GET held-posts",
     };
@@ -217,6 +219,9 @@ public class SocialRouteTenantIsolationTests
         "POST accounts/{id:guid}/resync" => controller.Resync(rows.AccountId, Ct),
         "POST connect/meta/start" => controller.ConnectMetaStart(new SocialController.ConnectStartBody { RedirectUri = RedirectUri }, Ct),
         "POST connect/meta/complete" => controller.ConnectMetaComplete(
+            new SocialController.ConnectCompleteBody { Code = "CODE", State = "STATE", RedirectUri = RedirectUri }, Ct),
+        "POST connect/linkedin/start" => controller.ConnectLinkedInStart(new SocialController.ConnectStartBody { RedirectUri = RedirectUri }, Ct),
+        "POST connect/linkedin/complete" => controller.ConnectLinkedInComplete(
             new SocialController.ConnectCompleteBody { Code = "CODE", State = "STATE", RedirectUri = RedirectUri }, Ct),
         "GET drafts" => controller.Drafts(null, rows.AccountId, null, Ct),
         "GET drafts/{id:guid}" => controller.Draft(rows.PendingDraftId, Ct),

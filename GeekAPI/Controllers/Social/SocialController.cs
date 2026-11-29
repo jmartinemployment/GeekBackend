@@ -236,6 +236,38 @@ public sealed class SocialController : ControllerBase
         return Answer(await _connect.CompleteAsync(tenantId, SocialPlatforms.Facebook, UserId(), body.Code, body.State, redirect, webhook, ct));
     }
 
+    [HttpPost("connect/linkedin/start")]
+    public async Task<IActionResult> ConnectLinkedInStart([FromBody] ConnectStartBody body, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
+            return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
+
+        var (_, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+
+        var url = _connect.Start(SocialPlatforms.LinkedInOrganization, UserId(), redirect);
+        return url.IsSuccess ? Ok(new { authorizationUrl = url.Value!.ToString() }) : Failure(url.Error!, url.ErrorCode);
+    }
+
+    /// <summary>
+    /// Completes a LinkedIn connect. LinkedIn sends events only to apps with Standard access, so no subscription is made and
+    /// the answer shows it inactive; the address passed on is where LinkedIn's events will be received once that route exists.
+    /// </summary>
+    [HttpPost("connect/linkedin/complete")]
+    public async Task<IActionResult> ConnectLinkedInComplete([FromBody] ConnectCompleteBody body, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
+            return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(body.Code) || string.IsNullOrWhiteSpace(body.State))
+            return Failure("code and state are required.", SocialFailureCodes.InvalidRequest);
+
+        var (tenantId, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+
+        var webhook = new Uri($"{Request.Scheme}://{Request.Host}/api/social/webhooks/linkedin");
+        return Answer(await _connect.CompleteAsync(tenantId, SocialPlatforms.LinkedInOrganization, UserId(), body.Code, body.State, redirect, webhook, ct));
+    }
+
     // ----- Drafts -----
 
     public sealed class EditDraftBody
