@@ -359,13 +359,15 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
                 var answer = await _graph.GetAsync($"{Uri.EscapeDataString(businessId)}/{edge}", token, query, ct).ConfigureAwait(false);
                 if (!answer.IsSuccess)
                 {
-                    // Meta's Business reference (Graph API v27) lists no readable owned_ad_accounts or client_ad_accounts
-                    // edge, only pending_owned_ad_accounts and pending_client_ad_accounts, and Meta answers these two with
-                    // error 100 (checked 2026-11-29 against the live connect, which failed on owned_ad_accounts). Until the
-                    // route that lists a business's ad accounts is settled, a refusal of those two edges is reported as a
-                    // shortfall with Meta's own code and trace id, so the pixels and catalogs are still stored. It is
-                    // never silent: the shortfall is returned to the caller and logged. Any other edge that Meta rejects
-                    // still stops the listing.
+                    // Meta answered error 100 to these two edges at every connect on 2026-11-29, which also stopped the
+                    // pixels and catalogs from being stored. In Meta's Graph API Explorer the same edge, read with a user
+                    // token that lacked ads_read and ads_management, answered error 200: "Ad account owner has NOT grant
+                    // ads_management or ads_read permission". So the edge can be read and needs an ads permission. (Meta's
+                    // reference pages for the Business node and this edge say reading is not offered; Meta's own answer
+                    // contradicts them.) Why GeekAPI's token got 100 and not 200 is not established. Until it is, a
+                    // refusal of these two edges is reported as a shortfall with Meta's code and trace id, so the pixels
+                    // and catalogs are still stored. It is never silent: the shortfall is returned to the caller and
+                    // logged. Any other edge that Meta rejects still stops the listing.
                     var adAccountEdgeRejected = kind == BusinessAssetKinds.AdAccount
                         && answer.ErrorCode == SocialFailureCodes.PlatformRejected;
                     if (answer.ErrorCode == SocialFailureCodes.Forbidden || adAccountEdgeRejected)
