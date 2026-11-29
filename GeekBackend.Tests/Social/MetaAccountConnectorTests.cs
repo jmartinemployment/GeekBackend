@@ -482,6 +482,7 @@ public class MetaAccountConnectorTests
         var result = await Connector(meta).RemoveWebhookSubscriptionAsync(instagram, new SocialToken("t"));
 
         Assert.True(result.IsSuccess, result.Error);
+        Assert.False(result.Value, "nothing was subscribed, so nothing is claimed as Meta's confirmation");
         Assert.Empty(meta.Calls);
     }
 

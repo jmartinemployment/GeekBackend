@@ -370,11 +370,42 @@ public class YouTubeAccountConnectorTests
 
         Assert.True(subscribed.IsSuccess, subscribed.Error);
         Assert.False(subscribed.Value!.Active);
-        Assert.True(removed.IsSuccess && removed.Value);
+        Assert.True(removed.IsSuccess, removed.Error);
+        Assert.False(removed.Value, "nothing was subscribed, so nothing is claimed as YouTube's confirmation");
 
         var facebook = new SocialAccount { Platform = SocialPlatforms.Facebook, PlatformAccountId = "PAGE1" };
         Assert.Equal(SocialFailureCodes.InvalidRequest, (await connector.EnsureWebhookSubscriptionAsync(facebook, token, new Uri("https://api.test/x"))).ErrorCode);
         Assert.Equal(SocialFailureCodes.InvalidRequest, (await connector.RemoveWebhookSubscriptionAsync(facebook, token)).ErrorCode);
+    }
+
+    [Fact]
+    public async Task Withdrawing_access_revokes_the_refresh_token_at_Google_with_the_token_in_the_form_body()
+    {
+        var google = new Recorder { Respond = _ => new HttpResponseMessage(HttpStatusCode.OK) };
+
+        var revoked = await Connector(google).RevokeAccessAsync(new SocialToken(RefreshToken));
+
+        Assert.True(revoked.IsSuccess, revoked.Error);
+        var call = Assert.Single(google.Calls);
+        Assert.Equal(HttpMethod.Post, call.Method);
+        Assert.Equal("https://oauth2.googleapis.com/revoke", call.Address);
+        Assert.Equal($"token={RefreshToken}", call.Body);
+    }
+
+    [Fact]
+    public async Task A_revocation_Google_refuses_is_reported_with_its_status_and_word_and_never_its_text()
+    {
+        var google = new Recorder
+        {
+            Respond = _ => ScriptedModelHandler.Json(HttpStatusCode.BadRequest, """{"error":"invalid_token","error_description":"PRIVATE Token expired or revoked"}"""),
+        };
+
+        var revoked = await Connector(google).RevokeAccessAsync(new SocialToken(RefreshToken));
+
+        Assert.False(revoked.IsSuccess);
+        Assert.Contains("Google did not confirm", revoked.Error, StringComparison.Ordinal);
+        Assert.Contains("HTTP 400, invalid_token", revoked.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE", revoked.Error, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -19,6 +19,7 @@ internal sealed class FakeSocialStore : ISocialStore
     public Func<DateTime, Result<SocialPurgeResult>>? OnPurge { get; set; }
     public Func<DateTime, Result<SocialInterruptedSends>>? OnFailInterruptedSends { get; set; }
     public Func<Guid, Result<SocialAccount>>? OnGetAccount { get; set; }
+    public Func<Guid, Result<IReadOnlyList<SocialAccount>>>? OnListAccounts { get; set; }
     public Func<Guid, Result<SocialAccountCredential>>? OnGetCredential { get; set; }
     public Func<Guid, StoreSocialTokenCommand, Result<SocialAccount>>? OnStoreToken { get; set; }
     public Func<Guid, Result<SocialAccount>>? OnMarkReconnectRequired { get; set; }
@@ -179,7 +180,8 @@ internal sealed class FakeSocialStore : ISocialStore
         return Seen(tenantId, Scripted(OnRecordAudit, nameof(RecordAuditAsync))(audit));
     }
 
-    public Task<Result<IReadOnlyList<SocialAccount>>> ListAccountsAsync(Guid tenantId, CancellationToken ct = default) => NotUsed<IReadOnlyList<SocialAccount>>();
+    public Task<Result<IReadOnlyList<SocialAccount>>> ListAccountsAsync(Guid tenantId, CancellationToken ct = default) =>
+        OnListAccounts is null ? NotUsed<IReadOnlyList<SocialAccount>>() : Seen(tenantId, OnListAccounts(tenantId));
 
     public Task<Result<BusinessConnection>> ConnectBusinessAsync(Guid tenantId, ConnectBusinessCommand command, CancellationToken ct = default)
     {

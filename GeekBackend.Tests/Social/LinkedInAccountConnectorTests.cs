@@ -331,6 +331,7 @@ public class LinkedInAccountConnectorTests
         Assert.True(subscribed.IsSuccess);
         Assert.False(subscribed.Value!.Active);
         Assert.True(removed.IsSuccess);
+        Assert.False(removed.Value, "nothing was subscribed, so nothing is claimed as LinkedIn's confirmation");
         var facebook = new SocialAccount { Platform = SocialPlatforms.Facebook, PlatformAccountId = "PAGE1" };
         Assert.Equal(SocialFailureCodes.InvalidRequest, (await connector.EnsureWebhookSubscriptionAsync(facebook, token, new Uri("https://api.test/x"))).ErrorCode);
     }

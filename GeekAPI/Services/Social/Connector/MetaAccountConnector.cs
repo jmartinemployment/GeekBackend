@@ -515,9 +515,9 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
     public async Task<Result<bool>> RemoveWebhookSubscriptionAsync(SocialAccount account, SocialToken token, CancellationToken ct = default)
     {
         // An Instagram account was never subscribed to an event (see EnsureWebhookSubscriptionAsync), so Meta has
-        // nothing to stop sending for it.
+        // nothing to stop sending for it, and nothing is sent.
         if (account.Platform == SocialPlatforms.Instagram)
-            return Result<bool>.Success(true);
+            return Result<bool>.Success(false);
 
         if (account.Platform != SocialPlatforms.Facebook)
             return Result<bool>.Failure("This connector serves Facebook Pages and Instagram accounts only.", SocialFailureCodes.InvalidRequest);

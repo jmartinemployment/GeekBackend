@@ -33,6 +33,9 @@ public sealed class SocialToken
 
     public string Reveal() => _value;
 
+    /// <summary>True when both hold the same value: one sign-in stored for several accounts. Compared here so no caller reveals either.</summary>
+    public bool HasSameValueAs(SocialToken other) => string.Equals(_value, other._value, StringComparison.Ordinal);
+
     public override string ToString() => Redacted;
 }
 

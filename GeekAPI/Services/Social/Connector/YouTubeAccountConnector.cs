@@ -27,7 +27,7 @@ namespace GeekAPI.Services.Social.Connector;
 /// channels.list, and which channel <c>mine=true</c> returns for a login with several (brand) channels.
 /// </para>
 /// </remarks>
-public sealed class YouTubeAccountConnector : ISocialAccountConnector, ISocialWebhookRemover
+public sealed class YouTubeAccountConnector : ISocialAccountConnector, ISocialWebhookRemover, ISocialAccessRevoker
 {
     public static readonly Uri AuthorizationEndpoint = new("https://accounts.google.com/o/oauth2/v2/auth");
 
@@ -161,11 +161,25 @@ public sealed class YouTubeAccountConnector : ISocialAccountConnector, ISocialWe
             ? Result<SocialWebhookSubscription>.Success(new SocialWebhookSubscription { Active = false, Fields = new List<string>() })
             : Result<SocialWebhookSubscription>.Failure("This connector serves YouTube channels only.", SocialFailureCodes.InvalidRequest));
 
-    /// <summary>Nothing was ever subscribed (see <see cref="EnsureWebhookSubscriptionAsync"/>), so there is nothing for YouTube to stop sending.</summary>
+    /// <summary>Nothing was ever subscribed (see <see cref="EnsureWebhookSubscriptionAsync"/>), so there is nothing for YouTube to stop sending and nothing is sent.</summary>
     public Task<Result<bool>> RemoveWebhookSubscriptionAsync(SocialAccount account, SocialToken token, CancellationToken ct = default) =>
         Task.FromResult(account.Platform == SocialPlatforms.YouTube
-            ? Result<bool>.Success(true)
+            ? Result<bool>.Success(false)
             : Result<bool>.Failure("This connector serves YouTube channels only.", SocialFailureCodes.InvalidRequest));
+
+    /// <summary>
+    /// Revokes the stored refresh token at <c>https://oauth2.googleapis.com/revoke</c>, which takes an access or a refresh
+    /// token; Google says revocation removes every scope the person granted this project.
+    /// The token travels in the form body (Google's Node.js example), never in the address, though the guide's other
+    /// examples put it in the query. One attempt; a 200 is Google's confirmation.
+    /// </summary>
+    public async Task<Result<bool>> RevokeAccessAsync(SocialToken token, CancellationToken ct = default)
+    {
+        var revoked = await _google.RevokeAsync(token, ct).ConfigureAwait(false);
+        return revoked.IsSuccess
+            ? Result<bool>.Success(true)
+            : Result<bool>.Failure($"Google did not confirm GeekSocial's access was withdrawn. {revoked.Error}", revoked.ErrorCode!);
+    }
 
     /// <summary>
     /// Trades the stored refresh token for an access token at Google's token endpoint (<c>grant_type=refresh_token</c>).

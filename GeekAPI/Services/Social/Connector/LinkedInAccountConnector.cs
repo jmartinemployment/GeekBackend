@@ -174,10 +174,10 @@ public sealed class LinkedInAccountConnector : ISocialAccountConnector, ISocialW
             ? Result<SocialWebhookSubscription>.Success(new SocialWebhookSubscription { Active = false, Fields = new List<string>() })
             : Result<SocialWebhookSubscription>.Failure("This connector serves LinkedIn company Pages only.", SocialFailureCodes.InvalidRequest));
 
-    /// <summary>Nothing was ever subscribed (see <see cref="EnsureWebhookSubscriptionAsync"/>), so there is nothing for LinkedIn to stop sending.</summary>
+    /// <summary>Nothing was ever subscribed (see <see cref="EnsureWebhookSubscriptionAsync"/>), so there is nothing for LinkedIn to stop sending and nothing is sent.</summary>
     public Task<Result<bool>> RemoveWebhookSubscriptionAsync(SocialAccount account, SocialToken token, CancellationToken ct = default) =>
         Task.FromResult(account.Platform == SocialPlatforms.LinkedInOrganization
-            ? Result<bool>.Success(true)
+            ? Result<bool>.Success(false)
             : Result<bool>.Failure("This connector serves LinkedIn company Pages only.", SocialFailureCodes.InvalidRequest));
 
     private Result<SocialToken> TokenFrom(JsonElement answer)

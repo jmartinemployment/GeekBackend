@@ -196,6 +196,9 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialWebhookRemover>(
             SocialPlatforms.YouTube,
             (sp, _) => (YouTubeAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.YouTube));
+        services.AddKeyedScoped<ISocialAccessRevoker>(
+            SocialPlatforms.YouTube,
+            (sp, _) => (YouTubeAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.YouTube));
         services.AddKeyedScoped<ISocialPublisher>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));

@@ -20,7 +20,16 @@ public sealed class SocialDisconnectOutcome
     public string DisplayName { get; set; } = string.Empty;
     public string Platform { get; set; } = string.Empty;
     public bool SubscriptionRemoved { get; set; }
+
+    /// <summary>Why the subscription was not removed, or, when it was never made, that there was nothing to stop. Null when the platform confirmed it.</summary>
     public string? SubscriptionNote { get; set; }
+
+    /// <summary>
+    /// Whether the platform confirmed GeekSocial's access is withdrawn, or null where the platform has nothing to withdraw
+    /// beyond the deleted token (every platform but YouTube). False comes with <see cref="AccessNote"/> saying why.
+    /// </summary>
+    public bool? AccessRevoked { get; set; }
+    public string? AccessNote { get; set; }
     public SocialDisconnectCounts Deleted { get; set; } = new();
 }
 

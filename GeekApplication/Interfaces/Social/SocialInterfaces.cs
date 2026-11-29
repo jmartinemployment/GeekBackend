@@ -94,8 +94,23 @@ public interface ISocialAccountConnector
 /// <summary>Stops the platform sending an account's events to GeekSocial. A separate contract so a platform without a webhook has none to implement.</summary>
 public interface ISocialWebhookRemover
 {
-    /// <summary>Removes the app's subscription for the account. Success means the platform confirmed it.</summary>
+    /// <summary>
+    /// Removes the app's subscription for the account. Success with true means the platform confirmed it; success with
+    /// false means the account was never subscribed (Instagram, a LinkedIn Page, a YouTube channel), so nothing was sent
+    /// and the platform has nothing to stop.
+    /// </summary>
     Task<Result<bool>> RemoveWebhookSubscriptionAsync(SocialAccount account, SocialToken token, CancellationToken ct = default);
+}
+
+/// <summary>
+/// Withdraws GeekSocial's access at the platform when a person disconnects an account: YouTube's Developer Policies require
+/// the token to be revoked "right away" when a person withdraws consent through the app. A separate contract so a platform
+/// whose access ends with the stored token's deletion has none to implement.
+/// </summary>
+public interface ISocialAccessRevoker
+{
+    /// <summary>Revokes the token at the platform. Success means the platform confirmed it.</summary>
+    Task<Result<bool>> RevokeAccessAsync(SocialToken token, CancellationToken ct = default);
 }
 
 /// <summary>

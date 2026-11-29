@@ -35,6 +35,54 @@ public sealed partial class YouTubeClient
         return await ReadAsync(request, ct).ConfigureAwait(false);
     }
 
+    /// <summary>Google's revocation endpoint. A 200 means the token is revoked; Google's guide gives 400 for an error.</summary>
+    public static readonly Uri RevokeEndpoint = new("https://oauth2.googleapis.com/revoke");
+
+    /// <summary>POSTs <c>token</c> in a form body to the revocation endpoint. Google's answer to a revocation carries no body to read.</summary>
+    public async Task<Result<bool>> RevokeAsync(SocialToken token, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, RevokeEndpoint)
+        {
+            Content = new FormUrlEncodedContent(new[] { new KeyValuePair<string, string>("token", token.Reveal()) }),
+        };
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            return Result<bool>.Failure("Google could not be reached.", SocialFailureCodes.PlatformUnavailable);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result<bool>.Failure("Google did not answer in time.", SocialFailureCodes.PlatformUnavailable);
+        }
+
+        using (response)
+        {
+            if (response.IsSuccessStatusCode)
+                return Result<bool>.Success(true);
+
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string? word = null;
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+                word = ErrorWord(document.RootElement);
+            }
+            catch (JsonException)
+            {
+            }
+
+            var described = word is null
+                ? $"Google refused the call (HTTP {(int)response.StatusCode})."
+                : $"Google refused the call (HTTP {(int)response.StatusCode}, {word}).";
+            return Result<bool>.Failure(described, CodeFor(response.StatusCode, word));
+        }
+    }
+
     /// <summary>GET <c>/youtube/v3/{pathAndQuery}</c> with <paramref name="accessToken"/>.</summary>
     public async Task<Result<JsonElement>> GetAsync(string pathAndQuery, SocialToken accessToken, CancellationToken ct)
     {
