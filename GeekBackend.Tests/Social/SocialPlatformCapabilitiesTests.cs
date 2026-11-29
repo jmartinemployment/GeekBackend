@@ -87,19 +87,37 @@ public class SocialPlatformCapabilitiesTests
     }
 
     [Fact]
-    public void Only_LinkedIn_organization_carries_retention_limits()
+    public void Only_LinkedIn_organization_and_YouTube_carry_retention_limits()
     {
         var organization = SocialPlatformCapabilities.For(SocialPlatforms.LinkedInOrganization);
 
         Assert.Equal(TimeSpan.FromHours(48), organization.CommentTextRetention);
         Assert.Equal(TimeSpan.FromHours(24), organization.CommenterProfileRetention);
 
-        foreach (var platform in SocialPlatforms.All.Where(p => p != SocialPlatforms.LinkedInOrganization))
+        // YouTube's Developer Policies: stored data is kept "no longer than 30 calendar days".
+        var youTube = SocialPlatformCapabilities.For(SocialPlatforms.YouTube);
+        Assert.Equal(TimeSpan.FromDays(30), youTube.CommentTextRetention);
+        Assert.Equal(TimeSpan.FromDays(30), youTube.CommenterProfileRetention);
+
+        foreach (var platform in SocialPlatforms.All.Where(p => p != SocialPlatforms.LinkedInOrganization && p != SocialPlatforms.YouTube))
         {
             var other = SocialPlatformCapabilities.For(platform);
             Assert.Null(other.CommentTextRetention);
             Assert.Null(other.CommenterProfileRetention);
         }
+    }
+
+    [Fact]
+    public void YouTube_publishes_none_of_GeekSocials_post_kinds_reads_and_replies_to_comments_and_pushes_nothing()
+    {
+        var youTube = SocialPlatformCapabilities.For(SocialPlatforms.YouTube);
+
+        Assert.Empty(youTube.PublishKinds);
+        Assert.True(youTube.CanReadComments);
+        Assert.True(youTube.CanReplyToComments);
+        Assert.False(youTube.CanReact);
+        Assert.False(youTube.DeliversWebhooks);
+        Assert.False(youTube.CanSchedulePosts);
     }
 
     [Fact]

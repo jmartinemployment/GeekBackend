@@ -10,6 +10,7 @@ using GeekAPI.Services.Social.Publishing;
 using GeekAPI.Services.Social.Realtime;
 using GeekAPI.Services.Social.Review;
 using GeekAPI.Services.Social.Scheduling;
+using GeekAPI.Services.Social.YouTube;
 using GeekAPI.Services.Social.Sending;
 using GeekAPI.Services.Social.Triage;
 using GeekApplication.Interfaces.Social;
@@ -178,6 +179,23 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialWebhookRemover>(
             SocialPlatforms.LinkedInOrganization,
             (sp, _) => (LinkedInAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.LinkedInOrganization));
+        // YouTube channels: the connect only, until a Google Cloud project with an OAuth client exists and a first real
+        // connect proves it. Its client logs nothing itself; every failure is logged by the caller.
+        services.AddSingleton(YouTubeOptions.FromEnvironment());
+        services.AddHttpClient<YouTubeClient>(client =>
+        {
+            client.BaseAddress = new Uri("https://www.googleapis.com/");
+            client.Timeout = TimeSpan.FromSeconds(20);
+        }).RemoveAllLoggers();
+        services.AddKeyedScoped<ISocialAccountConnector>(
+            SocialPlatforms.YouTube,
+            (sp, _) => new YouTubeAccountConnector(
+                sp.GetRequiredService<YouTubeOptions>(),
+                sp.GetRequiredService<YouTubeClient>(),
+                sp.GetRequiredService<TimeProvider>()));
+        services.AddKeyedScoped<ISocialWebhookRemover>(
+            SocialPlatforms.YouTube,
+            (sp, _) => (YouTubeAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.YouTube));
         services.AddKeyedScoped<ISocialPublisher>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));

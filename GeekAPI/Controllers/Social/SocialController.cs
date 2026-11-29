@@ -268,6 +268,38 @@ public sealed class SocialController : ControllerBase
         return Answer(await _connect.CompleteAsync(tenantId, SocialPlatforms.LinkedInOrganization, UserId(), body.Code, body.State, redirect, webhook, ct));
     }
 
+    [HttpPost("connect/youtube/start")]
+    public async Task<IActionResult> ConnectYouTubeStart([FromBody] ConnectStartBody body, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
+            return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
+
+        var (_, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+
+        var url = _connect.Start(SocialPlatforms.YouTube, UserId(), redirect);
+        return url.IsSuccess ? Ok(new { authorizationUrl = url.Value!.ToString() }) : Failure(url.Error!, url.ErrorCode);
+    }
+
+    /// <summary>
+    /// Completes a YouTube connect. YouTube pushes no comment events (its push covers uploads, titles and descriptions
+    /// only), so no subscription is made and the answer shows it inactive.
+    /// </summary>
+    [HttpPost("connect/youtube/complete")]
+    public async Task<IActionResult> ConnectYouTubeComplete([FromBody] ConnectCompleteBody body, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
+            return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(body.Code) || string.IsNullOrWhiteSpace(body.State))
+            return Failure("code and state are required.", SocialFailureCodes.InvalidRequest);
+
+        var (tenantId, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+
+        var webhook = new Uri($"{Request.Scheme}://{Request.Host}/api/social/webhooks/youtube");
+        return Answer(await _connect.CompleteAsync(tenantId, SocialPlatforms.YouTube, UserId(), body.Code, body.State, redirect, webhook, ct));
+    }
+
     // ----- Drafts -----
 
     public sealed class EditDraftBody

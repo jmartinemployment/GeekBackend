@@ -185,6 +185,38 @@ with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN
 
 The redirect address must be listed under the LinkedIn app's Auth tab, Authorized redirect URLs.
 
+## Connecting a YouTube channel
+
+Built and unit-tested against Google's documented answers; **not yet proven against Google**, because no Google Cloud
+project with an OAuth client for GeekSocial exists. Until GeekAPI has `GEEK_SOCIAL_YOUTUBE_CLIENT_ID` and
+`GEEK_SOCIAL_YOUTUBE_CLIENT_SECRET`, both routes answer `not_configured`, naming the missing variables.
+
+1. `POST api/social/connect/youtube/start` with `{ "redirectUri": "https://geek-social.geekatyourspot.com/connect/youtube/callback" }`
+   returns `{ "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth?..." }`. It asks for
+   `https://www.googleapis.com/auth/youtube.force-ssl` only, with `access_type=offline` and `prompt=consent` so Google
+   returns a refresh token every time.
+2. Google sends the browser back to `redirectUri` with `?code=...&state=...` (or `?error=...`).
+3. `POST api/social/connect/youtube/complete` with `{ "code": "...", "state": "...", "redirectUri": "<the same address>" }`
+   answers as the Facebook connect does. Each channel the Google login owns (`GET /youtube/v3/channels?part=snippet&mine=true`)
+   is stored as an account with `platform` `youtube`, its channel id and its `snippet.title`.
+
+- What is stored as the channel's token is Google's refresh token. Each call to YouTube first trades it for an access
+  token (which lasts about an hour and is never stored). It is not renewed; when Google stops accepting it
+  (`invalid_grant`: unused for six months, revoked, or replaced past Google's per-login limit), the call fails
+  `token_invalid` and the channel is reconnected.
+- A sign-in whose token answer does not grant the scope is refused `forbidden`. A sign-in with no refresh token is refused
+  `platform_rejected`. A login with no channel is refused `forbidden`.
+- Failures name the HTTP status and Google's fixed error word (`invalid_grant`, `quotaExceeded`, `insufficientPermissions`),
+  never Google's text. `quotaExceeded` is `rate_limited`: the quota is the Cloud project's, shared by every customer.
+- Every subscription is `active: false`: YouTube pushes uploads, titles and descriptions only, never comments.
+- Posting to YouTube is not built, and GeekSocial's post kinds (link, picture, text) do not exist there: a channel takes
+  videos only. The post writer refuses to write for `youtube`, saying so.
+- Not built: revoking the token at Google (`https://oauth2.googleapis.com/revoke`) when a channel is disconnected, which
+  YouTube's Developer Policies require when a person withdraws consent through GeekSocial.
+- While the Google project's consent screen is in "Testing", Google's refresh tokens last 7 days.
+
+The redirect address must be listed under the OAuth client's Authorized redirect URIs in the Google Cloud console.
+
 ## Inbox (reply drafts)
 
 A draft view:

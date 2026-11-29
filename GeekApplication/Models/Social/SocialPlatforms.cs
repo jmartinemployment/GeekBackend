@@ -14,9 +14,10 @@ public static class SocialPlatforms
     public const string Instagram = "instagram";
     public const string LinkedInOrganization = "linkedin_organization";
     public const string LinkedInMember = "linkedin_member";
+    public const string YouTube = "youtube";
 
     public static readonly IReadOnlyList<string> All =
-        new[] { Facebook, Instagram, LinkedInOrganization, LinkedInMember };
+        new[] { Facebook, Instagram, LinkedInOrganization, LinkedInMember, YouTube };
 
     public static bool IsKnown(string? platform) => platform is not null && All.Contains(platform);
 }
@@ -240,6 +241,22 @@ public sealed class SocialPlatformCapabilities
                 LinkPostNeedsTitle = true,
                 LinkPostTakesPreview = true,
                 ReactionTypes = Array.Empty<string>(),
+            },
+
+            // PLATFORM-CAPABILITY-MATRIX.md, YouTube. A channel publishes videos and Shorts (videos.insert, bytes only)
+            // and nothing of the kinds listed here: the Data API has no Community-post resource, so no link, text or
+            // picture post exists, and GeekSocial has no video kind yet. Comments are read (commentThreads.list) and
+            // replied to (comments.insert); no reaction method exists and no comment is pushed (WebSub covers uploads,
+            // titles and descriptions only). The Developer Policies keep authorized and other data 30 days at most.
+            [SocialPlatforms.YouTube] = new()
+            {
+                Platform = SocialPlatforms.YouTube,
+                PublishKinds = Array.Empty<string>(),
+                CanReadComments = true,
+                CanReplyToComments = true,
+                ReactionTypes = Array.Empty<string>(),
+                CommentTextRetention = TimeSpan.FromDays(30),
+                CommenterProfileRetention = TimeSpan.FromDays(30),
             },
         };
 

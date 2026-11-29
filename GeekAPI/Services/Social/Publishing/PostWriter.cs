@@ -35,6 +35,11 @@ public sealed class PostWriter : IPostWriter
         if (problem is not null)
             return Fail(SocialFailureCodes.InvalidRequest, problem);
 
+        // A platform that takes none of the post kinds GeekSocial publishes (YouTube takes videos only) gets no text
+        // written for it, and the person is told rather than handed a post that cannot be sent.
+        if (request.Platforms.FirstOrDefault(p => SocialPlatformCapabilities.For(p).PublishKinds.Count == 0) is { } cannotPost)
+            return Fail(SocialFailureCodes.NotSupported, $"GeekSocial does not publish posts to {cannotPost} yet, so no text was written for it.");
+
         var platforms = request.Platforms.Distinct(StringComparer.Ordinal).ToList();
         var answer = await _model.AnswerAsync(new SocialModelRequest
         {

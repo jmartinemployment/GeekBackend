@@ -195,6 +195,8 @@ public class SocialRouteTenantIsolationTests
         "POST connect/meta/complete",
         "POST connect/linkedin/start",
         "POST connect/linkedin/complete",
+        "POST connect/youtube/start",
+        "POST connect/youtube/complete",
         "POST posts/copy",
         "GET held-posts",
     };
@@ -222,6 +224,9 @@ public class SocialRouteTenantIsolationTests
             new SocialController.ConnectCompleteBody { Code = "CODE", State = "STATE", RedirectUri = RedirectUri }, Ct),
         "POST connect/linkedin/start" => controller.ConnectLinkedInStart(new SocialController.ConnectStartBody { RedirectUri = RedirectUri }, Ct),
         "POST connect/linkedin/complete" => controller.ConnectLinkedInComplete(
+            new SocialController.ConnectCompleteBody { Code = "CODE", State = "STATE", RedirectUri = RedirectUri }, Ct),
+        "POST connect/youtube/start" => controller.ConnectYouTubeStart(new SocialController.ConnectStartBody { RedirectUri = RedirectUri }, Ct),
+        "POST connect/youtube/complete" => controller.ConnectYouTubeComplete(
             new SocialController.ConnectCompleteBody { Code = "CODE", State = "STATE", RedirectUri = RedirectUri }, Ct),
         "GET drafts" => controller.Drafts(null, rows.AccountId, null, Ct),
         "GET drafts/{id:guid}" => controller.Draft(rows.PendingDraftId, Ct),

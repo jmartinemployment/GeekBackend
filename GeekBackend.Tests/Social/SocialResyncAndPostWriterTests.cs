@@ -190,4 +190,17 @@ public class SocialResyncAndPostWriterTests
 
         Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
     }
+
+    [Fact]
+    public async Task No_text_is_written_for_a_platform_GeekSocial_does_not_post_to_and_the_person_is_told_before_any_call()
+    {
+        var log = new RecordingLog<PostWriter>();
+        var writer = new PostWriter(FakeModelClient.Never(), log);
+
+        var result = await writer.WriteAsync("Acme Bookkeeping", Article(SocialPlatforms.Facebook, SocialPlatforms.YouTube));
+
+        Assert.Equal(SocialFailureCodes.NotSupported, result.ErrorCode);
+        Assert.Contains(SocialPlatforms.YouTube, result.Error, StringComparison.Ordinal);
+        Assert.Equal(LogLevel.Error, Assert.Single(log.Entries).Level);
+    }
 }
