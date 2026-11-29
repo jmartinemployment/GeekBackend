@@ -78,6 +78,78 @@ public class MetaSendingTests
     }
 
     [Fact]
+    public async Task A_text_post_is_one_call_to_the_page_feed_with_a_message_and_no_link()
+    {
+        var handler = Answer(HttpStatusCode.OK, """{"id":"PAGE1_POST7"}""");
+        var post = new SocialPostRequest { Kind = SocialPostKinds.Text, Text = "Open Saturday, 9 to 1." };
+
+        var result = await Publisher(handler).PublishAsync(Page, Token, post);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal("PAGE1_POST7", result.Value!.PlatformPostId);
+        Assert.Equal(1, handler.Calls);
+        Assert.EndsWith($"/{MetaOptions.GraphVersion}/{PageId}/feed", handler.LastRequest!.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+        Assert.Contains("message=", handler.LastBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("link=", handler.LastBody, StringComparison.Ordinal);
+        AssertTokenOnlyInHeader(handler);
+    }
+
+    [Fact]
+    public async Task A_picture_post_is_one_call_to_the_page_photos_with_the_image_and_a_caption_and_returns_the_page_post_id()
+    {
+        var handler = Answer(HttpStatusCode.OK, """{"id":"PHOTO1","post_id":"PAGE1_POST8"}""");
+        var post = new SocialPostRequest
+        {
+            Kind = SocialPostKinds.Image,
+            Text = "Our new shop sign.",
+            ImageUrl = "https://geekatyourspot.com/images/sign.jpg",
+        };
+
+        var result = await Publisher(handler).PublishAsync(Page, Token, post);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal("PAGE1_POST8", result.Value!.PlatformPostId);
+        Assert.False(result.Value.Scheduled);
+        Assert.Equal(1, handler.Calls);
+        Assert.EndsWith($"/{MetaOptions.GraphVersion}/{PageId}/photos", handler.LastRequest!.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+        Assert.Contains("url=https%3A%2F%2Fgeekatyourspot.com%2Fimages%2Fsign.jpg", handler.LastBody, StringComparison.Ordinal);
+        Assert.Contains("caption=", handler.LastBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("message=", handler.LastBody, StringComparison.Ordinal);
+        AssertTokenOnlyInHeader(handler);
+    }
+
+    [Fact]
+    public async Task A_picture_answer_without_a_page_post_id_is_outcome_unknown_because_the_photo_may_be_live()
+    {
+        var post = new SocialPostRequest
+        {
+            Kind = SocialPostKinds.Image,
+            Text = "Our new shop sign.",
+            ImageUrl = "https://geekatyourspot.com/images/sign.jpg",
+        };
+
+        var result = await Publisher(Answer(HttpStatusCode.OK, """{"id":"PHOTO1"}""")).PublishAsync(Page, Token, post);
+
+        Assert.Equal(SocialFailureCodes.OutcomeUnknown, result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task A_picture_post_is_refused_with_a_schedule_before_any_call()
+    {
+        var post = new SocialPostRequest
+        {
+            Kind = SocialPostKinds.Image,
+            Text = "Our new shop sign.",
+            ImageUrl = "https://geekatyourspot.com/images/sign.jpg",
+            ScheduledFor = Now.UtcDateTime.AddHours(2),
+        };
+
+        var result = await Publisher(NoCall()).PublishAsync(Page, Token, post);
+
+        Assert.Equal(SocialFailureCodes.NotSupported, result.ErrorCode);
+    }
+
+    [Fact]
     public async Task A_scheduled_post_is_sent_unpublished_with_its_time()
     {
         var handler = Answer(HttpStatusCode.OK, """{"id":"PAGE1_POST9"}""");

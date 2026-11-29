@@ -33,10 +33,11 @@ public class SocialSchemaParityTests
         "0094_geek_social_content_sources.sql",
         "0095_geek_social_content_profile_ctas.sql",
         "0096_geek_social_meta_deletion.sql",
+        "0097_geek_social_text_posts.sql",
     };
 
     /// <summary>
-    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped), 0073 (kept step failures), 0093 (business logins), 0094 (content sources) and 0095 (content profile and CTAs), 0096 (Meta data deletion), with their comments
+    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped), 0073 (kept step failures), 0093 (business logins), 0094 (content sources) and 0095 (content profile and CTAs), 0096 (Meta data deletion), 0097 (text posts), with their comments
     /// removed, so prose that names a constraint cannot satisfy a test.
     /// </summary>
     private static string Sql => Regex.Replace(
@@ -48,8 +49,10 @@ public class SocialSchemaParityTests
 
     private static string[] CheckList(string constraint)
     {
-        var match = Regex.Match(Sql, $@"CONSTRAINT\s+{constraint}\s+CHECK\s*\(\s*\w+\s+IN\s*\(([^)]*)\)");
-        Assert.True(match.Success, $"{constraint} is not in 0043 as a CHECK ... IN (...).");
+        // A later script may drop a rule and add it again with more values; the last definition is the one in force.
+        var matches = Regex.Matches(Sql, $@"CONSTRAINT\s+{constraint}\s+CHECK\s*\(\s*\w+\s+IN\s*\(([^)]*)\)");
+        Assert.True(matches.Count > 0, $"{constraint} is not in the scripts as a CHECK ... IN (...).");
+        var match = matches[^1];
         return Regex.Matches(match.Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value).OrderBy(v => v, StringComparer.Ordinal).ToArray();
     }
 

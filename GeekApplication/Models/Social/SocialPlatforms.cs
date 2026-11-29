@@ -30,7 +30,10 @@ public static class SocialPostKinds
     /// <summary>A post that is one image with a caption. Instagram has no link or text-only posts.</summary>
     public const string Image = "image";
 
-    public static readonly IReadOnlyList<string> All = new[] { Link, Image };
+    /// <summary>A post that is only text: no link, no picture. A Facebook Page feed post with just a message.</summary>
+    public const string Text = "text";
+
+    public static readonly IReadOnlyList<string> All = new[] { Link, Image, Text };
 }
 
 /// <summary>Reaction names as the platforms spell them. Facebook accepts only <see cref="Like"/> from a Page.</summary>
@@ -184,10 +187,13 @@ public sealed class SocialPlatformCapabilities
             // PLATFORM-CAPABILITIES.md 2a. Page reactions are LIKE only. Whether a reply to a comment
             // is created as the Page (open item M1) is settled by one live reply before Phase 4. A link
             // post's title, description and picture come from the linked page, never from the request.
+            // A Page also publishes a text post (POST /{page}/feed with a message) and one photo with a
+            // caption (POST /{page}/photos with a public url); Meta's Pages API posts guide and photo
+            // reference document both. A photo post publishes now: its scheduling is not settled there.
             [SocialPlatforms.Facebook] = new()
             {
                 Platform = SocialPlatforms.Facebook,
-                PublishKinds = new[] { SocialPostKinds.Link },
+                PublishKinds = new[] { SocialPostKinds.Link, SocialPostKinds.Text, SocialPostKinds.Image },
                 SchedulingMinLeadTime = TimeSpan.FromMinutes(10),
                 SchedulingMaxLeadTime = TimeSpan.FromDays(30),
                 CanReadComments = true,

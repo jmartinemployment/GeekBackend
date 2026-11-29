@@ -86,8 +86,65 @@ public class SocialRequestValidatorTests
     [Fact]
     public void An_image_post_is_not_supported_where_the_matrix_has_not_verified_it()
     {
-        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, Image(), Now), SocialFailureCodes.NotSupported);
         AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Image(), Now), SocialFailureCodes.NotSupported);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, Image(), Now), SocialFailureCodes.NotSupported);
+    }
+
+    private static SocialPostRequest Text() => new() { Kind = SocialPostKinds.Text, Text = "Open Saturday, 9 to 1." };
+
+    [Fact]
+    public void Facebook_publishes_a_text_post_with_no_link_and_no_picture()
+    {
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, Text(), Now).IsSuccess);
+
+        var withLink = Text();
+        withLink.LinkUrl = "https://geekatyourspot.com/";
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, withLink, Now), SocialFailureCodes.InvalidRequest);
+
+        var withPicture = Text();
+        withPicture.ImageUrl = "https://geekatyourspot.com/images/example.jpg";
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, withPicture, Now), SocialFailureCodes.InvalidRequest);
+    }
+
+    [Fact]
+    public void A_text_post_can_be_scheduled_inside_facebooks_window()
+    {
+        var scheduled = Text();
+        scheduled.ScheduledFor = Now.AddHours(2);
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, scheduled, Now).IsSuccess);
+
+        var tooSoon = Text();
+        tooSoon.ScheduledFor = Now.AddMinutes(5);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, tooSoon, Now), SocialFailureCodes.InvalidRequest);
+    }
+
+    [Fact]
+    public void Instagram_and_LinkedIn_have_no_text_posts()
+    {
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Instagram, Text(), Now), SocialFailureCodes.NotSupported);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Text(), Now), SocialFailureCodes.NotSupported);
+    }
+
+    [Fact]
+    public void Facebook_publishes_a_picture_post_with_a_public_https_image_and_no_link_and_no_schedule()
+    {
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, Image(), Now).IsSuccess);
+
+        var noImage = Image();
+        noImage.ImageUrl = null;
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, noImage, Now), SocialFailureCodes.InvalidRequest);
+
+        var insecure = Image();
+        insecure.ImageUrl = "http://geekatyourspot.com/images/example.jpg";
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, insecure, Now), SocialFailureCodes.InvalidRequest);
+
+        var withLink = Image();
+        withLink.LinkUrl = "https://geekatyourspot.com/";
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, withLink, Now), SocialFailureCodes.InvalidRequest);
+
+        var scheduled = Image();
+        scheduled.ScheduledFor = Now.AddHours(2);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, scheduled, Now), SocialFailureCodes.NotSupported);
     }
 
     [Theory]

@@ -8,10 +8,11 @@ using GeekApplication.Results;
 namespace GeekAPI.Services.Social.Sending;
 
 /// <summary>
-/// Publishes a link post to a Facebook Page: <c>POST /{page-id}/feed</c> with <c>message</c> and
-/// <c>link</c>, or scheduled with <c>published=false</c> and <c>scheduled_publish_time</c>
-/// (docs/PLATFORM-CAPABILITIES.md 2a). One attempt; an answer that does not prove Meta refused it is
-/// outcome_unknown. Only <see cref="SocialSender"/> calls it.
+/// Publishes one post to a Facebook Page. A link post is <c>POST /{page-id}/feed</c> with <c>message</c> and
+/// <c>link</c>; a text post is the same call with <c>message</c> alone; a photo post is
+/// <c>POST /{page-id}/photos</c> with <c>url</c> and <c>caption</c>. A link or text post may be scheduled with
+/// <c>published=false</c> and <c>scheduled_publish_time</c> (docs/PLATFORM-CAPABILITIES.md 2a). One attempt; an
+/// answer that does not prove Meta refused it is outcome_unknown. Only <see cref="SocialSender"/> calls it.
 /// </summary>
 /// <remarks>
 /// Facebook reads a link's title, description and picture from the page itself and no longer takes
@@ -43,11 +44,23 @@ public sealed class MetaPublisher : ISocialPublisher
         if (string.IsNullOrWhiteSpace(request.Text))
             return Result<SocialPostResult>.Failure("A post needs text.", SocialFailureCodes.InvalidRequest);
 
-        var form = new List<KeyValuePair<string, string>>
+        var isPhoto = request.Kind == SocialPostKinds.Image;
+
+        // A photo post is POST /{page}/photos with the public image address and the text as its caption;
+        // a link post adds the link and a text post sends the message alone, both to /{page}/feed.
+        var form = new List<KeyValuePair<string, string>>();
+        if (isPhoto)
         {
-            new("message", request.Text),
-            new("link", request.LinkUrl!),
-        };
+            form.Add(new("url", request.ImageUrl!));
+            form.Add(new("caption", request.Text));
+        }
+        else
+        {
+            form.Add(new("message", request.Text));
+            if (request.Kind == SocialPostKinds.Link)
+                form.Add(new("link", request.LinkUrl!));
+        }
+
         if (request.ScheduledFor is { } scheduledFor)
         {
             form.Add(new("published", "false"));
@@ -55,11 +68,13 @@ public sealed class MetaPublisher : ISocialPublisher
                 new DateTimeOffset(scheduledFor, TimeSpan.Zero).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)));
         }
 
-        var answer = await _graph.PostWriteAsync($"{Uri.EscapeDataString(account.PlatformAccountId)}/feed", token, form, ct).ConfigureAwait(false);
+        var edge = isPhoto ? "photos" : "feed";
+        var answer = await _graph.PostWriteAsync($"{Uri.EscapeDataString(account.PlatformAccountId)}/{edge}", token, form, ct).ConfigureAwait(false);
         if (!answer.IsSuccess)
             return Result<SocialPostResult>.Failure(answer.Error!, answer.ErrorCode!);
 
-        var id = MetaAnswers.IdOf(answer.Value);
+        // The photos edge answers with the photo's own id and, as post_id, the Page post that shows it.
+        var id = isPhoto ? MetaAnswers.StringOf(answer.Value, "post_id") : MetaAnswers.IdOf(answer.Value);
         if (id is null)
             return Result<SocialPostResult>.Failure(
                 "Meta accepted the post and returned no id. It may be live: check the Page.", SocialFailureCodes.OutcomeUnknown);

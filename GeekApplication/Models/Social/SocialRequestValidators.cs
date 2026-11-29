@@ -39,6 +39,27 @@ public static class SocialPostRequestValidator
                     SocialFailureCodes.NotSupported);
         }
 
+        if (request.Kind == SocialPostKinds.Text)
+        {
+            if (!string.IsNullOrWhiteSpace(request.LinkUrl)
+                || !string.IsNullOrWhiteSpace(request.LinkTitle)
+                || !string.IsNullOrWhiteSpace(request.LinkDescription)
+                || !string.IsNullOrWhiteSpace(request.ImageUrl))
+                return Result.Failure("A text post carries no link and no picture.", SocialFailureCodes.InvalidRequest);
+        }
+
+        if (request.Kind == SocialPostKinds.Image)
+        {
+            if (!string.IsNullOrWhiteSpace(request.LinkUrl)
+                || !string.IsNullOrWhiteSpace(request.LinkTitle)
+                || !string.IsNullOrWhiteSpace(request.LinkDescription))
+                return Result.Failure("A picture post carries no link.", SocialFailureCodes.InvalidRequest);
+
+            if (request.ScheduledFor is not null)
+                return Result.Failure(
+                    $"A {platform} picture post publishes now; scheduling one is not supported.", SocialFailureCodes.NotSupported);
+        }
+
         if (request.Kind == SocialPostKinds.Image || capabilities.PostNeedsImageUrl)
         {
             if (!IsHttpsUrl(request.ImageUrl))
