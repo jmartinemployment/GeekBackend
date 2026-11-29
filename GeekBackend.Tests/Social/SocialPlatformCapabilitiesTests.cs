@@ -50,6 +50,16 @@ public class SocialPlatformCapabilitiesTests
     }
 
     [Fact]
+    public void A_LinkedIn_Page_publishes_link_text_picture_and_video_posts_and_a_link_post_takes_a_picture()
+    {
+        var page = SocialPlatformCapabilities.For(SocialPlatforms.LinkedInOrganization);
+
+        Assert.Equal(new[] { SocialPostKinds.Link, SocialPostKinds.Text, SocialPostKinds.Image, SocialPostKinds.Video }, page.PublishKinds);
+        Assert.True(page.LinkPostTakesPicture);
+        Assert.False(page.PostNeedsImageUrl);
+    }
+
+    [Fact]
     public void LinkedIn_member_is_publish_only()
     {
         var member = SocialPlatformCapabilities.For(SocialPlatforms.LinkedInMember);

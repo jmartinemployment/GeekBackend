@@ -187,11 +187,20 @@ with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN
 - Every subscription is `active: false`: LinkedIn sends Page events only to apps with Standard access, and nothing is subscribed.
 - The token lasts 60 days and is not renewed (GeekSocial keeps no LinkedIn refresh token), so the Page asks to be
   reconnected when it expires.
-- Posting: a text post and a link post, `POST /rest/posts` as the Page (`urn:li:organization:{id}`), public, main feed,
-  created `PUBLISHED`; the post id is the URN LinkedIn returns in `x-restli-id`. The text is escaped for LinkedIn's
-  "little text" format, so `#`, `@`, brackets and the like appear as typed (a `#` is not a hashtag link). A link post
-  carries the article's address, title (required) and description, and no picture (refused `not_supported`). LinkedIn
-  has no scheduling field; GeekSocial holds the post and sends it at its time. Not proven against LinkedIn.
+- Posting: text, link, picture and video posts, `POST /rest/posts` as the Page (`urn:li:organization:{id}`), public,
+  main feed, created `PUBLISHED`; the post id is the URN LinkedIn returns in `x-restli-id`. The text is escaped for
+  LinkedIn's "little text" format, so `#`, `@`, brackets and the like appear as typed (a `#` is not a hashtag link). A
+  link post carries the article's address, title (required), description and, when `imageUrl` is given, a thumbnail.
+  LinkedIn takes a picture or video only as bytes uploaded to it, so GeekSocial fetches the file from the public https
+  address given (`imageUrl` for a picture or thumbnail: JPG, PNG or GIF up to 20 MB; `videoUrl` for a video: MP4
+  between 75 KB and 500 MB) and uploads it first: a picture through `POST /rest/images?action=initializeUpload` and a
+  PUT of the bytes with the token, a video through `POST /rest/videos?action=initializeUpload`, each part PUT without
+  the token, and `finalizeUpload` with the parts' ETags. The fetch connects only to addresses on the public internet
+  (an address on a private or local network, written or resolved, is refused), follows at most three redirects, and is
+  abandoned after 5 minutes; the token goes only to an upload address on linkedin.com. A failure at any of these steps
+  means nothing was posted, and says so. Not proven against LinkedIn, and LinkedIn's pages do not say whether a post may
+  name a video still processing: the post is sent right after the finalize step and LinkedIn's answer is reported.
+  LinkedIn has no scheduling field; GeekSocial holds the post (with its `videoUrl`) and sends it at its time.
 - The app's Accounts page has "Connect a LinkedIn Page"; LinkedIn returns to `/connect/linkedin/callback`.
 
 The redirect address must be listed under the LinkedIn app's Auth tab, Authorized redirect URLs.
@@ -292,9 +301,9 @@ A comment view:
   "linkPostTakesPreview": false, "linkPostTakesPicture": false, "postNeedsImageUrl": false, "canSchedulePosts": true, "canHoldPosts": true }, ... ]`, one row per platform. `canSchedulePosts` is whether the network schedules natively; `canHoldPosts` is whether GeekSocial can hold a post for it, which does not depend on the network.
   `linkPostTakesPreview` false means the platform reads a link's title, description and picture from the linked page,
   and a post that carries any of them is refused 422 `not_supported`. `linkPostTakesPicture` false where the platform
-  takes a link's title and description but not a picture by its address (LinkedIn needs the picture uploaded to it,
-  which GeekSocial does not do yet); a link post carrying one is refused 422 `not_supported`. The post form offers only
-  these fields.
+  takes a link's title and description but not a picture (a LinkedIn profile); a link post carrying one is refused 422
+  `not_supported`. A LinkedIn Page's is true: GeekSocial uploads the picture as the article's thumbnail. `publishKinds`
+  lists `video` only for a LinkedIn Page. The post form offers only these fields.
 - `POST api/social/posts/copy` with
   `{ "articleUrl": "https://...", "articleTitle": "...", "articleSummary": "...", "platforms": ["facebook"], "imageUrl": null }`
   returns `{ "copies": [ { "platform": "facebook", "post": { "kind": "link", "text": "...", "linkUrl": "...",
@@ -303,7 +312,7 @@ A comment view:
   sharing it, only once the tenant has accepted the AI terms; until then the route answers 403 `forbidden` and
   nothing is sent.
 - `POST api/social/posts` with `{ "accountId": "uuid", "post": { "kind": "link", "text": "...", "linkUrl": "...",
-  "linkTitle": null, "linkDescription": null, "imageUrl": null, "scheduledFor": null } }` checks the text
+  "linkTitle": null, "linkDescription": null, "imageUrl": null, "videoUrl": null, "scheduledFor": null } }` checks the text
   with the Reviewer (422 `review_refused`), publishes it once and returns the stored post.
   An Instagram account takes `{ "kind": "image", "text": "<caption>", "imageUrl": "https://..." }` instead: a caption is
   required, the image must be a public https address Instagram can fetch, and there is no link, text-only or scheduled
@@ -317,7 +326,7 @@ A comment view:
   post can be held although Instagram's API cannot schedule. The time must be at least 1 minute and at most 60 days ahead
   (400 `invalid_request` otherwise, nothing held). The same checks as a post sent now run first (the account is connected
   and not paused, the post is the shape the network takes, the Reviewer passes the text: 422 `review_refused`) and run
-  again when the time comes. The answer is the held post: `{ "id", "tenantId", "text", "imageUrl", "linkUrl", "publishAt",
+  again when the time comes. The answer is the held post: `{ "id", "tenantId", "text", "imageUrl", "videoUrl", "linkUrl", "publishAt",
   "status": "queued", "targets": [ { "id", "accountId", "platform", "kind", "status": "queued" } ] }`. A post goes to one
   account per call.
 - `GET api/social/held-posts?limit=50` returns the tenant's held posts, newest first, each with its accounts. A post is

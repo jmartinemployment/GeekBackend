@@ -4,6 +4,7 @@ using GeekAPI.Services.Social.Drafting;
 using GeekAPI.Services.Social.LanguageModel;
 using GeekAPI.Services.Social.Listener;
 using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Media;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.Orchestration;
 using GeekAPI.Services.Social.Publishing;
@@ -170,6 +171,13 @@ public static class SocialServiceRegistration
             client.BaseAddress = new Uri("https://api.linkedin.com/");
             client.Timeout = TimeSpan.FromSeconds(20);
         }).RemoveAllLoggers();
+        // Pictures and videos a LinkedIn post carries: fetched from the person's public address (every connection checked
+        // as public, see PublicMediaFetcher) and uploaded to LinkedIn's signed upload addresses. Neither client logs, so no
+        // address the person gave and no signed upload address reaches a log.
+        services.AddHttpClient<PublicMediaFetcher>(client => client.Timeout = TimeSpan.FromMinutes(1))
+            .ConfigurePrimaryHttpMessageHandler(PublicMediaFetcher.CreateHandler)
+            .RemoveAllLoggers();
+        services.AddHttpClient<LinkedInMediaUploader>(client => client.Timeout = TimeSpan.FromMinutes(5)).RemoveAllLoggers();
         services.AddKeyedScoped<ISocialAccountConnector>(
             SocialPlatforms.LinkedInOrganization,
             (sp, _) => new LinkedInAccountConnector(
@@ -207,7 +215,11 @@ public static class SocialServiceRegistration
             (sp, _) => new InstagramPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));
         services.AddKeyedScoped<ISocialPublisher>(
             SocialPlatforms.LinkedInOrganization,
-            (sp, _) => new LinkedInPublisher(sp.GetRequiredService<LinkedInClient>(), sp.GetRequiredService<TimeProvider>()));
+            (sp, _) => new LinkedInPublisher(
+                sp.GetRequiredService<LinkedInClient>(),
+                sp.GetRequiredService<LinkedInMediaUploader>(),
+                sp.GetRequiredService<PublicMediaFetcher>(),
+                sp.GetRequiredService<TimeProvider>()));
         services.AddKeyedScoped<ISocialEngagementWriter>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaEngagementWriter(sp.GetRequiredService<MetaGraphClient>()));

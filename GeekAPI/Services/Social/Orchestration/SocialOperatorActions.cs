@@ -288,7 +288,7 @@ public sealed class SocialOperatorActions
         var shape = new SocialPostRequest
         {
             Kind = post.Kind, Text = post.Text, LinkUrl = post.LinkUrl, LinkTitle = post.LinkTitle,
-            LinkDescription = post.LinkDescription, ImageUrl = post.ImageUrl, ScheduledFor = null,
+            LinkDescription = post.LinkDescription, ImageUrl = post.ImageUrl, VideoUrl = post.VideoUrl, ScheduledFor = null,
         };
         var valid = SocialPostRequestValidator.Validate(account.Value.Platform, shape, now);
         if (!valid.IsSuccess)
@@ -311,6 +311,7 @@ public sealed class SocialOperatorActions
             ActorUserId = actorUserId,
             Text = post.Text,
             ImageUrl = post.ImageUrl,
+            VideoUrl = post.VideoUrl,
             LinkUrl = post.LinkUrl,
             LinkTitle = post.LinkTitle,
             LinkDescription = post.LinkDescription,

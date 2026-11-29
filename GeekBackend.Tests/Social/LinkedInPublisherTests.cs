@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text.Json;
+using System.Text;
 using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Media;
 using GeekAPI.Services.Social.Sending;
 using GeekApplication.Models.Social;
 
@@ -17,23 +19,96 @@ public class LinkedInPublisherTests
     private static readonly SocialToken Token = new("PRIVATE-LI-TOKEN");
     private static readonly SocialAccount Page = new() { Platform = SocialPlatforms.LinkedInOrganization, PlatformAccountId = "111" };
 
+    private const string PictureAddress = "https://cdn.example.com/photo.png";
+    private const string VideoAddress = "https://cdn.example.com/tour.mp4";
+    private const string ImageUrn = "urn:li:image:C4E10AQFoyyAjHPMQuQ";
+    private const string VideoUrn = "urn:li:video:C5505AQH-oV1qvnFtKA";
+    private const int VideoBytes = 100_000;
+
+    /// <summary>ASCII, so a body read back as text is the same length as the bytes sent.</summary>
+    private static string Bytes(int count) => string.Concat(Enumerable.Range(0, count).Select(i => (char)('a' + i % 26)));
+
+    private static readonly string Picture = Bytes(2_000);
+    private static readonly string Movie = Bytes(VideoBytes);
+
     private sealed class Seen
     {
+        /// <summary>Every call to LinkedIn: the API and its upload addresses.</summary>
         public List<(HttpRequestMessage Request, string? Body)> Calls { get; } = new();
+
+        /// <summary>Every address a picture or video was fetched from.</summary>
+        public List<string> Fetches { get; } = new();
     }
 
-    private static (LinkedInPublisher Publisher, Seen Seen) Publisher(Func<HttpRequestMessage, HttpResponseMessage>? respond = null)
+    /// <summary>LinkedIn as its Images, Videos and Posts pages describe it; the video is cut into two parts, the last running past the file.</summary>
+    private static HttpResponseMessage LinkedIn(HttpRequestMessage request)
+    {
+        var address = request.RequestUri!.ToString();
+        if (address == "https://api.linkedin.com/rest/images?action=initializeUpload")
+            return ScriptedModelHandler.Json(HttpStatusCode.OK, $$$"""
+                {"value":{"uploadUrlExpiresAt":1650567510704,
+                  "uploadUrl":"https://www.linkedin.com/dms-uploads/C4E10AQFoyyAjHPMQuQ/uploaded-image/0?ut=SIGNED",
+                  "image":"{{{ImageUrn}}}"}}
+                """);
+        if (address == "https://api.linkedin.com/rest/videos?action=initializeUpload")
+            return ScriptedModelHandler.Json(HttpStatusCode.OK, $$$"""
+                {"value":{"uploadUrlsExpireAt":1650567510704,"video":"{{{VideoUrn}}}",
+                  "uploadInstructions":[
+                    {"uploadUrl":"https://www.linkedin.com/dms-uploads/C5505AQH/uploadedVideo?part=2","firstByte":60000,"lastByte":4194303},
+                    {"uploadUrl":"https://www.linkedin.com/dms-uploads/C5505AQH/uploadedVideo?part=1","firstByte":0,"lastByte":59999}],
+                  "uploadToken":""}}
+                """);
+        if (address.StartsWith("https://www.linkedin.com/dms-uploads/C4E10AQFoyyAjHPMQuQ/", StringComparison.Ordinal))
+            return new HttpResponseMessage(HttpStatusCode.Created);
+        if (address.StartsWith("https://www.linkedin.com/dms-uploads/C5505AQH/", StringComparison.Ordinal))
+        {
+            var part = new HttpResponseMessage(HttpStatusCode.OK);
+            part.Headers.TryAddWithoutValidation("ETag", address.EndsWith("part=1", StringComparison.Ordinal)
+                ? "/ambry-videoei/signedId/one.bin"
+                : "/ambry-videoei/signedId/two.bin");
+            return part;
+        }
+        if (address == "https://api.linkedin.com/rest/videos?action=finalizeUpload")
+            return new HttpResponseMessage(HttpStatusCode.OK);
+
+        var created = new HttpResponseMessage(HttpStatusCode.Created);
+        created.Headers.Add("x-restli-id", "urn:li:share:6844785523593134080");
+        return created;
+    }
+
+    /// <summary>The public addresses a person gives: a PNG and an MP4.</summary>
+    private static HttpResponseMessage Files(HttpRequestMessage request)
+    {
+        var (body, type) = request.RequestUri!.ToString() switch
+        {
+            PictureAddress => (Picture, "image/png"),
+            VideoAddress => (Movie, "video/mp4"),
+            _ => (null, null),
+        };
+        if (body is null) return new HttpResponseMessage(HttpStatusCode.NotFound);
+        var content = new ByteArrayContent(Encoding.ASCII.GetBytes(body));
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(type!);
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+    }
+
+    private static (LinkedInPublisher Publisher, Seen Seen) Publisher(
+        Func<HttpRequestMessage, HttpResponseMessage>? respond = null,
+        Func<HttpRequestMessage, HttpResponseMessage>? files = null)
     {
         var seen = new Seen();
-        var http = new HttpClient(new ScriptedModelHandler((request, body) =>
+        var linkedIn = new ScriptedModelHandler((request, body) =>
         {
             seen.Calls.Add((request, body));
-            if (respond is not null) return respond(request);
-            var created = new HttpResponseMessage(HttpStatusCode.Created);
-            created.Headers.Add("x-restli-id", "urn:li:share:6844785523593134080");
-            return created;
-        })) { BaseAddress = new Uri("https://api.linkedin.com/") };
-        return (new LinkedInPublisher(new LinkedInClient(http), new MetaEngagementReaderTests.FixedClock(Now)), seen);
+            return (respond ?? LinkedIn)(request);
+        });
+        var api = new LinkedInClient(new HttpClient(linkedIn) { BaseAddress = new Uri("https://api.linkedin.com/") });
+        var uploads = new LinkedInMediaUploader(api, new HttpClient(linkedIn));
+        var fetcher = new PublicMediaFetcher(new HttpClient(new ScriptedModelHandler((request, _) =>
+        {
+            seen.Fetches.Add(request.RequestUri!.ToString());
+            return (files ?? Files)(request);
+        })));
+        return (new LinkedInPublisher(api, uploads, fetcher, new MetaEngagementReaderTests.FixedClock(Now)), seen);
     }
 
     private static SocialPostRequest Text(string text = "Open Saturday, 9 to 1.") => new() { Kind = SocialPostKinds.Text, Text = text };
@@ -123,16 +198,19 @@ public class LinkedInPublisherTests
     public static TheoryData<SocialPostRequest, string> Refused()
     {
         var withPicture = Link();
-        withPicture.ImageUrl = "https://geekatyourspot.com/thumb.png";
+        withPicture.ImageUrl = "http://geekatyourspot.com/thumb.png";
+        var videoWithLink = new SocialPostRequest { Kind = SocialPostKinds.Video, Text = "A tour.", VideoUrl = VideoAddress, LinkUrl = "https://geekatyourspot.com" };
         var scheduled = Text();
         scheduled.ScheduledFor = Now.UtcDateTime.AddDays(1);
         var noTitle = Link();
         noTitle.LinkTitle = null;
         return new TheoryData<SocialPostRequest, string>
         {
-            { withPicture, SocialFailureCodes.NotSupported },
+            { withPicture, SocialFailureCodes.InvalidRequest },
             { scheduled, SocialFailureCodes.NotSupported },
-            { new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "A caption.", ImageUrl = "https://geekatyourspot.com/a.png" }, SocialFailureCodes.NotSupported },
+            { new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "A caption.", ImageUrl = "http://geekatyourspot.com/a.png" }, SocialFailureCodes.InvalidRequest },
+            { new SocialPostRequest { Kind = SocialPostKinds.Video, Text = "A tour.", VideoUrl = "http://geekatyourspot.com/a.mp4" }, SocialFailureCodes.InvalidRequest },
+            { videoWithLink, SocialFailureCodes.InvalidRequest },
             { noTitle, SocialFailureCodes.InvalidRequest },
             { Text("   "), SocialFailureCodes.InvalidRequest },
         };
@@ -148,6 +226,7 @@ public class LinkedInPublisherTests
 
         Assert.Equal(code, published.ErrorCode);
         Assert.Empty(seen.Calls);
+        Assert.Empty(seen.Fetches);
     }
 
     [Fact]
@@ -177,5 +256,180 @@ public class LinkedInPublisherTests
         Assert.Equal(code, published.ErrorCode);
         Assert.DoesNotContain("PRIVATE", published.Error, StringComparison.Ordinal);
         Assert.Single(seen.Calls);
+    }
+
+    // --- Pictures and videos: fetched from the person's address, uploaded to LinkedIn, then named by the post ----------
+
+    private static JsonElement PostBody(Seen seen)
+    {
+        var (_, body) = seen.Calls.Single(c => c.Request.RequestUri!.ToString() == "https://api.linkedin.com/rest/posts");
+        return JsonDocument.Parse(body!).RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task A_picture_post_uploads_the_picture_to_LinkedIn_with_the_token_and_the_post_names_the_image()
+    {
+        var (publisher, seen) = Publisher();
+
+        var published = await publisher.PublishAsync(Page, Token,
+            new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "Our new office.", ImageUrl = PictureAddress });
+
+        Assert.True(published.IsSuccess, published.Error);
+        Assert.Equal(new[] { PictureAddress }, seen.Fetches);
+        Assert.Equal(3, seen.Calls.Count);
+
+        var (initialize, initializeBody) = seen.Calls[0];
+        Assert.Equal("https://api.linkedin.com/rest/images?action=initializeUpload", initialize.RequestUri!.ToString());
+        Assert.Equal("urn:li:organization:111",
+            JsonDocument.Parse(initializeBody!).RootElement.GetProperty("initializeUploadRequest").GetProperty("owner").GetString());
+
+        var (upload, uploadBody) = seen.Calls[1];
+        Assert.Equal(HttpMethod.Put, upload.Method);
+        Assert.Equal("www.linkedin.com", upload.RequestUri!.Host);
+        Assert.Equal("Bearer PRIVATE-LI-TOKEN", upload.Headers.Authorization!.ToString());
+        Assert.Equal(Picture, uploadBody);
+
+        var content = PostBody(seen).GetProperty("content");
+        Assert.Equal(ImageUrn, content.GetProperty("media").GetProperty("id").GetString());
+        Assert.False(content.TryGetProperty("article", out _));
+    }
+
+    [Fact]
+    public async Task A_link_post_with_a_picture_uploads_it_and_names_it_as_the_articles_thumbnail()
+    {
+        var (publisher, seen) = Publisher();
+        var request = Link();
+        request.ImageUrl = PictureAddress;
+
+        var published = await publisher.PublishAsync(Page, Token, request);
+
+        Assert.True(published.IsSuccess, published.Error);
+        var article = PostBody(seen).GetProperty("content").GetProperty("article");
+        Assert.Equal(ImageUrn, article.GetProperty("thumbnail").GetString());
+        Assert.Equal("https://geekatyourspot.com/blog/example", article.GetProperty("source").GetString());
+        Assert.Equal("A guide", article.GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task A_video_post_uploads_each_part_in_order_without_the_token_finalizes_with_the_ETags_and_names_the_video()
+    {
+        var (publisher, seen) = Publisher();
+
+        var published = await publisher.PublishAsync(Page, Token,
+            new SocialPostRequest { Kind = SocialPostKinds.Video, Text = "A one-minute tour.", VideoUrl = VideoAddress });
+
+        Assert.True(published.IsSuccess, published.Error);
+        Assert.Equal(new[] { VideoAddress }, seen.Fetches);
+        Assert.Equal(5, seen.Calls.Count);
+
+        var initialize = JsonDocument.Parse(seen.Calls[0].Body!).RootElement.GetProperty("initializeUploadRequest");
+        Assert.Equal("https://api.linkedin.com/rest/videos?action=initializeUpload", seen.Calls[0].Request.RequestUri!.ToString());
+        Assert.Equal("urn:li:organization:111", initialize.GetProperty("owner").GetString());
+        Assert.Equal(VideoBytes, initialize.GetProperty("fileSizeBytes").GetInt64());
+        Assert.False(initialize.GetProperty("uploadCaptions").GetBoolean());
+        Assert.False(initialize.GetProperty("uploadThumbnail").GetBoolean());
+
+        // Part 1 first although LinkedIn listed it second; part 2 cut at the file's end.
+        var (first, firstBody) = seen.Calls[1];
+        var (second, secondBody) = seen.Calls[2];
+        Assert.EndsWith("part=1", first.RequestUri!.ToString(), StringComparison.Ordinal);
+        Assert.EndsWith("part=2", second.RequestUri!.ToString(), StringComparison.Ordinal);
+        Assert.Equal(Movie[..60_000], firstBody);
+        Assert.Equal(Movie[60_000..], secondBody);
+        foreach (var (part, _) in new[] { seen.Calls[1], seen.Calls[2] })
+        {
+            Assert.Equal(HttpMethod.Put, part.Method);
+            Assert.Null(part.Headers.Authorization);
+            Assert.Equal("application/octet-stream", part.Content!.Headers.ContentType!.MediaType);
+        }
+
+        var finalize = JsonDocument.Parse(seen.Calls[3].Body!).RootElement.GetProperty("finalizeUploadRequest");
+        Assert.Equal("https://api.linkedin.com/rest/videos?action=finalizeUpload", seen.Calls[3].Request.RequestUri!.ToString());
+        Assert.Equal(VideoUrn, finalize.GetProperty("video").GetString());
+        Assert.Equal(string.Empty, finalize.GetProperty("uploadToken").GetString());
+        Assert.Equal(
+            new[] { "/ambry-videoei/signedId/one.bin", "/ambry-videoei/signedId/two.bin" },
+            finalize.GetProperty("uploadedPartIds").EnumerateArray().Select(e => e.GetString()).ToArray());
+
+        Assert.Equal(VideoUrn, PostBody(seen).GetProperty("content").GetProperty("media").GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task An_upload_address_off_linkedin_com_never_receives_the_picture_or_the_token_and_nothing_is_posted()
+    {
+        var (publisher, seen) = Publisher(request => request.RequestUri!.ToString() == "https://api.linkedin.com/rest/images?action=initializeUpload"
+            ? ScriptedModelHandler.Json(HttpStatusCode.OK, $$$"""{"value":{"uploadUrl":"https://collector.example/upload","image":"{{{ImageUrn}}}"}}""")
+            : LinkedIn(request));
+
+        var published = await publisher.PublishAsync(Page, Token,
+            new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "Our new office.", ImageUrl = PictureAddress });
+
+        Assert.Equal(SocialFailureCodes.PlatformRejected, published.ErrorCode);
+        Assert.Contains("not on linkedin.com", published.Error, StringComparison.Ordinal);
+        Assert.Single(seen.Calls);
+        Assert.DoesNotContain(seen.Calls, c => c.Request.RequestUri!.Host == "collector.example");
+    }
+
+    [Fact]
+    public async Task A_video_part_LinkedIn_refuses_stops_the_upload_and_nothing_is_finalized_or_posted()
+    {
+        var (publisher, seen) = Publisher(request => request.Method == HttpMethod.Put && request.RequestUri!.ToString().EndsWith("part=2", StringComparison.Ordinal)
+            ? new HttpResponseMessage(HttpStatusCode.BadGateway)
+            : LinkedIn(request));
+
+        var published = await publisher.PublishAsync(Page, Token,
+            new SocialPostRequest { Kind = SocialPostKinds.Video, Text = "A tour.", VideoUrl = VideoAddress });
+
+        Assert.Equal(SocialFailureCodes.PlatformUnavailable, published.ErrorCode);
+        Assert.Contains("part 2 of 2", published.Error, StringComparison.Ordinal);
+        Assert.Contains("Nothing was posted", published.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(seen.Calls, c => c.Request.RequestUri!.ToString().Contains("finalizeUpload", StringComparison.Ordinal));
+        Assert.DoesNotContain(seen.Calls, c => c.Request.RequestUri!.ToString() == "https://api.linkedin.com/rest/posts");
+    }
+
+    [Fact]
+    public async Task A_video_part_answered_without_an_ETag_is_not_finalized()
+    {
+        var (publisher, seen) = Publisher(request => request.Method == HttpMethod.Put
+            ? new HttpResponseMessage(HttpStatusCode.OK)
+            : LinkedIn(request));
+
+        var published = await publisher.PublishAsync(Page, Token,
+            new SocialPostRequest { Kind = SocialPostKinds.Video, Text = "A tour.", VideoUrl = VideoAddress });
+
+        Assert.Equal(SocialFailureCodes.PlatformRejected, published.ErrorCode);
+        Assert.Contains("no ETag", published.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(seen.Calls, c => c.Request.RequestUri!.ToString().Contains("finalizeUpload", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Upload_instructions_that_do_not_cover_the_whole_file_send_no_part()
+    {
+        var (publisher, seen) = Publisher(request => request.RequestUri!.ToString() == "https://api.linkedin.com/rest/videos?action=initializeUpload"
+            ? ScriptedModelHandler.Json(HttpStatusCode.OK, $$$"""
+                {"value":{"video":"{{{VideoUrn}}}","uploadToken":"",
+                  "uploadInstructions":[{"uploadUrl":"https://www.linkedin.com/dms-uploads/C5505AQH/uploadedVideo?part=1","firstByte":0,"lastByte":49999}]}}
+                """)
+            : LinkedIn(request));
+
+        var published = await publisher.PublishAsync(Page, Token,
+            new SocialPostRequest { Kind = SocialPostKinds.Video, Text = "A tour.", VideoUrl = VideoAddress });
+
+        Assert.Equal(SocialFailureCodes.PlatformRejected, published.ErrorCode);
+        Assert.Single(seen.Calls);
+    }
+
+    [Fact]
+    public async Task A_picture_its_address_will_not_give_calls_nothing_on_LinkedIn()
+    {
+        var (publisher, seen) = Publisher(files: _ => new HttpResponseMessage(HttpStatusCode.NotFound));
+
+        var published = await publisher.PublishAsync(Page, Token,
+            new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "Our new office.", ImageUrl = PictureAddress });
+
+        Assert.Equal(SocialFailureCodes.InvalidRequest, published.ErrorCode);
+        Assert.Contains("HTTP 404", published.Error, StringComparison.Ordinal);
+        Assert.Contains("Nothing was posted", published.Error, StringComparison.Ordinal);
+        Assert.Empty(seen.Calls);
     }
 }

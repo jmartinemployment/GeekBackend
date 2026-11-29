@@ -83,6 +83,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
         actor_user_id AS ActorUserId,
         text AS Text,
         image_url AS ImageUrl,
+        video_url AS VideoUrl,
         link_url AS LinkUrl,
         link_title AS LinkTitle,
         link_description AS LinkDescription,
@@ -1156,6 +1157,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
                 ActorUserId = command.ActorUserId.Trim(),
                 Text = command.Text,
                 ImageUrl = command.ImageUrl,
+                VideoUrl = command.VideoUrl,
                 LinkUrl = command.LinkUrl,
                 LinkTitle = command.LinkTitle,
                 LinkDescription = command.LinkDescription,
@@ -1718,6 +1720,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
         public string ActorUserId { get; set; } = string.Empty;
         public string Text { get; set; } = string.Empty;
         public string? ImageUrl { get; set; }
+        public string? VideoUrl { get; set; }
         public string? LinkUrl { get; set; }
         public string? LinkTitle { get; set; }
         public string? LinkDescription { get; set; }
@@ -1734,6 +1737,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
             ActorUserId = ActorUserId,
             Text = Text,
             ImageUrl = ImageUrl,
+            VideoUrl = VideoUrl,
             LinkUrl = LinkUrl,
             LinkTitle = LinkTitle,
             LinkDescription = LinkDescription,

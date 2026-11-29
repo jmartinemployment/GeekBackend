@@ -49,8 +49,14 @@ public sealed class SocialPostRequest
     public string? LinkTitle { get; set; }
     public string? LinkDescription { get; set; }
 
-    /// <summary>A publicly reachable image the platform fetches. A link post's thumbnail, or an Instagram post's picture.</summary>
+    /// <summary>
+    /// A publicly reachable image: a link post's thumbnail, or a picture post's picture. Instagram fetches it itself;
+    /// for LinkedIn, GeekSocial fetches it and uploads it.
+    /// </summary>
     public string? ImageUrl { get; set; }
+
+    /// <summary>A publicly reachable MP4 a video post carries. GeekSocial fetches it and uploads it to LinkedIn.</summary>
+    public string? VideoUrl { get; set; }
 
     /// <summary>When to publish, in UTC, or null to publish now.</summary>
     public DateTime? ScheduledFor { get; set; }

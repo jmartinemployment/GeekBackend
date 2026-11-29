@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Media;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
@@ -14,8 +15,12 @@ namespace GeekAPI.Services.Social.Sending;
 /// (<c>urn:li:organization:{id}</c>), <c>visibility: PUBLIC</c>, the main feed, and <c>lifecycleState: PUBLISHED</c>, which
 /// the Posts API says "is the only accepted field during creation". A text post carries the commentary alone; a link post
 /// adds <c>content.article</c> with <c>source</c>, <c>title</c> and <c>description</c>, because LinkedIn does not read them
-/// from the page. LinkedIn answers 201 with the post's URN in <c>x-restli-id</c>. One attempt; an answer that does not prove
-/// LinkedIn refused it is outcome_unknown. Only <see cref="SocialSender"/> calls it.
+/// from the page, and a <c>thumbnail</c> when a picture is given. A picture post and a video post carry
+/// <c>content.media.id</c>. LinkedIn takes a picture or video only as bytes uploaded to it, so GeekSocial fetches the file
+/// from the public address the person gave (<see cref="PublicMediaFetcher"/>) and uploads it
+/// (<see cref="LinkedInMediaUploader"/>) before the post; a failure there means nothing was posted. LinkedIn answers 201
+/// with the post's URN in <c>x-restli-id</c>. One attempt; an answer that does not prove LinkedIn refused it is
+/// outcome_unknown. Only <see cref="SocialSender"/> calls it.
 /// </summary>
 /// <remarks>
 /// Not proven against LinkedIn: no LinkedIn app with Community Management access exists yet. The request follows the
@@ -36,11 +41,15 @@ public sealed class LinkedInPublisher : ISocialPublisher
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     private readonly LinkedInClient _linkedIn;
+    private readonly LinkedInMediaUploader _media;
+    private readonly PublicMediaFetcher _fetcher;
     private readonly TimeProvider _clock;
 
-    public LinkedInPublisher(LinkedInClient linkedIn, TimeProvider clock)
+    public LinkedInPublisher(LinkedInClient linkedIn, LinkedInMediaUploader media, PublicMediaFetcher fetcher, TimeProvider clock)
     {
         _linkedIn = linkedIn;
+        _media = media;
+        _fetcher = fetcher;
         _clock = clock;
     }
 
@@ -64,21 +73,49 @@ public sealed class LinkedInPublisher : ISocialPublisher
                 "The stored LinkedIn Page id is not a LinkedIn organization id, so nothing was sent. Reconnect the Page.",
                 SocialFailureCodes.InvalidRequest);
 
-        var body = new PostBody
+        var author = OrganizationUrnPrefix + account.PlatformAccountId;
+        PostContent? content = null;
+        switch (request.Kind)
         {
-            Author = OrganizationUrnPrefix + account.PlatformAccountId,
-            Commentary = EscapeLittleText(request.Text.Trim()),
-            Content = request.Kind == SocialPostKinds.Link
-                ? new PostContent
+            case SocialPostKinds.Link:
+                string? thumbnail = null;
+                if (!string.IsNullOrWhiteSpace(request.ImageUrl))
+                {
+                    var uploaded = await UploadAsync(request.ImageUrl, MediaRules.Picture, author, token, ct).ConfigureAwait(false);
+                    if (!uploaded.IsSuccess)
+                        return Result<SocialPostResult>.Failure(uploaded.Error!, uploaded.ErrorCode!);
+                    thumbnail = uploaded.Value;
+                }
+
+                content = new PostContent
                 {
                     Article = new Article
                     {
                         Source = request.LinkUrl!,
                         Title = request.LinkTitle!.Trim(),
                         Description = string.IsNullOrWhiteSpace(request.LinkDescription) ? null : request.LinkDescription.Trim(),
+                        Thumbnail = thumbnail,
                     },
-                }
-                : null,
+                };
+                break;
+
+            case SocialPostKinds.Image:
+            case SocialPostKinds.Video:
+                var media = await UploadAsync(
+                    request.Kind == SocialPostKinds.Image ? request.ImageUrl! : request.VideoUrl!,
+                    request.Kind == SocialPostKinds.Image ? MediaRules.Picture : MediaRules.Video,
+                    author, token, ct).ConfigureAwait(false);
+                if (!media.IsSuccess)
+                    return Result<SocialPostResult>.Failure(media.Error!, media.ErrorCode!);
+                content = new PostContent { Media = new Media { Id = media.Value! } };
+                break;
+        }
+
+        var body = new PostBody
+        {
+            Author = author,
+            Commentary = EscapeLittleText(request.Text.Trim()),
+            Content = content,
         };
 
         var created = await _linkedIn.CreateAsync("posts", JsonSerializer.Serialize(body, Json), token, ct).ConfigureAwait(false);
@@ -86,6 +123,22 @@ public sealed class LinkedInPublisher : ISocialPublisher
             return Result<SocialPostResult>.Failure(created.Error!, created.ErrorCode!);
 
         return Result<SocialPostResult>.Success(new SocialPostResult { PlatformPostId = created.Value!, Scheduled = false });
+    }
+
+    /// <summary>
+    /// Fetches the file at <paramref name="address"/> and uploads it to LinkedIn as the Page's. Success carries the URN the
+    /// post names. Every failure says nothing was posted; the fetched copy is deleted either way.
+    /// </summary>
+    private async Task<Result<string>> UploadAsync(string address, MediaRules rules, string author, SocialToken token, CancellationToken ct)
+    {
+        var fetched = await _fetcher.FetchAsync(address, rules, ct).ConfigureAwait(false);
+        if (!fetched.IsSuccess)
+            return Result<string>.Failure($"{fetched.Error} Nothing was posted.", fetched.ErrorCode!);
+
+        await using var file = fetched.Value!;
+        return rules == MediaRules.Video
+            ? await _media.UploadVideoAsync(author, file, token, ct).ConfigureAwait(false)
+            : await _media.UploadImageAsync(author, file, token, ct).ConfigureAwait(false);
     }
 
     /// <summary>Writes a backslash before each character little text reserves, so LinkedIn shows the text exactly as typed.</summary>
@@ -122,7 +175,8 @@ public sealed class LinkedInPublisher : ISocialPublisher
 
     private sealed class PostContent
     {
-        [JsonPropertyName("article")] public required Article Article { get; init; }
+        [JsonPropertyName("article")] public Article? Article { get; init; }
+        [JsonPropertyName("media")] public Media? Media { get; init; }
     }
 
     private sealed class Article
@@ -130,5 +184,14 @@ public sealed class LinkedInPublisher : ISocialPublisher
         [JsonPropertyName("source")] public required string Source { get; init; }
         [JsonPropertyName("title")] public required string Title { get; init; }
         [JsonPropertyName("description")] public string? Description { get; init; }
+
+        /// <summary>An uploaded image's URN: the Posts API "does not support URL scraping for article post creation".</summary>
+        [JsonPropertyName("thumbnail")] public string? Thumbnail { get; init; }
+    }
+
+    /// <summary>One uploaded picture or video (Images API "Create Image content"; Posts API video sample).</summary>
+    private sealed class Media
+    {
+        [JsonPropertyName("id")] public required string Id { get; init; }
     }
 }

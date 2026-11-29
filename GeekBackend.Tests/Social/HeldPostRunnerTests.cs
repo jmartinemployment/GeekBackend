@@ -411,20 +411,24 @@ public class HeldPostRunnerTests
         var link = Target(Guid.NewGuid(), SocialPostKinds.Link);
         var picture = Target(Guid.NewGuid(), SocialPostKinds.Image);
         var text = Target(Guid.NewGuid(), SocialPostKinds.Text);
-        var claimed = Held(new[] { link, picture, text });
+        var video = Target(Guid.NewGuid(), SocialPostKinds.Video);
+        var claimed = Held(new[] { link, picture, text, video });
         claimed.LinkUrl = "https://example.test/guide";
         claimed.LinkTitle = "A guide";
         claimed.LinkDescription = "What to track.";
         claimed.ImageUrl = "https://example.test/robot.jpg";
+        claimed.VideoUrl = "https://example.test/tour.mp4";
         var rig = Build(claimed);
 
         await rig.RunAsync();
 
-        Assert.Equal(3, rig.Platform.Posts.Count);
+        Assert.Equal(4, rig.Platform.Posts.Count);
         var sent = rig.Platform.Posts;
         Assert.Equal((SocialPostKinds.Link, "https://example.test/guide", "A guide", "https://example.test/robot.jpg"), (sent[0].Kind, sent[0].LinkUrl, sent[0].LinkTitle, sent[0].ImageUrl));
         Assert.Equal((SocialPostKinds.Image, (string?)null, (string?)null, "https://example.test/robot.jpg"), (sent[1].Kind, sent[1].LinkUrl, sent[1].LinkTitle, sent[1].ImageUrl));
         Assert.Equal((SocialPostKinds.Text, (string?)null, (string?)null, (string?)null), (sent[2].Kind, sent[2].LinkUrl, sent[2].LinkTitle, sent[2].ImageUrl));
+        Assert.Equal((SocialPostKinds.Video, (string?)null, (string?)null, "https://example.test/tour.mp4"), (sent[3].Kind, sent[3].LinkUrl, sent[3].ImageUrl, sent[3].VideoUrl));
+        Assert.All(sent.Take(3), p => Assert.Null(p.VideoUrl));
     }
 
     [Fact]

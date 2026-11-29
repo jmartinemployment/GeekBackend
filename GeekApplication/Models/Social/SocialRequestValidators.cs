@@ -23,6 +23,20 @@ public static class SocialPostRequestValidator
                 $"{platform} does not publish '{request.Kind}' posts. It publishes: {string.Join(", ", capabilities.PublishKinds)}.",
                 SocialFailureCodes.NotSupported);
 
+        if (request.Kind != SocialPostKinds.Video && !string.IsNullOrWhiteSpace(request.VideoUrl))
+            return Result.Failure("Only a video post carries a video.", SocialFailureCodes.InvalidRequest);
+
+        if (request.Kind == SocialPostKinds.Video)
+        {
+            if (!IsHttpsUrl(request.VideoUrl))
+                return Result.Failure("A video post needs a publicly reachable https video address.", SocialFailureCodes.InvalidRequest);
+            if (!string.IsNullOrWhiteSpace(request.LinkUrl)
+                || !string.IsNullOrWhiteSpace(request.LinkTitle)
+                || !string.IsNullOrWhiteSpace(request.LinkDescription)
+                || !string.IsNullOrWhiteSpace(request.ImageUrl))
+                return Result.Failure("A video post carries no link and no picture.", SocialFailureCodes.InvalidRequest);
+        }
+
         if (request.Kind == SocialPostKinds.Link)
         {
             if (!IsHttpsUrl(request.LinkUrl))
@@ -39,7 +53,7 @@ public static class SocialPostRequestValidator
                     SocialFailureCodes.NotSupported);
             if (capabilities.LinkPostTakesPreview && !capabilities.LinkPostTakesPicture && !string.IsNullOrWhiteSpace(request.ImageUrl))
                 return Result.Failure(
-                    $"{platform} takes a link's picture only as an image uploaded to it first, which GeekSocial does not do yet; send the link post without a picture.",
+                    $"GeekSocial does not send a link's picture to {platform}; send the link post without a picture.",
                     SocialFailureCodes.NotSupported);
         }
 

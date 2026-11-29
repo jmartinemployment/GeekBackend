@@ -88,6 +88,51 @@ public sealed partial class LinkedInClient
         }
     }
 
+    /// <summary>
+    /// POST an action that prepares or completes a media upload (<c>images?action=initializeUpload</c>,
+    /// <c>videos?action=initializeUpload</c>, <c>videos?action=finalizeUpload</c>). Nothing people see is created by it, so
+    /// any failure is a plain failure. Success carries the answer's JSON, or null when LinkedIn answered with no body
+    /// (the finalize step's page documents only "200 OK").
+    /// </summary>
+    public async Task<Result<JsonElement?>> ActionAsync(string pathAndQuery, string jsonBody, SocialToken token, CancellationToken ct)
+    {
+        using var request = Versioned(HttpMethod.Post, pathAndQuery, token);
+        request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            return Result<JsonElement?>.Failure("LinkedIn could not be reached.", SocialFailureCodes.PlatformUnavailable);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result<JsonElement?>.Failure("LinkedIn did not answer in time.", SocialFailureCodes.PlatformUnavailable);
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+                return Result<JsonElement?>.Failure(Describe(response.StatusCode), CodeFor(response.StatusCode));
+
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(body))
+                return Result<JsonElement?>.Success(null);
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+                return Result<JsonElement?>.Success(document.RootElement.Clone());
+            }
+            catch (JsonException)
+            {
+                return Result<JsonElement?>.Failure("LinkedIn answered with a body that is not JSON.", SocialFailureCodes.PlatformRejected);
+            }
+        }
+    }
+
     private static HttpRequestMessage Versioned(HttpMethod method, string pathAndQuery, SocialToken token)
     {
         var request = new HttpRequestMessage(method, $"rest/{pathAndQuery.TrimStart('/')}");

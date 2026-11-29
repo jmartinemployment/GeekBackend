@@ -67,7 +67,7 @@ public class SocialRepositoryValidationTests
 
         AssertInvalid(await repo.RecordPostAsync(TestTenant.Id, new RecordSocialPostCommand { AccountId = Guid.Empty, PlatformPostId = "p", Kind = SocialPostKinds.Link }));
         AssertInvalid(await repo.RecordPostAsync(TestTenant.Id, new RecordSocialPostCommand { AccountId = Guid.NewGuid(), PlatformPostId = "", Kind = SocialPostKinds.Link }));
-        AssertInvalid(await repo.RecordPostAsync(TestTenant.Id, new RecordSocialPostCommand { AccountId = Guid.NewGuid(), PlatformPostId = "p", Kind = "video" }));
+        AssertInvalid(await repo.RecordPostAsync(TestTenant.Id, new RecordSocialPostCommand { AccountId = Guid.NewGuid(), PlatformPostId = "p", Kind = "story" }));
     }
 
     private static EngagementEvent Comment() => new()

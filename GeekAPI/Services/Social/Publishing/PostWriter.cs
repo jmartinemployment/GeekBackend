@@ -169,7 +169,10 @@ public sealed class PostWriter : IPostWriter
         });
     }
 
-    /// <summary>The post as each platform takes it (docs/PLATFORM-CAPABILITIES.md): Instagram is a picture with a caption, the rest are link posts.</summary>
+    /// <summary>
+    /// The post as each platform takes it (docs/PLATFORM-CAPABILITIES.md): Instagram is a picture with a caption, the rest
+    /// are link posts. A LinkedIn Page's link post carries the picture as its thumbnail; a LinkedIn profile's does not.
+    /// </summary>
     private static SocialPostRequest PostFor(string platform, string text, PostCopyRequest request) => platform switch
     {
         SocialPlatforms.Instagram => new SocialPostRequest
@@ -185,6 +188,7 @@ public sealed class PostWriter : IPostWriter
             LinkUrl = request.ArticleUrl,
             LinkTitle = request.ArticleTitle.Trim(),
             LinkDescription = request.ArticleSummary.Trim(),
+            ImageUrl = platform == SocialPlatforms.LinkedInOrganization && !string.IsNullOrWhiteSpace(request.ImageUrl) ? request.ImageUrl : null,
         },
         // Facebook reads the title, description and picture from the linked page itself.
         _ => new SocialPostRequest

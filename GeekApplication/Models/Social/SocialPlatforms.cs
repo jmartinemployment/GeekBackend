@@ -34,7 +34,10 @@ public static class SocialPostKinds
     /// <summary>A post that is only text: no link, no picture. A Facebook Page feed post with just a message.</summary>
     public const string Text = "text";
 
-    public static readonly IReadOnlyList<string> All = new[] { Link, Image, Text };
+    /// <summary>A post that is one video with commentary. A LinkedIn Page video post (Videos API upload, then Posts API).</summary>
+    public const string Video = "video";
+
+    public static readonly IReadOnlyList<string> All = new[] { Link, Image, Text, Video };
 }
 
 /// <summary>Reaction names as the platforms spell them. Facebook accepts only <see cref="Like"/> from a Page.</summary>
@@ -147,9 +150,9 @@ public sealed class SocialPlatformCapabilities
     public bool LinkPostTakesPreview { get; init; }
 
     /// <summary>
-    /// A link post may carry a picture GeekSocial sends by its address. False on Facebook, which reads the picture from
-    /// the linked page, and on LinkedIn, which takes a link's thumbnail only as an image uploaded to LinkedIn first
-    /// (Images API), which GeekSocial does not do yet.
+    /// A link post may carry a picture given by its address. False on Facebook, which reads the picture from the linked
+    /// page, and on a LinkedIn profile, which GeekSocial does not publish to. True on a LinkedIn Page, where GeekSocial
+    /// fetches the picture and uploads it to LinkedIn as the article's thumbnail (Images API).
     /// </summary>
     public bool LinkPostTakesPicture { get; init; }
 
@@ -224,15 +227,17 @@ public sealed class SocialPlatformCapabilities
             },
 
             // PLATFORM-CAPABILITIES.md 2b. Other members' comments may be kept 48 hours and a
-            // commenter's profile data cached 24 hours (section 5). PLATFORM-CAPABILITY-MATRIX.md: a text-only post and
-            // a link (article) post are both POST /rest/posts; the article carries its own title and description, and a
-            // thumbnail only as an uploaded image, which GeekSocial does not upload yet.
+            // commenter's profile data cached 24 hours (section 5). PLATFORM-CAPABILITY-MATRIX.md: text, link (article),
+            // picture and video posts are all POST /rest/posts; the article carries its own title and description, and
+            // a picture or video (or an article's thumbnail) only as bytes uploaded first through the Images or Videos
+            // API, which GeekSocial does from the public address the person gives.
             [SocialPlatforms.LinkedInOrganization] = new()
             {
                 Platform = SocialPlatforms.LinkedInOrganization,
-                PublishKinds = new[] { SocialPostKinds.Link, SocialPostKinds.Text },
+                PublishKinds = new[] { SocialPostKinds.Link, SocialPostKinds.Text, SocialPostKinds.Image, SocialPostKinds.Video },
                 LinkPostNeedsTitle = true,
                 LinkPostTakesPreview = true,
+                LinkPostTakesPicture = true,
                 CanReadComments = true,
                 CanReplyToComments = true,
                 ReactionTypes = LinkedInReactions,

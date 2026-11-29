@@ -86,8 +86,8 @@ public class SocialRequestValidatorTests
     [Fact]
     public void An_image_post_is_not_supported_where_the_matrix_has_not_verified_it()
     {
-        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Image(), Now), SocialFailureCodes.NotSupported);
         AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, Image(), Now), SocialFailureCodes.NotSupported);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.YouTube, Image(), Now), SocialFailureCodes.NotSupported);
     }
 
     private static SocialPostRequest Text() => new() { Kind = SocialPostKinds.Text, Text = "Open Saturday, 9 to 1." };
@@ -187,19 +187,60 @@ public class SocialRequestValidatorTests
         Assert.False(SocialPlatformCapabilities.For(SocialPlatforms.Facebook).LinkPostTakesPreview);
     }
 
-    [Theory]
-    [InlineData(SocialPlatforms.LinkedInOrganization)]
-    [InlineData(SocialPlatforms.LinkedInMember)]
-    public void A_LinkedIn_link_post_takes_no_picture_until_GeekSocial_uploads_it_to_LinkedIn(string platform)
+    [Fact]
+    public void A_LinkedIn_Page_link_post_takes_a_picture_and_a_LinkedIn_profile_link_post_does_not()
     {
         var request = Link();
         request.ImageUrl = "https://geekatyourspot.com/thumb.png";
 
-        AssertFails(SocialPostRequestValidator.Validate(platform, request, Now), SocialFailureCodes.NotSupported);
-        Assert.False(SocialPlatformCapabilities.For(platform).LinkPostTakesPicture);
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, request, Now).IsSuccess);
+        Assert.True(SocialPlatformCapabilities.For(SocialPlatforms.LinkedInOrganization).LinkPostTakesPicture);
 
-        request.ImageUrl = null;
-        Assert.True(SocialPostRequestValidator.Validate(platform, request, Now).IsSuccess);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, request, Now), SocialFailureCodes.NotSupported);
+        Assert.False(SocialPlatformCapabilities.For(SocialPlatforms.LinkedInMember).LinkPostTakesPicture);
+
+        request.ImageUrl = "http://geekatyourspot.com/thumb.png";
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, request, Now), SocialFailureCodes.InvalidRequest);
+    }
+
+    private static SocialPostRequest Video(string? address = "https://geekatyourspot.com/tour.mp4") => new()
+    {
+        Kind = SocialPostKinds.Video,
+        Text = "A one-minute tour.",
+        VideoUrl = address,
+    };
+
+    [Fact]
+    public void A_LinkedIn_Page_takes_a_picture_post_and_a_video_post_with_an_https_address()
+    {
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Image(), Now).IsSuccess);
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Video(), Now).IsSuccess);
+
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Video(null), Now), SocialFailureCodes.InvalidRequest);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Video("http://geekatyourspot.com/tour.mp4"), Now), SocialFailureCodes.InvalidRequest);
+    }
+
+    [Theory]
+    [InlineData(SocialPlatforms.Facebook)]
+    [InlineData(SocialPlatforms.Instagram)]
+    [InlineData(SocialPlatforms.LinkedInMember)]
+    [InlineData(SocialPlatforms.YouTube)]
+    public void Only_a_LinkedIn_Page_takes_a_video_post(string platform) =>
+        AssertFails(SocialPostRequestValidator.Validate(platform, Video(), Now), SocialFailureCodes.NotSupported);
+
+    [Fact]
+    public void A_video_post_carries_no_link_or_picture_and_no_other_post_carries_a_video()
+    {
+        var withLink = Video();
+        withLink.LinkUrl = "https://geekatyourspot.com";
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, withLink, Now), SocialFailureCodes.InvalidRequest);
+
+        var withPicture = Video();
+        withPicture.ImageUrl = "https://geekatyourspot.com/a.png";
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, withPicture, Now), SocialFailureCodes.InvalidRequest);
+
+        var text = new SocialPostRequest { Kind = SocialPostKinds.Text, Text = "Hello.", VideoUrl = "https://geekatyourspot.com/tour.mp4" };
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, text, Now), SocialFailureCodes.InvalidRequest);
     }
 
     [Fact]

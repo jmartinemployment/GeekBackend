@@ -73,6 +73,7 @@ public sealed class HeldPostRow
     public string ActorUserId { get; set; } = string.Empty;
     public string Text { get; set; } = string.Empty;
     public string? ImageUrl { get; set; }
+    public string? VideoUrl { get; set; }
     public string? LinkUrl { get; set; }
     public string? LinkTitle { get; set; }
     public string? LinkDescription { get; set; }
