@@ -47,7 +47,7 @@ public class LinkedInAccountConnectorTests
     }
 
     private const string GrantedToken =
-        """{"access_token":"PRIVATE-LI-TOKEN","expires_in":5184000,"scope":"rw_organization_admin,w_organization_social"}""";
+        """{"access_token":"PRIVATE-LI-TOKEN","expires_in":5184000,"scope":"rw_organization_admin,w_organization_social,r_organization_social_feed,w_organization_social_feed"}""";
 
     private const string TwoRoles =
         """{"elements":[{"role":"ADMINISTRATOR","state":"APPROVED","roleAssignee":"urn:li:person:P1","organization":"urn:li:organization:111"},{"role":"ADMINISTRATOR","state":"APPROVED","roleAssignee":"urn:li:person:P1","organizationTarget":"urn:li:organization:222"}],"paging":{"count":100,"start":0,"links":[]}}""";
@@ -95,7 +95,7 @@ public class LinkedInAccountConnectorTests
         Assert.Contains($"client_id={ClientId}", address, StringComparison.Ordinal);
         Assert.Contains("state=STATE1", address, StringComparison.Ordinal);
         Assert.Contains($"redirect_uri={Uri.EscapeDataString(Redirect.ToString())}", address, StringComparison.Ordinal);
-        Assert.Contains("scope=w_organization_social%20rw_organization_admin", address, StringComparison.Ordinal);
+        Assert.Contains("scope=w_organization_social%20rw_organization_admin%20r_organization_social_feed%20w_organization_social_feed", address, StringComparison.Ordinal);
         Assert.DoesNotContain(ClientSecret, address, StringComparison.Ordinal);
     }
 
@@ -181,6 +181,19 @@ public class LinkedInAccountConnectorTests
     }
 
     [Fact]
+    public async Task A_sign_in_that_did_not_grant_the_comment_scopes_is_refused_with_them_named()
+    {
+        var handler = LinkedIn(token: """{"access_token":"PRIVATE-LI-TOKEN","expires_in":5184000,"scope":"rw_organization_admin,w_organization_social"}""");
+
+        var connected = await Connector(handler).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.Equal(SocialFailureCodes.Forbidden, connected.ErrorCode);
+        Assert.Contains("r_organization_social_feed", connected.Error, StringComparison.Ordinal);
+        Assert.Contains("w_organization_social_feed", connected.Error, StringComparison.Ordinal);
+        Assert.Single(handler.Calls);
+    }
+
+    [Fact]
     public async Task A_login_that_administers_no_Page_is_refused_and_says_so()
     {
         var handler = LinkedIn(roles: """{"elements":[],"paging":{"count":100,"start":0}}""");
@@ -258,7 +271,7 @@ public class LinkedInAccountConnectorTests
     [Fact]
     public async Task A_token_without_its_lifetime_is_refused()
     {
-        var handler = LinkedIn(token: """{"access_token":"PRIVATE-LI-TOKEN","scope":"rw_organization_admin,w_organization_social"}""");
+        var handler = LinkedIn(token: """{"access_token":"PRIVATE-LI-TOKEN","scope":"rw_organization_admin,w_organization_social,r_organization_social_feed,w_organization_social_feed"}""");
 
         var connected = await Connector(handler).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
 

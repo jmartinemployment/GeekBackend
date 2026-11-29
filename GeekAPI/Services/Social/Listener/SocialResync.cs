@@ -125,10 +125,11 @@ public sealed class SocialResync
         ReceivedAt = _clock.GetUtcNow().UtcDateTime,
     };
 
-    /// <summary>The key the platform's webhook reader gives a created comment. Only Facebook has a reader today.</summary>
+    /// <summary>The key the platform's reader gives a created comment, so a comment is stored once however it arrives.</summary>
     internal static string CreatedEventId(string platform, string platformCommentId) => platform switch
     {
         SocialPlatforms.Facebook => Meta.MetaEngagementReader.CreatedCommentEventId(platformCommentId),
+        SocialPlatforms.LinkedInOrganization => LinkedIn.LinkedInEngagementReader.CreatedCommentEventId(platformCommentId),
         _ => throw new ArgumentException($"No resync key is defined for {platform}.", nameof(platform)),
     };
 

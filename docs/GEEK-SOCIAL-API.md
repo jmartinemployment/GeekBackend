@@ -101,7 +101,8 @@ approves every reply. A body with any other field, such as the removed `autoSend
 rather than half-applied.
 
 `POST api/social/accounts/{id}/resync` reads the comments under the account's stored posts and stores
-any the webhooks missed. Returns `{ "postsRead": 3, "commentsRead": 40, "stored": 2 }`.
+any the webhooks missed. Returns `{ "postsRead": 3, "commentsRead": 40, "stored": 2 }`. For a LinkedIn Page this is the
+only way comments arrive (see the LinkedIn section).
 
 `DELETE api/social/accounts/{id}` disconnects the account. Meta is told to stop sending the Page's events first,
 while GeekSocial still holds a token to say so with; then, in one transaction, the account's action rows, reply
@@ -174,14 +175,15 @@ with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN
 
 1. `POST api/social/connect/linkedin/start` with `{ "redirectUri": "https://geek-social.geekatyourspot.com/connect/linkedin/callback" }`
    returns `{ "authorizationUrl": "https://www.linkedin.com/oauth/v2/authorization?..." }`. It asks for
-   `w_organization_social` and `rw_organization_admin`.
+   `w_organization_social`, `rw_organization_admin`, `r_organization_social_feed` and `w_organization_social_feed` (the
+   last two are the scopes LinkedIn's Comments and Reactions pages name; the LinkedIn app must be granted all four).
 2. LinkedIn sends the browser back to `redirectUri` with `?code=...&state=...` (or `?error=...`).
 3. `POST api/social/connect/linkedin/complete` with `{ "code": "...", "state": "...", "redirectUri": "<the same address>" }`
    answers as the Facebook connect does. Each company Page the person is an approved ADMINISTRATOR of
    (`GET /rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED`) is stored as an account with `platform`
    `linkedin_organization`, its numeric organization id and its `localizedName`, holding the person's token.
 
-- A sign-in whose token answer does not grant both scopes is refused `forbidden`, naming the scope.
+- A sign-in whose token answer does not grant all four scopes is refused `forbidden`, naming the missing ones.
 - A login that administers no Page is refused `forbidden`.
 - A Page LinkedIn will not describe (403 or 404) is left out, and `notices` names it.
 - Every subscription is `active: false`: LinkedIn sends Page events only to apps with Standard access, and nothing is subscribed.
@@ -201,6 +203,18 @@ with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN
   means nothing was posted, and says so. Not proven against LinkedIn, and LinkedIn's pages do not say whether a post may
   name a video still processing: the post is sent right after the finalize step and LinkedIn's answer is reported.
   LinkedIn has no scheduling field; GeekSocial holds the post (with its `videoUrl`) and sends it at its time.
+- Comments: Resync reads the comments under the Page's stored posts, `GET /rest/socialActions/{postUrn}/comments`, each
+  keyed by its `commentUrn` (stored once however often it is read). LinkedIn's comment carries the commenter's URN and
+  no name, so no name is stored. LinkedIn's page shows no paging object; when an answer carries one the next page is
+  read, and when it carries none the answer is the whole list. Replies listed under a comment's own URN are not read.
+  The comment text is kept 48 hours, as LinkedIn's terms allow. LinkedIn webhooks are not taken: LinkedIn sends them
+  only to apps with webhook access and its page contradicts itself on whether a comment notification carries the text,
+  so there is no LinkedIn webhook route.
+- Replies and reactions, as the Page: a reply is `POST /rest/socialActions/{commentUrn}/comments` with `actor` (the
+  Page), `object` (the post), `message.text` and `parentComment`, its id read from `x-restli-id`; a reaction is
+  `POST /rest/reactions?actor={Page URN}` with `root` (a comment or post URN) and `reactionType` (LIKE, PRAISE, EMPATHY,
+  INTEREST, APPRECIATION or ENTERTAINMENT; MAYBE is refused), its id read from the body. A person approves every reply
+  first, as on Facebook. Not proven against LinkedIn.
 - The app's Accounts page has "Connect a LinkedIn Page"; LinkedIn returns to `/connect/linkedin/callback`.
 
 The redirect address must be listed under the LinkedIn app's Auth tab, Authorized redirect URLs.

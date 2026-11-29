@@ -45,9 +45,11 @@ public sealed partial class LinkedInClient
     }
 
     /// <summary>
-    /// POST that creates something people see (a post). One attempt. LinkedIn answers 201 with the new entity's URN in the
-    /// <c>x-restli-id</c> header (Posts API). Any answer that does not prove LinkedIn refused the call is outcome_unknown:
-    /// a timeout, a connection that broke after the request left, a 5xx, or a success with no URN.
+    /// POST that creates something people see (a post, a comment, a reaction). One attempt. LinkedIn answers with the new
+    /// entity's id in the <c>x-restli-id</c> header (Posts and Comments APIs) or, where its page shows none, in the body's
+    /// <c>id</c> (Reactions API: "the reaction id is in the response body"). Any answer that does not prove LinkedIn refused
+    /// the call is outcome_unknown: a timeout, a connection that broke after the request left, a 5xx, or a success with
+    /// no id.
     /// </summary>
     public async Task<Result<string>> CreateAsync(string path, string jsonBody, SocialToken token, CancellationToken ct)
     {
@@ -75,9 +77,11 @@ public sealed partial class LinkedInClient
             if (response.IsSuccessStatusCode)
             {
                 var id = response.Headers.TryGetValues("x-restli-id", out var values) ? values.FirstOrDefault() : null;
+                if (string.IsNullOrWhiteSpace(id))
+                    id = await BodyIdAsync(response, ct).ConfigureAwait(false);
                 return string.IsNullOrWhiteSpace(id)
                     ? Result<string>.Failure(
-                        $"LinkedIn answered HTTP {(int)response.StatusCode} and returned no post id." + UnknownAdvice, SocialFailureCodes.OutcomeUnknown)
+                        $"LinkedIn answered HTTP {(int)response.StatusCode} and returned no id." + UnknownAdvice, SocialFailureCodes.OutcomeUnknown)
                     : Result<string>.Success(id.Trim());
             }
 
@@ -130,6 +134,26 @@ public sealed partial class LinkedInClient
             {
                 return Result<JsonElement?>.Failure("LinkedIn answered with a body that is not JSON.", SocialFailureCodes.PlatformRejected);
             }
+        }
+    }
+
+    /// <summary>The body's <c>id</c> string, or null when the body is empty, not JSON, or has none.</summary>
+    private static async Task<string?> BodyIdAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(body))
+            return null;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+                    ? id.GetString()
+                    : null;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

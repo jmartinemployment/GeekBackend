@@ -11,13 +11,18 @@ public sealed class LinkedInOptions
     public const string ClientSecretVariable = "GEEK_SOCIAL_LINKEDIN_CLIENT_SECRET";
 
     /// <summary>
-    /// The scopes the connect asks for: posting as the company Page (<c>w_organization_social</c>, Posts API) and listing
+    /// The scopes the connect asks for: posting as the company Page (<c>w_organization_social</c>, Posts API), listing
     /// and naming the Pages the person administers (<c>rw_organization_admin</c>, Organization Lookup API; the access
-    /// control page lists it with <c>r_organization_admin</c> and does not say which one its finder needs). LinkedIn
-    /// invalidates every earlier token when a later login asks for a different set of scopes, so adding comment reading
-    /// later means every LinkedIn Page reconnects once.
+    /// control page lists it with <c>r_organization_admin</c> and does not say which one its finder needs), and reading
+    /// and writing comments and reactions as the Page (<c>r_organization_social_feed</c> and
+    /// <c>w_organization_social_feed</c>, the scopes the Comments and Reactions API pages name). LinkedIn invalidates
+    /// every earlier token when a later login asks for a different set of scopes, so the comment scopes were added
+    /// (2026-11-29) before any Page was connected.
     /// </summary>
-    public static readonly IReadOnlyList<string> Scopes = new[] { "w_organization_social", "rw_organization_admin" };
+    public static readonly IReadOnlyList<string> Scopes = new[]
+    {
+        "w_organization_social", "rw_organization_admin", "r_organization_social_feed", "w_organization_social_feed",
+    };
 
     public string? ClientId { get; init; }
 

@@ -223,6 +223,14 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialEngagementWriter>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaEngagementWriter(sp.GetRequiredService<MetaGraphClient>()));
+        // LinkedIn company Pages: comments are read by Resync (no webhook route: see LinkedInEngagementReader), and
+        // replies and reactions are sent as the Page.
+        services.AddKeyedScoped<ISocialEngagementReader>(
+            SocialPlatforms.LinkedInOrganization,
+            (sp, _) => new LinkedInEngagementReader(sp.GetRequiredService<LinkedInClient>()));
+        services.AddKeyedScoped<ISocialEngagementWriter>(
+            SocialPlatforms.LinkedInOrganization,
+            (sp, _) => new LinkedInEngagementWriter(sp.GetRequiredService<LinkedInClient>()));
 
         services.AddScoped<SocialSender>();
         services.AddScoped<ISocialSendStep, SocialSendStep>();
