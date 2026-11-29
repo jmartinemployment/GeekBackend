@@ -373,13 +373,15 @@ No research existed for Nextdoor. This row was read from Nextdoor's own pages on
 `help.nextdoor.com` did not load (certificate error), so help-centre facts come from `business.nextdoor.com` and
 `blog.nextdoor.com`. Sources are listed below the table by letter.
 
-**Decision needed.** The roadmap says "posts are planned and approved in GeekSocial; there is no Share Plugin.
+**Update 2026-11-29.** Jeff, 2026-11-29: "Nextdoor is an odd ball, because no fully automated workflow exists, only a plug-in." That agrees with the finding below: the API is closed beta and its form excludes promoting a business, so the API the plan waited for is not forthcoming for this use, and the plugin is the open route. Jeff's 2026-11-18 choice not to use the plugin was made expecting an API. Whether Nextdoor is a person-completed hand-off or is dropped is open.
+
+**Decision needed (as written 2026-11-18, before the update above).** The roadmap said "posts are planned and approved in GeekSocial; there is no Share Plugin.
 Publishing goes through Nextdoor's API once access exists." (`geek-social/plans/geek-social-roadmap-2026-11-18.md:43`). Nextdoor's own Publish API
 application form says: "The Publish API is approved only for the following use cases: public agency
 communications, emergency alerts, local news, local events, and marketplace listings." and "It is not available for
 promoting your own business or your clients' businesses." [F]. Checked again at the source on 2026-11-18. So
-the API the roadmap waits for may never be granted for GeekSocial's use. (The Share Plugin is not used, by
-decision; Nextdoor's access page lists it as an open offering needing no approval [AV].)
+the API the roadmap waits for may never be granted for GeekSocial's use. (The Share Plugin was not used, by
+Jeff's 2026-11-18 decision, made expecting an API; Nextdoor's access page lists it as an open offering needing no approval [AV].)
 
 | Field | Fact | Source |
 |---|---|---|

@@ -350,7 +350,7 @@ Keys: P-spec `https://raw.githubusercontent.com/pinterest/api-description/main/v
 ## Nextdoor (Publish API, "currently in closed BETA")
 
 Nextdoor's application form excludes promoting a business (`PLATFORM-ACCESS-REGISTER.md`, Nextdoor). The
-operations are recorded for that decision. Paths are relative to `https://nextdoor.com/external/api/partner/v1`.
+operations are recorded for that decision. These are Publish API operations, which GeekSocial may never be granted; no fully automated Nextdoor publishing exists (Jeff, 2026-11-29, "Nextdoor is an odd ball, because no fully automated workflow exists, only a plug-in."). Nothing here is built. Paths are relative to `https://nextdoor.com/external/api/partner/v1`.
 
 Keys: under `https://developer.nextdoor.com/reference/`: N-create `create-post.md`, N-event `create-event-post.md`,
 N-edit `edit-a-post.md`, N-del `delete-a-post.md`, N-comment `create-comment-to-a-post-create-reply-to-a-comment.md`,

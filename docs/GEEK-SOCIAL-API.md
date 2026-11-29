@@ -24,7 +24,7 @@ own SQL is tested only by the integration tests, which run with `TEST_DATABASE_U
 
 **Platforms.** GeekSocial is multi-platform. In scope:
 - Facebook, Instagram, LinkedIn (page and profile), Google Business Profile, X, TikTok, YouTube and Pinterest.
-- Nextdoor, planned and approved in GeekSocial, publishing through Nextdoor's API once access exists.
+- Nextdoor is not a connector: no fully automated publishing exists (see `GEEKSOCIAL-SCOPE.md`). Whether it becomes a person-completed hand-off or is dropped is open. No route exists for it.
 
 Only Facebook is built, so `platform` is `facebook` in every example below and the connect routes are Meta's. GeekSocial owns the app on each network, and a tenant connects by signing in. Accounts, drafts, comments, posts and audit rows already carry `platform`; each other platform still needs its own connector and connect routes. The scope is in `docs/GEEKSOCIAL-SCOPE.md`; the plan of work is `geek-social/plans/geek-social-roadmap-2026-11-18.md`.
 
