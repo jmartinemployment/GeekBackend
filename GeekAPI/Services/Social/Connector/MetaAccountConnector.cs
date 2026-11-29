@@ -359,7 +359,16 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
                 var answer = await _graph.GetAsync($"{Uri.EscapeDataString(businessId)}/{edge}", token, query, ct).ConfigureAwait(false);
                 if (!answer.IsSuccess)
                 {
-                    if (answer.ErrorCode == SocialFailureCodes.Forbidden)
+                    // Meta's Business reference (Graph API v27) lists no readable owned_ad_accounts or client_ad_accounts
+                    // edge, only pending_owned_ad_accounts and pending_client_ad_accounts, and Meta answers these two with
+                    // error 100 (checked 2026-11-29 against the live connect, which failed on owned_ad_accounts). Until the
+                    // route that lists a business's ad accounts is settled, a refusal of those two edges is reported as a
+                    // shortfall with Meta's own code and trace id, so the pixels and catalogs are still stored. It is
+                    // never silent: the shortfall is returned to the caller and logged. Any other edge that Meta rejects
+                    // still stops the listing.
+                    var adAccountEdgeRejected = kind == BusinessAssetKinds.AdAccount
+                        && answer.ErrorCode == SocialFailureCodes.PlatformRejected;
+                    if (answer.ErrorCode == SocialFailureCodes.Forbidden || adAccountEdgeRejected)
                     {
                         listing.NotGranted.Add(new BusinessAssetShortfall
                         {

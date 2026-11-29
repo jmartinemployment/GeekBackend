@@ -68,6 +68,75 @@ public class MetaAccountConnectorTests
         new(options ?? Options(), new MetaGraphClient(new HttpClient(handler) { BaseAddress = new Uri("https://graph.facebook.test/") }),
             new MetaEngagementReaderTests.FixedClock(Now));
 
+    private static Recorder BusinessEdges(Func<string, HttpResponseMessage> edge) => new()
+    {
+        Respond = (request, _) => edge(request.RequestUri!.AbsolutePath.Split('/')[^1]),
+    };
+
+    private const string Refused100 = """{"error":{"code":100,"message":"PRIVATE","fbtrace_id":"TRACE1"}}""";
+
+    private static readonly SocialToken BusinessToken = new("PRIVATE-BUSINESS-TOKEN", Now.UtcDateTime.AddDays(60));
+
+    [Fact]
+    public async Task Ad_account_edges_Meta_rejects_are_reported_as_a_shortfall_and_the_pixels_and_catalogs_are_still_listed()
+    {
+        var handler = BusinessEdges(edge => edge switch
+        {
+            "owned_ad_accounts" or "client_ad_accounts" => ScriptedModelHandler.Json(HttpStatusCode.BadRequest, Refused100),
+            "owned_pixels" => ScriptedModelHandler.Json(HttpStatusCode.OK, """{"data":[{"id":"PIXEL1","name":"Site pixel"}]}"""),
+            "owned_product_catalogs" => ScriptedModelHandler.Json(HttpStatusCode.OK, """{"data":[{"id":"CAT1","name":"Shop"}]}"""),
+            _ => ScriptedModelHandler.Json(HttpStatusCode.OK, """{"data":[]}"""),
+        });
+
+        var listed = await Connector(handler).ListBusinessAssetsAsync("BUSINESS1", BusinessToken);
+
+        Assert.True(listed.IsSuccess, listed.Error);
+        Assert.Equal(new[] { "CAT1", "PIXEL1" }, listed.Value!.Assets.Select(a => a.PlatformAssetId).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        Assert.Equal(2, listed.Value.NotGranted.Count);
+        Assert.All(listed.Value.NotGranted, s =>
+        {
+            Assert.Equal(BusinessAssetKinds.AdAccount, s.Kind);
+            Assert.Equal(SocialFailureCodes.PlatformRejected, s.Code);
+            Assert.Contains("error 100", s.Error, StringComparison.Ordinal);
+            Assert.Contains("TRACE1", s.Error, StringComparison.Ordinal);
+            Assert.DoesNotContain("PRIVATE", s.Error, StringComparison.Ordinal);   // still none of Meta's words
+        });
+        Assert.Equal(
+            new[] { BusinessAssetRelations.Client, BusinessAssetRelations.Owned },
+            listed.Value.NotGranted.Select(s => s.Relation).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+    }
+
+    [Theory]
+    [InlineData("owned_pixels")]
+    [InlineData("client_pixels")]
+    [InlineData("owned_product_catalogs")]
+    [InlineData("client_product_catalogs")]
+    public async Task A_pixel_or_catalog_edge_Meta_rejects_still_stops_the_listing_so_nothing_half_is_stored(string rejected)
+    {
+        var handler = BusinessEdges(edge => edge == rejected
+            ? ScriptedModelHandler.Json(HttpStatusCode.BadRequest, Refused100)
+            : ScriptedModelHandler.Json(HttpStatusCode.OK, """{"data":[]}"""));
+
+        var listed = await Connector(handler).ListBusinessAssetsAsync("BUSINESS1", BusinessToken);
+
+        Assert.False(listed.IsSuccess);
+        Assert.Equal(SocialFailureCodes.PlatformRejected, listed.ErrorCode);
+        Assert.Contains(rejected, listed.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_ad_account_edge_that_fails_for_any_other_reason_still_stops_the_listing()
+    {
+        var handler = BusinessEdges(edge => edge == "owned_ad_accounts"
+            ? ScriptedModelHandler.Json(HttpStatusCode.ServiceUnavailable, """{"error":{"code":2,"fbtrace_id":"T"}}""")
+            : ScriptedModelHandler.Json(HttpStatusCode.OK, """{"data":[]}"""));
+
+        var listed = await Connector(handler).ListBusinessAssetsAsync("BUSINESS1", BusinessToken);
+
+        Assert.False(listed.IsSuccess);
+        Assert.Equal(SocialFailureCodes.PlatformUnavailable, listed.ErrorCode);
+    }
+
     [Fact]
     public void The_consent_address_names_the_app_the_login_configuration_the_state_and_the_return_address()
     {
