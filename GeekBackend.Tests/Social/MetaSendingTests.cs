@@ -134,7 +134,28 @@ public class MetaSendingTests
     }
 
     [Fact]
-    public async Task A_picture_post_is_refused_with_a_schedule_before_any_call()
+    public async Task A_scheduled_picture_post_is_sent_to_the_page_photos_unpublished_with_its_time()
+    {
+        var handler = Answer(HttpStatusCode.OK, """{"id":"PHOTO2","post_id":"PAGE1_POST10"}""");
+        var post = new SocialPostRequest
+        {
+            Kind = SocialPostKinds.Image,
+            Text = "Our new shop sign.",
+            ImageUrl = "https://geekatyourspot.com/images/sign.jpg",
+            ScheduledFor = Now.UtcDateTime.AddHours(2),
+        };
+
+        var result = await Publisher(handler).PublishAsync(Page, Token, post);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.True(result.Value!.Scheduled);
+        Assert.EndsWith($"/{MetaOptions.GraphVersion}/{PageId}/photos", handler.LastRequest!.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+        Assert.Contains("published=false", handler.LastBody, StringComparison.Ordinal);
+        Assert.Contains($"scheduled_publish_time={Now.AddHours(2).ToUnixTimeSeconds()}", handler.LastBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_scheduled_picture_answered_with_only_the_photo_id_names_the_scheduled_photo()
     {
         var post = new SocialPostRequest
         {
@@ -144,9 +165,27 @@ public class MetaSendingTests
             ScheduledFor = Now.UtcDateTime.AddHours(2),
         };
 
+        var result = await Publisher(Answer(HttpStatusCode.OK, """{"id":"PHOTO3"}""")).PublishAsync(Page, Token, post);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal("PHOTO3", result.Value!.PlatformPostId);
+        Assert.True(result.Value.Scheduled);
+    }
+
+    [Fact]
+    public async Task A_picture_post_for_a_time_outside_the_window_is_refused_before_any_call()
+    {
+        var post = new SocialPostRequest
+        {
+            Kind = SocialPostKinds.Image,
+            Text = "Our new shop sign.",
+            ImageUrl = "https://geekatyourspot.com/images/sign.jpg",
+            ScheduledFor = Now.UtcDateTime.AddMinutes(5),
+        };
+
         var result = await Publisher(NoCall()).PublishAsync(Page, Token, post);
 
-        Assert.Equal(SocialFailureCodes.NotSupported, result.ErrorCode);
+        Assert.Equal(SocialFailureCodes.InvalidRequest, result.ErrorCode);
     }
 
     [Fact]

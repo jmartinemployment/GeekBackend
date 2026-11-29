@@ -126,7 +126,7 @@ public class SocialRequestValidatorTests
     }
 
     [Fact]
-    public void Facebook_publishes_a_picture_post_with_a_public_https_image_and_no_link_and_no_schedule()
+    public void Facebook_publishes_a_picture_post_with_a_public_https_image_and_no_link_and_may_schedule_it()
     {
         Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, Image(), Now).IsSuccess);
 
@@ -144,7 +144,16 @@ public class SocialRequestValidatorTests
 
         var scheduled = Image();
         scheduled.ScheduledFor = Now.AddHours(2);
-        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, scheduled, Now), SocialFailureCodes.NotSupported);
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, scheduled, Now).IsSuccess);
+
+        var tooSoon = Image();
+        tooSoon.ScheduledFor = Now.AddMinutes(5);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Facebook, tooSoon, Now), SocialFailureCodes.InvalidRequest);
+
+        // Instagram's API has no way to schedule a post, so a scheduled picture is refused there.
+        var instagram = Image();
+        instagram.ScheduledFor = Now.AddHours(2);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Instagram, instagram, Now), SocialFailureCodes.NotSupported);
     }
 
     [Theory]

@@ -54,10 +54,6 @@ public static class SocialPostRequestValidator
                 || !string.IsNullOrWhiteSpace(request.LinkTitle)
                 || !string.IsNullOrWhiteSpace(request.LinkDescription))
                 return Result.Failure("A picture post carries no link.", SocialFailureCodes.InvalidRequest);
-
-            if (request.ScheduledFor is not null)
-                return Result.Failure(
-                    $"A {platform} picture post publishes now; scheduling one is not supported.", SocialFailureCodes.NotSupported);
         }
 
         if (request.Kind == SocialPostKinds.Image || capabilities.PostNeedsImageUrl)

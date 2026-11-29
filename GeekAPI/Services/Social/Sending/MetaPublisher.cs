@@ -10,7 +10,7 @@ namespace GeekAPI.Services.Social.Sending;
 /// <summary>
 /// Publishes one post to a Facebook Page. A link post is <c>POST /{page-id}/feed</c> with <c>message</c> and
 /// <c>link</c>; a text post is the same call with <c>message</c> alone; a photo post is
-/// <c>POST /{page-id}/photos</c> with <c>url</c> and <c>caption</c>. A link or text post may be scheduled with
+/// <c>POST /{page-id}/photos</c> with <c>url</c> and <c>caption</c>. Any of the three may be scheduled with
 /// <c>published=false</c> and <c>scheduled_publish_time</c> (docs/PLATFORM-CAPABILITIES.md 2a). One attempt; an
 /// answer that does not prove Meta refused it is outcome_unknown. Only <see cref="SocialSender"/> calls it.
 /// </summary>
@@ -73,8 +73,13 @@ public sealed class MetaPublisher : ISocialPublisher
         if (!answer.IsSuccess)
             return Result<SocialPostResult>.Failure(answer.Error!, answer.ErrorCode!);
 
-        // The photos edge answers with the photo's own id and, as post_id, the Page post that shows it.
-        var id = isPhoto ? MetaAnswers.StringOf(answer.Value, "post_id") : MetaAnswers.IdOf(answer.Value);
+        // The photos edge answers with the photo's own id and, as post_id, the Page post that shows it. A photo
+        // scheduled with published=false may come back with no post_id yet: the photo's id then names the
+        // scheduled item. Meta's photo reference does not say which; the first live scheduled photo settles it.
+        var id = isPhoto
+            ? MetaAnswers.StringOf(answer.Value, "post_id")
+                ?? (request.ScheduledFor is not null ? MetaAnswers.IdOf(answer.Value) : null)
+            : MetaAnswers.IdOf(answer.Value);
         if (id is null)
             return Result<SocialPostResult>.Failure(
                 "Meta accepted the post and returned no id. It may be live: check the Page.", SocialFailureCodes.OutcomeUnknown);
