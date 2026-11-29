@@ -198,6 +198,34 @@ public sealed class HttpSocialRepository : ISocialStore, ISocialAccountRemover
     public Task<Result<SocialTenantStatus>> GetTenantStatusAsync(Guid tenantId, int failureLimit, CancellationToken ct = default) =>
         SendAsync<SocialTenantStatus>(tenantId, HttpMethod.Get, $"repo/social/status?failureLimit={failureLimit}", null, ct);
 
+    // ----- Held posts -----
+
+    public Task<Result<HeldPost>> HoldPostAsync(Guid tenantId, HoldPostCommand command, CancellationToken ct = default) =>
+        SendAsync<HeldPost>(tenantId, HttpMethod.Post, "repo/social/held-posts", command, ct);
+
+    public async Task<Result<IReadOnlyList<HeldPost>>> ListHeldPostsAsync(Guid tenantId, int limit, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<HeldPost>>(
+            tenantId, HttpMethod.Get, $"repo/social/held-posts?limit={limit}", null, ct).ConfigureAwait(false));
+
+    public async Task<Result<IReadOnlyList<HeldPost>>> ListQueuedHeldPostsAsync(CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<HeldPost>>(
+            null, HttpMethod.Get, "repo/social/held-posts/queued", null, ct).ConfigureAwait(false));
+
+    public Task<Result<HeldPost>> CancelHeldPostAsync(Guid tenantId, Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default) =>
+        SendAsync<HeldPost>(tenantId, HttpMethod.Post, $"repo/social/held-posts/{heldPostId}/cancel", command, ct);
+
+    public Task<Result<HeldPost>> ClaimHeldPostAsync(Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default) =>
+        SendAsync<HeldPost>(null, HttpMethod.Post, $"repo/social/held-posts/{heldPostId}/claim", command, ct);
+
+    public Task<Result<HeldPostTarget>> RecordHeldTargetOutcomeAsync(Guid heldPostId, Guid targetId, RecordHeldTargetOutcomeCommand command, CancellationToken ct = default) =>
+        SendAsync<HeldPostTarget>(null, HttpMethod.Put, $"repo/social/held-posts/{heldPostId}/targets/{targetId}", command, ct);
+
+    public Task<Result<HeldPost>> FinishHeldPostAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct = default) =>
+        SendAsync<HeldPost>(null, HttpMethod.Post, $"repo/social/held-posts/{heldPostId}/finish", command, ct);
+
+    public Task<Result<SocialStaleHeldPosts>> FailStaleHeldPostsAsync(FailStaleHeldPostsCommand command, CancellationToken ct = default) =>
+        SendAsync<SocialStaleHeldPosts>(null, HttpMethod.Post, "repo/social/held-posts/fail-stale", command, ct);
+
     // ----- Retention and recovery -----
 
     public Task<Result<SocialPurgeResult>> PurgeExpiredAsync(DateTime asOf, CancellationToken ct = default) =>

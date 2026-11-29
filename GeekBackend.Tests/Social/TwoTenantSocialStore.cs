@@ -502,6 +502,105 @@ internal sealed class TwoTenantSocialStore : ISocialStore
         }));
     }
 
+    // ----- Held posts -----
+
+    private readonly List<HeldPost> _heldPosts = new();
+
+    public Task<Result<HeldPost>> HoldPostAsync(Guid tenantId, HoldPostCommand command, CancellationToken ct = default)
+    {
+        var targets = new List<HeldPostTarget>();
+        var held = new HeldPost
+        {
+            Id = Guid.NewGuid(), TenantId = Asked(tenantId), ActorUserId = command.ActorUserId, Text = command.Text,
+            ImageUrl = command.ImageUrl, LinkUrl = command.LinkUrl, LinkTitle = command.LinkTitle, LinkDescription = command.LinkDescription,
+            PublishAt = command.PublishAt, Status = SocialHeldPostStatuses.Queued, CreatedAt = command.At,
+        };
+        foreach (var target in command.Targets)
+        {
+            if (OwnedAccount(tenantId, target.AccountId) is not { } account)
+                return NotFound<HeldPost>("account");
+            targets.Add(new HeldPostTarget
+            {
+                Id = Guid.NewGuid(), HeldPostId = held.Id, AccountId = account.Id, Platform = account.Platform,
+                Kind = target.Kind, Status = SocialHeldTargetStatuses.Queued,
+            });
+        }
+        held.Targets = targets;
+        _heldPosts.Add(held);
+        return Answer(Result<HeldPost>.Success(held));
+    }
+
+    public Task<Result<IReadOnlyList<HeldPost>>> ListHeldPostsAsync(Guid tenantId, int limit, CancellationToken ct = default) =>
+        Answer(Result<IReadOnlyList<HeldPost>>.Success(_heldPosts
+            .Where(p => p.TenantId == Asked(tenantId))
+            .OrderByDescending(p => p.CreatedAt).Take(limit <= 0 ? 50 : limit).ToList()));
+
+    public Task<Result<IReadOnlyList<HeldPost>>> ListQueuedHeldPostsAsync(CancellationToken ct = default)
+    {
+        AcrossTenantCalls.Add(nameof(ListQueuedHeldPostsAsync));
+        return Answer(Result<IReadOnlyList<HeldPost>>.Success(_heldPosts
+            .Where(p => p.Status == SocialHeldPostStatuses.Queued).OrderBy(p => p.PublishAt).ToList()));
+    }
+
+    public Task<Result<HeldPost>> CancelHeldPostAsync(Guid tenantId, Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default)
+    {
+        var held = _heldPosts.FirstOrDefault(p => p.Id == heldPostId && p.TenantId == Asked(tenantId));
+        if (held is null) return NotFound<HeldPost>("post");
+        if (held.Status != SocialHeldPostStatuses.Queued)
+            return Answer(Result<HeldPost>.Failure($"The post is {held.Status}; only a queued post can be cancelled.", SocialFailureCodes.Conflict));
+        held.Status = SocialHeldPostStatuses.Cancelled;
+        held.FinishedAt = command.At;
+        foreach (var target in held.Targets.Where(t => t.Status == SocialHeldTargetStatuses.Queued)) target.Status = SocialHeldTargetStatuses.Cancelled;
+        return Answer(Result<HeldPost>.Success(held));
+    }
+
+    public Task<Result<HeldPost>> ClaimHeldPostAsync(Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default)
+    {
+        AcrossTenantCalls.Add(nameof(ClaimHeldPostAsync));
+        var held = _heldPosts.FirstOrDefault(p => p.Id == heldPostId);
+        if (held is null) return NotFound<HeldPost>("post");
+        if (held.Status != SocialHeldPostStatuses.Queued)
+            return Answer(Result<HeldPost>.Failure($"The post is {held.Status}, not queued.", SocialFailureCodes.Conflict));
+        held.Status = SocialHeldPostStatuses.Processing;
+        held.ClaimedAt = command.At;
+        return Answer(Result<HeldPost>.Success(held));
+    }
+
+    public Task<Result<HeldPostTarget>> RecordHeldTargetOutcomeAsync(Guid heldPostId, Guid targetId, RecordHeldTargetOutcomeCommand command, CancellationToken ct = default)
+    {
+        AcrossTenantCalls.Add(nameof(RecordHeldTargetOutcomeAsync));
+        var target = _heldPosts.FirstOrDefault(p => p.Id == heldPostId)?.Targets.FirstOrDefault(t => t.Id == targetId);
+        if (target is null) return NotFound<HeldPostTarget>("target");
+        target.Status = command.Status;
+        target.PlatformPostId = command.PlatformPostId;
+        target.FailureCode = command.FailureCode;
+        target.FailureText = command.FailureText;
+        target.AttemptedAt = command.At;
+        return Answer(Result<HeldPostTarget>.Success(target));
+    }
+
+    public Task<Result<HeldPost>> FinishHeldPostAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct = default)
+    {
+        AcrossTenantCalls.Add(nameof(FinishHeldPostAsync));
+        var held = _heldPosts.FirstOrDefault(p => p.Id == heldPostId);
+        if (held is null) return NotFound<HeldPost>("post");
+        held.Status = command.Status;
+        held.FinishedAt = command.At;
+        return Answer(Result<HeldPost>.Success(held));
+    }
+
+    public Task<Result<SocialStaleHeldPosts>> FailStaleHeldPostsAsync(FailStaleHeldPostsCommand command, CancellationToken ct = default)
+    {
+        AcrossTenantCalls.Add(nameof(FailStaleHeldPostsAsync));
+        var stale = _heldPosts.Where(p => p.Status == SocialHeldPostStatuses.Processing && p.ClaimedAt < command.ClaimedBefore).ToList();
+        foreach (var held in stale)
+        {
+            held.Status = SocialHeldPostStatuses.Failed;
+            held.FinishedAt = command.At;
+        }
+        return Answer(Result<SocialStaleHeldPosts>.Success(new SocialStaleHeldPosts { HeldPostIds = stale.Select(p => p.Id).ToList() }));
+    }
+
     // ----- Retention and recovery (platform operations) -----
 
     public Task<Result<SocialPurgeResult>> PurgeExpiredAsync(DateTime asOf, CancellationToken ct = default)

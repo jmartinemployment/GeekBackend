@@ -24,6 +24,8 @@ public sealed class SocialDbContext(DbContextOptions<SocialDbContext> options) :
     public DbSet<BusinessConnectionRow> BusinessConnections => Set<BusinessConnectionRow>();
     public DbSet<BusinessAssetRow> BusinessAssets => Set<BusinessAssetRow>();
     public DbSet<SocialPostRow> Posts => Set<SocialPostRow>();
+    public DbSet<HeldPostRow> HeldPosts => Set<HeldPostRow>();
+    public DbSet<HeldPostTargetRow> HeldPostTargets => Set<HeldPostTargetRow>();
     public DbSet<EngagementEventRow> Events => Set<EngagementEventRow>();
     public DbSet<ReplyDraftRow> Drafts => Set<ReplyDraftRow>();
     public DbSet<ActionAuditRow> Audit => Set<ActionAuditRow>();
@@ -70,6 +72,18 @@ public sealed class SocialDbContext(DbContextOptions<SocialDbContext> options) :
             e.ToTable("social_posts", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.AccountId, x.PlatformPostId }).IsUnique().HasDatabaseName("ux_social_posts_account_post");
+        });
+
+        modelBuilder.Entity<HeldPostRow>(e =>
+        {
+            e.ToTable("held_posts", Schema);
+            e.HasKey(x => x.Id);
+        });
+
+        modelBuilder.Entity<HeldPostTargetRow>(e =>
+        {
+            e.ToTable("held_post_targets", Schema);
+            e.HasKey(x => x.Id);
         });
 
         modelBuilder.Entity<EngagementEventRow>(e =>

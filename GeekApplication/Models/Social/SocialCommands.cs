@@ -147,6 +147,9 @@ public sealed class SocialPurgeResult
 
     /// <summary>Platform deletion-request records deleted because they were older than <see cref="SocialStepFailures.Retention"/>.</summary>
     public int DeletionRequestsDeleted { get; set; }
+
+    /// <summary>Held posts that finished and were older than <see cref="SocialStepFailures.Retention"/>, deleted with their targets.</summary>
+    public int HeldPostsDeleted { get; set; }
 }
 
 /// <summary>

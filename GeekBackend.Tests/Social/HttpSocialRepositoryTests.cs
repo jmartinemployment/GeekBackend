@@ -315,6 +315,85 @@ public class HttpSocialRepositoryTests
     }
 
     [Fact]
+    public async Task Held_post_calls_go_to_the_routes_GeekRepository_serves_and_only_the_tenants_own_carry_the_tenant()
+    {
+        var held = Guid.NewGuid();
+        var target = Guid.NewGuid();
+        var (repo, handler, _) = Build(_ => Json(new { id = held, status = "queued", targets = new List<object>() }));
+        var at = new DateTime(2026, 11, 29, 12, 0, 0, DateTimeKind.Utc);
+
+        await repo.HoldPostAsync(TestTenant.Id, new HoldPostCommand { ActorUserId = "u", Text = "t", PublishAt = at, At = at });
+        await repo.CancelHeldPostAsync(TestTenant.Id, held, new HeldPostAtCommand { At = at });
+        await repo.ClaimHeldPostAsync(held, new HeldPostAtCommand { At = at });
+        await repo.RecordHeldTargetOutcomeAsync(held, target, new RecordHeldTargetOutcomeCommand { Status = SocialHeldTargetStatuses.Processing, At = at });
+        await repo.FinishHeldPostAsync(held, new FinishHeldPostCommand { Status = SocialHeldPostStatuses.Failed, At = at });
+        await repo.FailStaleHeldPostsAsync(new FailStaleHeldPostsCommand { ClaimedBefore = at, At = at });
+
+        Assert.Equal(
+            new[]
+            {
+                (HttpMethod.Post, "/repo/social/held-posts"),
+                (HttpMethod.Post, $"/repo/social/held-posts/{held}/cancel"),
+                (HttpMethod.Post, $"/repo/social/held-posts/{held}/claim"),
+                (HttpMethod.Put, $"/repo/social/held-posts/{held}/targets/{target}"),
+                (HttpMethod.Post, $"/repo/social/held-posts/{held}/finish"),
+                (HttpMethod.Post, "/repo/social/held-posts/fail-stale"),
+            },
+            handler.Requests.Select(r => (r.Method, r.PathAndQuery)).ToArray());
+        // Hold and cancel are a tenant's own; claim, outcome, finish and stale recovery are platform operations with no tenant.
+        Assert.Equal(new string?[] { TestTenant.Id.ToString(), TestTenant.Id.ToString(), null, null, null, null }, handler.TenantHeaders.ToArray());
+    }
+
+    [Fact]
+    public async Task A_post_listing_comes_back_with_its_targets_and_the_queued_listing_carries_no_tenant()
+    {
+        var held = Guid.NewGuid();
+        var account = Guid.NewGuid();
+        var (repo, handler, _) = Build(_ => Json(new List<object>
+        {
+            new
+            {
+                id = held, status = "queued", text = "Hi", publishAt = "2026-12-01T12:00:00Z",
+                targets = new[] { new { id = Guid.NewGuid(), heldPostId = held, accountId = account, platform = "facebook", kind = "text", status = "queued" } },
+            },
+        }));
+
+        var queued = await repo.ListQueuedHeldPostsAsync();
+        var listed = await repo.ListHeldPostsAsync(TestTenant.Id, 20);
+
+        Assert.True(queued.IsSuccess, queued.Error);
+        var post = Assert.Single(listed.Value!);
+        Assert.Equal(held, post.Id);
+        Assert.Equal(account, Assert.Single(post.Targets).AccountId);
+        Assert.Equal(new[] { "/repo/social/held-posts/queued", "/repo/social/held-posts?limit=20" }, handler.Requests.Select(r => r.PathAndQuery).ToArray());
+        Assert.Equal(new string?[] { null, TestTenant.Id.ToString() }, handler.TenantHeaders.ToArray());
+    }
+
+    [Fact]
+    public async Task A_cancel_that_lost_to_the_timer_is_a_conflict_the_caller_reads_not_a_failure_of_the_store()
+    {
+        var (repo, _, log) = Build(_ => Text(HttpStatusCode.Conflict, "The post is processing; only a queued post can be cancelled."));
+
+        var result = await repo.CancelHeldPostAsync(TestTenant.Id, Guid.NewGuid(), new HeldPostAtCommand { At = DateTime.UtcNow });
+
+        Assert.Equal(SocialFailureCodes.Conflict, result.ErrorCode);
+        Assert.Contains("processing", result.Error);
+        Assert.Empty(log.Lines);
+    }
+
+    [Fact]
+    public async Task A_down_store_is_never_an_empty_list_of_queued_posts()
+    {
+        var (repo, _, _) = Build(_ => Text(HttpStatusCode.ServiceUnavailable, "The social store failed."));
+
+        var queued = await repo.ListQueuedHeldPostsAsync();
+
+        Assert.False(queued.IsSuccess);
+        Assert.Equal(SocialFailureCodes.StoreUnavailable, queued.ErrorCode);
+        Assert.Null(queued.Value);
+    }
+
+    [Fact]
     public async Task A_cancelled_call_is_a_cancellation_not_a_store_failure()
     {
         using var cts = new CancellationTokenSource();

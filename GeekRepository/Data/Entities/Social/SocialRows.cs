@@ -66,6 +66,37 @@ public sealed class SocialPostRow
     public DateTime CreatedAt { get; set; }
 }
 
+public sealed class HeldPostRow
+{
+    public Guid Id { get; set; }
+    public Guid TenantId { get; set; }
+    public string ActorUserId { get; set; } = string.Empty;
+    public string Text { get; set; } = string.Empty;
+    public string? ImageUrl { get; set; }
+    public string? LinkUrl { get; set; }
+    public string? LinkTitle { get; set; }
+    public string? LinkDescription { get; set; }
+    public DateTime PublishAt { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public DateTime? ClaimedAt { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? FinishedAt { get; set; }
+}
+
+public sealed class HeldPostTargetRow
+{
+    public Guid Id { get; set; }
+    public Guid HeldPostId { get; set; }
+    public Guid AccountId { get; set; }
+    public string Platform { get; set; } = string.Empty;
+    public string Kind { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public string? PlatformPostId { get; set; }
+    public string? FailureCode { get; set; }
+    public string? FailureText { get; set; }
+    public DateTime? AttemptedAt { get; set; }
+}
+
 public sealed class EngagementEventRow
 {
     public Guid Id { get; set; }

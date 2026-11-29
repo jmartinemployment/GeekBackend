@@ -92,6 +92,72 @@ internal sealed class FakeSocialStore : ISocialStore
     public Task<Result<SocialInterruptedSends>> FailInterruptedSendsAsync(DateTime at, CancellationToken ct = default) =>
         Task.FromResult(Scripted(OnFailInterruptedSends, nameof(FailInterruptedSendsAsync))(at));
 
+    // ----- Held posts: each is scripted by the test that reaches for it; the calls are kept in order. -----
+
+    public Func<HoldPostCommand, Result<HeldPost>>? OnHoldPost { get; set; }
+    public Func<int, Result<IReadOnlyList<HeldPost>>>? OnListHeldPosts { get; set; }
+    public Func<Result<IReadOnlyList<HeldPost>>>? OnListQueuedHeldPosts { get; set; }
+    public Func<Guid, HeldPostAtCommand, Result<HeldPost>>? OnCancelHeldPost { get; set; }
+    public Func<Guid, HeldPostAtCommand, Result<HeldPost>>? OnClaimHeldPost { get; set; }
+    public Func<Guid, Guid, RecordHeldTargetOutcomeCommand, Result<HeldPostTarget>>? OnRecordHeldTarget { get; set; }
+    public Func<Guid, FinishHeldPostCommand, Result<HeldPost>>? OnFinishHeldPost { get; set; }
+    public Func<FailStaleHeldPostsCommand, Result<SocialStaleHeldPosts>>? OnFailStaleHeldPosts { get; set; }
+
+    /// <summary>Every held-post store call, in order, as "hold", "list", "queued", "cancel", "claim", "target", "finish" or "stale", with the post id where there is one.</summary>
+    public List<string> HeldPostCalls { get; } = new();
+
+    /// <summary>Every target outcome asked for, in order: the post, the target and what was recorded.</summary>
+    public List<(Guid HeldPostId, Guid TargetId, RecordHeldTargetOutcomeCommand Command)> HeldTargetOutcomes { get; } = new();
+
+    public Task<Result<HeldPost>> HoldPostAsync(Guid tenantId, HoldPostCommand command, CancellationToken ct = default)
+    {
+        HeldPostCalls.Add("hold");
+        return Seen(tenantId, Scripted(OnHoldPost, nameof(HoldPostAsync))(command));
+    }
+
+    public Task<Result<IReadOnlyList<HeldPost>>> ListHeldPostsAsync(Guid tenantId, int limit, CancellationToken ct = default)
+    {
+        HeldPostCalls.Add("list");
+        return Seen(tenantId, Scripted(OnListHeldPosts, nameof(ListHeldPostsAsync))(limit));
+    }
+
+    public Task<Result<IReadOnlyList<HeldPost>>> ListQueuedHeldPostsAsync(CancellationToken ct = default)
+    {
+        HeldPostCalls.Add("queued");
+        return Task.FromResult(Scripted(OnListQueuedHeldPosts, nameof(ListQueuedHeldPostsAsync))());
+    }
+
+    public Task<Result<HeldPost>> CancelHeldPostAsync(Guid tenantId, Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default)
+    {
+        HeldPostCalls.Add($"cancel {heldPostId}");
+        return Seen(tenantId, Scripted(OnCancelHeldPost, nameof(CancelHeldPostAsync))(heldPostId, command));
+    }
+
+    public Task<Result<HeldPost>> ClaimHeldPostAsync(Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default)
+    {
+        HeldPostCalls.Add($"claim {heldPostId}");
+        return Task.FromResult(Scripted(OnClaimHeldPost, nameof(ClaimHeldPostAsync))(heldPostId, command));
+    }
+
+    public Task<Result<HeldPostTarget>> RecordHeldTargetOutcomeAsync(Guid heldPostId, Guid targetId, RecordHeldTargetOutcomeCommand command, CancellationToken ct = default)
+    {
+        HeldPostCalls.Add($"target {heldPostId}");
+        HeldTargetOutcomes.Add((heldPostId, targetId, command));
+        return Task.FromResult(Scripted(OnRecordHeldTarget, nameof(RecordHeldTargetOutcomeAsync))(heldPostId, targetId, command));
+    }
+
+    public Task<Result<HeldPost>> FinishHeldPostAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct = default)
+    {
+        HeldPostCalls.Add($"finish {heldPostId}");
+        return Task.FromResult(Scripted(OnFinishHeldPost, nameof(FinishHeldPostAsync))(heldPostId, command));
+    }
+
+    public Task<Result<SocialStaleHeldPosts>> FailStaleHeldPostsAsync(FailStaleHeldPostsCommand command, CancellationToken ct = default)
+    {
+        HeldPostCalls.Add("stale");
+        return Task.FromResult(Scripted(OnFailStaleHeldPosts, nameof(FailStaleHeldPostsAsync))(command));
+    }
+
     public Task<Result<SocialAccount>> GetAccountAsync(Guid tenantId, Guid accountId, CancellationToken ct = default) =>
         Seen(tenantId, Scripted(OnGetAccount, nameof(GetAccountAsync))(accountId));
 

@@ -213,6 +213,69 @@ public class SocialRepositoryValidationTests
         AssertInvalid(await repo.GetTenantStatusAsync(Guid.Empty, 10));
     }
 
+    private static HoldPostCommand ValidHold() => new()
+    {
+        ActorUserId = "user-1",
+        Text = "A post.",
+        PublishAt = Now.AddHours(1),
+        At = Now,
+        Targets = new List<HoldPostTargetCommand> { new() { AccountId = Guid.NewGuid(), Kind = SocialPostKinds.Text } },
+    };
+
+    [Fact]
+    public async Task Holding_a_post_refuses_a_post_that_could_never_be_sent_before_it_touches_the_database()
+    {
+        var repo = NewRepository();
+
+        var noText = ValidHold();
+        noText.Text = "  ";
+        var noActor = ValidHold();
+        noActor.ActorUserId = "";
+        var noTime = ValidHold();
+        noTime.PublishAt = default;
+        var noNow = ValidHold();
+        noNow.At = default;
+        var noTargets = ValidHold();
+        noTargets.Targets = new List<HoldPostTargetCommand>();
+        var blankAccount = ValidHold();
+        blankAccount.Targets[0].AccountId = Guid.Empty;
+        var twice = ValidHold();
+        twice.Targets.Add(new HoldPostTargetCommand { AccountId = twice.Targets[0].AccountId, Kind = SocialPostKinds.Image });
+        var badKind = ValidHold();
+        badKind.Targets[0].Kind = "reel";
+
+        foreach (var command in new[] { noText, noActor, noTime, noNow, noTargets, blankAccount, twice, badKind })
+            AssertInvalid(await repo.HoldPostAsync(TestTenant.Id, command));
+        AssertInvalid(await repo.HoldPostAsync(TestTenant.Id, null!));
+    }
+
+    [Fact]
+    public async Task A_held_post_is_cancelled_claimed_recorded_and_finished_only_with_a_time_and_a_state_the_code_knows()
+    {
+        var repo = NewRepository();
+        var id = Guid.NewGuid();
+        var target = Guid.NewGuid();
+
+        AssertInvalid(await repo.CancelHeldPostAsync(TestTenant.Id, id, new HeldPostAtCommand()));
+        AssertInvalid(await repo.CancelHeldPostAsync(TestTenant.Id, id, null!));
+        AssertInvalid(await repo.ClaimHeldPostAsync(id, new HeldPostAtCommand()));
+        AssertInvalid(await repo.FailStaleHeldPostsAsync(new FailStaleHeldPostsCommand { ClaimedBefore = Now }));
+        AssertInvalid(await repo.FailStaleHeldPostsAsync(new FailStaleHeldPostsCommand { At = Now }));
+
+        // A target's outcome: never "queued" or an invented state, and the platform's post id belongs to a published target only.
+        AssertInvalid(await repo.RecordHeldTargetOutcomeAsync(id, target, new RecordHeldTargetOutcomeCommand { Status = SocialHeldTargetStatuses.Queued, At = Now }));
+        AssertInvalid(await repo.RecordHeldTargetOutcomeAsync(id, target, new RecordHeldTargetOutcomeCommand { Status = "sent", At = Now }));
+        AssertInvalid(await repo.RecordHeldTargetOutcomeAsync(id, target, new RecordHeldTargetOutcomeCommand { Status = SocialHeldTargetStatuses.Published, At = Now }));
+        AssertInvalid(await repo.RecordHeldTargetOutcomeAsync(id, target, new RecordHeldTargetOutcomeCommand { Status = SocialHeldTargetStatuses.Refused, PlatformPostId = "1", At = Now }));
+        AssertInvalid(await repo.RecordHeldTargetOutcomeAsync(id, target, new RecordHeldTargetOutcomeCommand { Status = SocialHeldTargetStatuses.Refused }));
+
+        // A post finishes in a finished state: not queued, not processing, not an invented one.
+        AssertInvalid(await repo.FinishHeldPostAsync(id, new FinishHeldPostCommand { Status = SocialHeldPostStatuses.Queued, At = Now }));
+        AssertInvalid(await repo.FinishHeldPostAsync(id, new FinishHeldPostCommand { Status = SocialHeldPostStatuses.Processing, At = Now }));
+        AssertInvalid(await repo.FinishHeldPostAsync(id, new FinishHeldPostCommand { Status = "done", At = Now }));
+        AssertInvalid(await repo.FinishHeldPostAsync(id, new FinishHeldPostCommand { Status = SocialHeldPostStatuses.Failed }));
+    }
+
     [Fact]
     public async Task A_database_failure_is_a_failed_result_that_says_so_and_leaks_nothing()
     {

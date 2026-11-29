@@ -34,10 +34,11 @@ public class SocialSchemaParityTests
         "0095_geek_social_content_profile_ctas.sql",
         "0096_geek_social_meta_deletion.sql",
         "0097_geek_social_text_posts.sql",
+        "0098_geek_social_held_posts.sql",
     };
 
     /// <summary>
-    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped), 0073 (kept step failures), 0093 (business logins), 0094 (content sources) and 0095 (content profile and CTAs), 0096 (Meta data deletion), 0097 (text posts), with their comments
+    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped), 0073 (kept step failures), 0093 (business logins), 0094 (content sources) and 0095 (content profile and CTAs), 0096 (Meta data deletion), 0097 (text posts), 0098 (held posts), with their comments
     /// removed, so prose that names a constraint cannot satisfy a test.
     /// </summary>
     private static string Sql => Regex.Replace(
@@ -64,6 +65,7 @@ public class SocialSchemaParityTests
     [InlineData("ck_reply_drafts_platform")]
     [InlineData("ck_action_audit_platform")]
     [InlineData("ck_business_connections_platform")]
+    [InlineData("ck_held_post_targets_platform")]
     public void Every_platform_check_lists_exactly_the_platforms_the_code_knows(string constraint) =>
         Assert.Equal(Sorted(SocialPlatforms.All), CheckList(constraint));
 
@@ -80,6 +82,32 @@ public class SocialSchemaParityTests
         Assert.Equal(Sorted(SocialAccountStatuses.All), CheckList("ck_business_connections_status"));
         Assert.Equal(Sorted(BusinessAssetKinds.All), CheckList("ck_business_assets_kind"));
         Assert.Equal(Sorted(BusinessAssetRelations.All), CheckList("ck_business_assets_relation"));
+        Assert.Equal(Sorted(SocialHeldPostStatuses.All), CheckList("ck_held_posts_status"));
+        Assert.Equal(Sorted(SocialHeldTargetStatuses.All), CheckList("ck_held_post_targets_status"));
+        Assert.Equal(Sorted(SocialPostKinds.All), CheckList("ck_held_post_targets_kind"));
+    }
+
+    [Fact]
+    public void A_held_post_is_finished_exactly_when_it_is_no_longer_queued_or_processing_and_only_a_queued_post_has_no_claim()
+    {
+        // The two rules the claim and the finish statements rely on, in the form the script states them.
+        Assert.Matches(@"ck_held_posts_claim\s+CHECK\s*\(\s*status\s*<>\s*'queued'\s+OR\s+claimed_at\s+IS\s+NULL\s*\)", Sql);
+        Assert.Matches(@"ck_held_posts_finish\s+CHECK\s*\(\s*\(status\s+IN\s*\('queued',\s*'processing'\)\)\s*=\s*\(finished_at\s+IS\s+NULL\)\s*\)", Sql);
+        Assert.Matches(@"ck_held_post_targets_post_id\s+CHECK\s*\(\s*\(status\s*=\s*'published'\)\s*=\s*\(platform_post_id\s+IS\s+NOT\s+NULL\)\s*\)", Sql);
+
+        // The states the code calls finished are exactly the ones the script gives a finish time.
+        Assert.Equal(
+            Sorted(SocialHeldPostStatuses.All.Where(SocialHeldPostStatuses.IsFinished)),
+            Sorted(SocialHeldPostStatuses.All.Except(new[] { SocialHeldPostStatuses.Queued, SocialHeldPostStatuses.Processing })));
+    }
+
+    [Fact]
+    public void Held_posts_are_read_at_startup_through_a_partial_index_on_the_queued_state()
+    {
+        Assert.Matches(@"ix_held_posts_queued\s+ON\s+geek_social\.held_posts\s*\(publish_at\)\s+WHERE\s+status\s*=\s*'queued'", Sql);
+        Assert.Matches(@"ix_held_posts_processing\s+ON\s+geek_social\.held_posts\s*\(claimed_at\)\s+WHERE\s+status\s*=\s*'processing'", Sql);
+        Assert.Equal("queued", SocialHeldPostStatuses.Queued);
+        Assert.Equal("processing", SocialHeldPostStatuses.Processing);
     }
 
     private static readonly string[] StepFailureColumns = { "code", "id", "occurred_at", "step", "tenant_id" };
@@ -156,6 +184,8 @@ public class SocialSchemaParityTests
         new object[] { typeof(BusinessConnectionRow), "business_connections" },
         new object[] { typeof(MetaDeletionRequestRow), "meta_deletion_requests" },
         new object[] { typeof(BusinessAssetRow), "business_assets" },
+        new object[] { typeof(HeldPostRow), "held_posts" },
+        new object[] { typeof(HeldPostTargetRow), "held_post_targets" },
     };
 
     private static string[] ScriptColumns(string table)
@@ -220,6 +250,8 @@ public class SocialSchemaParityTests
         yield return new object[] { "FailureColumns", nameof(SocialStepFailure), "step_failures" };
         yield return new object[] { "BusinessConnectionColumns", nameof(BusinessConnection), "business_connections" };
         yield return new object[] { "BusinessAssetColumns", nameof(BusinessAsset), "business_assets" };
+        yield return new object[] { "HeldPostColumns", "HeldPostReadRow", "held_posts" };
+        yield return new object[] { "HeldTargetColumns", nameof(HeldPostTarget), "held_post_targets" };
     }
 
     private static Type ModelNamed(string name) =>

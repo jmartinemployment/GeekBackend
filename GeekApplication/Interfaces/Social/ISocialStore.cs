@@ -122,6 +122,47 @@ public interface ISocialStore
     /// </summary>
     Task<Result<SocialTenantStatus>> GetTenantStatusAsync(Guid tenantId, int failureLimit, CancellationToken ct = default);
 
+    // Held posts. A post written once and sent at a chosen time. GeekAPI keeps one in-memory timer per queued post;
+    // the store is the source of truth and decides, in one conditional statement, who may cancel or claim a post.
+
+    /// <summary>Stores a post and its targets as one unit, queued. A target whose account is not the tenant's answers not_found and nothing is stored.</summary>
+    Task<Result<HeldPost>> HoldPostAsync(Guid tenantId, HoldPostCommand command, CancellationToken ct = default);
+
+    /// <summary>The tenant's held posts with their targets, newest first. A queued post with no targets left is listed as cancelled.</summary>
+    Task<Result<IReadOnlyList<HeldPost>>> ListHeldPostsAsync(Guid tenantId, int limit, CancellationToken ct = default);
+
+    /// <summary>
+    /// Every queued post across every tenant, soonest first, without its targets. Startup hydration reads it to arm
+    /// one timer per post; nothing a person asks for does.
+    /// </summary>
+    Task<Result<IReadOnlyList<HeldPost>>> ListQueuedHeldPostsAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Moves a post from queued to cancelled, and its targets with it, only if it is still queued. A post already claimed
+    /// or finished answers conflict, so a timer that fired a moment earlier is never reported as cancelled.
+    /// </summary>
+    Task<Result<HeldPost>> CancelHeldPostAsync(Guid tenantId, Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Moves a post from queued to processing and stamps the claim time, in one statement, and answers the post with its
+    /// targets. Only one caller wins: any other, or a post that is not queued, answers conflict. A timer holds only the id,
+    /// so this finds the tenant itself.
+    /// </summary>
+    Task<Result<HeldPost>> ClaimHeldPostAsync(Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default);
+
+    /// <summary>Records what became of one target of a claimed post. A target already decided answers conflict and is not changed.</summary>
+    Task<Result<HeldPostTarget>> RecordHeldTargetOutcomeAsync(Guid heldPostId, Guid targetId, RecordHeldTargetOutcomeCommand command, CancellationToken ct = default);
+
+    /// <summary>Finishes a claimed post in the state its targets add up to. A post not processing answers conflict.</summary>
+    Task<Result<HeldPost>> FinishHeldPostAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Fails every post still processing since before <see cref="FailStaleHeldPostsCommand.ClaimedBefore"/>: its targets not yet
+    /// decided become outcome_unknown and the post finishes failed. A restart in the middle of a send cannot say whether
+    /// the platform got it, so nothing is sent again.
+    /// </summary>
+    Task<Result<SocialStaleHeldPosts>> FailStaleHeldPostsAsync(FailStaleHeldPostsCommand command, CancellationToken ct = default);
+
     // Retention and recovery. Each is one call; the caller decides when to make it.
 
     /// <summary>

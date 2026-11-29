@@ -77,6 +77,35 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
         created_at AS CreatedAt
         """;
 
+    private const string HeldPostColumns = """
+        id AS Id,
+        tenant_id AS TenantId,
+        actor_user_id AS ActorUserId,
+        text AS Text,
+        image_url AS ImageUrl,
+        link_url AS LinkUrl,
+        link_title AS LinkTitle,
+        link_description AS LinkDescription,
+        publish_at AS PublishAt,
+        status AS Status,
+        claimed_at AS ClaimedAt,
+        created_at AS CreatedAt,
+        finished_at AS FinishedAt
+        """;
+
+    private const string HeldTargetColumns = """
+        id AS Id,
+        held_post_id AS HeldPostId,
+        account_id AS AccountId,
+        platform AS Platform,
+        kind AS Kind,
+        status AS Status,
+        platform_post_id AS PlatformPostId,
+        failure_code AS FailureCode,
+        failure_text AS FailureText,
+        attempted_at AS AttemptedAt
+        """;
+
     // The text and the author's name come back only while their deadline is ahead.
     private const string EventSelect = """
         SELECT e.id AS Id,
@@ -1096,6 +1125,309 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
                 });
         }, ct);
 
+    // ----- Held posts -----
+
+    public Task<Result<HeldPost>> HoldPostAsync(Guid tenantId, HoldPostCommand command, CancellationToken ct = default) =>
+        GuardAsync("hold a post", async () =>
+        {
+            if (command is null) return Invalid<HeldPost>("A post is required.");
+            if (string.IsNullOrWhiteSpace(command.Text)) return Invalid<HeldPost>("A post needs text.");
+            if (string.IsNullOrWhiteSpace(command.ActorUserId)) return Invalid<HeldPost>("actorUserId is required.");
+            if (command.PublishAt == default) return Invalid<HeldPost>("publishAt is required.");
+            if (command.At == default) return Invalid<HeldPost>("at is required.");
+            if (command.Targets is null || command.Targets.Count == 0) return Invalid<HeldPost>("A held post needs at least one account.");
+            if (command.Targets.Any(t => t.AccountId == Guid.Empty)) return Invalid<HeldPost>("Every target needs an accountId.");
+            if (command.Targets.Select(t => t.AccountId).Distinct().Count() != command.Targets.Count)
+                return Invalid<HeldPost>("An account can be a target of a post only once.");
+            var badKind = command.Targets.FirstOrDefault(t => !SocialPostKinds.All.Contains(t.Kind));
+            if (badKind is not null) return Invalid<HeldPost>($"Unknown post kind '{badKind.Kind}'.");
+
+            var accountIds = command.Targets.Select(t => t.AccountId).ToArray();
+            var platforms = await _db.Accounts.AsNoTracking()
+                .Where(a => a.TenantId == tenantId && accountIds.Contains(a.Id))
+                .Select(a => new { a.Id, a.Platform })
+                .ToDictionaryAsync(a => a.Id, a => a.Platform, ct).ConfigureAwait(false);
+            if (platforms.Count != accountIds.Length) return NotFound<HeldPost>("No such account.");
+
+            var held = new HeldPostRow
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                ActorUserId = command.ActorUserId.Trim(),
+                Text = command.Text,
+                ImageUrl = command.ImageUrl,
+                LinkUrl = command.LinkUrl,
+                LinkTitle = command.LinkTitle,
+                LinkDescription = command.LinkDescription,
+                PublishAt = SocialTime.Normalize(command.PublishAt),
+                Status = SocialHeldPostStatuses.Queued,
+                CreatedAt = SocialTime.Normalize(command.At),
+            };
+            _db.HeldPosts.Add(held);
+            foreach (var target in command.Targets)
+            {
+                _db.HeldPostTargets.Add(new HeldPostTargetRow
+                {
+                    Id = Guid.NewGuid(),
+                    HeldPostId = held.Id,
+                    AccountId = target.AccountId,
+                    Platform = platforms[target.AccountId],
+                    Kind = target.Kind,
+                    Status = SocialHeldTargetStatuses.Queued,
+                });
+            }
+
+            // One SaveChanges is one transaction: the post and its targets are stored together or not at all.
+            await _db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+            var stored = await ReadHeldPostAsync(held.Id, tenantId, ct).ConfigureAwait(false);
+            return stored is null ? NotFound<HeldPost>("No such post.") : Result<HeldPost>.Success(stored);
+        }, ct);
+
+    public Task<Result<IReadOnlyList<HeldPost>>> ListHeldPostsAsync(Guid tenantId, int limit, CancellationToken ct = default) =>
+        GuardAsync("list held posts", async () =>
+        {
+            using var conn = await OpenAsync(ct).ConfigureAwait(false);
+            var rows = (await conn.QueryAsync<HeldPostReadRow>(new CommandDefinition(
+                $"SELECT {HeldPostColumns} FROM geek_social.held_posts WHERE tenant_id = @tenantId ORDER BY created_at DESC LIMIT @limit",
+                new { tenantId, limit = ClampLimit(limit) }, cancellationToken: ct)).ConfigureAwait(false)).ToList();
+
+            var targets = await ReadHeldTargetsAsync(conn, rows.Select(r => r.Id).ToArray(), ct).ConfigureAwait(false);
+            var posts = rows.Select(r =>
+            {
+                var own = targets.TryGetValue(r.Id, out var list) ? list : new List<HeldPostTarget>();
+                var post = r.ToModel(own);
+                // An account removed since the post was held can leave a queued post with nowhere to go. It will be
+                // cancelled when its timer fires; until then the person is shown that, not a promise it cannot keep.
+                if (post.Status == SocialHeldPostStatuses.Queued && own.Count == 0)
+                    post.Status = SocialHeldPostStatuses.Cancelled;
+                return post;
+            }).ToList();
+            return Result<IReadOnlyList<HeldPost>>.Success(posts);
+        }, ct);
+
+    public Task<Result<IReadOnlyList<HeldPost>>> ListQueuedHeldPostsAsync(CancellationToken ct = default) =>
+        GuardAsync("list queued held posts", async () =>
+        {
+            using var conn = await OpenAsync(ct).ConfigureAwait(false);
+            var rows = await conn.QueryAsync<HeldPostReadRow>(new CommandDefinition(
+                $"SELECT {HeldPostColumns} FROM geek_social.held_posts WHERE status = 'queued' ORDER BY publish_at",
+                cancellationToken: ct)).ConfigureAwait(false);
+            return Result<IReadOnlyList<HeldPost>>.Success(rows.Select(r => r.ToModel(Array.Empty<HeldPostTarget>())).ToList());
+        }, ct);
+
+    public Task<Result<HeldPost>> CancelHeldPostAsync(Guid tenantId, Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default) =>
+        GuardAsync("cancel a held post", async () =>
+        {
+            if (command is null || command.At == default) return Invalid<HeldPost>("at is required.");
+            var at = SocialTime.Normalize(command.At);
+
+            await using var transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+            // The one statement that decides a race with the timer: only a post still queued is cancelled.
+            var changed = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE geek_social.held_posts
+                SET status = 'cancelled', finished_at = {at}
+                WHERE id = {heldPostId} AND tenant_id = {tenantId} AND status = 'queued'
+                """, ct).ConfigureAwait(false);
+            if (changed == 0)
+            {
+                var current = await ReadHeldPostAsync(heldPostId, tenantId, ct).ConfigureAwait(false);
+                if (current is null) return NotFound<HeldPost>("No such post.");
+                return Conflict<HeldPost>($"The post is {current.Status}; only a queued post can be cancelled.");
+            }
+
+            await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE geek_social.held_post_targets SET status = 'cancelled'
+                WHERE held_post_id = {heldPostId} AND status = 'queued'
+                """, ct).ConfigureAwait(false);
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+
+            var cancelled = await ReadHeldPostAsync(heldPostId, tenantId, ct).ConfigureAwait(false);
+            return cancelled is null ? NotFound<HeldPost>("No such post.") : Result<HeldPost>.Success(cancelled);
+        }, ct);
+
+    public Task<Result<HeldPost>> ClaimHeldPostAsync(Guid heldPostId, HeldPostAtCommand command, CancellationToken ct = default) =>
+        GuardAsync("claim a held post", async () =>
+        {
+            if (command is null || command.At == default) return Invalid<HeldPost>("at is required.");
+            var at = SocialTime.Normalize(command.At);
+
+            // One statement: two containers that both fire a timer for the same post cannot both win.
+            var changed = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE geek_social.held_posts
+                SET status = 'processing', claimed_at = {at}
+                WHERE id = {heldPostId} AND status = 'queued'
+                """, ct).ConfigureAwait(false);
+
+            var current = await ReadHeldPostAsync(heldPostId, null, ct).ConfigureAwait(false);
+            if (current is null) return NotFound<HeldPost>("No such post.");
+            if (changed == 0) return Conflict<HeldPost>($"The post is {current.Status}, not queued.");
+            return Result<HeldPost>.Success(current);
+        }, ct);
+
+    public Task<Result<HeldPostTarget>> RecordHeldTargetOutcomeAsync(Guid heldPostId, Guid targetId, RecordHeldTargetOutcomeCommand command, CancellationToken ct = default) =>
+        GuardAsync("record a held post's outcome", async () =>
+        {
+            if (command is null) return Invalid<HeldPostTarget>("An outcome is required.");
+            if (command.At == default) return Invalid<HeldPostTarget>("at is required.");
+            if (command.Status == SocialHeldTargetStatuses.Queued || !SocialHeldTargetStatuses.All.Contains(command.Status))
+                return Invalid<HeldPostTarget>($"Unknown target outcome '{command.Status}'.");
+            if (command.Status == SocialHeldTargetStatuses.Published && string.IsNullOrWhiteSpace(command.PlatformPostId))
+                return Invalid<HeldPostTarget>("A published target needs the platform's post id.");
+            if (command.Status != SocialHeldTargetStatuses.Published && !string.IsNullOrWhiteSpace(command.PlatformPostId))
+                return Invalid<HeldPostTarget>("Only a published target carries a platform post id.");
+
+            var at = SocialTime.Normalize(command.At);
+            // Processing marks the send begun; it can only follow queued. Every other outcome ends it, from queued
+            // (never tried: missed or cancelled) or from processing (tried).
+            var allowedFrom = command.Status == SocialHeldTargetStatuses.Processing
+                ? new[] { SocialHeldTargetStatuses.Queued }
+                : new[] { SocialHeldTargetStatuses.Queued, SocialHeldTargetStatuses.Processing };
+            DateTime? attemptedAt = command.Status is SocialHeldTargetStatuses.Missed or SocialHeldTargetStatuses.Cancelled ? null : at;
+            var platformPostId = command.Status == SocialHeldTargetStatuses.Published ? command.PlatformPostId!.Trim() : null;
+
+            var changed = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE geek_social.held_post_targets
+                SET status = {command.Status},
+                    platform_post_id = {platformPostId},
+                    failure_code = {command.FailureCode},
+                    failure_text = {command.FailureText},
+                    attempted_at = COALESCE(attempted_at, {attemptedAt})
+                WHERE id = {targetId} AND held_post_id = {heldPostId} AND status = ANY({allowedFrom})
+                  AND EXISTS (SELECT 1 FROM geek_social.held_posts p WHERE p.id = {heldPostId} AND p.status = 'processing')
+                """, ct).ConfigureAwait(false);
+
+            using var conn = await OpenAsync(ct).ConfigureAwait(false);
+            var targets = await ReadHeldTargetsAsync(conn, new[] { heldPostId }, ct).ConfigureAwait(false);
+            var target = targets.TryGetValue(heldPostId, out var list) ? list.FirstOrDefault(t => t.Id == targetId) : null;
+            if (target is null) return NotFound<HeldPostTarget>("No such target.");
+            if (changed == 0)
+                return Conflict<HeldPostTarget>($"The target is {target.Status}, or its post is not being sent; its outcome was not changed.");
+            return Result<HeldPostTarget>.Success(target);
+        }, ct);
+
+    public Task<Result<HeldPost>> FinishHeldPostAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct = default) =>
+        GuardAsync("finish a held post", async () =>
+        {
+            if (command is null || command.At == default) return Invalid<HeldPost>("at is required.");
+            if (!SocialHeldPostStatuses.IsFinished(command.Status))
+                return Invalid<HeldPost>($"'{command.Status}' is not a state a held post finishes in.");
+
+            var current = await ReadHeldPostAsync(heldPostId, null, ct).ConfigureAwait(false);
+            if (current is null) return NotFound<HeldPost>("No such post.");
+            if (current.Status != SocialHeldPostStatuses.Processing)
+                return Conflict<HeldPost>($"The post is {current.Status}, not being sent.");
+            if (current.Targets.Any(t => t.Status is SocialHeldTargetStatuses.Queued or SocialHeldTargetStatuses.Processing))
+                return Conflict<HeldPost>("A target of the post has no outcome yet.");
+
+            var disagreement = FinishDisagreement(command.Status, current.Targets);
+            if (disagreement is not null) return Invalid<HeldPost>(disagreement);
+
+            var at = SocialTime.Normalize(command.At);
+            var changed = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE geek_social.held_posts
+                SET status = {command.Status}, finished_at = {at}
+                WHERE id = {heldPostId} AND status = 'processing'
+                """, ct).ConfigureAwait(false);
+            if (changed == 0) return Conflict<HeldPost>("The post changed while it was being finished.");
+
+            var finished = await ReadHeldPostAsync(heldPostId, null, ct).ConfigureAwait(false);
+            return finished is null ? NotFound<HeldPost>("No such post.") : Result<HeldPost>.Success(finished);
+        }, ct);
+
+    public Task<Result<SocialStaleHeldPosts>> FailStaleHeldPostsAsync(FailStaleHeldPostsCommand command, CancellationToken ct = default) =>
+        GuardAsync("fail stale held posts", async () =>
+        {
+            if (command is null || command.ClaimedBefore == default || command.At == default)
+                return Invalid<SocialStaleHeldPosts>("claimedBefore and at are required.");
+
+            var before = SocialTime.Normalize(command.ClaimedBefore);
+            var at = SocialTime.Normalize(command.At);
+            var stale = await _db.HeldPosts.AsNoTracking()
+                .Where(p => p.Status == SocialHeldPostStatuses.Processing && p.ClaimedAt != null && p.ClaimedAt < before)
+                .Select(p => p.Id)
+                .ToListAsync(ct).ConfigureAwait(false);
+
+            var failed = new List<Guid>();
+            await using var transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+            foreach (var id in stale)
+            {
+                // A send that had begun may have reached the platform: unknown, never sent again. A target that never
+                // began was not sent, and says so.
+                await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE geek_social.held_post_targets
+                    SET status = 'outcome_unknown', failure_code = {SocialFailureCodes.OutcomeUnknown},
+                        failure_text = 'GeekSocial restarted while this was being sent. It may have published. Check the account on its network. It will not be sent again.'
+                    WHERE held_post_id = {id} AND status = 'processing'
+                    """, ct).ConfigureAwait(false);
+                await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE geek_social.held_post_targets
+                    SET status = 'missed', failure_code = {SocialHeldFailureCodes.Interrupted},
+                        failure_text = 'GeekSocial restarted before this account''s turn. Nothing was sent to it.'
+                    WHERE held_post_id = {id} AND status = 'queued'
+                    """, ct).ConfigureAwait(false);
+
+                var published = await _db.HeldPostTargets.AsNoTracking()
+                    .CountAsync(t => t.HeldPostId == id && t.Status == SocialHeldTargetStatuses.Published, ct).ConfigureAwait(false);
+                var total = await _db.HeldPostTargets.AsNoTracking().CountAsync(t => t.HeldPostId == id, ct).ConfigureAwait(false);
+                var status = total == 0 ? SocialHeldPostStatuses.Cancelled
+                    : published == total ? SocialHeldPostStatuses.Published
+                    : published > 0 ? SocialHeldPostStatuses.PartlyPublished
+                    : SocialHeldPostStatuses.Failed;
+
+                var changed = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE geek_social.held_posts SET status = {status}, finished_at = {at}
+                    WHERE id = {id} AND status = 'processing'
+                    """, ct).ConfigureAwait(false);
+                if (changed == 1) failed.Add(id);
+            }
+
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+            return Result<SocialStaleHeldPosts>.Success(new SocialStaleHeldPosts { HeldPostIds = failed });
+        }, ct);
+
+    /// <summary>Null when the state a caller finishes a post in agrees with what its targets recorded, otherwise why not.</summary>
+    private static string? FinishDisagreement(string status, IReadOnlyList<HeldPostTarget> targets)
+    {
+        var published = targets.Count(t => t.Status == SocialHeldTargetStatuses.Published);
+        return status switch
+        {
+            SocialHeldPostStatuses.Published when targets.Count == 0 || published != targets.Count =>
+                "A post is published only when every account published.",
+            SocialHeldPostStatuses.PartlyPublished when published == 0 || published == targets.Count =>
+                "A post is partly published only when some accounts published and some did not.",
+            SocialHeldPostStatuses.Failed or SocialHeldPostStatuses.Missed or SocialHeldPostStatuses.Cancelled when published > 0 =>
+                $"A post that published to an account cannot finish as {status}.",
+            _ => null,
+        };
+    }
+
+    /// <summary>One held post with its targets, optionally only if it belongs to the tenant; null when there is none.</summary>
+    private async Task<HeldPost?> ReadHeldPostAsync(Guid heldPostId, Guid? tenantId, CancellationToken ct)
+    {
+        using var conn = await OpenAsync(ct).ConfigureAwait(false);
+        var row = tenantId is { } tenant
+            ? await conn.QuerySingleOrDefaultAsync<HeldPostReadRow>(new CommandDefinition(
+                $"SELECT {HeldPostColumns} FROM geek_social.held_posts WHERE id = @heldPostId AND tenant_id = @tenant",
+                new { heldPostId, tenant }, cancellationToken: ct)).ConfigureAwait(false)
+            : await conn.QuerySingleOrDefaultAsync<HeldPostReadRow>(new CommandDefinition(
+                $"SELECT {HeldPostColumns} FROM geek_social.held_posts WHERE id = @heldPostId",
+                new { heldPostId }, cancellationToken: ct)).ConfigureAwait(false);
+        if (row is null) return null;
+
+        var targets = await ReadHeldTargetsAsync(conn, new[] { heldPostId }, ct).ConfigureAwait(false);
+        return row.ToModel(targets.TryGetValue(heldPostId, out var list) ? list : new List<HeldPostTarget>());
+    }
+
+    private static async Task<Dictionary<Guid, List<HeldPostTarget>>> ReadHeldTargetsAsync(IDbConnection conn, Guid[] heldPostIds, CancellationToken ct)
+    {
+        if (heldPostIds.Length == 0) return new Dictionary<Guid, List<HeldPostTarget>>();
+        var rows = await conn.QueryAsync<HeldPostTarget>(new CommandDefinition(
+            $"SELECT {HeldTargetColumns} FROM geek_social.held_post_targets WHERE held_post_id = ANY(@heldPostIds) ORDER BY platform, id",
+            new { heldPostIds }, cancellationToken: ct)).ConfigureAwait(false);
+        return rows.GroupBy(t => t.HeldPostId).ToDictionary(g => g.Key, g => g.ToList());
+    }
+
     // ----- Retention and recovery -----
 
     public Task<Result<SocialPurgeResult>> PurgeExpiredAsync(DateTime asOf, CancellationToken ct = default) =>
@@ -1121,7 +1453,20 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
                 DELETE FROM geek_social.meta_deletion_requests WHERE requested_at <= {failuresBefore}
                 """, ct).ConfigureAwait(false);
 
-            return Result<SocialPurgeResult>.Success(new SocialPurgeResult { EventsScrubbed = scrubbed, FailuresDeleted = failuresDeleted, DeletionRequestsDeleted = requestsDeleted });
+            // A finished held post carries the post's text, so it follows the same rolling purge. Its targets go with it
+            // (ON DELETE CASCADE). A post still queued or being sent is never deleted here.
+            var heldDeleted = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                DELETE FROM geek_social.held_posts
+                WHERE status NOT IN ('queued', 'processing') AND finished_at <= {failuresBefore}
+                """, ct).ConfigureAwait(false);
+
+            return Result<SocialPurgeResult>.Success(new SocialPurgeResult
+            {
+                EventsScrubbed = scrubbed,
+                FailuresDeleted = failuresDeleted,
+                DeletionRequestsDeleted = requestsDeleted,
+                HeldPostsDeleted = heldDeleted,
+            });
         }, ct);
 
     public Task<Result<SocialInterruptedSends>> FailInterruptedSendsAsync(DateTime at, CancellationToken ct = default) =>
@@ -1362,6 +1707,42 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
         ActorUserId = row.ActorUserId,
         OccurredAt = row.OccurredAt,
     };
+
+    /// <summary>A held post as Dapper reads it; its targets are read separately and attached.</summary>
+    private sealed class HeldPostReadRow
+    {
+        public Guid Id { get; set; }
+        public Guid TenantId { get; set; }
+        public string ActorUserId { get; set; } = string.Empty;
+        public string Text { get; set; } = string.Empty;
+        public string? ImageUrl { get; set; }
+        public string? LinkUrl { get; set; }
+        public string? LinkTitle { get; set; }
+        public string? LinkDescription { get; set; }
+        public DateTime PublishAt { get; set; }
+        public string Status { get; set; } = string.Empty;
+        public DateTime? ClaimedAt { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public DateTime? FinishedAt { get; set; }
+
+        public HeldPost ToModel(IReadOnlyList<HeldPostTarget> targets) => new()
+        {
+            Id = Id,
+            TenantId = TenantId,
+            ActorUserId = ActorUserId,
+            Text = Text,
+            ImageUrl = ImageUrl,
+            LinkUrl = LinkUrl,
+            LinkTitle = LinkTitle,
+            LinkDescription = LinkDescription,
+            PublishAt = PublishAt,
+            Status = Status,
+            ClaimedAt = ClaimedAt,
+            CreatedAt = CreatedAt,
+            FinishedAt = FinishedAt,
+            Targets = targets,
+        };
+    }
 
     /// <summary>An account as Dapper reads it.</summary>
     private sealed class AccountReadRow
