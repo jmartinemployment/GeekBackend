@@ -317,7 +317,7 @@ public class MetaAccountConnectorTests
     }
 
     [Fact]
-    public async Task A_page_with_no_linked_instagram_account_is_connected_alone_and_that_is_not_a_notice()
+    public async Task A_page_with_no_linked_instagram_account_is_connected_alone_and_says_so_in_a_notice()
     {
         var meta = MetaWithInstagram(Scopes(WithInstagramPermissions()), () => """{"id":"PAGE1"}""");
 
@@ -325,7 +325,9 @@ public class MetaAccountConnectorTests
 
         Assert.True(connection.IsSuccess, connection.Error);
         Assert.Equal(SocialPlatforms.Facebook, Assert.Single(connection.Value!.Accounts).Platform);
-        Assert.Empty(connection.Value.Notices);
+        var notice = Assert.Single(connection.Value.Notices);
+        Assert.Contains("has no linked Instagram professional account", notice, StringComparison.Ordinal);
+        Assert.Contains("Link the account to the Page in Meta", notice, StringComparison.Ordinal);
     }
 
     [Fact]

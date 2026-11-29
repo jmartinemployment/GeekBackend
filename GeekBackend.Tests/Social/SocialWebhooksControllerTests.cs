@@ -288,6 +288,21 @@ public class SocialWebhooksControllerTests
     }
 
     [Fact]
+    public async Task A_permissions_delivery_is_acknowledged_with_200_and_stores_nothing()
+    {
+        var h = Build();
+        var body = Encoding.UTF8.GetBytes("""{"object":"permissions","entry":[{"id":"U1","time":1,"changes":[]}]}""");
+        Post(h, body, Sign(body));
+
+        var result = await h.Controller.MetaDelivery(CancellationToken.None);
+
+        Assert.Equal(200, StatusOf(result));
+        Assert.Empty(h.Store.RecordedEvents);
+        Assert.Equal(0, BodyOf(result).GetProperty("received").GetInt32());
+        Assert.Empty(Woken(h.Wake));
+    }
+
+    [Fact]
     public async Task A_delivery_for_an_object_not_handled_is_422_and_one_that_is_not_JSON_is_400()
     {
         var instagram = Build();

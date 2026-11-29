@@ -31,12 +31,18 @@ public sealed class MetaEngagementReader : ISocialEngagementReader
     private readonly MetaOptions _options;
     private readonly MetaGraphClient _graph;
     private readonly TimeProvider _clock;
+    private readonly ILogger<MetaEngagementReader>? _logger;
 
-    public MetaEngagementReader(MetaOptions options, MetaGraphClient graph, TimeProvider clock)
+    /// <param name="logger">
+    /// Where an acknowledged app-level notification is reported. It is optional so a reader built without one still
+    /// reads every delivery; the application registers one, and an acknowledged notification is then always logged.
+    /// </param>
+    public MetaEngagementReader(MetaOptions options, MetaGraphClient graph, TimeProvider clock, ILogger<MetaEngagementReader>? logger = null)
     {
         _options = options;
         _graph = graph;
         _clock = clock;
+        _logger = logger;
     }
 
     public string Platform => SocialPlatforms.Facebook;
@@ -84,6 +90,22 @@ public sealed class MetaEngagementReader : ISocialEngagementReader
         {
             var root = document.RootElement;
             var objectName = StringOf(root, "object");
+
+            // A signed `permissions` notification is Meta telling the app that a person changed what it may do. It is
+            // not a Page change, so there is nothing to store, and refusing it makes Meta redeliver it and count the
+            // endpoint as failing. It is acknowledged with no events and reported as a warning, never dropped quietly:
+            // a revoked permission can leave a stored token unusable, and the warning is where that is first seen.
+            if (objectName == "permissions")
+            {
+                var entryCount = root.TryGetProperty("entry", out var permissionEntries) && permissionEntries.ValueKind == JsonValueKind.Array
+                    ? permissionEntries.GetArrayLength()
+                    : 0;
+                _logger?.LogWarning(
+                    "Meta delivered a 'permissions' notification ({EntryCount} entr{Plural}): a person changed what the app may do. Nothing was stored. Check the affected accounts on the Accounts page.",
+                    entryCount, entryCount == 1 ? "y" : "ies");
+                return Result<IReadOnlyList<EngagementEvent>>.Success(Array.Empty<EngagementEvent>());
+            }
+
             if (objectName != "page")
                 return Result<IReadOnlyList<EngagementEvent>>.Failure(
                     $"Meta delivered an '{objectName ?? "unnamed"}' notification and only Page notifications are handled.",

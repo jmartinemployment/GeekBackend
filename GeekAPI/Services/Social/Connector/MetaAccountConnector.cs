@@ -225,9 +225,10 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
 
     /// <summary>
     /// The Instagram professional account a Page links, read with the Page's token: <c>GET /{page-id}?fields=instagram_business_account</c>.
-    /// A Page with no linked account gives neither an account nor a notice, because that is an ordinary Page. A read
-    /// Meta refuses, or an answer without the account's id, gives no account and a notice in words, so the customer
-    /// sees which Page's Instagram was left out and why; the Page itself is still connected. The account is kept
+    /// A Page with no linked account, a read Meta refuses, or an answer without the account's id gives no account and
+    /// a notice in words, so the customer sees which Page's Instagram was left out and why; the Page itself is still
+    /// connected. A Page that links no account is never silent: it is the cause of an Instagram account missing from
+    /// the Accounts page that is otherwise indistinguishable from a connect that did not run. The account is kept
     /// with the Page's token, which is what publishing to it uses.
     /// </summary>
     private async Task<(SocialConnectedAccount? Account, string? Notice)> InstagramOfPageAsync(
@@ -239,7 +240,8 @@ public sealed class MetaAccountConnector : ISocialAccountConnector, ISocialBusin
             return (null, $"The Instagram account linked to the Page {pageName} could not be read, so it was not connected. {answer.Error}");
 
         if (!answer.Value.TryGetProperty("instagram_business_account", out var linked) || linked.ValueKind != JsonValueKind.Object)
-            return (null, null);
+            return (null, $"The Page {pageName} has no linked Instagram professional account, so no Instagram account was connected for it. "
+                + "Link the account to the Page in Meta, then connect again.");
 
         var instagramId = StringOf(linked, "id");
         if (instagramId is null)

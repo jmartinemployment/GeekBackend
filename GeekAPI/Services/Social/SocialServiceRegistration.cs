@@ -118,7 +118,8 @@ public static class SocialServiceRegistration
             (sp, _) => new MetaEngagementReader(
                 sp.GetRequiredService<MetaOptions>(),
                 sp.GetRequiredService<MetaGraphClient>(),
-                sp.GetRequiredService<TimeProvider>()));
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<MetaEngagementReader>>()));
 
         services.AddSingleton<SocialWake>();
         services.AddSingleton<ISocialRealtime, SocialRealtimeNotifier>();

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using GeekAPI.Services.Social.Meta;
 using GeekApplication.Models.Social;
+using Microsoft.Extensions.Logging;
 
 namespace GeekBackend.Tests.Social;
 
@@ -332,6 +333,52 @@ public class MetaEngagementReaderTests
 
         Assert.Equal(SocialFailureCodes.NotSupported, parsed.ErrorCode);
         Assert.Contains("instagram", parsed.Error);
+    }
+
+    [Fact]
+    public void A_signed_permissions_notification_is_acknowledged_with_no_events_and_reported_as_a_warning()
+    {
+        var log = new RecordingLog<MetaEngagementReader>();
+        var reader = new MetaEngagementReader(Options(), new MetaGraphClient(new HttpClient(new StubHandler(_ => throw new InvalidOperationException("No call expected.")))
+        {
+            BaseAddress = new Uri("https://graph.facebook.test/"),
+        }), new FixedClock(Now), log);
+
+        var parsed = reader.ParseWebhook(Signed("""{"object":"permissions","entry":[{"id":"U1","time":1,"changes":[{"field":"connected","value":{}}]}]}"""));
+
+        Assert.True(parsed.IsSuccess);
+        Assert.Empty(parsed.Value!);
+        var warning = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Contains("'permissions' notification", warning.Message);
+        Assert.Contains("1 entry", warning.Message);
+        // Meta's user id is not written to the log.
+        Assert.DoesNotContain("U1", warning.Message);
+    }
+
+    [Fact]
+    public void A_permissions_notification_with_a_bad_signature_is_still_refused()
+    {
+        var parsed = Reader().ParseWebhook(Signed("""{"object":"permissions","entry":[]}""", secret: "not-the-secret"));
+
+        Assert.False(parsed.IsSuccess);
+        Assert.Equal(SocialFailureCodes.InvalidSignature, parsed.ErrorCode);
+    }
+
+    [Fact]
+    public void A_permissions_notification_without_an_entry_list_is_still_acknowledged_and_counts_zero_entries()
+    {
+        var log = new RecordingLog<MetaEngagementReader>();
+        var reader = new MetaEngagementReader(Options(), new MetaGraphClient(new HttpClient(new StubHandler(_ => throw new InvalidOperationException("No call expected.")))
+        {
+            BaseAddress = new Uri("https://graph.facebook.test/"),
+        }), new FixedClock(Now), log);
+
+        var parsed = reader.ParseWebhook(Signed("""{"object":"permissions"}"""));
+
+        Assert.True(parsed.IsSuccess);
+        Assert.Empty(parsed.Value!);
+        Assert.Contains("0 entries", Assert.Single(log.Entries).Message);
     }
 
     [Fact]
