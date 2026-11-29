@@ -126,6 +126,7 @@ public sealed class SocialController : ControllerBase
             c.PublishKinds,
             c.LinkPostNeedsTitle,
             c.LinkPostTakesPreview,
+            c.LinkPostTakesPicture,
             c.PostNeedsImageUrl,
             c.CanSchedulePosts,
             // GeekSocial holds a post and sends it at its time on every network, so a schedule needs no help from the network.

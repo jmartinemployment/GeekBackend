@@ -119,10 +119,11 @@ public class SocialRequestValidatorTests
     }
 
     [Fact]
-    public void Instagram_and_LinkedIn_have_no_text_posts()
+    public void Instagram_and_a_LinkedIn_profile_have_no_text_posts_and_a_LinkedIn_Page_has_them()
     {
         AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Instagram, Text(), Now), SocialFailureCodes.NotSupported);
-        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Text(), Now), SocialFailureCodes.NotSupported);
+        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, Text(), Now), SocialFailureCodes.NotSupported);
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Text(), Now).IsSuccess);
     }
 
     [Fact]
@@ -186,16 +187,19 @@ public class SocialRequestValidatorTests
         Assert.False(SocialPlatformCapabilities.For(SocialPlatforms.Facebook).LinkPostTakesPreview);
     }
 
-    [Fact]
-    public void A_link_post_may_carry_an_optional_thumbnail_but_it_must_be_https()
+    [Theory]
+    [InlineData(SocialPlatforms.LinkedInOrganization)]
+    [InlineData(SocialPlatforms.LinkedInMember)]
+    public void A_LinkedIn_link_post_takes_no_picture_until_GeekSocial_uploads_it_to_LinkedIn(string platform)
     {
         var request = Link();
-        request.ImageUrl = "http://geekatyourspot.com/thumb.png";
-
-        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, request, Now), SocialFailureCodes.InvalidRequest);
-
         request.ImageUrl = "https://geekatyourspot.com/thumb.png";
-        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, request, Now).IsSuccess);
+
+        AssertFails(SocialPostRequestValidator.Validate(platform, request, Now), SocialFailureCodes.NotSupported);
+        Assert.False(SocialPlatformCapabilities.For(platform).LinkPostTakesPicture);
+
+        request.ImageUrl = null;
+        Assert.True(SocialPostRequestValidator.Validate(platform, request, Now).IsSuccess);
     }
 
     [Fact]

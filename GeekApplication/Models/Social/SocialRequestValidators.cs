@@ -37,6 +37,10 @@ public static class SocialPostRequestValidator
                 return Result.Failure(
                     $"{platform} reads a link's title, description and picture from the linked page; leave them empty.",
                     SocialFailureCodes.NotSupported);
+            if (capabilities.LinkPostTakesPreview && !capabilities.LinkPostTakesPicture && !string.IsNullOrWhiteSpace(request.ImageUrl))
+                return Result.Failure(
+                    $"{platform} takes a link's picture only as an image uploaded to it first, which GeekSocial does not do yet; send the link post without a picture.",
+                    SocialFailureCodes.NotSupported);
         }
 
         if (request.Kind == SocialPostKinds.Text)

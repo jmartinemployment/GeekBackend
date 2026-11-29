@@ -202,6 +202,9 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialPublisher>(
             SocialPlatforms.Instagram,
             (sp, _) => new InstagramPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));
+        services.AddKeyedScoped<ISocialPublisher>(
+            SocialPlatforms.LinkedInOrganization,
+            (sp, _) => new LinkedInPublisher(sp.GetRequiredService<LinkedInClient>(), sp.GetRequiredService<TimeProvider>()));
         services.AddKeyedScoped<ISocialEngagementWriter>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaEngagementWriter(sp.GetRequiredService<MetaGraphClient>()));

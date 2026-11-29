@@ -146,6 +146,13 @@ public sealed class SocialPlatformCapabilities
     /// </summary>
     public bool LinkPostTakesPreview { get; init; }
 
+    /// <summary>
+    /// A link post may carry a picture GeekSocial sends by its address. False on Facebook, which reads the picture from
+    /// the linked page, and on LinkedIn, which takes a link's thumbnail only as an image uploaded to LinkedIn first
+    /// (Images API), which GeekSocial does not do yet.
+    /// </summary>
+    public bool LinkPostTakesPicture { get; init; }
+
     /// <summary>A post needs a public image URL (Instagram publishes from a hosted file).</summary>
     public bool PostNeedsImageUrl { get; init; }
 
@@ -217,11 +224,13 @@ public sealed class SocialPlatformCapabilities
             },
 
             // PLATFORM-CAPABILITIES.md 2b. Other members' comments may be kept 48 hours and a
-            // commenter's profile data cached 24 hours (section 5).
+            // commenter's profile data cached 24 hours (section 5). PLATFORM-CAPABILITY-MATRIX.md: a text-only post and
+            // a link (article) post are both POST /rest/posts; the article carries its own title and description, and a
+            // thumbnail only as an uploaded image, which GeekSocial does not upload yet.
             [SocialPlatforms.LinkedInOrganization] = new()
             {
                 Platform = SocialPlatforms.LinkedInOrganization,
-                PublishKinds = new[] { SocialPostKinds.Link },
+                PublishKinds = new[] { SocialPostKinds.Link, SocialPostKinds.Text },
                 LinkPostNeedsTitle = true,
                 LinkPostTakesPreview = true,
                 CanReadComments = true,

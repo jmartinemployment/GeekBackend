@@ -181,7 +181,12 @@ with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN
 - Every subscription is `active: false`: LinkedIn sends Page events only to apps with Standard access, and nothing is subscribed.
 - The token lasts 60 days and is not renewed (GeekSocial keeps no LinkedIn refresh token), so the Page asks to be
   reconnected when it expires.
-- Posting to LinkedIn is not built yet.
+- Posting: a text post and a link post, `POST /rest/posts` as the Page (`urn:li:organization:{id}`), public, main feed,
+  created `PUBLISHED`; the post id is the URN LinkedIn returns in `x-restli-id`. The text is escaped for LinkedIn's
+  "little text" format, so `#`, `@`, brackets and the like appear as typed (a `#` is not a hashtag link). A link post
+  carries the article's address, title (required) and description, and no picture (refused `not_supported`). LinkedIn
+  has no scheduling field; GeekSocial holds the post and sends it at its time. Not proven against LinkedIn.
+- The app's Accounts page has "Connect a LinkedIn Page"; LinkedIn returns to `/connect/linkedin/callback`.
 
 The redirect address must be listed under the LinkedIn app's Auth tab, Authorized redirect URLs.
 
@@ -215,7 +220,8 @@ project with an OAuth client for GeekSocial exists. Until GeekAPI has `GEEK_SOCI
   YouTube's Developer Policies require when a person withdraws consent through GeekSocial.
 - While the Google project's consent screen is in "Testing", Google's refresh tokens last 7 days.
 
-The redirect address must be listed under the OAuth client's Authorized redirect URIs in the Google Cloud console.
+The app's Accounts page has "Connect a YouTube channel"; Google returns to `/connect/youtube/callback`, which must be
+listed under the OAuth client's Authorized redirect URIs in the Google Cloud console.
 
 ## Inbox (reply drafts)
 
@@ -277,9 +283,12 @@ A comment view:
   `{ "id", "accountId", "platform", "platformPostId", "kind", "text", "linkUrl", "scheduledFor", "publishedAt", "createdAt" }`.
 - `GET api/social/platforms` returns what a post may carry on each platform, from the capability matrix
   (`SocialPlatformCapabilities`): `[ { "platform": "facebook", "publishKinds": ["link"], "linkPostNeedsTitle": false,
-  "linkPostTakesPreview": false, "postNeedsImageUrl": false, "canSchedulePosts": true, "canHoldPosts": true }, ... ]`, one row per platform. `canSchedulePosts` is whether the network schedules natively; `canHoldPosts` is whether GeekSocial can hold a post for it, which does not depend on the network.
+  "linkPostTakesPreview": false, "linkPostTakesPicture": false, "postNeedsImageUrl": false, "canSchedulePosts": true, "canHoldPosts": true }, ... ]`, one row per platform. `canSchedulePosts` is whether the network schedules natively; `canHoldPosts` is whether GeekSocial can hold a post for it, which does not depend on the network.
   `linkPostTakesPreview` false means the platform reads a link's title, description and picture from the linked page,
-  and a post that carries any of them is refused 422 `not_supported`. The post form offers only these fields.
+  and a post that carries any of them is refused 422 `not_supported`. `linkPostTakesPicture` false where the platform
+  takes a link's title and description but not a picture by its address (LinkedIn needs the picture uploaded to it,
+  which GeekSocial does not do yet); a link post carrying one is refused 422 `not_supported`. The post form offers only
+  these fields.
 - `POST api/social/posts/copy` with
   `{ "articleUrl": "https://...", "articleTitle": "...", "articleSummary": "...", "platforms": ["facebook"], "imageUrl": null }`
   returns `{ "copies": [ { "platform": "facebook", "post": { "kind": "link", "text": "...", "linkUrl": "...",
