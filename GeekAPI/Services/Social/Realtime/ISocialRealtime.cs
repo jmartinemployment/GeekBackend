@@ -11,4 +11,7 @@ public interface ISocialRealtime
     Task DraftChangedAsync(Guid tenantId, Guid draftId, Guid accountId, string status, CancellationToken ct = default);
     Task CommentChangedAsync(Guid tenantId, Guid eventId, Guid accountId, string outcome, CancellationToken ct = default);
     Task AccountChangedAsync(Guid tenantId, Guid accountId, string status, CancellationToken ct = default);
+
+    /// <summary>A held post moved: it was held, cancelled, claimed, or finished. Carries the post id and its state, never its text.</summary>
+    Task HeldPostChangedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct = default);
 }

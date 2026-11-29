@@ -77,6 +77,7 @@ public class SocialRouteTenantIsolationTests
         public required FakeModelClient Model { get; init; }
         public required SocialConnectService Connect { get; init; }
         public required Func<Guid, SocialController> As { get; init; }
+        public required FakeHeldPostScheduler Scheduler { get; init; }
     }
 
     /// <summary>
@@ -104,6 +105,7 @@ public class SocialRouteTenantIsolationTests
 
         var clock = new MetaEngagementReaderTests.FixedClock(new DateTimeOffset(TwoTenantSocialStore.Now));
         var realtime = new FakeRealtime();
+        var scheduler = new FakeHeldPostScheduler();
         var reviewer = new OutboundTextReviewer();
         var tokens = new SocialTokenProvider(store, protector, services, clock, new RecordingLog<SocialTokenProvider>());
         var sender = new SocialSender(services, store, clock, new RecordingLog<SocialSender>());
@@ -111,7 +113,7 @@ public class SocialRouteTenantIsolationTests
         var resync = new SocialResync(services, store, tokens, new SocialWake(), clock, new RecordingLog<SocialResync>());
         var model = new FakeModelClient(_ => FakeModelClient.Answer("""{"facebook":"Our new guide is up."}"""));
         var actions = new SocialOperatorActions(store, reviewer, sendStep, tokens, sender, resync,
-            new PostWriter(model, new RecordingLog<PostWriter>()), realtime, clock, new RecordingLog<SocialOperatorActions>());
+            new PostWriter(model, new RecordingLog<PostWriter>()), realtime, scheduler, clock, new RecordingLog<SocialOperatorActions>());
         var orchestrator = new SocialOrchestrator(
             new SocialWake(), services.GetRequiredService<IServiceScopeFactory>(), realtime, clock, new RecordingLog<SocialOrchestrator>());
         var connect = new SocialConnectService(services, store, protector, new EphemeralDataProtectionProvider(), realtime,
@@ -127,8 +129,9 @@ public class SocialRouteTenantIsolationTests
             Connector = connector,
             Model = model,
             Connect = connect,
+            Scheduler = scheduler,
             As = person => SignedIn(new SocialController(store, actions, orchestrator, connect,
-                SocialAiClearance.From(_ => null), SocialModelSettings.From(_ => null), new MetaOptions()), person),
+                SocialAiClearance.From(_ => null), SocialModelSettings.From(_ => null), new MetaOptions(), scheduler), person),
         };
     }
 
@@ -176,6 +179,7 @@ public class SocialRouteTenantIsolationTests
         "POST comments/{id:guid}/rerun",
         "POST comments/{id:guid}/react",
         "POST posts",
+        "DELETE held-posts/{id:guid}",
     };
 
     /// <summary>Routes that list rows, filtered by an account or not: they hold only the caller's tenant's rows.</summary>
@@ -190,6 +194,7 @@ public class SocialRouteTenantIsolationTests
         "POST connect/meta/start",
         "POST connect/meta/complete",
         "POST posts/copy",
+        "GET held-posts",
     };
 
     /// <summary>Routes that find the tenant by the signed-in person and make no tenant-scoped call before it exists.</summary>
@@ -203,6 +208,8 @@ public class SocialRouteTenantIsolationTests
     private static Task<IActionResult> CallAsync(SocialController controller, string route, TenantRows rows) => route switch
     {
         "GET status" => controller.Status(Ct),
+        "GET held-posts" => controller.HeldPosts(null, Ct),
+        "DELETE held-posts/{id:guid}" => controller.CancelHeldPost(rows.HeldPostId, Ct),
         "GET platforms" => controller.Platforms(Ct),
         "POST tenant/ai-terms" => controller.AcceptAiTerms(Ct),
         "GET accounts" => controller.Accounts(Ct),
@@ -311,6 +318,54 @@ public class SocialRouteTenantIsolationTests
             Assert.DoesNotContain("Bravo", answer, StringComparison.Ordinal);
         }
         Assert.All(h.Store.TenantsAsked, t => Assert.Equal(h.A.TenantId, t));
+        Assert.Empty(h.Store.AcrossTenantCalls);
+    }
+
+    [Fact]
+    public async Task The_held_post_list_holds_only_ones_own_posts()
+    {
+        var h = Build();
+
+        var listed = Json(await h.As(PersonA).HeldPosts(null, Ct));
+
+        Assert.Contains(h.A.HeldPostId.ToString(), listed, StringComparison.Ordinal);
+        Assert.DoesNotContain(h.B.HeldPostId.ToString(), listed, StringComparison.Ordinal);
+        Assert.DoesNotContain("Bravo", listed, StringComparison.Ordinal);
+        Assert.All(h.Store.TenantsAsked, t => Assert.Equal(h.A.TenantId, t));
+        Assert.Empty(h.Store.AcrossTenantCalls);
+    }
+
+    [Fact]
+    public async Task Scheduling_a_post_for_another_tenants_account_is_not_found_holds_nothing_and_arms_no_timer()
+    {
+        var h = Build();
+        var before = h.Store.Snapshot(h.B.TenantId);
+        var scheduled = LinkPost();
+        scheduled.ScheduledFor = TwoTenantSocialStore.Now.AddHours(3);
+
+        var theirs = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = h.B.AccountId, Post = scheduled }, Ct);
+        var nowhere = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = Guid.NewGuid(), Post = scheduled }, Ct);
+
+        Assert.Equal(StatusCodes.Status404NotFound, StatusOf(theirs));
+        Assert.Equal(Json(nowhere), Json(theirs));
+        Assert.Equal(before, h.Store.Snapshot(h.B.TenantId));
+        Assert.Empty(h.Scheduler.Registered);
+        Assert.Empty(h.Store.AcrossTenantCalls);
+    }
+
+    [Fact]
+    public async Task A_held_post_is_scheduled_for_the_callers_own_account_and_a_scheduled_post_sends_nothing_now()
+    {
+        var h = Build();
+        var scheduled = LinkPost();
+        scheduled.ScheduledFor = TwoTenantSocialStore.Now.AddHours(3);
+
+        var own = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = h.A.AccountId, Post = scheduled }, Ct);
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(own));
+        Assert.Single(h.Scheduler.Registered);
+        Assert.Empty(h.Platform.Posts);
+        Assert.Contains("queued", Json(own), StringComparison.Ordinal);
         Assert.Empty(h.Store.AcrossTenantCalls);
     }
 

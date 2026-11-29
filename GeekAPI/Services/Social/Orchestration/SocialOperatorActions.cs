@@ -1,5 +1,6 @@
 using GeekAPI.Services.Social.Listener;
 using GeekAPI.Services.Social.Realtime;
+using GeekAPI.Services.Social.Scheduling;
 using GeekAPI.Services.Social.Sending;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
@@ -43,6 +44,7 @@ public sealed class SocialOperatorActions
     private readonly SocialResync _resync;
     private readonly IPostWriter _postWriter;
     private readonly ISocialRealtime _realtime;
+    private readonly IHeldPostScheduler _scheduler;
     private readonly TimeProvider _clock;
     private readonly ILogger<SocialOperatorActions> _logger;
 
@@ -55,6 +57,7 @@ public sealed class SocialOperatorActions
         SocialResync resync,
         IPostWriter postWriter,
         ISocialRealtime realtime,
+        IHeldPostScheduler scheduler,
         TimeProvider clock,
         ILogger<SocialOperatorActions> logger)
     {
@@ -66,6 +69,7 @@ public sealed class SocialOperatorActions
         _resync = resync;
         _postWriter = postWriter;
         _realtime = realtime;
+        _scheduler = scheduler;
         _clock = clock;
         _logger = logger;
     }
@@ -237,13 +241,111 @@ public sealed class SocialOperatorActions
         {
             _logger.LogCritical("Post {PlatformPostId} is live on account {AccountId} and could not be stored: {Code}.",
                 published.Value.PlatformPostId, accountId, stored.ErrorCode);
+            // outcome_unknown, not the store's own code: the post is on the network and must never be sent again, which is
+            // what that code tells the screen and the scheduler. A store_unavailable here read as "nothing happened, try again".
             return Result<SocialReviewed<SocialPost>>.Failure(
                 $"The post is live (id {published.Value.PlatformPostId}) and could not be recorded: {stored.Error} Do not publish it again.",
-                stored.ErrorCode ?? SocialFailureCodes.StoreUnavailable);
+                SocialFailureCodes.OutcomeUnknown);
         }
 
         _logger.LogInformation("Account {AccountId} published post {PlatformPostId}.", accountId, published.Value.PlatformPostId);
         return Result<SocialReviewed<SocialPost>>.Success(SocialReviewed<SocialPost>.Made(stored.Value!));
+    }
+
+    /// <summary>
+    /// Holds a post for a chosen time. GeekSocial keeps it and sends it then, the same way for every network: the network is
+    /// asked to publish at that moment, never to schedule. The same checks as a post sent now run first (the account is
+    /// connected and not paused, the post is the shape the network takes, the Reviewer passes the text), and they run again
+    /// when the time comes. A time outside the window, or one that is not UTC, is refused and nothing is held.
+    /// </summary>
+    public async Task<Result<SocialReviewed<HeldPost>>> ScheduleAsync(Guid tenantId, Guid accountId, SocialPostRequest post, string actorUserId, CancellationToken ct)
+    {
+        if (post.ScheduledFor is not { } at)
+            return Result<SocialReviewed<HeldPost>>.Failure("A scheduled time is required.", SocialFailureCodes.InvalidRequest);
+        if (at.Kind != DateTimeKind.Utc)
+            return Result<SocialReviewed<HeldPost>>.Failure("A scheduled time must be in UTC.", SocialFailureCodes.InvalidRequest);
+
+        var now = Now();
+        var lead = at - now;
+        if (lead < HeldPostScheduler.MinLead || lead > HeldPostScheduler.MaxLead)
+        {
+            return Result<SocialReviewed<HeldPost>>.Failure(
+                $"A post can be scheduled from {HeldPostScheduler.MinLead.TotalMinutes:0} minute to {HeldPostScheduler.MaxLead.TotalDays:0} days ahead.",
+                SocialFailureCodes.InvalidRequest);
+        }
+
+        var account = await _store.GetAccountAsync(tenantId, accountId, ct).ConfigureAwait(false);
+        if (!account.IsSuccess)
+            return Pass<SocialReviewed<HeldPost>>(account.Error, account.ErrorCode, "load the account");
+        if (account.Value!.Status != SocialAccountStatuses.Connected)
+            return Result<SocialReviewed<HeldPost>>.Failure("The account must be reconnected before it can post.", SocialFailureCodes.TokenInvalid);
+        if (account.Value.SendsDisabled)
+            return Result<SocialReviewed<HeldPost>>.Failure("Sends are paused for this account.", SocialFailureCodes.Conflict);
+        if (string.IsNullOrWhiteSpace(post.Text))
+            return Result<SocialReviewed<HeldPost>>.Failure("A post needs text.", SocialFailureCodes.InvalidRequest);
+
+        // The shape the network takes, checked as if it were sent now: the schedule is GeekSocial's, not the network's.
+        var shape = new SocialPostRequest
+        {
+            Kind = post.Kind, Text = post.Text, LinkUrl = post.LinkUrl, LinkTitle = post.LinkTitle,
+            LinkDescription = post.LinkDescription, ImageUrl = post.ImageUrl, ScheduledFor = null,
+        };
+        var valid = SocialPostRequestValidator.Validate(account.Value.Platform, shape, now);
+        if (!valid.IsSuccess)
+            return Result<SocialReviewed<HeldPost>>.Failure(valid.Error!, valid.ErrorCode ?? SocialFailureCodes.InvalidRequest);
+
+        var review = _reviewer.Review(new OutboundText
+        {
+            Kind = OutboundTextKinds.Post,
+            Platform = account.Value.Platform,
+            Text = post.Text,
+            ApprovedLinks = string.IsNullOrWhiteSpace(post.LinkUrl) ? new List<string>() : new List<string> { post.LinkUrl },
+        });
+        if (!review.IsSuccess)
+            return Result<SocialReviewed<HeldPost>>.Failure(review.Error!, review.ErrorCode ?? SocialFailureCodes.InvalidRequest);
+        if (!review.Value!.Passed)
+            return Result<SocialReviewed<HeldPost>>.Success(SocialReviewed<HeldPost>.Refused(review.Value.Violations));
+
+        var held = await _store.HoldPostAsync(tenantId, new HoldPostCommand
+        {
+            ActorUserId = actorUserId,
+            Text = post.Text,
+            ImageUrl = post.ImageUrl,
+            LinkUrl = post.LinkUrl,
+            LinkTitle = post.LinkTitle,
+            LinkDescription = post.LinkDescription,
+            PublishAt = at,
+            At = now,
+            Targets = new List<HoldPostTargetCommand> { new() { AccountId = accountId, Kind = post.Kind } },
+        }, ct).ConfigureAwait(false);
+        if (!held.IsSuccess)
+            return Pass<SocialReviewed<HeldPost>>(held.Error, held.ErrorCode, "hold the post");
+
+        // Stored first: if the timer cannot be armed now, the post is queued in the store and is armed at the next start.
+        await _scheduler.RegisterAsync(held.Value!.Id, held.Value.PublishAt, ct).ConfigureAwait(false);
+
+        _logger.LogInformation("Account {AccountId} will publish held post {HeldPostId} at {PublishAt:o}.", accountId, held.Value.Id, held.Value.PublishAt);
+        await _realtime.HeldPostChangedAsync(tenantId, held.Value.Id, SocialHeldPostStatuses.Queued, ct).ConfigureAwait(false);
+        return Result<SocialReviewed<HeldPost>>.Success(SocialReviewed<HeldPost>.Made(held.Value));
+    }
+
+    /// <summary>
+    /// Cancels a held post that has not started. The store decides first, in one conditional statement: a post whose timer has
+    /// already claimed it answers conflict and is left to finish, so it is never reported as cancelled when it was not. Only after
+    /// the store cancels is the timer stopped.
+    /// </summary>
+    public async Task<Result<HeldPost>> CancelHeldPostAsync(Guid tenantId, Guid heldPostId, CancellationToken ct)
+    {
+        var cancelled = await _store.CancelHeldPostAsync(tenantId, heldPostId, new HeldPostAtCommand { At = Now() }, ct).ConfigureAwait(false);
+        if (!cancelled.IsSuccess)
+            return cancelled.ErrorCode == SocialFailureCodes.Conflict
+                ? cancelled
+                : Pass<HeldPost>(cancelled.Error, cancelled.ErrorCode, "cancel the held post");
+
+        _scheduler.Disarm(heldPostId);
+        _logger.LogInformation("Held post {HeldPostId} was cancelled.", heldPostId);
+        await _realtime.HeldPostChangedAsync(tenantId, heldPostId, SocialHeldPostStatuses.Cancelled, ct).ConfigureAwait(false);
+        return cancelled;
     }
 
     /// <summary>Likes the comment an event is about, as the account. One attempt, audited by the Sender.</summary>

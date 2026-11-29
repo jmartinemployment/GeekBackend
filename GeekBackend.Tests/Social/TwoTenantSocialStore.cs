@@ -16,6 +16,9 @@ internal sealed class TenantRows
     public required Guid ApprovedDraftId { get; init; }
     public required Guid PostId { get; init; }
     public required Guid AuditId { get; init; }
+
+    /// <summary>A post this tenant holds for later, still queued.</summary>
+    public required Guid HeldPostId { get; init; }
     public required string FailureStep { get; init; }
 
     /// <summary>Ids that belong to no tenant at all, to compare another tenant's answer with.</summary>
@@ -28,6 +31,7 @@ internal sealed class TenantRows
         ApprovedDraftId = Guid.NewGuid(),
         PostId = Guid.NewGuid(),
         AuditId = Guid.NewGuid(),
+        HeldPostId = Guid.NewGuid(),
         FailureStep = "nowhere",
     };
 }
@@ -106,13 +110,24 @@ internal sealed class TwoTenantSocialStore : ISocialStore
         };
         _audit.Add((tenant.Id, audit));
 
+        var held = new HeldPost
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, ActorUserId = "seed", Text = $"A post held for later by {tag}.",
+            PublishAt = Now.AddDays(2), Status = SocialHeldPostStatuses.Queued, CreatedAt = Now.AddHours(-1),
+        };
+        held.Targets = new List<HeldPostTarget>
+        {
+            new() { Id = Guid.NewGuid(), HeldPostId = held.Id, AccountId = account.Id, Platform = account.Platform, Kind = SocialPostKinds.Text, Status = SocialHeldTargetStatuses.Queued },
+        };
+        _heldPosts.Add(held);
+
         var failureStep = $"send for {tag}";
         _failures.Add(new SocialStepFailure { Id = Guid.NewGuid(), TenantId = tenant.Id, Step = failureStep, Code = SocialFailureCodes.NotFound, OccurredAt = Now.AddHours(-3) });
 
         return new TenantRows
         {
             TenantId = tenant.Id, AccountId = account.Id, EventId = ev.Id, PendingDraftId = pending.Id,
-            ApprovedDraftId = approved.Id, PostId = post.Id, AuditId = audit.Id, FailureStep = failureStep,
+            ApprovedDraftId = approved.Id, PostId = post.Id, AuditId = audit.Id, HeldPostId = held.Id, FailureStep = failureStep,
         };
     }
 
@@ -144,6 +159,7 @@ internal sealed class TwoTenantSocialStore : ISocialStore
         Drafts = _drafts.Where(d => d.TenantId == tenantId),
         Posts = _posts.Where(p => p.TenantId == tenantId).Select(p => p.Post),
         Audit = _audit.Where(a => a.TenantId == tenantId).Select(a => a.Audit),
+        HeldPosts = _heldPosts.Where(p => p.TenantId == tenantId),
         Failures = _failures.Where(f => f.TenantId == tenantId),
     });
 

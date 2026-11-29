@@ -8,6 +8,7 @@ using GeekAPI.Services.Social.Orchestration;
 using GeekAPI.Services.Social.Publishing;
 using GeekAPI.Services.Social.Realtime;
 using GeekAPI.Services.Social.Review;
+using GeekAPI.Services.Social.Scheduling;
 using GeekAPI.Services.Social.Sending;
 using GeekAPI.Services.Social.Triage;
 using GeekApplication.Interfaces.Social;
@@ -172,6 +173,15 @@ public static class SocialServiceRegistration
         services.AddScoped<SocialSender>();
         services.AddScoped<ISocialSendStep, SocialSendStep>();
         services.AddScoped<SocialOperatorActions>();
+
+        // Held posts: one single-shot in-memory timer per post, no polling. The scheduler is the hosted service and the
+        // instance the operator actions arm and disarm; the runner it opens a scope for sends through SocialOperatorActions.
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<HeldPostScheduler>();
+        services.AddSingleton<IHeldPostScheduler>(sp => sp.GetRequiredService<HeldPostScheduler>());
+        services.AddHostedService(sp => sp.GetRequiredService<HeldPostScheduler>());
+        services.AddScoped<IHeldPostRunner, HeldPostRunner>();
+
         services.AddScoped<ShortPostService>();
         services.AddScoped<SocialDisconnectService>();
         services.AddScoped<MetaDeletionService>();

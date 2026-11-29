@@ -1233,7 +1233,9 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
             {
                 var current = await ReadHeldPostAsync(heldPostId, tenantId, ct).ConfigureAwait(false);
                 if (current is null) return NotFound<HeldPost>("No such post.");
-                return Conflict<HeldPost>($"The post is {current.Status}; only a queued post can be cancelled.");
+                return Conflict<HeldPost>(current.Status == SocialHeldPostStatuses.Processing
+                    ? "This post is already being sent and can no longer be cancelled."
+                    : $"This post is already {current.Status.Replace('_', ' ')} and can no longer be cancelled.");
             }
 
             await _db.Database.ExecuteSqlInterpolatedAsync($"""

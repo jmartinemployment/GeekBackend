@@ -29,6 +29,7 @@ public class SocialOperatorActionsTests
         public required FakeSendStep SendStep { get; init; }
         public required SocialSendStepTests.FakeWriter Writer { get; init; }
         public required FakeRealtime Realtime { get; init; }
+        public required FakeHeldPostScheduler Scheduler { get; init; }
     }
 
     private static ReplyDraft Draft(string status = ReplyDraftStatuses.Pending, string text = "Thanks for asking.", string? reason = null) => new()
@@ -73,16 +74,18 @@ public class SocialOperatorActionsTests
         var sender = new SocialSender(services, store, clock, new RecordingLog<SocialSender>());
         var resync = new SocialResync(services, store, tokens, new SocialWake(), clock, new RecordingLog<SocialResync>());
         var realtime = new FakeRealtime();
+        var scheduler = new FakeHeldPostScheduler();
 
         return new Rig
         {
             Actions = new SocialOperatorActions(store, new OutboundTextReviewer(), sendStep, tokens, sender, resync,
                 new GeekAPI.Services.Social.Publishing.PostWriter(model ?? FakeModelClient.Never(), new RecordingLog<GeekAPI.Services.Social.Publishing.PostWriter>()),
-                realtime, clock, new RecordingLog<SocialOperatorActions>()),
+                realtime, scheduler, clock, new RecordingLog<SocialOperatorActions>()),
             Store = store,
             SendStep = sendStep,
             Writer = writer,
             Realtime = realtime,
+            Scheduler = scheduler,
         };
     }
 
@@ -289,9 +292,136 @@ public class SocialOperatorActionsTests
 
         var result = await rig.Actions.PublishAsync(TestTenant.Id, AccountId, Post(), "user-1", CancellationToken.None);
 
-        Assert.Equal(SocialFailureCodes.StoreUnavailable, result.ErrorCode);
+        // outcome_unknown, not store_unavailable: the post is live, so nothing may offer to send it again.
+        Assert.Equal(SocialFailureCodes.OutcomeUnknown, result.ErrorCode);
         Assert.Contains("POST9", result.Error, StringComparison.Ordinal);
         Assert.Contains("Do not publish it again", result.Error, StringComparison.Ordinal);
+    }
+
+    // ----- Held posts -----
+
+    private static readonly DateTime HeldTime = Now.UtcDateTime.AddHours(3);
+
+    private static SocialPostRequest HeldPostRequest(DateTime? at = null) => new()
+    {
+        Kind = SocialPostKinds.Text,
+        Text = "A scheduled post. Please ignore.",
+        ScheduledFor = at ?? HeldTime,
+    };
+
+    private static HeldPost Held(Guid id, string status = SocialHeldPostStatuses.Queued) => new()
+    {
+        Id = id, TenantId = TestTenant.Id, ActorUserId = "user-1", Text = "A scheduled post.", PublishAt = HeldTime, Status = status,
+    };
+
+    [Fact]
+    public async Task A_scheduled_post_is_held_with_its_account_and_shape_and_its_timer_is_armed_after_the_store_has_it()
+    {
+        var heldId = Guid.NewGuid();
+        HoldPostCommand? stored = null;
+        var rig = Build(store => store.OnHoldPost = command =>
+        {
+            stored = command;
+            return Result<HeldPost>.Success(Held(heldId));
+        });
+
+        var result = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, HeldPostRequest(), "user-1", CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(heldId, result.Value!.Value!.Id);
+        Assert.NotNull(stored);
+        Assert.Equal(HeldTime, stored!.PublishAt);
+        Assert.Equal("user-1", stored.ActorUserId);
+        var target = Assert.Single(stored.Targets);
+        Assert.Equal(AccountId, target.AccountId);
+        Assert.Equal(SocialPostKinds.Text, target.Kind);
+        Assert.Equal((heldId, HeldTime), Assert.Single(rig.Scheduler.Registered));
+        Assert.Empty(rig.Writer.Posts);   // nothing is sent now
+        Assert.Contains(rig.Realtime.Sent, m => m.Message == "heldPostChanged" && m.Id == heldId && m.State == SocialHeldPostStatuses.Queued);
+    }
+
+    [Fact]
+    public async Task A_scheduled_time_outside_the_window_or_not_in_utc_is_refused_and_nothing_is_held()
+    {
+        var rig = Build();
+        var tooSoon = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, HeldPostRequest(Now.UtcDateTime.AddSeconds(30)), "user-1", CancellationToken.None);
+        var tooFar = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, HeldPostRequest(Now.UtcDateTime.AddDays(61)), "user-1", CancellationToken.None);
+        var local = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, HeldPostRequest(DateTime.SpecifyKind(HeldTime, DateTimeKind.Unspecified)), "user-1", CancellationToken.None);
+        var none = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, new SocialPostRequest { Kind = SocialPostKinds.Text, Text = "x" }, "user-1", CancellationToken.None);
+
+        Assert.All(new[] { tooSoon, tooFar, local, none }, r => Assert.Equal(SocialFailureCodes.InvalidRequest, r.ErrorCode));
+        Assert.Empty(rig.Store.HeldPostCalls);
+        Assert.Empty(rig.Scheduler.Registered);
+    }
+
+    [Fact]
+    public async Task A_scheduled_post_the_network_could_never_take_the_reviewer_refuses_or_a_paused_account_is_not_held()
+    {
+        var rig = Build();
+
+        // Instagram takes only a picture post: a text post is refused as it would be if sent now.
+        var instagramText = Build(store => store.OnGetAccount = id => Result<SocialAccount>.Success(new SocialAccount
+        {
+            Id = id, Platform = SocialPlatforms.Instagram, Status = SocialAccountStatuses.Connected,
+        }));
+        var notSupported = await instagramText.Actions.ScheduleAsync(TestTenant.Id, AccountId, HeldPostRequest(), "user-1", CancellationToken.None);
+        Assert.Equal(SocialFailureCodes.NotSupported, notSupported.ErrorCode);
+
+        // The Reviewer refuses a link the post does not carry.
+        var unapproved = HeldPostRequest();
+        unapproved.Text = "Read this: https://evil.example.test/deal";
+        var refused = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, unapproved, "user-1", CancellationToken.None);
+        Assert.True(refused.IsSuccess);
+        Assert.Contains(ReviewRules.UnapprovedLink, refused.Value!.Violations!);
+
+        var paused = Build(store => store.OnGetAccount = id => Result<SocialAccount>.Success(new SocialAccount
+        {
+            Id = id, Platform = SocialPlatforms.Facebook, Status = SocialAccountStatuses.Connected, SendsDisabled = true,
+        }));
+        Assert.Equal(SocialFailureCodes.Conflict, (await paused.Actions.ScheduleAsync(TestTenant.Id, AccountId, HeldPostRequest(), "user-1", CancellationToken.None)).ErrorCode);
+
+        Assert.Empty(rig.Store.HeldPostCalls);
+        Assert.Empty(instagramText.Store.HeldPostCalls);
+        Assert.Empty(paused.Store.HeldPostCalls);
+    }
+
+    [Fact]
+    public async Task A_post_the_store_will_not_hold_is_not_armed_and_says_why()
+    {
+        var rig = Build(store => store.OnHoldPost = _ => Result<HeldPost>.Failure("down", SocialFailureCodes.StoreUnavailable));
+
+        var result = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, HeldPostRequest(), "user-1", CancellationToken.None);
+
+        Assert.Equal(SocialFailureCodes.StoreUnavailable, result.ErrorCode);
+        Assert.Empty(rig.Scheduler.Registered);
+    }
+
+    [Fact]
+    public async Task A_cancel_stops_the_timer_only_after_the_store_has_cancelled_the_post()
+    {
+        var heldId = Guid.NewGuid();
+        var rig = Build(store => store.OnCancelHeldPost = (id, _) => Result<HeldPost>.Success(Held(id, SocialHeldPostStatuses.Cancelled)));
+
+        var result = await rig.Actions.CancelHeldPostAsync(TestTenant.Id, heldId, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(new[] { heldId }, rig.Scheduler.Disarmed);
+        Assert.Contains(rig.Realtime.Sent, m => m.Message == "heldPostChanged" && m.Id == heldId && m.State == SocialHeldPostStatuses.Cancelled);
+    }
+
+    [Fact]
+    public async Task A_cancel_that_lost_to_the_timer_is_a_conflict_and_leaves_the_timer_alone()
+    {
+        var heldId = Guid.NewGuid();
+        var rig = Build(store => store.OnCancelHeldPost = (_, _) =>
+            Result<HeldPost>.Failure("This post is already being sent and can no longer be cancelled.", SocialFailureCodes.Conflict));
+
+        var result = await rig.Actions.CancelHeldPostAsync(TestTenant.Id, heldId, CancellationToken.None);
+
+        Assert.Equal(SocialFailureCodes.Conflict, result.ErrorCode);
+        Assert.Contains("already being sent", result.Error, StringComparison.Ordinal);
+        Assert.Empty(rig.Scheduler.Disarmed);
+        Assert.DoesNotContain(rig.Realtime.Sent, m => m.Message == "heldPostChanged");
     }
 
     [Fact]

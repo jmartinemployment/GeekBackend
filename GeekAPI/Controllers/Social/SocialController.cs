@@ -4,6 +4,7 @@ using GeekAPI.Services.Social.Connector;
 using GeekAPI.Services.Social.LanguageModel;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.Orchestration;
+using GeekAPI.Services.Social.Scheduling;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
@@ -34,6 +35,7 @@ public sealed class SocialController : ControllerBase
     private readonly SocialAiClearance _clearance;
     private readonly SocialModelSettings _ai;
     private readonly MetaOptions _meta;
+    private readonly IHeldPostScheduler _scheduler;
 
     public SocialController(
         ISocialStore store,
@@ -42,8 +44,10 @@ public sealed class SocialController : ControllerBase
         SocialConnectService connect,
         SocialAiClearance clearance,
         SocialModelSettings ai,
-        MetaOptions meta)
+        MetaOptions meta,
+        IHeldPostScheduler scheduler)
     {
+        _scheduler = scheduler;
         _store = store;
         _actions = actions;
         _orchestrator = orchestrator;
@@ -83,6 +87,9 @@ public sealed class SocialController : ControllerBase
             aiProvider = AiProviderStatus(),
             clearedPlatforms = _clearance.ClearedFor(_ai.Provider),
             metaConfigured = _meta.AppId is not null && _meta.AppSecret is not null && _meta.VerifyToken is not null && _meta.LoginConfigId is not null,
+            // False until GeekAPI has loaded its held posts since it started. Degraded, never fatal: GeekRepository may answer a moment
+            // after GeekAPI boots, and a health check that failed here would restart GeekAPI in a loop.
+            schedulerHydrated = _scheduler.Hydrated,
             sendLimits = new
             {
                 repliesPerAccountPerHour = SocialSendLimits.RepliesPerAccountPerHour,
@@ -121,6 +128,8 @@ public sealed class SocialController : ControllerBase
             c.LinkPostTakesPreview,
             c.PostNeedsImageUrl,
             c.CanSchedulePosts,
+            // GeekSocial holds a post and sends it at its time on every network, so a schedule needs no help from the network.
+            CanHoldPosts = c.PublishKinds.Count > 0,
         }));
     }
 
@@ -378,6 +387,10 @@ public sealed class SocialController : ControllerBase
         return Answer(await _actions.SuggestPostCopyAsync(tenantId, body, ct));
     }
 
+    /// <summary>
+    /// Publishes a post now, or, with <c>scheduledFor</c>, holds it and answers the held post (<c>status</c> queued, with its
+    /// <c>publishAt</c>): GeekSocial sends it at that time, on every network the same way.
+    /// </summary>
     [HttpPost("posts")]
     public async Task<IActionResult> Publish([FromBody] PublishBody body, CancellationToken ct)
     {
@@ -386,10 +399,42 @@ public sealed class SocialController : ControllerBase
 
         var (tenantId, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
+
+        if (body.Post.ScheduledFor is not null)
+        {
+            var held = await _actions.ScheduleAsync(tenantId, body.AccountId, body.Post, UserId(), ct);
+            if (!held.IsSuccess)
+                return Failure(held.Error!, held.ErrorCode);
+            return held.Value!.Violations is { } broken ? Refused(broken) : Ok(held.Value.Value);
+        }
+
         var published = await _actions.PublishAsync(tenantId, body.AccountId, body.Post, UserId(), ct);
         if (!published.IsSuccess)
             return Failure(published.Error!, published.ErrorCode);
         return published.Value!.Violations is { } violations ? Refused(violations) : Ok(published.Value.Value);
+    }
+
+    // ----- Held posts -----
+
+    /// <summary>The tenant's held posts, newest first, each with its accounts and what became of each send.</summary>
+    [HttpGet("held-posts")]
+    public async Task<IActionResult> HeldPosts([FromQuery] int? limit, CancellationToken ct)
+    {
+        var (tenantId, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+        return Answer(await _store.ListHeldPostsAsync(tenantId, Limit(limit), ct));
+    }
+
+    /// <summary>
+    /// Cancels a held post that has not started. 409 when its time has come and it is already being sent: the answer is never
+    /// "cancelled" for a post that is going out.
+    /// </summary>
+    [HttpDelete("held-posts/{id:guid}")]
+    public async Task<IActionResult> CancelHeldPost(Guid id, CancellationToken ct)
+    {
+        var (tenantId, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+        return Answer(await _actions.CancelHeldPostAsync(tenantId, id, ct));
     }
 
     // ----- Audit -----

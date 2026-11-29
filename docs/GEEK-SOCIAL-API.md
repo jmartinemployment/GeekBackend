@@ -220,7 +220,7 @@ A comment view:
   `{ "id", "accountId", "platform", "platformPostId", "kind", "text", "linkUrl", "scheduledFor", "publishedAt", "createdAt" }`.
 - `GET api/social/platforms` returns what a post may carry on each platform, from the capability matrix
   (`SocialPlatformCapabilities`): `[ { "platform": "facebook", "publishKinds": ["link"], "linkPostNeedsTitle": false,
-  "linkPostTakesPreview": false, "postNeedsImageUrl": false, "canSchedulePosts": true }, ... ]`, one row per platform.
+  "linkPostTakesPreview": false, "postNeedsImageUrl": false, "canSchedulePosts": true, "canHoldPosts": true }, ... ]`, one row per platform. `canSchedulePosts` is whether the network schedules natively; `canHoldPosts` is whether GeekSocial can hold a post for it, which does not depend on the network.
   `linkPostTakesPreview` false means the platform reads a link's title, description and picture from the linked page,
   and a post that carries any of them is refused 422 `not_supported`. The post form offers only these fields.
 - `POST api/social/posts/copy` with
@@ -240,6 +240,33 @@ A comment view:
   `FINISHED` (`ERROR`, `EXPIRED` and a container still in progress after the last read are refusals and publish nothing),
   then publishes once. An answer to that last call that does not prove Meta refused it is `outcome_unknown`; it is never
   sent again. Instagram's API cannot delete a post, so a published post is removed in Instagram.
+- `POST api/social/posts` with `post.scheduledFor` set (a UTC time) does not publish. GeekSocial holds the post and
+  sends it at that time, the same way on every network: Facebook's own scheduling is not used, and an Instagram picture
+  post can be held although Instagram's API cannot schedule. The time must be at least 1 minute and at most 60 days ahead
+  (400 `invalid_request` otherwise, nothing held). The same checks as a post sent now run first (the account is connected
+  and not paused, the post is the shape the network takes, the Reviewer passes the text: 422 `review_refused`) and run
+  again when the time comes. The answer is the held post: `{ "id", "tenantId", "text", "imageUrl", "linkUrl", "publishAt",
+  "status": "queued", "targets": [ { "id", "accountId", "platform", "kind", "status": "queued" } ] }`. A post goes to one
+  account per call.
+- `GET api/social/held-posts?limit=50` returns the tenant's held posts, newest first, each with its accounts. A post is
+  `queued`, `processing`, `published` (every account), `partly_published`, `failed`, `missed` or `cancelled`; an account
+  is `queued`, `processing`, `published` (with `platformPostId`), `refused`, `outcome_unknown`, `missed` or `cancelled`,
+  with `failureCode` and `failureText` for any that did not publish. A finished post is deleted after 30 days.
+- `DELETE api/social/held-posts/{id}` cancels a post that has not started and returns it. If its time has come and it is
+  already being sent the answer is `409 conflict` ("This post is already being sent and can no longer be cancelled.") and
+  it goes out; it is never answered as cancelled when it was not.
+
+**How a held post is sent.** GeekAPI keeps one in-memory timer per queued post. There is no polling. The store is the
+source of truth: GeekAPI loads the queued posts and arms their timers once when it starts, retrying for about ten seconds if
+GeekRepository is not answering yet and then reporting it loudly (the step is kept on the status page and
+`schedulerHydrated` is false on `GET api/social/status`; the next scheduled post tries again). When a timer fires, the store
+moves the post from `queued` to `processing` in one statement, so two containers during a deploy cannot both send it. A post
+claimed more than 15 minutes after its time is `missed` and nothing is sent. Each account is marked `processing` before
+anything is sent to it, then sent once through the same path as a post sent now. Only a failure proven to be before anything
+reached the platform (`platform_unavailable`) is tried again, three attempts at most; `outcome_unknown` is final and is never
+sent again. A claim older than 5 minutes found at start was cut off by a restart: its accounts that had begun become
+`outcome_unknown` and the rest `missed`, and nothing is sent again. If GeekAPI is down at the chosen time the post is late;
+nothing goes out at a time the person did not choose.
 
 ## Content sources and short posts
 
