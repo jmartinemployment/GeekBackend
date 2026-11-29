@@ -382,6 +382,13 @@ N-errors `sharing-error-codes.md`; N-index `https://developer.nextdoor.com/llms.
 videos). Instagram, LinkedIn, X, TikTok, Pinterest and Nextdoor have none. So GeekSocial's own scheduler, which
 holds a post and publishes it at its time, is the general path. Native scheduling is at most an optimization.
 
+**Built 2026-11-29 (GeekSocial `held posts`):** a post with a chosen time is held in `geek_social.held_posts` and sent by GeekAPI
+at that time, the same way on every network that has a publisher (Facebook and Instagram today), and the screen no longer
+offers Facebook's own `scheduled_publish_time`. `canSchedulePosts` in `GET api/social/platforms` still reports whether the
+network schedules natively; `canHoldPosts` reports whether GeekSocial can hold a post for it. What is proven: the unit tests, and
+that the scheduler's startup reads ran against the production database. What is not: that the hold, claim, cancel and record
+statements run against Postgres (their integration tests need `TEST_DATABASE_URL`), and that a held post has been sent to Meta.
+
 **How media reaches each network** decides the shape of the roadmap's media rule (short-lived signed URLs, and
 GeekRepository never streams file bytes):
 
