@@ -222,7 +222,8 @@ public sealed class SocialConnectService
             {
                 _logger.LogError("A connected {Platform} account could not be stored: {Code}. {Error}", platform, stored.ErrorCode, stored.Error);
                 return Result<SocialConnectResult>.Failure(
-                    $"{stored.Error} {result.Accounts.Count} account(s) were stored before it.", stored.ErrorCode ?? SocialFailureCodes.StoreUnavailable);
+                    ConnectStoppedMessage(stored.Error!, granted, result.Accounts.Count, login.Accounts.Count - result.Accounts.Count - 1, result.Business is not null),
+                    stored.ErrorCode ?? SocialFailureCodes.StoreUnavailable);
             }
 
             var account = stored.Value!;
@@ -250,6 +251,20 @@ public sealed class SocialConnectService
 
         _logger.LogInformation("GeekSocial connected {Count} {Platform} account(s).", result.Accounts.Count, platform);
         return Result<SocialConnectResult>.Success(result);
+    }
+
+    /// <summary>
+    /// What a connect that stopped at a refused account says: the refusal, the account it was refused for, how many
+    /// accounts were stored before it and how many after it were never tried, and that the business stays stored. A
+    /// refused Page leaves the business behind and the Instagram account that follows it untried, so the person has to
+    /// be told both, or the connect reads as having done nothing.
+    /// </summary>
+    private static string ConnectStoppedMessage(string refusal, SocialConnectedAccount refused, int storedBefore, int notTried, bool businessStored)
+    {
+        var text = $"{refusal} The {refused.Platform} account \"{refused.DisplayName}\" was not stored; {storedBefore} account(s) were stored before it and {notTried} after it were not tried.";
+        return businessStored
+            ? $"{text} The business login was stored, so the business is now connected to this customer."
+            : text;
     }
 
     private ISocialAccountConnector? ConnectorFor(string platform) =>

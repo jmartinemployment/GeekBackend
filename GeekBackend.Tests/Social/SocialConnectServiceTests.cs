@@ -348,6 +348,34 @@ public class SocialConnectServiceTests
     }
 
     [Fact]
+    public async Task A_refused_page_says_which_account_was_refused_how_many_were_not_tried_and_that_the_business_stayed_stored()
+    {
+        var rig = Build();
+        rig.Connector.Login = () => new SocialConnection
+        {
+            BusinessId = "BUSINESS1",
+            BusinessToken = new SocialToken("PRIVATE-BUSINESS-TOKEN"),
+            Accounts =
+            {
+                new SocialConnectedAccount { Platform = SocialPlatforms.Facebook, PlatformAccountId = "PAGE1", DisplayName = "Geek @ Your Spot", Token = new SocialToken("PRIVATE-PAGE-TOKEN") },
+                new SocialConnectedAccount { Platform = SocialPlatforms.Instagram, PlatformAccountId = "IG1", DisplayName = "geekatyourspot", Token = new SocialToken("PRIVATE-PAGE-TOKEN") },
+            },
+        };
+        rig.Store.OnConnectAccount = _ => Result<SocialAccount>.Failure("That account is already connected to another customer.", SocialFailureCodes.Conflict);
+        var state = StartedState(rig);
+
+        var result = await rig.Service.CompleteAsync(TestTenant.Id, SocialPlatforms.Facebook, "user-1", "CODE1", state, Redirect, Webhook, CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(SocialFailureCodes.Conflict, result.ErrorCode);
+        Assert.Contains("That account is already connected to another customer.", result.Error, StringComparison.Ordinal);
+        Assert.Contains("The facebook account \"Geek @ Your Spot\" was not stored", result.Error, StringComparison.Ordinal);
+        Assert.Contains("0 account(s) were stored before it and 1 after it were not tried", result.Error, StringComparison.Ordinal);
+        Assert.Contains("The business login was stored", result.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_login_that_names_a_business_and_gives_no_token_for_it_is_refused()
     {
         var rig = Build();
