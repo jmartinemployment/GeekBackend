@@ -84,6 +84,12 @@ public sealed class SocialDbContext(DbContextOptions<SocialDbContext> options) :
         {
             e.ToTable("held_post_targets", Schema);
             e.HasKey(x => x.Id);
+            // Declared so EF writes a post before its targets. Without it EF sees two unrelated tables, wrote a target
+            // first, and Postgres refused it (23503, held_post_targets_held_post_id_fkey) on the first live schedule.
+            // The foreign key itself, with ON DELETE CASCADE, is in migration 0098.
+            e.HasOne<HeldPostRow>().WithMany().HasForeignKey(x => x.HeldPostId).OnDelete(DeleteBehavior.Cascade);
+            // The index on the foreign key EF would otherwise name itself; this is the one migration 0098 creates.
+            e.HasIndex(x => x.HeldPostId).HasDatabaseName("ix_held_post_targets_post");
         });
 
         modelBuilder.Entity<EngagementEventRow>(e =>
