@@ -275,6 +275,23 @@ public class SocialOperatorActionsTests
     }
 
     [Fact]
+    public async Task A_picture_post_is_stored_with_the_address_its_picture_was_published_from()
+    {
+        RecordSocialPostCommand? stored = null;
+        var rig = Build(store => store.OnRecordPost = command =>
+        {
+            stored = command;
+            return Result<SocialPost>.Success(new SocialPost { AccountId = command.AccountId, PlatformPostId = command.PlatformPostId });
+        });
+        var picture = new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "Our new sign.", ImageUrl = "https://geekatyourspot.com/images/sign.jpg" };
+
+        var result = await rig.Actions.PublishAsync(TestTenant.Id, AccountId, picture, "user-1", CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal("https://geekatyourspot.com/images/sign.jpg", stored!.ImageUrl);
+    }
+
+    [Fact]
     public async Task A_post_the_reviewer_refuses_is_not_published()
     {
         var rig = Build();

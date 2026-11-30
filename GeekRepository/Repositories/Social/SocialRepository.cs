@@ -72,6 +72,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
         kind AS Kind,
         text AS Text,
         link_url AS LinkUrl,
+        image_url AS ImageUrl,
         scheduled_for AS ScheduledFor,
         published_at AS PublishedAt,
         created_at AS CreatedAt
@@ -571,6 +572,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
                 Kind = command.Kind,
                 Text = command.Text ?? string.Empty,
                 LinkUrl = command.LinkUrl,
+                ImageUrl = command.ImageUrl,
                 ScheduledFor = command.ScheduledFor is { } s ? SocialTime.Normalize(s) : null,
                 PublishedAt = command.PublishedAt is { } p ? SocialTime.Normalize(p) : null,
                 CreatedAt = SocialTime.Normalize(_time.GetUtcNow().UtcDateTime),
@@ -1673,6 +1675,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
         Kind = row.Kind,
         Text = row.Text,
         LinkUrl = row.LinkUrl,
+        ImageUrl = row.ImageUrl,
         ScheduledFor = row.ScheduledFor,
         PublishedAt = row.PublishedAt,
         CreatedAt = row.CreatedAt,

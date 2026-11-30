@@ -82,6 +82,9 @@ public sealed class SocialPost
     public string Kind { get; set; } = SocialPostKinds.Link;
     public string Text { get; set; } = string.Empty;
     public string? LinkUrl { get; set; }
+
+    /// <summary>The public address the picture was published from. Null when there was none, and on posts stored before it was kept.</summary>
+    public string? ImageUrl { get; set; }
     public DateTime? ScheduledFor { get; set; }
     public DateTime? PublishedAt { get; set; }
     public DateTime CreatedAt { get; set; }

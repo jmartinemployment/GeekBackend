@@ -342,7 +342,7 @@ internal sealed class TwoTenantSocialStore : ISocialStore
         var post = new SocialPost
         {
             Id = Guid.NewGuid(), AccountId = account.Id, Platform = account.Platform, PlatformPostId = command.PlatformPostId,
-            Kind = command.Kind, Text = command.Text, LinkUrl = command.LinkUrl, ScheduledFor = command.ScheduledFor,
+            Kind = command.Kind, Text = command.Text, LinkUrl = command.LinkUrl, ImageUrl = command.ImageUrl, ScheduledFor = command.ScheduledFor,
             PublishedAt = command.PublishedAt, CreatedAt = Now,
         };
         _posts.Add((tenantId, post));

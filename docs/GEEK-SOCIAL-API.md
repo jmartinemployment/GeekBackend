@@ -313,7 +313,9 @@ with a past `authorExpiresAt` was removed after its retention period.
 ## Posts
 
 - `GET api/social/posts?accountId=<uuid>&limit=50` returns stored posts (newest first). `accountId` is required:
-  `{ "id", "accountId", "platform", "platformPostId", "kind", "text", "linkUrl", "scheduledFor", "publishedAt", "createdAt" }`.
+  `{ "id", "accountId", "platform", "platformPostId", "kind", "text", "linkUrl", "imageUrl", "scheduledFor", "publishedAt", "createdAt" }`.
+  `imageUrl` is the public address the picture was published from; only the address is kept. It is null for a post with
+  no picture and for a post stored before 2026-11-30.
 - `GET api/social/platforms` returns what a post may carry on each platform, from the capability matrix
   (`SocialPlatformCapabilities`): `[ { "platform": "facebook", "publishKinds": ["link"], "linkPostNeedsTitle": false,
   "linkPostTakesPreview": false, "linkPostTakesPicture": false, "postNeedsImageUrl": false, "canSchedulePosts": true, "canHoldPosts": true }, ... ]`, one row per platform. `canSchedulePosts` is whether the network schedules natively; `canHoldPosts` is whether GeekSocial can hold a post for it, which does not depend on the network.

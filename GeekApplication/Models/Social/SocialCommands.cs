@@ -94,6 +94,9 @@ public sealed class RecordSocialPostCommand
     public string Kind { get; set; } = SocialPostKinds.Link;
     public string Text { get; set; } = string.Empty;
     public string? LinkUrl { get; set; }
+
+    /// <summary>The public address the picture was published from, or null when the post carried none.</summary>
+    public string? ImageUrl { get; set; }
     public DateTime? ScheduledFor { get; set; }
     public DateTime? PublishedAt { get; set; }
 }

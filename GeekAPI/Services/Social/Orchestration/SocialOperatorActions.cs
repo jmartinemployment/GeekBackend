@@ -234,6 +234,7 @@ public sealed class SocialOperatorActions
             Kind = post.Kind,
             Text = post.Text,
             LinkUrl = post.LinkUrl,
+            ImageUrl = post.ImageUrl,
             ScheduledFor = post.ScheduledFor,
             PublishedAt = published.Value.Scheduled ? null : now,
         }, ct).ConfigureAwait(false);

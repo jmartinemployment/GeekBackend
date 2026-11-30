@@ -37,10 +37,11 @@ public class SocialSchemaParityTests
         "0098_geek_social_held_posts.sql",
         "0099_geek_social_youtube.sql",
         "0100_geek_social_video_posts.sql",
+        "0101_geek_social_post_pictures.sql",
     };
 
     /// <summary>
-    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped), 0073 (kept step failures), 0093 (business logins), 0094 (content sources) and 0095 (content profile and CTAs), 0096 (Meta data deletion), 0097 (text posts), 0098 (held posts), 0099 (YouTube), 0100 (video posts), with their comments
+    /// The geek_social scripts, 0043 (the schema), 0064 (tenants), 0072 (auto-send dropped), 0073 (kept step failures), 0093 (business logins), 0094 (content sources) and 0095 (content profile and CTAs), 0096 (Meta data deletion), 0097 (text posts), 0098 (held posts), 0099 (YouTube), 0100 (video posts), 0101 (post pictures), with their comments
     /// removed, so prose that names a constraint cannot satisfy a test.
     /// </summary>
     private static string Sql => Regex.Replace(

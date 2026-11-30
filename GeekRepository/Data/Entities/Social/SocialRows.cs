@@ -61,6 +61,7 @@ public sealed class SocialPostRow
     public string Kind { get; set; } = string.Empty;
     public string Text { get; set; } = string.Empty;
     public string? LinkUrl { get; set; }
+    public string? ImageUrl { get; set; }
     public DateTime? ScheduledFor { get; set; }
     public DateTime? PublishedAt { get; set; }
     public DateTime CreatedAt { get; set; }
