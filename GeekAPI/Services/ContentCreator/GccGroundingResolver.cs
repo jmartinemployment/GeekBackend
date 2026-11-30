@@ -162,6 +162,8 @@ public sealed class GccGroundingResolver(
             // with nothing saying so: the deck was not in it until its first whole-run test, on the
             // day its gate was opened (2026-10-13).
             [GccGenerationCoordinator.LinkedInDocumentType] = EveryGroundingCrawlType,
+            // The one short piece that reads the research behind its page (2026-11-30).
+            [GccVideoScript.Type] = EveryGroundingCrawlType,
         };
 
     /// <summary>

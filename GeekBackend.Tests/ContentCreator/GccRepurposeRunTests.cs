@@ -181,7 +181,7 @@ public sealed class GccRepurposeRunTests(Xunit.Abstractions.ITestOutputHelper ou
         var failed = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(provider, repository, ["social", "blog"]));
 
         Assert.Equal(
-            "Refused: Repurpose writes an email, a social post or an ad from a page; 'blog' is not one of those. Nothing was written.",
+            "Refused: Repurpose writes an email, a social post, an ad or a video script from a page; 'blog' is not one of those. Nothing was written.",
             failed.Message);
         Assert.Empty(repository.Calls);
         Assert.Empty(provider.Writers);

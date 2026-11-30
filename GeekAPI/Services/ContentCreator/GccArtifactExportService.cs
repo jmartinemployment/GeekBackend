@@ -396,6 +396,7 @@ public sealed class GccArtifactExportService(
                 "facebook" => "social/facebook",
                 "x" or "instagram" or "social" => "social",
                 "ads" or "googleads" or "metaads" => "ads",
+                ContentTypes.GccChannelTypes.VideoScript => "video-scripts",
                 "image-prompt" or "imageprompt" => "image-prompts/standalone",
                 _ => "misc",
             };

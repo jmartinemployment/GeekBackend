@@ -142,6 +142,7 @@ builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccMustMentionBlockBu
 builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccDeclaredUrlValidator>();
 builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccPublisherPositionsReader>();
 builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccGroundingResolver>();
+builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccPublishedAddresses>();
 builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccGenerationCoordinator>();
 // Asks the brief's Angle question of a partner's crawl. The same retrieval and selection the
 // tool page uses, run early so "can this partner answer it" is known before a draft is paid for.

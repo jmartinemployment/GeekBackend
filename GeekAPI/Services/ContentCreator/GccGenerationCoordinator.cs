@@ -22,13 +22,17 @@ public sealed class GccGenerationCoordinator
 {
     private readonly GccGroundingResolver _grounding;
     private readonly ILogger<GccGenerationCoordinator> _logger;
+    /// <summary>Where a project's pages are published. Only a video script reads it, and refuses without it.</summary>
+    private readonly GccPublishedAddresses? _published;
 
     public GccGenerationCoordinator(
         GccGroundingResolver grounding,
-        ILogger<GccGenerationCoordinator> logger)
+        ILogger<GccGenerationCoordinator> logger,
+        GccPublishedAddresses? published = null)
     {
         _grounding = grounding;
         _logger = logger;
+        _published = published;
     }
 
     /// <summary>
@@ -689,6 +693,11 @@ public sealed class GccGenerationCoordinator
                 create with { StartingContentType = "email" }, source, section, provider, ct);
             if (imagePrompts) bodyJson = await AddImagePromptForContentAsync(gen, "email", create, bodyJson, provider, ct);
         }
+        else if (GccVideoScript.IsType(type))
+        {
+            bodyJson = await WriteVideoScriptAsync(gen, create, section, provider, source, ct);
+            if (imagePrompts) bodyJson = await AddImagePromptForContentAsync(gen, GccVideoScript.Label, create, bodyJson, provider, ct);
+        }
         else
         {
             var platform = GccRepurpose.PlatformOf(type);
@@ -698,6 +707,32 @@ public sealed class GccGenerationCoordinator
         }
 
         return new TypeOutcome([new GeneratedPiece(contentType, bodyJson, source.Name)], []);
+    }
+
+    /// <summary>
+    /// A video script from one page: the research behind the page is searched for again, and the page's
+    /// own address is read from the site's crawl. The one short piece that does either.
+    /// </summary>
+    private async Task<string> WriteVideoScriptAsync(
+        GccGenerateService gen,
+        GccCreateDto create,
+        SiteSectionContextDto? section,
+        ContentGeneratorProvider provider,
+        GccRepurposeSource source,
+        CancellationToken ct)
+    {
+        if (_published is null)
+            throw new InvalidOperationException("Refused: GeekAPI cannot read the site's crawl, so a video script has no target. Nothing was written for it.");
+        if (create.ProjectSiteRunId is not Guid siteRun)
+            throw new InvalidOperationException("Refused: this project has no crawl of its site, so a video script has no target. Nothing was written for it.");
+
+        var resolved = await ResolveAndMergeGroundingAsync(create, [GccVideoScript.Type], ct);
+        await GccRunLog.RecordIfAnyAsync("grounding", GroundingRecord(resolved));
+        return await gen.RepurposeVideoScriptAsync(
+            resolved.Create with { StartingContentType = ContentTypes.GccChannelTypes.VideoScript },
+            source, section, provider, GccVideoScriptOptions.ContentCreator,
+            await _published.OfAsync(siteRun, source, ct),
+            resolved.Warnings, ct);
     }
 
     /// <summary>

@@ -8,4 +8,7 @@ public static class GccChannelTypes
     /// type is stored and as the form sends it.
     /// </summary>
     public const string LinkedInDocument = "linkedin-document";
+
+    /// <summary>A "Video script", as the type is stored and as the form sends it.</summary>
+    public const string VideoScript = "video-script";
 }

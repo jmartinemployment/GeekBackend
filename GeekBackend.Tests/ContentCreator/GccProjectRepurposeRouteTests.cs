@@ -144,7 +144,7 @@ public sealed class GccProjectRepurposeRouteTests
     }
 
     [Theory]
-    [InlineData("pillar", "Refused: Repurpose writes an email, a social post or an ad from a page; 'pillar' is not one of those. Nothing was written.")]
+    [InlineData("pillar", "Refused: Repurpose writes an email, a social post, an ad or a video script from a page; 'pillar' is not one of those. Nothing was written.")]
     [InlineData("", "Refused: name at least one piece to write. Repurpose has no default.")]
     public async Task Only_a_short_piece_can_be_asked_for(string type, string refusal)
     {

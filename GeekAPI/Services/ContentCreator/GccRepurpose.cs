@@ -47,7 +47,9 @@ public sealed record GccGenerateSource(string Type, bool WrittenByThisRun)
 /// <para>
 /// <b>What the writer is handed.</b> The page's own text, whole, and from the Brief what a short piece
 /// was already handed: the reader, the voice and the problem. No research and no search: the page
-/// already used the research, and a piece that went back to it could say what the page does not.
+/// already used the research, and a piece that went back to it could say what the page does not. One
+/// piece is written otherwise since 2026-11-30: a video script reads the page and the research behind it
+/// (<see cref="GccVideoScript"/>).
 /// </para>
 /// <para>
 /// <b>One check, no second attempt.</b> A figure in the piece must be in the page it was written from
@@ -62,6 +64,7 @@ public static class GccRepurpose
     {
         "email", "emailcoldoutreach",
         "social", "ads", "linkedin", "x", "instagram", "facebook", "metaads", "googleads",
+        GccVideoScript.Type,
     };
 
     /// <summary>The types of page a Repurpose is written from, as their letters in lower case.</summary>
@@ -103,6 +106,7 @@ public static class GccRepurpose
         "linkedin" => "LinkedIn post",
         "facebook" => "Facebook post",
         "social" => "social post",
+        GccVideoScript.Type => GccVideoScript.Label,
         _ => $"{platform} post",
     };
 
@@ -188,7 +192,7 @@ public static class GccRepurpose
         var others = requested.Where(type => !IsShortType(type)).ToList();
         return others.Count == 0
             ? null
-            : $"Refused: Repurpose writes an email, a social post or an ad from a page; '{string.Join("', '", others)}' "
+            : $"Refused: Repurpose writes an email, a social post, an ad or a video script from a page; '{string.Join("', '", others)}' "
                 + (others.Count == 1 ? "is" : "are") + " not one of those. Nothing was written.";
     }
 
