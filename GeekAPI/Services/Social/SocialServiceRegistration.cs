@@ -178,12 +178,6 @@ public static class SocialServiceRegistration
             .ConfigurePrimaryHttpMessageHandler(PublicMediaFetcher.CreateHandler)
             .RemoveAllLoggers();
         services.AddHttpClient<LinkedInMediaUploader>(client => client.Timeout = TimeSpan.FromMinutes(5)).RemoveAllLoggers();
-        // Pictures and videos sent from the person's computer in pieces: written to GeekAPI's own disk, never to a storage
-        // service, and deleted an hour after each upload starts.
-        services.AddSingleton(sp => new SocialUploads(
-            sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<ILogger<SocialUploads>>(),
-            Path.Combine(Path.GetTempPath(), "geeksocial-uploads")));
         services.AddKeyedScoped<ISocialAccountConnector>(
             SocialPlatforms.LinkedInOrganization,
             (sp, _) => new LinkedInAccountConnector(
@@ -225,7 +219,6 @@ public static class SocialServiceRegistration
                 sp.GetRequiredService<LinkedInClient>(),
                 sp.GetRequiredService<LinkedInMediaUploader>(),
                 sp.GetRequiredService<PublicMediaFetcher>(),
-                sp.GetRequiredService<SocialUploads>(),
                 sp.GetRequiredService<TimeProvider>()));
         services.AddKeyedScoped<ISocialEngagementWriter>(
             SocialPlatforms.Facebook,

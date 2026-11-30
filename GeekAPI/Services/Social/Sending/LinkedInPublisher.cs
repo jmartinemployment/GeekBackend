@@ -17,9 +17,8 @@ namespace GeekAPI.Services.Social.Sending;
 /// adds <c>content.article</c> with <c>source</c>, <c>title</c> and <c>description</c>, because LinkedIn does not read them
 /// from the page, and a <c>thumbnail</c> when a picture is given. A picture post and a video post carry
 /// <c>content.media.id</c>. LinkedIn takes a picture or video only as bytes uploaded to it, so GeekSocial fetches the file
-/// from the public address the person gave (<see cref="PublicMediaFetcher"/>), or takes the file they sent from their
-/// computer (<see cref="SocialUploads"/>), and uploads it (<see cref="LinkedInMediaUploader"/>) before the post; a failure
-/// there means nothing was posted. LinkedIn answers 201
+/// from the public address the person gave (<see cref="PublicMediaFetcher"/>) and uploads it
+/// (<see cref="LinkedInMediaUploader"/>) before the post; a failure there means nothing was posted. LinkedIn answers 201
 /// with the post's URN in <c>x-restli-id</c>. One attempt; an answer that does not prove LinkedIn refused it is
 /// outcome_unknown. Only <see cref="SocialSender"/> calls it.
 /// </summary>
@@ -44,15 +43,13 @@ public sealed class LinkedInPublisher : ISocialPublisher
     private readonly LinkedInClient _linkedIn;
     private readonly LinkedInMediaUploader _media;
     private readonly PublicMediaFetcher _fetcher;
-    private readonly SocialUploads _uploads;
     private readonly TimeProvider _clock;
 
-    public LinkedInPublisher(LinkedInClient linkedIn, LinkedInMediaUploader media, PublicMediaFetcher fetcher, SocialUploads uploads, TimeProvider clock)
+    public LinkedInPublisher(LinkedInClient linkedIn, LinkedInMediaUploader media, PublicMediaFetcher fetcher, TimeProvider clock)
     {
         _linkedIn = linkedIn;
         _media = media;
         _fetcher = fetcher;
-        _uploads = uploads;
         _clock = clock;
     }
 
@@ -82,9 +79,9 @@ public sealed class LinkedInPublisher : ISocialPublisher
         {
             case SocialPostKinds.Link:
                 string? thumbnail = null;
-                if (!string.IsNullOrWhiteSpace(request.ImageUrl) || request.MediaUploadId is not null)
+                if (!string.IsNullOrWhiteSpace(request.ImageUrl))
                 {
-                    var uploaded = await UploadAsync(account, request.ImageUrl, request.MediaUploadId, MediaRules.Picture, author, token, ct).ConfigureAwait(false);
+                    var uploaded = await UploadAsync(request.ImageUrl, MediaRules.Picture, author, token, ct).ConfigureAwait(false);
                     if (!uploaded.IsSuccess)
                         return Result<SocialPostResult>.Failure(uploaded.Error!, uploaded.ErrorCode!);
                     thumbnail = uploaded.Value;
@@ -105,9 +102,7 @@ public sealed class LinkedInPublisher : ISocialPublisher
             case SocialPostKinds.Image:
             case SocialPostKinds.Video:
                 var media = await UploadAsync(
-                    account,
-                    request.Kind == SocialPostKinds.Image ? request.ImageUrl : request.VideoUrl,
-                    request.MediaUploadId,
+                    request.Kind == SocialPostKinds.Image ? request.ImageUrl! : request.VideoUrl!,
                     request.Kind == SocialPostKinds.Image ? MediaRules.Picture : MediaRules.Video,
                     author, token, ct).ConfigureAwait(false);
                 if (!media.IsSuccess)
@@ -131,17 +126,12 @@ public sealed class LinkedInPublisher : ISocialPublisher
     }
 
     /// <summary>
-    /// Uploads the picture or video to LinkedIn as the Page's: the file the person sent from their computer when
-    /// <paramref name="uploadId"/> names one (only the account's own tenant's), otherwise the file fetched from
-    /// <paramref name="address"/>. Success carries the URN the post names. Every failure says nothing was posted; a
-    /// fetched copy is deleted either way, and a sent file stays until its hour is up.
+    /// Fetches the file at <paramref name="address"/> and uploads it to LinkedIn as the Page's. Success carries the URN the
+    /// post names. Every failure says nothing was posted; the fetched copy is deleted either way.
     /// </summary>
-    private async Task<Result<string>> UploadAsync(
-        SocialAccount account, string? address, Guid? uploadId, MediaRules rules, string author, SocialToken token, CancellationToken ct)
+    private async Task<Result<string>> UploadAsync(string address, MediaRules rules, string author, SocialToken token, CancellationToken ct)
     {
-        var fetched = uploadId is { } id
-            ? _uploads.Open(account.TenantId, id, rules)
-            : await _fetcher.FetchAsync(address, rules, ct).ConfigureAwait(false);
+        var fetched = await _fetcher.FetchAsync(address, rules, ct).ConfigureAwait(false);
         if (!fetched.IsSuccess)
             return Result<string>.Failure($"{fetched.Error} Nothing was posted.", fetched.ErrorCode!);
 

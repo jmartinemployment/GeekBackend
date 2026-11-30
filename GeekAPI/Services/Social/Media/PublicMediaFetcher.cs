@@ -17,9 +17,8 @@ public sealed record MediaRules(string What, IReadOnlyList<string> ContentTypes,
 }
 
 /// <summary>
-/// A picture or video to upload to a network: one fetched from the address a person gave, held in a temporary file that is
-/// deleted when this is disposed, or one sent from the person's computer (<see cref="SocialUploads"/>), which stays until
-/// its hour is up. The file is read from the start; <see cref="Length"/> is its size in bytes.
+/// A picture or video fetched from the address a person gave, held in a temporary file that is deleted when this is
+/// disposed. The file is read from the start; <see cref="Length"/> is its size in bytes.
 /// </summary>
 public sealed class FetchedMedia : IAsyncDisposable
 {

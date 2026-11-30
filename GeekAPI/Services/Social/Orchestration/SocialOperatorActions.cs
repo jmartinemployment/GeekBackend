@@ -262,9 +262,6 @@ public sealed class SocialOperatorActions
     {
         if (post.ScheduledFor is not { } at)
             return Result<SocialReviewed<HeldPost>>.Failure("A scheduled time is required.", SocialFailureCodes.InvalidRequest);
-        // A held post keeps addresses only; a file from the person's computer is gone within the hour.
-        if (post.MediaUploadId is not null)
-            return Result<SocialReviewed<HeldPost>>.Failure(SocialUploadRules.NotHeld, SocialFailureCodes.InvalidRequest);
         if (at.Kind != DateTimeKind.Utc)
             return Result<SocialReviewed<HeldPost>>.Failure("A scheduled time must be in UTC.", SocialFailureCodes.InvalidRequest);
 
