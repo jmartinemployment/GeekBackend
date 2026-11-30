@@ -14,7 +14,11 @@ namespace GeekAPI.Services.Social.Publishing;
 /// </summary>
 public sealed class ShortPostService(ISocialStore social, IContentSourceStore sources, IContentProfileStore profiles, IShortPostWriter writer, IOutboundTextReviewer reviewer)
 {
-    public async Task<Result<ShortPostSet>> GenerateAsync(Guid tenantId, Guid sourceId, int count, CancellationToken ct)
+    public Task<Result<ShortPostSet>> GenerateAsync(Guid tenantId, Guid sourceId, int count, CancellationToken ct) =>
+        GenerateAsync(tenantId, stop => sources.GetAsync(tenantId, sourceId, stop), count, ct);
+
+    /// <summary>The same, from a source read by <paramref name="read"/>, which is called only once the AI terms are accepted.</summary>
+    public async Task<Result<ShortPostSet>> GenerateAsync(Guid tenantId, Func<CancellationToken, Task<Result<ContentSource>>> read, int count, CancellationToken ct)
     {
         var tenant = await social.GetTenantAsync(tenantId, ct).ConfigureAwait(false);
         if (!tenant.IsSuccess)
@@ -22,7 +26,7 @@ public sealed class ShortPostService(ISocialStore social, IContentSourceStore so
         if (tenant.Value!.AiConsentAcceptedAt is null)
             return Result<ShortPostSet>.Failure("Accept the AI terms before GeekSocial sends an article to the AI provider.", SocialFailureCodes.Forbidden);
 
-        var source = await sources.GetAsync(tenantId, sourceId, ct).ConfigureAwait(false);
+        var source = await read(ct).ConfigureAwait(false);
         if (!source.IsSuccess)
             return Result<ShortPostSet>.Failure(source.Error ?? "The source could not be loaded.", source.ErrorCode ?? SocialFailureCodes.StoreUnavailable);
         if (source.Value!.Status != ContentSourceStatuses.Ready)

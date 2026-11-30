@@ -2,6 +2,8 @@ using System.Reflection;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Social;
 using GeekAPI.Controllers.Social.Hubs;
+using GeekAPI.HttpClients;
+using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.Social;
 using GeekAPI.Services.Social.Connector;
 using GeekAPI.Services.Social.Listener;
@@ -68,6 +70,10 @@ public class SocialApiTests
         services.AddSingleton<IHubContext<SocialRealtimeHub>>(new ThrowingHubContext());
         services.AddSingleton(new LlmConcurrencyGate(1));
         services.AddHttpClient("GeekRepository", c => c.BaseAddress = new Uri("http://geek-repository.test/"));
+        // The crawler's client and the RAG Library's, which the app registers outside GeekSocial (AddGeekCrawler, Program.cs).
+        services.AddScoped(sp => new HttpGeekCrawlerRepository(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"), sp.GetRequiredService<ILogger<HttpGeekCrawlerRepository>>()));
+        services.AddHttpClient<IGeekCrawlerRagClient, HttpGeekCrawlerRagClient>();
         services.AddSocialPersistence();
         services.AddSocialIntake();
         services.AddSocialAgents();
@@ -76,6 +82,7 @@ public class SocialApiTests
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
         using var scope = provider.CreateScope();
 
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<OwnSiteArticles>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<SocialOperatorActions>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<SocialConnectService>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<SocialResync>());

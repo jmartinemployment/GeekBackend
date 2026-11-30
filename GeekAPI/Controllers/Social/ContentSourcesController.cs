@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace GeekAPI.Controllers.Social;
 
-/// <summary>Foundation source-library endpoints. A URL is stored; extraction awaits the existing crawler contract.</summary>
+/// <summary>Sources added by hand, with their text. The business's own articles come from its crawl instead: <see cref="ContentArticlesController"/>.</summary>
 [ApiController]
 [Route("api/social/content/sources")]
 [Authorize(Policy = GeekSocialAuthConstants.ManagePolicy)]
@@ -19,7 +19,7 @@ public sealed class ContentSourcesController(IContentSourceStore sources, ISocia
     {
         var (tenantId, refusal) = await TenantAsync(this, social, ct);
         if (refusal is not null) return refusal;
-        return Answer(await sources.CreateAsync(tenantId, command, ct));
+        return Answer(this, await sources.CreateAsync(tenantId, command, ct));
     }
 
     /// <summary>Proposes short posts from one source. Nothing is stored or sent; a person takes a proposal into the post form.</summary>
@@ -28,7 +28,7 @@ public sealed class ContentSourcesController(IContentSourceStore sources, ISocia
     {
         var (tenantId, refusal) = await TenantAsync(this, social, ct);
         if (refusal is not null) return refusal;
-        return Answer(await shortPosts.GenerateAsync(tenantId, id, request?.Count ?? ShortPostLimits.DefaultCount, ct));
+        return Answer(this, await shortPosts.GenerateAsync(tenantId, id, request?.Count ?? ShortPostLimits.DefaultCount, ct));
     }
 
     [HttpGet]
@@ -36,7 +36,7 @@ public sealed class ContentSourcesController(IContentSourceStore sources, ISocia
     {
         var (tenantId, refusal) = await TenantAsync(this, social, ct);
         if (refusal is not null) return refusal;
-        return Answer(await sources.ListAsync(tenantId, limit, ct));
+        return Answer(this, await sources.ListAsync(tenantId, limit, ct));
     }
 
     internal static async Task<(Guid tenantId, IActionResult? refusal)> TenantAsync(ControllerBase controller, ISocialStore social, CancellationToken ct)
@@ -47,14 +47,16 @@ public sealed class ContentSourcesController(IContentSourceStore sources, ISocia
         return tenant.IsSuccess ? (tenant.Value!.Id, null) : (Guid.Empty, controller.Forbid());
     }
 
-    private IActionResult Answer<T>(GeekApplication.Results.Result<T> result) => result.IsSuccess ? Ok(result.Value) : Failure(result.Error ?? "The source library failed.", result.ErrorCode);
-    private IActionResult Failure(string message, string? code) => code switch
+    internal static IActionResult Answer<T>(ControllerBase on, GeekApplication.Results.Result<T> result) =>
+        result.IsSuccess ? on.Ok(result.Value) : Failure(on, result.Error ?? "The source library failed.", result.ErrorCode);
+
+    private static IActionResult Failure(ControllerBase on, string message, string? code) => code switch
     {
-        SocialFailureCodes.InvalidRequest => BadRequest(new { error = message, code }),
-        SocialFailureCodes.NotFound => NotFound(new { error = message, code }),
-        SocialFailureCodes.Conflict => Conflict(new { error = message, code }),
-        SocialFailureCodes.Forbidden => StatusCode(StatusCodes.Status403Forbidden, new { error = message, code }),
-        SocialFailureCodes.ModelFailed => StatusCode(StatusCodes.Status502BadGateway, new { error = message, code }),
-        _ => StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = message, code = code ?? SocialFailureCodes.StoreUnavailable }),
+        SocialFailureCodes.InvalidRequest => on.BadRequest(new { error = message, code }),
+        SocialFailureCodes.NotFound => on.NotFound(new { error = message, code }),
+        SocialFailureCodes.Conflict => on.Conflict(new { error = message, code }),
+        SocialFailureCodes.Forbidden => on.StatusCode(StatusCodes.Status403Forbidden, new { error = message, code }),
+        SocialFailureCodes.ModelFailed => on.StatusCode(StatusCodes.Status502BadGateway, new { error = message, code }),
+        _ => on.StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = message, code = code ?? SocialFailureCodes.StoreUnavailable }),
     };
 }

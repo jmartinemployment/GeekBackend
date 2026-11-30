@@ -233,6 +233,38 @@ public class ShortPostTests
     }
 
     [Fact]
+    public async Task Without_the_AI_terms_an_article_is_not_even_read()
+    {
+        var writer = new StubWriter(OnePost());
+        var service = Service(null, Result<ContentSource>.Success(ReadySource()), writer);
+        var reads = 0;
+
+        var result = await service.GenerateAsync(Guid.NewGuid(), _ =>
+        {
+            reads++;
+            return Task.FromResult(Result<ContentSource>.Success(ReadySource()));
+        }, 2, CancellationToken.None);
+
+        Assert.Equal(SocialFailureCodes.Forbidden, result.ErrorCode);
+        Assert.Equal(0, reads);
+        Assert.Equal(0, writer.Calls);
+    }
+
+    [Fact]
+    public async Task An_article_that_could_not_be_read_stops_before_the_writer_and_keeps_its_reason()
+    {
+        var writer = new StubWriter(OnePost());
+        var service = Service(DateTime.UtcNow, Result<ContentSource>.Success(ReadySource()), writer);
+
+        var result = await service.GenerateAsync(
+            Guid.NewGuid(), _ => Task.FromResult(Result<ContentSource>.Failure("The RAG Library gave no text.", SocialFailureCodes.StoreUnavailable)), 2, CancellationToken.None);
+
+        Assert.Equal(SocialFailureCodes.StoreUnavailable, result.ErrorCode);
+        Assert.Equal("The RAG Library gave no text.", result.Error);
+        Assert.Equal(0, writer.Calls);
+    }
+
+    [Fact]
     public async Task A_source_still_waiting_for_its_text_is_a_conflict_and_the_writer_is_not_called()
     {
         var pending = ReadySource();

@@ -245,6 +245,7 @@ public static class SocialServiceRegistration
         services.AddScoped<IHeldPostRunner, HeldPostRunner>();
 
         services.AddScoped<ShortPostService>();
+        services.AddScoped<OwnSiteArticles>();
         services.AddScoped<SocialDisconnectService>();
         services.AddScoped<MetaDeletionService>();
         services.AddScoped<SocialConnectService>();
