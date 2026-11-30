@@ -107,14 +107,48 @@ public class PublicMediaFetcherTests
     }
 
     [Fact]
-    public async Task A_picture_is_kept_with_its_size_and_type_and_reads_back_whole_or_in_part()
+    public void A_posts_picture_or_video_is_at_most_4_MB_one_LinkedIn_video_part()
+    {
+        Assert.Equal(4_194_304, MediaRules.PostMaxBytes);
+        Assert.Equal(MediaRules.PostMaxBytes, MediaRules.Picture.MaxBytes);
+        Assert.Equal(MediaRules.PostMaxBytes, MediaRules.Video.MaxBytes);
+    }
+
+    [Fact]
+    public void Media_is_held_in_memory_only_never_in_a_file()
+    {
+        var fields = typeof(MediaBytes).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+
+        Assert.All(fields, f => Assert.True(f.FieldType == typeof(byte[]) || f.FieldType == typeof(string), $"{f.Name} is {f.FieldType.Name}"));
+        Assert.DoesNotContain(typeof(PublicMediaFetcher).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic),
+            f => typeof(Stream).IsAssignableFrom(f.FieldType));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_of_exactly_4_MB_is_taken_and_one_byte_more_is_refused(bool sized)
+    {
+        var exactly = await Fetcher(_ => File(new byte[MediaRules.PostMaxBytes], "image/jpeg", sized))
+            .FetchAsync("https://cdn.example.com/a.jpg", MediaRules.Picture, CancellationToken.None);
+        Assert.True(exactly.IsSuccess, exactly.Error);
+        Assert.Equal(MediaRules.PostMaxBytes, exactly.Value!.Length);
+
+        var over = await Fetcher(_ => File(new byte[MediaRules.PostMaxBytes + 1], "video/mp4", sized))
+            .FetchAsync("https://cdn.example.com/a.mp4", MediaRules.Video, CancellationToken.None);
+        Assert.Equal(SocialFailureCodes.InvalidRequest, over.ErrorCode);
+        Assert.Contains("larger than 4 MB", over.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_picture_is_held_with_its_size_and_type_and_reads_back_whole_or_in_part()
     {
         var bytes = Enumerable.Range(0, 300).Select(i => (byte)i).ToArray();
 
         var fetched = await Fetcher(_ => File(bytes, "image/PNG")).FetchAsync("https://cdn.example.com/a.png", MediaRules.Picture, CancellationToken.None);
 
         Assert.True(fetched.IsSuccess, fetched.Error);
-        await using var media = fetched.Value!;
+        var media = fetched.Value!;
         Assert.Equal(300, media.Length);
         Assert.Equal("image/png", media.ContentType);
 

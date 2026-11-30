@@ -194,8 +194,9 @@ with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN
   LinkedIn's "little text" format, so `#`, `@`, brackets and the like appear as typed (a `#` is not a hashtag link). A
   link post carries the article's address, title (required), description and, when `imageUrl` is given, a thumbnail.
   LinkedIn takes a picture or video only as bytes uploaded to it, so GeekSocial fetches the file from the public https
-  address given (`imageUrl` for a picture or thumbnail: JPG, PNG or GIF up to 20 MB; `videoUrl` for a video: MP4
-  between 75 KB and 500 MB) and uploads it first: a picture through `POST /rest/images?action=initializeUpload` and a
+  address given (`imageUrl` for a picture or thumbnail: JPG, PNG or GIF up to 4 MB; `videoUrl` for a video: MP4
+  from 75 KB to 4 MB, which is one LinkedIn video part). The file is held in memory only, never written to disk, and
+  uploaded first: a picture through `POST /rest/images?action=initializeUpload` and a
   PUT of the bytes with the token, a video through `POST /rest/videos?action=initializeUpload`, each part PUT without
   the token, and `finalizeUpload` with the parts' ETags. The fetch connects only to addresses on the public internet
   (an address on a private or local network, written or resolved, is refused), follows at most three redirects, and is

@@ -41,7 +41,7 @@ public sealed class LinkedInMediaUploader
     }
 
     /// <summary>Uploads a picture owned by <paramref name="ownerUrn"/>. Success carries its <c>urn:li:image:</c> URN.</summary>
-    public async Task<Result<string>> UploadImageAsync(string ownerUrn, FetchedMedia picture, SocialToken token, CancellationToken ct)
+    public async Task<Result<string>> UploadImageAsync(string ownerUrn, MediaBytes picture, SocialToken token, CancellationToken ct)
     {
         var body = JsonSerializer.Serialize(new { initializeUploadRequest = new { owner = ownerUrn } }, Json);
         var started = await _api.ActionAsync("images?action=initializeUpload", body, token, ct).ConfigureAwait(false);
@@ -69,7 +69,7 @@ public sealed class LinkedInMediaUploader
     }
 
     /// <summary>Uploads a video owned by <paramref name="ownerUrn"/>, part by part. Success carries its <c>urn:li:video:</c> URN.</summary>
-    public async Task<Result<string>> UploadVideoAsync(string ownerUrn, FetchedMedia video, SocialToken token, CancellationToken ct)
+    public async Task<Result<string>> UploadVideoAsync(string ownerUrn, MediaBytes video, SocialToken token, CancellationToken ct)
     {
         var body = JsonSerializer.Serialize(new
         {

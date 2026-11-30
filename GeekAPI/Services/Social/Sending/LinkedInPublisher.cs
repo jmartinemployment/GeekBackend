@@ -127,7 +127,7 @@ public sealed class LinkedInPublisher : ISocialPublisher
 
     /// <summary>
     /// Fetches the file at <paramref name="address"/> and uploads it to LinkedIn as the Page's. Success carries the URN the
-    /// post names. Every failure says nothing was posted; the fetched copy is deleted either way.
+    /// post names. Every failure says nothing was posted. The bytes are held in memory only, never on disk.
     /// </summary>
     private async Task<Result<string>> UploadAsync(string address, MediaRules rules, string author, SocialToken token, CancellationToken ct)
     {
@@ -135,10 +135,10 @@ public sealed class LinkedInPublisher : ISocialPublisher
         if (!fetched.IsSuccess)
             return Result<string>.Failure($"{fetched.Error} Nothing was posted.", fetched.ErrorCode!);
 
-        await using var file = fetched.Value!;
+        var media = fetched.Value!;
         return rules == MediaRules.Video
-            ? await _media.UploadVideoAsync(author, file, token, ct).ConfigureAwait(false)
-            : await _media.UploadImageAsync(author, file, token, ct).ConfigureAwait(false);
+            ? await _media.UploadVideoAsync(author, media, token, ct).ConfigureAwait(false)
+            : await _media.UploadImageAsync(author, media, token, ct).ConfigureAwait(false);
     }
 
     /// <summary>Writes a backslash before each character little text reserves, so LinkedIn shows the text exactly as typed.</summary>
