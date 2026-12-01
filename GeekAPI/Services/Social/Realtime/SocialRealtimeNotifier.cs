@@ -13,6 +13,7 @@ public sealed class SocialRealtimeNotifier : ISocialRealtime
     public const string CommentChanged = "commentChanged";
     public const string AccountChanged = "accountChanged";
     public const string HeldPostChanged = "heldPostChanged";
+    public const string ContentChanged = "contentChanged";
 
     private readonly IHubContext<SocialRealtimeHub> _hub;
     private readonly ILogger<SocialRealtimeNotifier> _logger;
@@ -34,6 +35,9 @@ public sealed class SocialRealtimeNotifier : ISocialRealtime
 
     public Task HeldPostChangedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct = default) =>
         SendAsync(tenantId, HeldPostChanged, new { heldPostId, status }, ct);
+
+    public Task ContentChangedAsync(Guid tenantId, Guid projectId, Guid pageId, CancellationToken ct = default) =>
+        SendAsync(tenantId, ContentChanged, new { projectId, pageId }, ct);
 
     private async Task SendAsync(Guid tenantId, string message, object body, CancellationToken ct)
     {

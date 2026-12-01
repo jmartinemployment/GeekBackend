@@ -490,6 +490,9 @@ public class GccProjectsController : ControllerBase
         var requested = GccGenerationCoordinator.NormalizeRequestedTypes(request?.OutputTypes);
         if (GccRepurpose.TypesRefusal(requested) is { } typeRefusal) return BadRequest(typeRefusal);
 
+        var (videoScript, choiceRefusal) = GccVideoScriptRequest.Read(request?.VideoScript, requested);
+        if (choiceRefusal is not null) return BadRequest(choiceRefusal);
+
         // The page, read before anything else is asked: what it is decides whether there is a run at all.
         var page = await _repo.GetArtifactAsync(pageId, ct);
         if (page is null || page.ProjectId != id) return NotFound();
@@ -513,7 +516,7 @@ public class GccProjectsController : ControllerBase
             : ProjectView(project, row.CreateId, ownerUserId, requested[0], backing: null);
         var job = _generateRunner.StartRepurpose(
             row, writeUnder, gate.Section, provider, requested, source, actor,
-            imagePrompts: request?.ImagePrompts ?? false);
+            imagePrompts: request?.ImagePrompts ?? false, videoScript: videoScript);
 
         return Accepted(new { jobId = job.Id, projectId = id, pageId, status = job.Status });
     }
@@ -957,8 +960,11 @@ public class GccProjectsController : ControllerBase
     /// <summary>What the browser sends to Repurpose a page: the short pieces to write from it.</summary>
     /// <param name="ImagePrompts">"Also write image prompts" was ticked. Omitted is off: no piece makes
     /// an image-prompt call.</param>
+    /// <param name="VideoScript">How the video script is written, when one is among the pieces. Omitted is
+    /// short, tall and read to camera, from all the research behind the page.</param>
     public sealed record RepurposeRequest(
-        IReadOnlyList<string>? OutputTypes, string? Provider, bool ImagePrompts = false);
+        IReadOnlyList<string>? OutputTypes, string? Provider, bool ImagePrompts = false,
+        GccVideoScriptRequest? VideoScript = null);
 
     /// <summary>What the browser sends to Generate. AcknowledgeStaleGrounding is accepted for the
     /// contract's shape; Generate has no staleness gate that can fire (see GccController).</summary>

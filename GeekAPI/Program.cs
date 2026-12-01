@@ -200,6 +200,8 @@ builder.Services.AddSocialIntake();
 builder.Services.AddSocialAgents();
 // GeekSocial's Connector, Sender, send step and the operator's actions behind api/social/*.
 builder.Services.AddSocialSending();
+// GeekSocial's Content screen over the Content Creator's services registered above.
+builder.Services.AddSocialContent();
 builder.Services.AddScoped<GeekAPI.Services.Rag.RagLibrary>();
 // Geek-CRM: geek_crm on GeekRepository through repo/crm/* (docs/GEEK-CRM-DATA-MODEL.md).
 builder.Services.AddScoped<GeekApplication.Interfaces.Crm.ICrmStore>(sp =>

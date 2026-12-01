@@ -91,12 +91,15 @@ public sealed class GccGenerateJobRunner
         GccRepurposeSource source,
         string ownerUserId,
         // "Also write image prompts" was ticked.
-        bool imagePrompts = false)
+        bool imagePrompts = false,
+        // What a person chose for a video script. Null is what Content Creator writes.
+        GccVideoScriptOptions? videoScript = null)
     {
         var job = _jobs.Create("generate", row.CreateId, ownerUserId, row.Id, row.ProjectId);
         _ = PushJobAsync(job.Id);
         _ = Task.Run(() => RunAsync(
-            job.Id, view, section, provider, outputTypes, mustMentionBlock: null, row, source: source, imagePrompts: imagePrompts));
+            job.Id, view, section, provider, outputTypes, mustMentionBlock: null, row, source: source, imagePrompts: imagePrompts,
+            videoScript: videoScript));
         return job;
     }
 
@@ -112,7 +115,9 @@ public sealed class GccGenerateJobRunner
         // The page a Repurpose writes from. Null is a Generate.
         GccRepurposeSource? source = null,
         // "Also write image prompts" was ticked. Off, no image-prompt call is made.
-        bool imagePrompts = false)
+        bool imagePrompts = false,
+        // What a person chose for a video script a Repurpose writes.
+        GccVideoScriptOptions? videoScript = null)
     {
         // A new scope, because the request's scoped services (repository, generate service,
         // coordinator) are disposed the moment the 202 is written. Opened inside the try, so a scope
@@ -141,6 +146,16 @@ public sealed class GccGenerateJobRunner
                     requestedTypes = outputTypes ?? [],
                     toolPartners = toolPartners ?? [],
                     imagePrompts,
+                    // Null unless a person chose how a video script is written.
+                    videoScript = videoScript is null
+                        ? null
+                        : new
+                        {
+                            length = videoScript.Length.ToString(),
+                            shape = videoScript.Shape.ToString(),
+                            onCamera = videoScript.OnCamera.ToString(),
+                            research = videoScript.Research,
+                        },
                     briefRevisionId = row.BriefRevisionId,
                     topic = create.Topic,
                     // A Repurpose says which page it is written from, and how much of it there is.
@@ -175,7 +190,8 @@ public sealed class GccGenerateJobRunner
                     onTypeWarning: (contentType, warning) =>
                         BestEffortAsync(jobId, "warning", () => _notifier.PushWarningAsync(jobId, contentType, warning)),
                     briefRevision: briefRevision,
-                    imagePrompts: imagePrompts);
+                    imagePrompts: imagePrompts,
+                    videoScript: videoScript);
 
             _jobs.Complete(jobId, result);
             if (GccRunLog.Current is { } completed)

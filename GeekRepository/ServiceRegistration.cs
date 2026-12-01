@@ -78,6 +78,7 @@ public static class ServiceRegistration
         services.AddScoped<IGccSiteAnalysisRepository, GccSiteAnalysisRepository>();
         services.AddScoped<IGccClientRepository, GccClientRepository>();
         services.AddScoped<IGccProjectRepository, GccProjectRepository>();
+        services.AddScoped<IGccOwnProjectRepository, GccOwnProjectRepository>();
         services.AddScoped<IGccGenerateJobRepository, GccGenerateJobRepository>();
         services.AddScoped<IGccBriefBackfillRepository, GccBriefBackfillRepository>();
         services.AddScoped<IGccProjectPageRepository, GccProjectPageRepository>();

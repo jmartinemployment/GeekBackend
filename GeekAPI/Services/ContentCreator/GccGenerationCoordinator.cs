@@ -683,7 +683,9 @@ public sealed class GccGenerationCoordinator
         string type,
         GccRepurposeSource source,
         bool imagePrompts,
-        CancellationToken ct)
+        CancellationToken ct,
+        // What a person chose for a video script. Null is what Content Creator writes.
+        GccVideoScriptOptions? videoScript = null)
     {
         var contentType = type.Trim().ToLowerInvariant();
         string bodyJson;
@@ -695,7 +697,8 @@ public sealed class GccGenerationCoordinator
         }
         else if (GccVideoScript.IsType(type))
         {
-            bodyJson = await WriteVideoScriptAsync(gen, create, section, provider, source, ct);
+            bodyJson = await WriteVideoScriptAsync(
+                gen, create, section, provider, source, videoScript ?? GccVideoScriptOptions.ContentCreator, ct);
             if (imagePrompts) bodyJson = await AddImagePromptForContentAsync(gen, GccVideoScript.Label, create, bodyJson, provider, ct);
         }
         else
@@ -719,6 +722,7 @@ public sealed class GccGenerationCoordinator
         SiteSectionContextDto? section,
         ContentGeneratorProvider provider,
         GccRepurposeSource source,
+        GccVideoScriptOptions options,
         CancellationToken ct)
     {
         if (_published is null)
@@ -730,7 +734,7 @@ public sealed class GccGenerationCoordinator
         await GccRunLog.RecordIfAnyAsync("grounding", GroundingRecord(resolved));
         return await gen.RepurposeVideoScriptAsync(
             resolved.Create with { StartingContentType = ContentTypes.GccChannelTypes.VideoScript },
-            source, section, provider, GccVideoScriptOptions.ContentCreator,
+            source, section, provider, options,
             await _published.OfAsync(siteRun, source, ct),
             resolved.Warnings, ct);
     }
@@ -748,9 +752,10 @@ public sealed class GccGenerationCoordinator
     /// kept. The run fails only when none wrote.
     /// </para>
     /// <para>
-    /// Nothing is searched: the writer is handed the page, which already used the research. So there is
-    /// no grounding step, no partner check and no pre-flight here, and the result carries an empty
-    /// pre-flight so it is the shape a Generate's result is.
+    /// Nothing is searched: the writer is handed the page, which already used the research. One piece is
+    /// written otherwise: a video script's research is searched for again (<see cref="WriteVideoScriptAsync"/>).
+    /// There is no partner check and no pre-flight here, and the result carries an empty pre-flight so it
+    /// is the shape a Generate's result is.
     /// </para>
     /// </remarks>
     public async Task<object> RunRepurposeAsync(
@@ -766,7 +771,9 @@ public sealed class GccGenerationCoordinator
         Func<string, string, Task>? onTypeWarning = null,
         GccBriefRevisionStamp? briefRevision = null,
         // "Also write image prompts" was ticked: each piece carries one. Off, none is written.
-        bool imagePrompts = false)
+        bool imagePrompts = false,
+        // What a person chose for a video script. Null is what Content Creator writes.
+        GccVideoScriptOptions? videoScript = null)
     {
         var requested = NormalizeRequestedTypes(outputTypes);
         if (GccRepurpose.TypesRefusal(requested) is { } refusal) throw new InvalidOperationException(refusal);
@@ -783,7 +790,7 @@ public sealed class GccGenerationCoordinator
 
         var createId = create.Id;
         var attempts = await Task.WhenAll(requested.Select(type => AttemptAsync(
-            _logger, type, createId, () => WritePieceAsync(gen, create, section, provider, type, source, imagePrompts, ct))));
+            _logger, type, createId, () => WritePieceAsync(gen, create, section, provider, type, source, imagePrompts, ct, videoScript))));
 
         // Throws, saying why for each type, only when no type wrote anything.
         var settled = GccRunSettlement.Settle(attempts);

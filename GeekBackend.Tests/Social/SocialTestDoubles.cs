@@ -108,6 +108,13 @@ internal sealed class FakeRealtime : GeekAPI.Services.Social.Realtime.ISocialRea
         Sent.Add(("heldPostChanged", heldPostId, Guid.Empty, status));
         return Task.CompletedTask;
     }
+
+    public Task ContentChangedAsync(Guid tenantId, Guid projectId, Guid pageId, CancellationToken ct = default)
+    {
+        Tenants.Add(tenantId);
+        Sent.Add(("contentChanged", pageId, projectId, string.Empty));
+        return Task.CompletedTask;
+    }
 }
 
 /// <summary>A send step a test scripts; by default nothing is waiting and nothing is auto-sent.</summary>

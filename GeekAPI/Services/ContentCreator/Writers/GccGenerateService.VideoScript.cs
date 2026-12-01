@@ -32,7 +32,7 @@ public partial class GccGenerateService
         var llm = GetLlm(provider);
         var partnerUrls = await PartnerUrlsForAsync(create, ct);
         var partnerTools = await PartnerToolsAsync(create, ct);
-        var research = GccVideoScript.ResearchFor(create, source, partnerUrls, OperatorsOwnWords(create));
+        var research = GccVideoScript.ResearchFor(create, source, partnerUrls, OperatorsOwnWords(create), options.Research);
         var narrowed = research.Create;
         var deserialized = GccResearchFetchService.Deserialize(narrowed.ResearchJson);
 

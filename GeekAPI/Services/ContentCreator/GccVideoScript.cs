@@ -33,7 +33,10 @@ public enum GccVideoOnCamera
 }
 
 /// <summary>What a person chose for a script before it was written.</summary>
-public sealed record GccVideoScriptOptions(GccVideoLength Length, GccVideoShape Shape, GccVideoOnCamera OnCamera)
+/// <param name="Research">The sites the script may read, by host: only their pages, whichever crawl they are
+/// from. Null is all the research behind the page. Empty is none: the page and the Brief alone.</param>
+public sealed record GccVideoScriptOptions(
+    GccVideoLength Length, GccVideoShape Shape, GccVideoOnCamera OnCamera, IReadOnlyList<string>? Research = null)
 {
     /// <summary>What Content Creator writes, whose form offers no choice: short, tall, read to camera.</summary>
     public static readonly GccVideoScriptOptions ContentCreator =
@@ -237,8 +240,10 @@ public static partial class GccVideoScript
     /// <param name="create">The create with what the searches returned merged into its research.</param>
     /// <param name="partnerUrls">The project's declared partners.</param>
     /// <param name="operatorsWords">The Brief, the topic and the notes as text.</param>
+    /// <param name="onlyHosts">The sites the script may read, or null for all of them.</param>
     public static Research ResearchFor(
-        GccCreateDto create, GccRepurposeSource source, IReadOnlyList<string> partnerUrls, string operatorsWords)
+        GccCreateDto create, GccRepurposeSource source, IReadOnlyList<string> partnerUrls, string operatorsWords,
+        IReadOnlyList<string>? onlyHosts = null)
     {
         var warnings = new List<string>();
         var research = GccResearchFetchService.Deserialize(create.ResearchJson);
@@ -253,6 +258,12 @@ public static partial class GccVideoScript
             }
 
             research = research with { Quoteables = slice is null ? [] : [.. slice.Pages] };
+            create = create with { ResearchJson = GccResearchFetchService.Serialize(research) };
+        }
+
+        if (research is not null && onlyHosts is not null)
+        {
+            research = OnlyFrom(research, onlyHosts);
             create = create with { ResearchJson = GccResearchFetchService.Serialize(research) };
         }
 
@@ -277,6 +288,23 @@ public static partial class GccVideoScript
         }
 
         return new Research(create, evidence, warnings);
+    }
+
+    /// <summary>The research with every page that is not on one of these sites left out, whichever list it is in.</summary>
+    private static GccResearchDocument OnlyFrom(GccResearchDocument research, IReadOnlyList<string> onlyHosts)
+    {
+        var wanted = onlyHosts
+            .Select(GccRequiredToolMentions.HostKeyOf)
+            .Where(host => host.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool Wanted(string url) => wanted.Contains(GccRequiredToolMentions.HostKeyOf(url));
+        return research with
+        {
+            Quoteables = [.. (research.Quoteables ?? []).Where(page => Wanted(page.Url))],
+            CompetitorQuoteables = [.. (research.CompetitorQuoteables ?? []).Where(page => Wanted(page.Url))],
+            SiteQuoteables = [.. (research.SiteQuoteables ?? []).Where(page => Wanted(page.Url))],
+            PublisherPositions = [.. (research.PublisherPositions ?? []).Where(position => Wanted(position.Url))],
+        };
     }
 
     // ---- the reply ---------------------------------------------------------------------------------

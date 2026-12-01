@@ -272,6 +272,79 @@ public sealed class GccVideoScriptTests
     }
 
     [Fact]
+    public async Task A_script_reads_only_the_sites_a_person_left_ticked()
+    {
+        var model = new Writer(names => Reply("Start with the page.", "The page", "Start there.", "The page"));
+
+        await RunAsync(
+            model, new PagesRepository(), Pillar, Page("https://geekatyourspot.com/use-cases/a", Pillar.Title),
+            options: GccVideoScriptOptions.ContentCreator with { Research = ["https://www.second.test/"] });
+
+        var text = string.Join('\n', Assert.Single(model.Requests).Messages.Select(message => message.Content));
+        Assert.Contains(SecondPassage, text, StringComparison.Ordinal);
+        Assert.Contains("- second.test", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(PartnerPassage, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("- partner.test", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(RivalPassage, text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task With_nothing_ticked_a_script_is_written_from_the_page_and_the_brief()
+    {
+        var model = new Writer(names => Reply("Start with the page.", "The page", "Start there.", "The page"));
+
+        await RunAsync(
+            model, new PagesRepository(), Pillar, Page("https://geekatyourspot.com/use-cases/a", Pillar.Title),
+            options: GccVideoScriptOptions.ContentCreator with { Research = [] });
+
+        var text = string.Join('\n', Assert.Single(model.Requests).Messages.Select(message => message.Content));
+        Assert.Contains(Pillar.Text, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(PartnerPassage, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(SecondPassage, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(RivalPassage, text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_figure_from_a_site_that_was_not_ticked_refuses_the_script()
+    {
+        var model = new Writer(names => Reply("Partner saves 12 hours a close.", "The page", "Start there.", "The page"));
+        var repository = new PagesRepository();
+
+        var failed = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(
+            model, repository, Pillar, Page("https://geekatyourspot.com/use-cases/a", Pillar.Title),
+            options: GccVideoScriptOptions.ContentCreator with { Research = ["second.test"] }));
+
+        Assert.Contains("12 hours", failed.Message, StringComparison.Ordinal);
+        Assert.Empty(repository.Saves);
+    }
+
+    [Fact]
+    public async Task The_length_shape_and_camera_a_person_chose_are_what_is_written_and_saved()
+    {
+        var model = new Writer(names => Reply("Start with the page.", "The page", "Start there.", "The page"));
+        var repository = new PagesRepository();
+
+        await RunAsync(
+            model, repository, Pillar, Page("https://geekatyourspot.com/use-cases/a", Pillar.Title),
+            options: new GccVideoScriptOptions(GccVideoLength.Long, GccVideoShape.Wide, GccVideoOnCamera.VoiceOnly));
+
+        using var body = JsonDocument.Parse(Assert.Single(Assert.Single(repository.Saves).Pieces).BodyDocumentJson);
+        Assert.Equal("long", body.RootElement.GetProperty("length").GetString());
+        Assert.Equal("wide", body.RootElement.GetProperty("shape").GetString());
+        Assert.Equal("voice", body.RootElement.GetProperty("onCamera").GetString());
+    }
+
+    [Fact]
+    public void Choices_for_a_script_nobody_asked_for_are_refused()
+    {
+        var (options, refusal) = GccVideoScriptRequest.Read(new("short", "tall", "me"), ["social"]);
+
+        Assert.Null(options);
+        Assert.Contains("no video script was asked for", refusal, StringComparison.Ordinal);
+        Assert.Equal((null, null), GccVideoScriptRequest.Read(null, ["social"]));
+    }
+
+    [Fact]
     public async Task A_competitors_figure_refuses_the_script_and_nothing_is_saved()
     {
         var model = new Writer(names => Reply("Books close in 3 days.", "The page", "Start there.", "The page"));
@@ -353,7 +426,7 @@ public sealed class GccVideoScriptTests
 
     private static Task<object> RunAsync(
         Writer model, PagesRepository repository, GccRepurposeSource source, GeekCrawlerPageDto? published = null,
-        IGeekCrawlerRagClient? rag = null)
+        IGeekCrawlerRagClient? rag = null, GccVideoScriptOptions? options = null)
     {
         var project = new GccProjectDto(
             ProjectId, BriefFieldReachTests.CreateId, "Acme", null, null, "active", "https://geekatyourspot.com", SiteRun, null,
@@ -376,7 +449,8 @@ public sealed class GccVideoScriptTests
                 ContentGeneratorProvider.OpenAi,
                 [VideoScript],
                 source,
-                CancellationToken.None);
+                CancellationToken.None,
+                videoScript: options);
     }
 
     private static GccCompetitorAnalysisResolverTests.FakeRag Index() => new(

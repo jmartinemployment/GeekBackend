@@ -1,5 +1,6 @@
 using GeekAPI.HttpClients;
 using GeekAPI.Services.Social.Connector;
+using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Social.Drafting;
 using GeekAPI.Services.Social.LanguageModel;
 using GeekAPI.Services.Social.Listener;
@@ -14,6 +15,7 @@ using GeekAPI.Services.Social.Scheduling;
 using GeekAPI.Services.Social.YouTube;
 using GeekAPI.Services.Social.Sending;
 using GeekAPI.Services.Social.Triage;
+using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -132,6 +134,21 @@ public static class SocialServiceRegistration
         // One orchestrator: the hosted service and the instance the operator routes call are the same.
         services.AddSingleton<SocialOrchestrator>();
         services.AddHostedService(sp => sp.GetRequiredService<SocialOrchestrator>());
+        return services;
+    }
+
+    /// <summary>
+    /// The Content screen's own services. They are over the Content Creator's (its repository, job store, runner and
+    /// Repurpose), which the app registers outside GeekSocial, so this is called after those are.
+    /// </summary>
+    public static IServiceCollection AddSocialContent(this IServiceCollection services)
+    {
+        // A person's own Content Creator projects, read as that person and no one else.
+        services.AddScoped<IGccOwnProjectRepository>(sp =>
+            new HttpGccOwnProjectRepository(sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository")));
+        services.AddSingleton<ContentRunWatch>();
+        // Content Creator's own Repurpose, so a script written from GeekSocial passes every gate one written there does.
+        services.AddTransient<GeekAPI.Controllers.ContentCreator.GccProjectsController>();
         return services;
     }
 

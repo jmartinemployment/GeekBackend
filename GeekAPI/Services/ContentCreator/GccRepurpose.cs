@@ -80,6 +80,10 @@ public static class GccRepurpose
     public static bool IsShortType(string? requestedType) =>
         !string.IsNullOrWhiteSpace(requestedType) && ShortTypes.Contains(GccGenerationCoordinator.LettersOf(requestedType));
 
+    /// <summary>Whether a piece can be written from a page of this type: a pillar, a blog or a tool page.</summary>
+    public static bool IsSourceType(string? pageType) =>
+        !string.IsNullOrWhiteSpace(pageType) && SourceTypes.Contains(GccGenerationCoordinator.LettersOf(pageType));
+
     /// <summary>Whether a short type is the email, the one short piece with a subject and a button.</summary>
     public static bool IsEmail(string requestedType) =>
         GccGenerationCoordinator.LettersOf(requestedType) is "email" or "emailcoldoutreach";

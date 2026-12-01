@@ -14,4 +14,7 @@ public interface ISocialRealtime
 
     /// <summary>A held post moved: it was held, cancelled, claimed, or finished. Carries the post id and its state, never its text.</summary>
     Task HeldPostChangedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct = default);
+
+    /// <summary>Something was written from one page of a project, or could not be. Carries ids, never its text.</summary>
+    Task ContentChangedAsync(Guid tenantId, Guid projectId, Guid pageId, CancellationToken ct = default);
 }
