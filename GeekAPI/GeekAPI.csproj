@@ -46,6 +46,8 @@
     -->
     <EmbeddedResource Include="Assets\Fonts\Sora-Bold.ttf" LogicalName="GeekAPI.Assets.Fonts.Sora-Bold.ttf" />
     <EmbeddedResource Include="Assets\Fonts\Sora-Regular.ttf" LogicalName="GeekAPI.Assets.Fonts.Sora-Regular.ttf" />
+    <!-- A social graphic's shapes, and Geek @ Your Spot's own white logo (geekatyourspot public/images). -->
+    <EmbeddedResource Include="Assets\Graphics\*.svg" LogicalName="GeekAPI.Assets.Graphics.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

@@ -80,6 +80,13 @@ public static class GccLinkedInDocumentPdfRenderer
     /// <summary>Whether Sora Regular holds a character, by its code point.</summary>
     private static readonly Func<int, bool> TextFaceHolds;
 
+    /// <summary>The two faces, for another renderer of the same look. Reading it registers them.</summary>
+    internal static (string Title, string Text) Faces { get; } = (TitleFace, TextFace);
+
+    /// <summary>The characters of a text that neither face holds.</summary>
+    internal static IReadOnlyList<string> NotHeldIn(string? text) =>
+        Drawn(text).EnumerateRunes().Where(rune => !Holds(rune) && rune.Value is not ('\n' or '\r')).Select(rune => rune.ToString()).Distinct().ToList();
+
     /// <summary>
     /// The sizes a slide is tried at, largest first: its title's, and its lines'. The last of each is
     /// the smallest a slide is set at without being scaled.
