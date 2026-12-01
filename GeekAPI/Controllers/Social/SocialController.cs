@@ -471,19 +471,56 @@ public sealed class SocialController : ControllerBase
     // ----- Videos -----
 
     /// <summary>
-    /// Opens a private upload for a finished video and answers the address the browser sends the file to. GeekAPI never
-    /// receives the file. 422 not_supported on a network with no video upload.
+    /// Opens an upload for a finished video and answers the address the browser sends the file to. GeekAPI never receives the
+    /// file. 422 not_supported on a network with no video upload.
     /// </summary>
     [HttpPost("accounts/{id:guid}/videos/start")]
-    public async Task<IActionResult> StartVideo(Guid id, [FromBody] SocialVideoUploadRequest body, CancellationToken ct)
+    public async Task<IActionResult> StartVideo(
+        Guid id, [FromBody] StartVideoBody body, [FromServices] IContentPageAddress addresses, CancellationToken ct)
     {
+        if (body.PublishAt is { } at)
+            body.PublishAt = DateTime.SpecifyKind(at.ToUniversalTime(), DateTimeKind.Utc);
+
         var (tenantId, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
+
+        if (body.Page is { } page)
+        {
+            var address = await addresses.OfAsync(UserId(), page.ProjectId, page.PageId, ct);
+            if (!address.IsSuccess) return Failure(address.Error!, address.ErrorCode);
+            body.ApprovedLink = address.Value;
+        }
 
         var started = await _actions.StartVideoUploadAsync(tenantId, id, body, UserId(), ct);
         if (!started.IsSuccess)
             return Failure(started.Error!, started.ErrorCode);
         return started.Value!.Violations is { } violations ? Refused(violations) : Ok(started.Value.Value);
+    }
+
+    public sealed class StartVideoBody : SocialVideoUploadRequest
+    {
+        /// <summary>The page of the person's own project the words are written from, or null. They may carry that page's address.</summary>
+        public PublishFromPage? Page { get; set; }
+    }
+
+    public sealed record FinishVideoBody(string VideoId);
+
+    /// <summary>Records a video the browser sent, once YouTube says it has it on this channel.</summary>
+    [HttpPost("accounts/{id:guid}/videos/finish")]
+    public async Task<IActionResult> FinishVideo(Guid id, [FromBody] FinishVideoBody body, CancellationToken ct)
+    {
+        var (tenantId, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+        return Answer(await _actions.FinishVideoAsync(tenantId, id, body.VideoId ?? string.Empty, UserId(), ct));
+    }
+
+    /// <summary>Opens a thumbnail's upload for a video on this channel and answers the address the browser sends the picture to.</summary>
+    [HttpPost("accounts/{id:guid}/videos/thumbnail")]
+    public async Task<IActionResult> StartThumbnail(Guid id, [FromBody] SocialThumbnailRequest body, CancellationToken ct)
+    {
+        var (tenantId, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+        return Answer(await _actions.StartThumbnailAsync(tenantId, id, body, ct));
     }
 
     // ----- Held posts -----

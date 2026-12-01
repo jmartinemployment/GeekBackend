@@ -86,6 +86,41 @@ public sealed class SocialSender
         return result;
     }
 
+    /// <summary>
+    /// Asks the platform whether it has a video a person's browser sent, on exactly this account. It is on the platform from
+    /// here on, so this is where the publish is written to the audit, once, when the platform says it has it.
+    /// </summary>
+    public async Task<Result<SocialVideoOnNetwork>> FindVideoAsync(
+        SocialAccount account, SocialToken token, string videoId, string? actorUserId, CancellationToken ct = default)
+    {
+        var uploader = _services.GetKeyedService<ISocialVideoUploader>(account.Platform);
+        if (uploader is null)
+            return Result<SocialVideoOnNetwork>.Failure($"GeekSocial cannot upload a video to {account.Platform}.", SocialFailureCodes.NotSupported);
+
+        var result = await uploader.FindAsync(account, token, videoId, ct).ConfigureAwait(false);
+        if (result.IsSuccess)
+            await AuditAsync(account, ActionKinds.Publish, true, null, null, videoId, null, actorUserId, ct).ConfigureAwait(false);
+        else
+            _logger.LogError("A video on {Platform} for account {AccountId} was not found: {Code}. {Error}", account.Platform, account.Id, result.ErrorCode, result.Error);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>Opens a thumbnail's upload. Like a video's, nothing is on the platform until the person's browser sends the file.</summary>
+    public async Task<Result<SocialVideoUploadStart>> StartThumbnailAsync(
+        SocialAccount account, SocialToken token, SocialThumbnailRequest request, CancellationToken ct = default)
+    {
+        var uploader = _services.GetKeyedService<ISocialVideoUploader>(account.Platform);
+        if (uploader is null)
+            return Result<SocialVideoUploadStart>.Failure($"GeekSocial cannot upload a video to {account.Platform}.", SocialFailureCodes.NotSupported);
+
+        var result = await uploader.StartThumbnailAsync(account, token, request, ct).ConfigureAwait(false);
+        if (!result.IsSuccess)
+            _logger.LogError("A thumbnail on {Platform} for account {AccountId} was not opened: {Code}. {Error}", account.Platform, account.Id, result.ErrorCode, result.Error);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
+        return result;
+    }
+
     public async Task<Result<SocialReactionResult>> ReactAsync(
         SocialAccount account, SocialToken token, SocialReactionRequest request, string? actorUserId, CancellationToken ct = default)
     {

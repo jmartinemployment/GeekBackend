@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 using GeekApplication.Results;
 
 namespace GeekApplication.Models.Social;
@@ -7,7 +8,7 @@ namespace GeekApplication.Models.Social;
 /// A finished video a person is about to send to YouTube from their own browser. GeekSocial never holds the file: it opens
 /// the upload with the words below and hands the browser the address Google gives for this one file.
 /// </summary>
-public sealed class SocialVideoUploadRequest
+public class SocialVideoUploadRequest
 {
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
@@ -23,6 +24,44 @@ public sealed class SocialVideoUploadRequest
 
     /// <summary>The person's answer to whether the video shows realistic altered or AI-made content. Null until they answer.</summary>
     public bool? SyntheticMedia { get; set; }
+
+    /// <summary>One of <see cref="SocialVideoPrivacies"/>. Private unless the person chose: Google's own default is public and is never used.</summary>
+    public string Privacy { get; set; } = SocialVideoPrivacies.Private;
+
+    /// <summary>When YouTube makes it public, in UTC, or null for as soon as it arrives. Only a public video takes a time.</summary>
+    public DateTime? PublishAt { get; set; }
+
+    /// <summary>The address of the person's own page the words are written from, found by GeekAPI and never taken from the browser.</summary>
+    [JsonIgnore]
+    public string? ApprovedLink { get; set; }
+}
+
+/// <summary>Who can see a video.</summary>
+public static class SocialVideoPrivacies
+{
+    public const string Public = "public";
+    public const string Unlisted = "unlisted";
+    public const string Private = "private";
+
+    public static readonly IReadOnlyList<string> All = new[] { Public, Unlisted, Private };
+}
+
+/// <summary>A video as YouTube itself answers it, read after the file arrived.</summary>
+public sealed class SocialVideoOnNetwork
+{
+    public string VideoId { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public string Privacy { get; set; } = string.Empty;
+    public DateTime? PublishAt { get; set; }
+}
+
+/// <summary>A picture a person is about to send as their video's thumbnail. GeekSocial never holds the file.</summary>
+public sealed class SocialThumbnailRequest
+{
+    public string VideoId { get; set; } = string.Empty;
+    public long FileBytes { get; set; }
+    public string ContentType { get; set; } = string.Empty;
 }
 
 /// <summary>An upload Google has opened for one file.</summary>
@@ -47,6 +86,25 @@ public static class SocialVideoUploadValidator
     /// <summary>videos.insert: "Maximum file size: 256GB".</summary>
     public const long MaxFileBytes = 256L * 1024 * 1024 * 1024;
 
+    /// <summary>thumbnails.set: "Maximum file size: 50MB", image/jpeg or image/png.</summary>
+    public const long MaxThumbnailBytes = 50L * 1024 * 1024;
+
+    public static Result<SocialThumbnailRequest> Validate(SocialThumbnailRequest request)
+    {
+        if (!IsVideoId(request.VideoId))
+            return Result<SocialThumbnailRequest>.Failure("That is not a YouTube video id.", SocialFailureCodes.InvalidRequest);
+        if (request.ContentType is not ("image/jpeg" or "image/png"))
+            return Result<SocialThumbnailRequest>.Failure("YouTube takes a JPEG or PNG picture as a thumbnail.", SocialFailureCodes.InvalidRequest);
+        return request.FileBytes is > 0 and <= MaxThumbnailBytes
+            ? Result<SocialThumbnailRequest>.Success(request)
+            : Result<SocialThumbnailRequest>.Failure("YouTube takes a thumbnail of at most 50 MB.", SocialFailureCodes.InvalidRequest);
+    }
+
+    /// <summary>A plain id: nothing in it can change the address it is put in.</summary>
+    public static bool IsVideoId(string? id) =>
+        id is { Length: >= 6 and <= 32 }
+        && id.AsSpan().IndexOfAnyExcept("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") < 0;
+
     public static Result<SocialVideoUploadRequest> Validate(SocialVideoUploadRequest request)
     {
         var title = request.Title?.Trim() ?? string.Empty;
@@ -69,6 +127,10 @@ public static class SocialVideoUploadValidator
             return Refuse("Say whether the video is made for kids. YouTube requires an answer.");
         if (request.SyntheticMedia is null)
             return Refuse("Say whether the video shows realistic altered or AI-made content. YouTube requires an answer.");
+        if (!SocialVideoPrivacies.All.Contains(request.Privacy))
+            return Refuse("Choose who can see the video: public, unlisted or private.");
+        if (request.PublishAt is { } at && (at.Kind != DateTimeKind.Utc || request.Privacy != SocialVideoPrivacies.Public))
+            return Refuse("Only a public video takes a time, and the time is in UTC.");
 
         return Result<SocialVideoUploadRequest>.Success(new SocialVideoUploadRequest
         {
@@ -78,6 +140,9 @@ public static class SocialVideoUploadValidator
             ContentType = request.ContentType,
             MadeForKids = request.MadeForKids,
             SyntheticMedia = request.SyntheticMedia,
+            Privacy = request.Privacy,
+            PublishAt = request.PublishAt,
+            ApprovedLink = request.ApprovedLink,
         });
     }
 

@@ -32,11 +32,18 @@ public interface ISocialPublisher
 public interface ISocialVideoUploader
 {
     /// <summary>
-    /// Opens a private upload on exactly this account, notifying no subscriber. One attempt. Nothing is on the platform until
-    /// the file is sent to the address it answers with.
+    /// Opens an upload on exactly this account, with the privacy and the time the person chose. One attempt. Nothing is on the
+    /// platform until the file is sent to the address it answers with.
     /// </summary>
     Task<Result<SocialVideoUploadStart>> StartAsync(
         SocialAccount account, SocialToken token, SocialVideoUploadRequest request, CancellationToken ct = default);
+
+    /// <summary>Asks the platform for a video that was sent: that it has it, and that it is on exactly this account.</summary>
+    Task<Result<SocialVideoOnNetwork>> FindAsync(SocialAccount account, SocialToken token, string videoId, CancellationToken ct = default);
+
+    /// <summary>Opens the upload of a thumbnail for a video that is on exactly this account.</summary>
+    Task<Result<SocialVideoUploadStart>> StartThumbnailAsync(
+        SocialAccount account, SocialToken token, SocialThumbnailRequest request, CancellationToken ct = default);
 }
 
 /// <summary>Reads comments and turns webhook deliveries into <see cref="EngagementEvent"/> rows.</summary>

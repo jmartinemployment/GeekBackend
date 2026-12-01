@@ -288,20 +288,32 @@ until Google verifies it. While GeekAPI lacks `GEEK_SOCIAL_YOUTUBE_CLIENT_ID` an
 ### Sending a finished video to YouTube
 
 `POST api/social/accounts/{id}/videos/start` with `title`, `description`, `fileBytes`, `contentType` (`video/...`),
-`madeForKids` and `syntheticMedia` (both required; YouTube asks for them) opens one upload and answers `{ "uploadUrl" }`.
-The browser then `PUT`s the file to that address: the file never reaches GeekAPI or Vercel and is kept on neither.
+`madeForKids` and `syntheticMedia` (both required; YouTube asks for them), `privacy` (`public`, `unlisted` or `private`;
+private when left out), `publishAt` (UTC, public only, 1 minute to 60 days ahead) and `page` (`{ projectId, pageId }` or
+null) opens one upload and answers `{ "uploadUrl" }`. The browser then `PUT`s the file to that address: the file never
+reaches GeekAPI or Vercel and is kept on neither.
 
-- The upload is always **private** and notifies no subscriber. Google's default for a missing privacy is public, so it is
-  always sent.
-- The Reviewer passes the title and description first (422 `review_refused`); no link may be in them yet.
+- A privacy is always sent: Google's default for a missing one is public. A video with a time is sent private with
+  `publishAt`, the one way Google publishes at a time; a time already past when the file arrives publishes at once.
+  Subscribers are told of a public video and of no other.
+- The Reviewer passes the title and description first (422 `review_refused`). The words may carry the address of the page
+  they are written from, which GeekAPI finds itself, and no other.
 - Before opening, Google is asked which channel the sign-in is for; anything but exactly this channel is 403 `forbidden`.
 - The address must be Google's own upload path at `https://www.googleapis.com`; any other is 503 `platform_rejected`.
 - A network with no video upload is 422 `not_supported`. 429 `rate_limited` for `uploadLimitExceeded` or `quotaExceeded`
   (100 uploads a day for the whole Google project).
-- Nothing is stored yet, and no audit row is written: opening an upload puts nothing on YouTube.
-- **Not proven yet:** Google's upload page shows the file being sent with an `Authorization` header and does not say
-  whether it is required; a browser sends it without one. The page `/connect/youtube/test-video` proves it with one
-  private video. A permission check (preflight) to the upload path allows `PUT` from a browser (2026-12-01).
+- Opening an upload puts nothing on YouTube, so nothing is stored and no audit row is written.
+- `POST api/social/accounts/{id}/videos/finish` with `{ "videoId" }`, after the file is sent: GeekAPI asks Google for the
+  video, takes it only when it is on exactly this channel and was not refused, writes the audit, and records a post of kind
+  `video` from Google's own answer (`text` is the title and the description, `linkUrl` the watch address, `scheduledFor` its
+  time, `publishedAt` only when public). Asked twice it answers the post already kept. 404 when YouTube has no such video
+  here; 409 `outcome_unknown` when it is on YouTube and could not be recorded: never send it again.
+- `POST api/social/accounts/{id}/videos/thumbnail` with `{ "videoId", "fileBytes", "contentType" }` (JPEG or PNG, at most
+  50 MB) opens a thumbnail's upload for a video on this channel and answers `{ "uploadUrl" }`.
+- **Proven 2026-12-01:** Jeff's browser (Safari) sent a private video with no `Authorization` header and YouTube kept it.
+  **Not proven yet:** a thumbnail sent the same way (Google's discovery document lists the resumable protocol for it, its
+  reference page does not show it), a public video, and a video with a time. Google's `videos.insert` page says videos from
+  unverified projects are not restricted to private (read 2026-12-01).
 - GeekSocial makes no video (Jeff, 2026-12-01: "DO NOT BUILD THE VIDEO CREATION INSIDE THIS PROJECT").
 
 The app's Accounts page has "Connect a YouTube channel"; Google returns to `/connect/youtube/callback`, which must be

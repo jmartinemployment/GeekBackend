@@ -181,6 +181,8 @@ public class SocialRouteTenantIsolationTests
         "POST comments/{id:guid}/react",
         "POST posts",
         "POST accounts/{id:guid}/videos/start",
+        "POST accounts/{id:guid}/videos/finish",
+        "POST accounts/{id:guid}/videos/thumbnail",
         "DELETE held-posts/{id:guid}",
     };
 
@@ -252,9 +254,14 @@ public class SocialRouteTenantIsolationTests
             Platforms = new List<string> { SocialPlatforms.Facebook },
         }, Ct),
         "POST posts" => controller.Publish(new SocialController.PublishBody { AccountId = rows.AccountId, Post = LinkPost() }, new PageAddress(), Ct),
-        "POST accounts/{id:guid}/videos/start" => controller.StartVideo(rows.AccountId, new SocialVideoUploadRequest
+        "POST accounts/{id:guid}/videos/start" => controller.StartVideo(rows.AccountId, new SocialController.StartVideoBody
         {
             Title = "A test", FileBytes = 10, ContentType = "video/mp4", MadeForKids = false, SyntheticMedia = false,
+        }, new PageAddress(), Ct),
+        "POST accounts/{id:guid}/videos/finish" => controller.FinishVideo(rows.AccountId, new SocialController.FinishVideoBody("abc123DEF45"), Ct),
+        "POST accounts/{id:guid}/videos/thumbnail" => controller.StartThumbnail(rows.AccountId, new SocialThumbnailRequest
+        {
+            VideoId = "abc123DEF45", FileBytes = 10, ContentType = "image/png",
         }, Ct),
         "GET audit" => controller.Audit(rows.AccountId, null, Ct),
         _ => throw new ArgumentOutOfRangeException(nameof(route), route, "Not in the route table."),

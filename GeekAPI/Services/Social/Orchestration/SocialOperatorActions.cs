@@ -254,8 +254,9 @@ public sealed class SocialOperatorActions
     }
 
     /// <summary>
-    /// Opens a private upload for a finished video a person is about to send. The Reviewer checks its title and description
-    /// first; a refusal opens nothing. The file goes from the person's browser to the address this answers with.
+    /// Opens an upload for a finished video a person is about to send, with the privacy and the time they chose. The Reviewer
+    /// checks its title and description first; a refusal opens nothing. The file goes from the person's browser to the address
+    /// this answers with.
     /// </summary>
     public async Task<Result<SocialReviewed<SocialVideoUploadStart>>> StartVideoUploadAsync(
         Guid tenantId, Guid accountId, SocialVideoUploadRequest video, string actorUserId, CancellationToken ct)
@@ -271,13 +272,23 @@ public sealed class SocialOperatorActions
         var valid = SocialVideoUploadValidator.Validate(video);
         if (!valid.IsSuccess)
             return Result<SocialReviewed<SocialVideoUploadStart>>.Failure(valid.Error!, valid.ErrorCode!);
+        if (valid.Value!.PublishAt is { } at)
+        {
+            var lead = at - Now();
+            if (lead < HeldPostScheduler.MinLead || lead > HeldPostScheduler.MaxLead)
+            {
+                return Result<SocialReviewed<SocialVideoUploadStart>>.Failure(
+                    $"A video can be scheduled from {HeldPostScheduler.MinLead.TotalMinutes:0} minute to {HeldPostScheduler.MaxLead.TotalDays:0} days ahead.",
+                    SocialFailureCodes.InvalidRequest);
+            }
+        }
 
         var review = _reviewer.Review(new OutboundText
         {
             Kind = OutboundTextKinds.Post,
             Platform = account.Value.Platform,
             Text = valid.Value!.Description.Length == 0 ? valid.Value.Title : $"{valid.Value.Title}\n{valid.Value.Description}",
-            ApprovedLinks = new List<string>(),
+            ApprovedLinks = valid.Value.ApprovedLink is { } link ? new List<string> { link } : new List<string>(),
         });
         if (!review.IsSuccess)
             return Result<SocialReviewed<SocialVideoUploadStart>>.Failure(review.Error!, review.ErrorCode ?? SocialFailureCodes.InvalidRequest);
@@ -292,8 +303,83 @@ public sealed class SocialOperatorActions
         if (!started.IsSuccess)
             return Result<SocialReviewed<SocialVideoUploadStart>>.Failure(started.Error!, started.ErrorCode!);
 
-        _logger.LogInformation("Account {AccountId}: a private video upload was opened by {UserId}.", accountId, actorUserId);
+        _logger.LogInformation("Account {AccountId}: a {Privacy} video upload was opened by {UserId}.", accountId, valid.Value.Privacy, actorUserId);
         return Result<SocialReviewed<SocialVideoUploadStart>>.Success(SocialReviewed<SocialVideoUploadStart>.Made(started.Value!));
+    }
+
+    /// <summary>
+    /// Records a video the person's browser sent, once YouTube says it has it on exactly this channel. What is recorded is
+    /// YouTube's own answer and never the browser's. Asked twice for one video, it answers the post already kept.
+    /// </summary>
+    public async Task<Result<SocialPost>> FinishVideoAsync(Guid tenantId, Guid accountId, string videoId, string actorUserId, CancellationToken ct)
+    {
+        var account = await _store.GetAccountAsync(tenantId, accountId, ct).ConfigureAwait(false);
+        if (!account.IsSuccess)
+            return Pass<SocialPost>(account.Error, account.ErrorCode, "load the account");
+
+        var kept = await KeptAsync(tenantId, accountId, videoId, ct).ConfigureAwait(false);
+        if (!kept.IsSuccess)
+            return Pass<SocialPost>(kept.Error, kept.ErrorCode, "read the posts");
+        if (kept.Value is { } already)
+            return Result<SocialPost>.Success(already);
+
+        var token = await _tokens.GetTokenAsync(tenantId, accountId, ct).ConfigureAwait(false);
+        if (!token.IsSuccess)
+            return Pass<SocialPost>(token.Error, token.ErrorCode, "get the token");
+
+        var found = await _sender.FindVideoAsync(account.Value!, token.Value!, videoId, actorUserId, ct).ConfigureAwait(false);
+        if (!found.IsSuccess)
+            return Result<SocialPost>.Failure(found.Error!, found.ErrorCode!);
+
+        var video = found.Value!;
+        var stored = await _store.RecordPostAsync(tenantId, new RecordSocialPostCommand
+        {
+            AccountId = accountId,
+            PlatformPostId = video.VideoId,
+            Kind = SocialPostKinds.Video,
+            Text = video.Description.Length == 0 ? video.Title : $"{video.Title}\n\n{video.Description}",
+            LinkUrl = $"https://www.youtube.com/watch?v={video.VideoId}",
+            ScheduledFor = video.PublishAt,
+            // A private or an unlisted video is on YouTube and published to no one, so it carries no time of publishing.
+            PublishedAt = video.Privacy == SocialVideoPrivacies.Public ? Now() : null,
+        }, ct).ConfigureAwait(false);
+        if (stored.IsSuccess)
+        {
+            _logger.LogInformation("Account {AccountId}: video {PlatformPostId} is on YouTube.", accountId, video.VideoId);
+            return Result<SocialPost>.Success(stored.Value!);
+        }
+
+        _logger.LogCritical("Video {PlatformPostId} is on account {AccountId} and could not be stored: {Code}.", video.VideoId, accountId, stored.ErrorCode);
+        return Result<SocialPost>.Failure(
+            $"The video is on YouTube (id {video.VideoId}) and could not be recorded: {stored.Error} Do not send it again.",
+            SocialFailureCodes.OutcomeUnknown);
+    }
+
+    private async Task<Result<SocialPost?>> KeptAsync(Guid tenantId, Guid accountId, string videoId, CancellationToken ct)
+    {
+        var posts = await _store.ListPostsAsync(tenantId, accountId, 0, ct).ConfigureAwait(false);
+        return posts.IsSuccess
+            ? Result<SocialPost?>.Success(posts.Value!.FirstOrDefault(post => post.PlatformPostId == videoId))
+            : Result<SocialPost?>.Failure(posts.Error!, posts.ErrorCode!);
+    }
+
+    /// <summary>Opens a thumbnail's upload for a video on this channel. The picture goes from the person's browser to Google.</summary>
+    public async Task<Result<SocialVideoUploadStart>> StartThumbnailAsync(
+        Guid tenantId, Guid accountId, SocialThumbnailRequest request, CancellationToken ct)
+    {
+        var account = await _store.GetAccountAsync(tenantId, accountId, ct).ConfigureAwait(false);
+        if (!account.IsSuccess)
+            return Pass<SocialVideoUploadStart>(account.Error, account.ErrorCode, "load the account");
+        if (account.Value!.Status != SocialAccountStatuses.Connected)
+            return Result<SocialVideoUploadStart>.Failure("The account must be reconnected before it can post.", SocialFailureCodes.TokenInvalid);
+        if (account.Value.SendsDisabled)
+            return Result<SocialVideoUploadStart>.Failure("Sends are paused for this account.", SocialFailureCodes.Conflict);
+
+        var token = await _tokens.GetTokenAsync(tenantId, accountId, ct).ConfigureAwait(false);
+        if (!token.IsSuccess)
+            return Pass<SocialVideoUploadStart>(token.Error, token.ErrorCode, "get the token");
+
+        return await _sender.StartThumbnailAsync(account.Value, token.Value!, request, ct).ConfigureAwait(false);
     }
 
     /// <summary>

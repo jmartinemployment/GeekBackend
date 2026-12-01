@@ -94,19 +94,34 @@ public sealed partial class YouTubeClient
     /// <summary>The path every upload address Google answers with must be on, at https://www.googleapis.com.</summary>
     public const string UploadPath = "/upload/youtube/v3/videos";
 
+    /// <summary>The same for a thumbnail.</summary>
+    public const string ThumbnailPath = "/upload/youtube/v3/thumbnails/set";
+
     /// <summary>
     /// Opens a resumable upload: <c>POST /upload/youtube/v3/videos?uploadType=resumable</c> with the video's words as JSON and
     /// the file's size and type in <c>X-Upload-Content-Length</c> and <c>X-Upload-Content-Type</c>. Google answers 200 with
     /// the upload's address in <c>Location</c>. An address anywhere but Google's own upload path is refused, so a browser is
     /// never told to send a person's video to another host. One attempt.
     /// </summary>
-    public async Task<Result<Uri>> OpenUploadAsync(
-        string part, string json, long fileBytes, string contentType, SocialToken accessToken, CancellationToken ct)
+    public Task<Result<Uri>> OpenUploadAsync(
+        string part, string json, bool notifySubscribers, long fileBytes, string contentType, SocialToken accessToken, CancellationToken ct) =>
+        OpenAsync(UploadPath, $"uploadType=resumable&part={part}&notifySubscribers={(notifySubscribers ? "true" : "false")}",
+            json, fileBytes, contentType, accessToken, ct);
+
+    /// <summary>
+    /// Opens a resumable upload of a thumbnail: <c>POST /upload/youtube/v3/thumbnails/set?uploadType=resumable&amp;videoId=</c>.
+    /// Google's discovery document lists the resumable protocol for it; its reference page does not show it. One attempt.
+    /// </summary>
+    public Task<Result<Uri>> OpenThumbnailAsync(
+        string videoId, long fileBytes, string contentType, SocialToken accessToken, CancellationToken ct) =>
+        OpenAsync(ThumbnailPath, $"uploadType=resumable&videoId={Uri.EscapeDataString(videoId)}", null, fileBytes, contentType, accessToken, ct);
+
+    private async Task<Result<Uri>> OpenAsync(
+        string path, string query, string? json, long fileBytes, string contentType, SocialToken accessToken, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(
-            HttpMethod.Post, $"{UploadPath.TrimStart('/')}?uploadType=resumable&part={part}&notifySubscribers=false")
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{path.TrimStart('/')}?{query}")
         {
-            Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+            Content = json is null ? null : new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Reveal());
         request.Headers.Add("X-Upload-Content-Length", fileBytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -150,7 +165,7 @@ public sealed partial class YouTubeClient
 
             var address = response.Headers.Location;
             return address is { IsAbsoluteUri: true } && address.Scheme == Uri.UriSchemeHttps && address.IsDefaultPort
-                && address.Host == "www.googleapis.com" && address.AbsolutePath == UploadPath && address.UserInfo.Length == 0
+                && address.Host == "www.googleapis.com" && address.AbsolutePath == path && address.UserInfo.Length == 0
                 ? Result<Uri>.Success(address)
                 : Result<Uri>.Failure(
                     "Google's answer named no upload address of its own, so no file was asked for.", SocialFailureCodes.PlatformRejected);
