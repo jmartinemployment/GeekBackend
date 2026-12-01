@@ -71,9 +71,9 @@ public class SocialOperatorActionsTests
             .BuildServiceProvider();
         var clock = new MetaEngagementReaderTests.FixedClock(Now);
         var tokens = SocialSendStepTests.FakeTokens.Good();
-        var sender = new SocialSender(services, store, clock, new RecordingLog<SocialSender>());
-        var resync = new SocialResync(services, store, tokens, new SocialWake(), clock, new RecordingLog<SocialResync>());
         var realtime = new FakeRealtime();
+        var sender = new SocialSender(services, store, realtime, clock, new RecordingLog<SocialSender>());
+        var resync = new SocialResync(services, store, tokens, new SocialWake(), clock, new RecordingLog<SocialResync>());
         var scheduler = new FakeHeldPostScheduler();
 
         return new Rig

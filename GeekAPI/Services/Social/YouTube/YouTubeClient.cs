@@ -138,13 +138,15 @@ public sealed partial class YouTubeClient
     }
 
     /// <summary>
-    /// The failure a status means, with the two words that change it: <c>invalid_grant</c> (the grant is gone; reconnect)
-    /// and <c>quotaExceeded</c> (a 403 on YouTube's errors page: "you have exceeded your quota", which is the project's
+    /// The failure a status means, with the words that change it: <c>invalid_grant</c> (the grant is gone; reconnect),
+    /// <c>invalid_client</c> and <c>unauthorized_client</c> (GeekSocial's own client id or secret is wrong: the operator's to
+    /// fix, and never a reason to ask anyone to reconnect a channel), and <c>quotaExceeded</c> (a 403 on YouTube's errors page: "you have exceeded your quota", which is the project's
     /// daily quota and not the channel's permission).
     /// </summary>
     public static string CodeFor(HttpStatusCode status, string? word = null) => word switch
     {
         "invalid_grant" => SocialFailureCodes.TokenInvalid,
+        "invalid_client" or "unauthorized_client" => SocialFailureCodes.NotConfigured,
         "quotaExceeded" => SocialFailureCodes.RateLimited,
         _ => status switch
         {

@@ -60,7 +60,7 @@ public class SocialPlatformCapabilitiesTests
     }
 
     [Fact]
-    public void LinkedIn_member_is_publish_only()
+    public void LinkedIn_member_is_publish_only_with_link_text_and_picture_posts()
     {
         var member = SocialPlatformCapabilities.For(SocialPlatforms.LinkedInMember);
 
@@ -68,7 +68,9 @@ public class SocialPlatformCapabilitiesTests
         Assert.False(member.CanReplyToComments);
         Assert.False(member.CanReact);
         Assert.False(member.DeliversWebhooks);
-        Assert.Equal(new[] { SocialPostKinds.Link }, member.PublishKinds);
+        Assert.Equal(new[] { SocialPostKinds.Link, SocialPostKinds.Text, SocialPostKinds.Image }, member.PublishKinds);
+        Assert.True(member.LinkPostTakesPicture);
+        Assert.False(member.PostNeedsImageUrl);
     }
 
     [Fact]

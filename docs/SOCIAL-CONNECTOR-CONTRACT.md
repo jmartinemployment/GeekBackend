@@ -102,25 +102,23 @@ Every connector must, when the platform refuses the grant (revoked, expired, a p
 - audit it;
 - tell the operator which account and why.
 
-Facebook: **Gap.**
-- `MarkReconnectRequiredAsync` is called only by `SocialTokenProvider` (`SocialTokenProvider.cs:131`), on an
-  expired token or a refused renewal. A Facebook Page token never expires and is never renewed, so it never takes
-  that path.
-- When Meta refuses the token during a reply (error 190 or 102, mapped to `token_invalid` in
-  `MetaGraphClient.cs:168-170`) or a permission (code 10 or 200 to 299, mapped to `forbidden` at `:178-180`), the
-  draft fails with that code (`SocialSendStep.cs:185`) and the account stays `connected`. Each failed draft is
-  shown, so nothing is silent, but the account's state is wrong: the reconnect notice never appears, and every
-  later reply, post and reaction fails the same way.
+Facebook: **Partly met** (2026-12-01).
+- A reply, post or reaction the platform refuses with `token_invalid` marks the account `reconnect_required` and tells
+  the Accounts screen. It is done once, in `SocialSender`, so every platform has it. The send is audited and answered as
+  before; a mark that could not be stored is logged as an error.
+- **Gap:** a missing permission during a write (Meta's code 10 or 200 to 299, `forbidden`) does not mark the account,
+  because `forbidden` is also the answer for one post or comment the account may not touch. The failure is shown, the
+  account stays `connected`.
+- **Gap:** a refused token during a read (resync) does not mark the account; the failure is shown to the person who
+  pressed it.
 - Permissions are checked only at connect (`MetaAccountConnector.cs:109-117`). `GetTokenStatusAsync`
   (`debug_token`, `:206-243`) exists and nothing calls it.
 - Meta's deauthorize callback, sent when a person removes the app, is not received: no route exists. Meta also
   sends no notice when a Page token is invalidated (`docs/PLATFORM-CAPABILITIES.md:502`); the platform access
   register (`docs/PLATFORM-ACCESS-REGISTER.md`) records the rest of what Meta requires.
 
-The fix this contract asks for: a platform answer of `token_invalid`, or `forbidden` for a missing permission, on
-any write (reply, publish, react) or read (resync) marks the account `reconnect_required` through the store, audits
-it, and then fails as it does now. It belongs in the shared sender, not in each connector, so every platform gets
-it.
+What this contract still asks for: the same on a read (resync), and on a `forbidden` that names a missing permission
+once the code can tell it from a refusal about one post.
 
 ## 7. Reauthorize
 
@@ -157,7 +155,7 @@ Facebook: **Met, with one gap.**
 
 | # | Gap | Effect | Where it is built |
 |---|---|---|---|
-| 1 | A refused token or permission does not mark the account `reconnect_required` (section 6) | The account shows connected while every reply, post and reaction fails | Before the first tenant connects a Page |
+| 1 | A refused permission on a write, or a refused token on a read, does not mark the account `reconnect_required` (section 6) | The account shows connected while those calls fail | Before the first tenant connects a Page |
 | 2 | No disconnect, no deauthorize or data-deletion callback (section 8) | A tenant cannot remove an account; a person who removes the app on Meta leaves the token and rows behind | Before Meta App Review (item 9), since the register records what Meta requires |
 | 3 | Page tasks not checked at connect (section 2) | A Page connects and its first write fails `forbidden` | With gap 1 |
 | 4 | Connect audit failures logged only (section 9) | The record of a connection can be lost unseen | With gap 1 |

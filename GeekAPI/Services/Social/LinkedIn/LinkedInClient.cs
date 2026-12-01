@@ -12,8 +12,9 @@ namespace GeekAPI.Services.Social.LinkedIn;
 /// One HTTP call to LinkedIn. Every versioned call carries <c>Linkedin-Version</c> and <c>X-Restli-Protocol-Version:
 /// 2.0.0</c> (LinkedIn's versioning and Posts API pages: "All APIs require" both). The token travels in the Authorization
 /// header and the client secret in a form body, never in an address. A failure is a failed Result carrying a
-/// <see cref="SocialFailureCodes"/> value; its message names the HTTP status and nothing LinkedIn put in the body, because
-/// LinkedIn's pages do not state the error envelope's fields and a body can carry a person's name.
+/// <see cref="SocialFailureCodes"/> value; its message names the HTTP status and, where LinkedIn gives them, its fixed
+/// error word (<c>code</c>, such as <c>ACCESS_DENIED</c>) and number (<c>serviceErrorCode</c>). The text LinkedIn wrote beside
+/// them is never shown or logged, because it can carry a person's name.
 /// </summary>
 public sealed partial class LinkedInClient
 {
@@ -23,7 +24,7 @@ public sealed partial class LinkedInClient
     /// <summary>LinkedIn's token endpoint (authorization-code flow, step 3).</summary>
     public static readonly Uri TokenEndpoint = new("https://www.linkedin.com/oauth/v2/accessToken");
 
-    private const string UnknownAdvice = " It may have been applied: check the LinkedIn Page before doing it again.";
+    private const string UnknownAdvice = " It may have been applied: check LinkedIn before doing it again.";
 
     private readonly HttpClient _http;
 
@@ -41,6 +42,17 @@ public sealed partial class LinkedInClient
     public async Task<Result<JsonElement>> GetAsync(string pathAndQuery, SocialToken token, CancellationToken ct)
     {
         using var request = Versioned(HttpMethod.Get, pathAndQuery, token);
+        return await ReadAsync(request, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// GET <c>/v2/userinfo</c>: whose profile <paramref name="token"/> is (Sign In with LinkedIn using OpenID Connect). It is
+    /// not one of the versioned APIs, so it carries no version headers.
+    /// </summary>
+    public async Task<Result<JsonElement>> UserInfoAsync(SocialToken token, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "v2/userinfo");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Reveal());
         return await ReadAsync(request, ct).ConfigureAwait(false);
     }
 
@@ -86,9 +98,10 @@ public sealed partial class LinkedInClient
             }
 
             var code = CodeFor(response.StatusCode);
+            var described = Describe(response.StatusCode, await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
             return code == SocialFailureCodes.PlatformUnavailable
-                ? Result<string>.Failure(Describe(response.StatusCode) + UnknownAdvice, SocialFailureCodes.OutcomeUnknown)
-                : Result<string>.Failure(Describe(response.StatusCode), code);
+                ? Result<string>.Failure(described + UnknownAdvice, SocialFailureCodes.OutcomeUnknown)
+                : Result<string>.Failure(described, code);
         }
     }
 
@@ -119,10 +132,10 @@ public sealed partial class LinkedInClient
 
         using (response)
         {
-            if (!response.IsSuccessStatusCode)
-                return Result<JsonElement?>.Failure(Describe(response.StatusCode), CodeFor(response.StatusCode));
-
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return Result<JsonElement?>.Failure(Describe(response.StatusCode, body), CodeFor(response.StatusCode));
+
             if (string.IsNullOrWhiteSpace(body))
                 return Result<JsonElement?>.Success(null);
             try
@@ -204,15 +217,7 @@ public sealed partial class LinkedInClient
                     : Result<JsonElement>.Failure("LinkedIn answered with a body that is not JSON.", SocialFailureCodes.PlatformRejected);
             }
 
-            // The token endpoint answers an OAuth error code (for example invalid_request); it is a fixed word, not a
-            // person's data, so it is named. The description beside it is not.
-            var oauthError = parsed && root.ValueKind == JsonValueKind.Object
-                && root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String
-                && error.GetString() is { } word && OAuthErrorWord().IsMatch(word)
-                    ? word
-                    : null;
-            var described = oauthError is null ? Describe(response.StatusCode) : $"LinkedIn refused the call (HTTP {(int)response.StatusCode}, {oauthError}).";
-            return Result<JsonElement>.Failure(described, CodeFor(response.StatusCode));
+            return Result<JsonElement>.Failure(Describe(response.StatusCode, body), CodeFor(response.StatusCode));
         }
     }
 
@@ -227,7 +232,38 @@ public sealed partial class LinkedInClient
         _ => SocialFailureCodes.PlatformRejected,
     };
 
-    private static string Describe(HttpStatusCode status) => $"LinkedIn refused the call (HTTP {(int)status}).";
+    /// <summary>
+    /// The refusal in words: the HTTP status and whichever fixed words the body carries. The token endpoint answers an OAuth
+    /// error (<c>invalid_request</c>); the API answers a <c>code</c> and a <c>serviceErrorCode</c>. Each is taken only when it
+    /// is a plain word or a number, so nothing a person wrote can be among them.
+    /// </summary>
+    private static string Describe(HttpStatusCode status, string body)
+    {
+        var details = new List<string> { $"HTTP {(int)status}" };
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                var root = document.RootElement;
+                if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String
+                    && error.GetString() is { } oauth && OAuthErrorWord().IsMatch(oauth))
+                    details.Add(oauth);
+                if (root.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String
+                    && code.GetString() is { } word && ErrorWord().IsMatch(word))
+                    details.Add(word);
+                if (root.TryGetProperty("serviceErrorCode", out var number) && number.ValueKind == JsonValueKind.Number
+                    && number.TryGetInt64(out var serviceErrorCode))
+                    details.Add($"serviceErrorCode {serviceErrorCode.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+            }
+        }
+        catch (JsonException)
+        {
+            // A body that is not JSON carries no fixed word to name; the status alone is the answer.
+        }
+
+        return $"LinkedIn refused the call ({string.Join(", ", details)}).";
+    }
 
     /// <summary>True when the request cannot have reached LinkedIn: the name did not resolve or no connection was made.</summary>
     private static bool NeverLeft(HttpRequestException ex) => ex.HttpRequestError is
@@ -238,4 +274,7 @@ public sealed partial class LinkedInClient
 
     [GeneratedRegex("^[a-z_]{1,64}$")]
     private static partial Regex OAuthErrorWord();
+
+    [GeneratedRegex("^[A-Z0-9_]{1,64}$")]
+    private static partial Regex ErrorWord();
 }

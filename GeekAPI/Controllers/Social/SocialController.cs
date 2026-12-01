@@ -209,68 +209,48 @@ public sealed class SocialController : ControllerBase
     }
 
     [HttpPost("connect/meta/start")]
-    public async Task<IActionResult> ConnectMetaStart([FromBody] ConnectStartBody body, CancellationToken ct)
-    {
-        if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
-            return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
-
-        // A person who has not signed up cannot start connecting an account: it would end at complete with nowhere to put it.
-        var (_, refusal) = await TenantAsync(ct);
-        if (refusal is not null) return refusal;
-
-        var url = _connect.Start(SocialPlatforms.Facebook, UserId(), redirect);
-        return url.IsSuccess ? Ok(new { authorizationUrl = url.Value!.ToString() }) : Failure(url.Error!, url.ErrorCode);
-    }
+    public Task<IActionResult> ConnectMetaStart([FromBody] ConnectStartBody body, CancellationToken ct) =>
+        StartConnectAsync(SocialPlatforms.Facebook, body, ct);
 
     [HttpPost("connect/meta/complete")]
-    public async Task<IActionResult> ConnectMetaComplete([FromBody] ConnectCompleteBody body, CancellationToken ct)
-    {
-        if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
-            return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
-        if (string.IsNullOrWhiteSpace(body.Code) || string.IsNullOrWhiteSpace(body.State))
-            return Failure("code and state are required.", SocialFailureCodes.InvalidRequest);
-
-        var (tenantId, refusal) = await TenantAsync(ct);
-        if (refusal is not null) return refusal;
-
-        var webhook = new Uri($"{Request.Scheme}://{Request.Host}/api/social/webhooks/meta");
-        return Answer(await _connect.CompleteAsync(tenantId, SocialPlatforms.Facebook, UserId(), body.Code, body.State, redirect, webhook, ct));
-    }
+    public Task<IActionResult> ConnectMetaComplete([FromBody] ConnectCompleteBody body, CancellationToken ct) =>
+        CompleteConnectAsync(SocialPlatforms.Facebook, "meta", body, ct);
 
     [HttpPost("connect/linkedin/start")]
-    public async Task<IActionResult> ConnectLinkedInStart([FromBody] ConnectStartBody body, CancellationToken ct)
-    {
-        if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
-            return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
-
-        var (_, refusal) = await TenantAsync(ct);
-        if (refusal is not null) return refusal;
-
-        var url = _connect.Start(SocialPlatforms.LinkedInOrganization, UserId(), redirect);
-        return url.IsSuccess ? Ok(new { authorizationUrl = url.Value!.ToString() }) : Failure(url.Error!, url.ErrorCode);
-    }
+    public Task<IActionResult> ConnectLinkedInStart([FromBody] ConnectStartBody body, CancellationToken ct) =>
+        StartConnectAsync(SocialPlatforms.LinkedInOrganization, body, ct);
 
     /// <summary>
     /// Completes a LinkedIn connect. LinkedIn sends events only to apps with Standard access, so no subscription is made and
     /// the answer shows it inactive; the address passed on is where LinkedIn's events will be received once that route exists.
     /// </summary>
     [HttpPost("connect/linkedin/complete")]
-    public async Task<IActionResult> ConnectLinkedInComplete([FromBody] ConnectCompleteBody body, CancellationToken ct)
-    {
-        if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
-            return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
-        if (string.IsNullOrWhiteSpace(body.Code) || string.IsNullOrWhiteSpace(body.State))
-            return Failure("code and state are required.", SocialFailureCodes.InvalidRequest);
+    public Task<IActionResult> ConnectLinkedInComplete([FromBody] ConnectCompleteBody body, CancellationToken ct) =>
+        CompleteConnectAsync(SocialPlatforms.LinkedInOrganization, "linkedin", body, ct);
 
-        var (tenantId, refusal) = await TenantAsync(ct);
-        if (refusal is not null) return refusal;
+    [HttpPost("connect/linkedin-profile/start")]
+    public Task<IActionResult> ConnectLinkedInProfileStart([FromBody] ConnectStartBody body, CancellationToken ct) =>
+        StartConnectAsync(SocialPlatforms.LinkedInMember, body, ct);
 
-        var webhook = new Uri($"{Request.Scheme}://{Request.Host}/api/social/webhooks/linkedin");
-        return Answer(await _connect.CompleteAsync(tenantId, SocialPlatforms.LinkedInOrganization, UserId(), body.Code, body.State, redirect, webhook, ct));
-    }
+    /// <summary>Completes a LinkedIn profile connect. LinkedIn sends no events about a profile, so the answer shows the subscription inactive.</summary>
+    [HttpPost("connect/linkedin-profile/complete")]
+    public Task<IActionResult> ConnectLinkedInProfileComplete([FromBody] ConnectCompleteBody body, CancellationToken ct) =>
+        CompleteConnectAsync(SocialPlatforms.LinkedInMember, "linkedin", body, ct);
 
     [HttpPost("connect/youtube/start")]
-    public async Task<IActionResult> ConnectYouTubeStart([FromBody] ConnectStartBody body, CancellationToken ct)
+    public Task<IActionResult> ConnectYouTubeStart([FromBody] ConnectStartBody body, CancellationToken ct) =>
+        StartConnectAsync(SocialPlatforms.YouTube, body, ct);
+
+    /// <summary>
+    /// Completes a YouTube connect. YouTube pushes no comment events (its push covers uploads, titles and descriptions
+    /// only), so no subscription is made and the answer shows it inactive.
+    /// </summary>
+    [HttpPost("connect/youtube/complete")]
+    public Task<IActionResult> ConnectYouTubeComplete([FromBody] ConnectCompleteBody body, CancellationToken ct) =>
+        CompleteConnectAsync(SocialPlatforms.YouTube, "youtube", body, ct);
+
+    /// <summary>The network's consent address. A person who has not signed up cannot start: the connect would end with nowhere to put the account.</summary>
+    private async Task<IActionResult> StartConnectAsync(string platform, ConnectStartBody body, CancellationToken ct)
     {
         if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
             return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
@@ -278,16 +258,12 @@ public sealed class SocialController : ControllerBase
         var (_, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
 
-        var url = _connect.Start(SocialPlatforms.YouTube, UserId(), redirect);
+        var url = _connect.Start(platform, UserId(), redirect);
         return url.IsSuccess ? Ok(new { authorizationUrl = url.Value!.ToString() }) : Failure(url.Error!, url.ErrorCode);
     }
 
-    /// <summary>
-    /// Completes a YouTube connect. YouTube pushes no comment events (its push covers uploads, titles and descriptions
-    /// only), so no subscription is made and the answer shows it inactive.
-    /// </summary>
-    [HttpPost("connect/youtube/complete")]
-    public async Task<IActionResult> ConnectYouTubeComplete([FromBody] ConnectCompleteBody body, CancellationToken ct)
+    /// <param name="webhook">The last part of the address the network's events are received at.</param>
+    private async Task<IActionResult> CompleteConnectAsync(string platform, string webhook, ConnectCompleteBody body, CancellationToken ct)
     {
         if (!Uri.TryCreate(body.RedirectUri, UriKind.Absolute, out var redirect))
             return Failure("redirectUri must be an absolute address.", SocialFailureCodes.InvalidRequest);
@@ -297,8 +273,8 @@ public sealed class SocialController : ControllerBase
         var (tenantId, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
 
-        var webhook = new Uri($"{Request.Scheme}://{Request.Host}/api/social/webhooks/youtube");
-        return Answer(await _connect.CompleteAsync(tenantId, SocialPlatforms.YouTube, UserId(), body.Code, body.State, redirect, webhook, ct));
+        var webhookUrl = new Uri($"{Request.Scheme}://{Request.Host}/api/social/webhooks/{webhook}");
+        return Answer(await _connect.CompleteAsync(tenantId, platform, UserId(), body.Code, body.State, redirect, webhookUrl, ct));
     }
 
     // ----- Drafts -----

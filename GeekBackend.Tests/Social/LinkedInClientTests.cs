@@ -65,6 +65,54 @@ public class LinkedInClientTests
         Assert.DoesNotContain("PRIVATE", created.Error, StringComparison.Ordinal);
     }
 
+    private const string Refusal = """{"message":"PRIVATE Jane Smith may not post","status":403,"code":"ACCESS_DENIED","serviceErrorCode":100}""";
+
+    [Fact]
+    public async Task A_refusal_names_LinkedIns_fixed_word_and_number_on_every_kind_of_call_and_never_its_text()
+    {
+        var client = Client(_ => ScriptedModelHandler.Json(HttpStatusCode.Forbidden, Refusal));
+
+        var created = await client.CreateAsync("posts", "{}", Token, default);
+        var acted = await client.ActionAsync("images?action=initializeUpload", "{}", Token, default);
+        var read = await client.GetAsync("organizations/1", Token, default);
+
+        foreach (var error in new[] { created.Error, acted.Error, read.Error })
+        {
+            Assert.Equal("LinkedIn refused the call (HTTP 403, ACCESS_DENIED, serviceErrorCode 100).", error);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"code":"Jane Smith","serviceErrorCode":"PRIVATE"}""")]
+    [InlineData("""{"code":17,"error":"Jane Smith PRIVATE"}""")]
+    [InlineData("PRIVATE, not JSON")]
+    [InlineData("")]
+    public async Task A_body_without_fixed_words_leaves_the_status_alone(string body)
+    {
+        var read = await Client(_ => ScriptedModelHandler.Json(HttpStatusCode.Forbidden, body)).GetAsync("organizations/1", Token, default);
+
+        Assert.Equal("LinkedIn refused the call (HTTP 403).", read.Error);
+    }
+
+    [Fact]
+    public async Task Whose_profile_a_token_is_comes_from_userinfo_with_the_token_and_no_version_header()
+    {
+        HttpRequestMessage? asked = null;
+        var client = Client(request =>
+        {
+            asked = request;
+            return ScriptedModelHandler.Json(HttpStatusCode.OK, """{"sub":"782bbtaQ","name":"John Doe"}""");
+        });
+
+        var profile = await client.UserInfoAsync(Token, default);
+
+        Assert.True(profile.IsSuccess, profile.Error);
+        Assert.Equal("782bbtaQ", profile.Value.GetProperty("sub").GetString());
+        Assert.Equal("https://api.linkedin.com/v2/userinfo", asked!.RequestUri!.ToString());
+        Assert.Equal("Bearer PRIVATE-LI-TOKEN", asked.Headers.Authorization!.ToString());
+        Assert.False(asked.Headers.Contains("Linkedin-Version"));
+    }
+
     [Fact]
     public async Task A_create_sends_JSON_with_the_token_and_both_version_headers_to_the_rest_path()
     {

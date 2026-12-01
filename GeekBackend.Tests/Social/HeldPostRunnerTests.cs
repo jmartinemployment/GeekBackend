@@ -103,9 +103,9 @@ public class HeldPostRunnerTests
             .BuildServiceProvider();
         var clock = new FakeTimeProvider(T0);
         var tokens = SocialSendStepTests.FakeTokens.Good();
-        var sender = new SocialSender(services, store, clock, new RecordingLog<SocialSender>());
-        var resync = new SocialResync(services, store, tokens, new SocialWake(), clock, new RecordingLog<SocialResync>());
         var realtime = new FakeRealtime();
+        var sender = new SocialSender(services, store, realtime, clock, new RecordingLog<SocialSender>());
+        var resync = new SocialResync(services, store, tokens, new SocialWake(), clock, new RecordingLog<SocialResync>());
         var actions = new SocialOperatorActions(store, new OutboundTextReviewer(), new FakeSendStep(), tokens, sender, resync,
             new PostWriter(FakeModelClient.Never(), new RecordingLog<PostWriter>()), realtime, new FakeHeldPostScheduler(), clock,
             new RecordingLog<SocialOperatorActions>());

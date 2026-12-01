@@ -289,6 +289,42 @@ public class LinkedInAccountConnectorTests
     }
 
     [Fact]
+    public async Task A_role_on_something_that_is_not_a_company_Page_is_left_out_with_a_notice_and_the_Pages_connect()
+    {
+        var handler = LinkedIn(roles: """{"elements":[{"organization":"urn:li:organizationBrand:900"},{"organization":"urn:li:organization:111"}]}""");
+
+        var connected = await Connector(handler).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.True(connected.IsSuccess, connected.Error);
+        Assert.Equal("111", Assert.Single(connected.Value!.Accounts).PlatformAccountId);
+        Assert.Contains("urn:li:organizationBrand:900", Assert.Single(connected.Value.Notices), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_login_with_only_roles_that_are_not_company_Pages_is_refused_and_names_them()
+    {
+        var handler = LinkedIn(roles: """{"elements":[{"organization":"urn:li:organizationBrand:900"}]}""");
+
+        var connected = await Connector(handler).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.Equal(SocialFailureCodes.Forbidden, connected.ErrorCode);
+        Assert.Contains("urn:li:organizationBrand:900", connected.Error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Jane Smith PRIVATE")]
+    [InlineData("urn:li:organization:not-a-number")]
+    public async Task A_role_whose_id_cannot_be_read_stops_the_connect_and_is_not_shown(string urn)
+    {
+        var handler = LinkedIn(roles: $$"""{"elements":[{"organization":"{{urn}}"}]}""");
+
+        var connected = await Connector(handler).ExchangeAuthorizationCodeAsync("CODE1", Redirect);
+
+        Assert.Equal(SocialFailureCodes.PlatformRejected, connected.ErrorCode);
+        Assert.DoesNotContain(urn, connected.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_full_page_of_roles_is_followed_by_the_next_page()
     {
         var full = string.Join(",", Enumerable.Range(1, 100).Select(i => $$"""{"organization":"urn:li:organization:{{i}}"}"""));

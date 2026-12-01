@@ -108,7 +108,7 @@ public class SocialRouteTenantIsolationTests
         var scheduler = new FakeHeldPostScheduler();
         var reviewer = new OutboundTextReviewer();
         var tokens = new SocialTokenProvider(store, protector, services, clock, new RecordingLog<SocialTokenProvider>());
-        var sender = new SocialSender(services, store, clock, new RecordingLog<SocialSender>());
+        var sender = new SocialSender(services, store, realtime, clock, new RecordingLog<SocialSender>());
         var sendStep = new SocialSendStep(store, tokens, sender, reviewer, realtime, clock, new RecordingLog<SocialSendStep>());
         var resync = new SocialResync(services, store, tokens, new SocialWake(), clock, new RecordingLog<SocialResync>());
         var model = new FakeModelClient(_ => FakeModelClient.Answer("""{"facebook":"Our new guide is up."}"""));
@@ -195,6 +195,8 @@ public class SocialRouteTenantIsolationTests
         "POST connect/meta/complete",
         "POST connect/linkedin/start",
         "POST connect/linkedin/complete",
+        "POST connect/linkedin-profile/start",
+        "POST connect/linkedin-profile/complete",
         "POST connect/youtube/start",
         "POST connect/youtube/complete",
         "POST posts/copy",
@@ -224,6 +226,10 @@ public class SocialRouteTenantIsolationTests
             new SocialController.ConnectCompleteBody { Code = "CODE", State = "STATE", RedirectUri = RedirectUri }, Ct),
         "POST connect/linkedin/start" => controller.ConnectLinkedInStart(new SocialController.ConnectStartBody { RedirectUri = RedirectUri }, Ct),
         "POST connect/linkedin/complete" => controller.ConnectLinkedInComplete(
+            new SocialController.ConnectCompleteBody { Code = "CODE", State = "STATE", RedirectUri = RedirectUri }, Ct),
+        "POST connect/linkedin-profile/start" => controller.ConnectLinkedInProfileStart(
+            new SocialController.ConnectStartBody { RedirectUri = RedirectUri }, Ct),
+        "POST connect/linkedin-profile/complete" => controller.ConnectLinkedInProfileComplete(
             new SocialController.ConnectCompleteBody { Code = "CODE", State = "STATE", RedirectUri = RedirectUri }, Ct),
         "POST connect/youtube/start" => controller.ConnectYouTubeStart(new SocialController.ConnectStartBody { RedirectUri = RedirectUri }, Ct),
         "POST connect/youtube/complete" => controller.ConnectYouTubeComplete(

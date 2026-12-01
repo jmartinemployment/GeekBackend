@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using GeekAPI.Services.Social.Connector;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Media;
 using GeekApplication.Interfaces.Social;
@@ -11,8 +12,9 @@ using GeekApplication.Results;
 namespace GeekAPI.Services.Social.Sending;
 
 /// <summary>
-/// Publishes one post to a LinkedIn company Page: <c>POST /rest/posts</c> with the Page as author
-/// (<c>urn:li:organization:{id}</c>), <c>visibility: PUBLIC</c>, the main feed, and <c>lifecycleState: PUBLISHED</c>, which
+/// Publishes one post to a LinkedIn company Page or a LinkedIn profile, whichever it is registered for:
+/// <c>POST /rest/posts</c> with the Page (<c>urn:li:organization:{id}</c>) or the person (<c>urn:li:person:{id}</c>) as author,
+/// <c>visibility: PUBLIC</c>, the main feed, and <c>lifecycleState: PUBLISHED</c>, which
 /// the Posts API says "is the only accepted field during creation". A text post carries the commentary alone; a link post
 /// adds <c>content.article</c> with <c>source</c>, <c>title</c> and <c>description</c>, because LinkedIn does not read them
 /// from the page, and a <c>thumbnail</c> when a picture is given. A picture post and a video post carry
@@ -23,13 +25,16 @@ namespace GeekAPI.Services.Social.Sending;
 /// outcome_unknown. Only <see cref="SocialSender"/> calls it.
 /// </summary>
 /// <remarks>
-/// Not proven against LinkedIn: no LinkedIn app with Community Management access exists yet. The request follows the
-/// Posts API page as read on 2026-11-29. LinkedIn has no scheduling field, so a held post is sent at its time by
+/// Not proven against LinkedIn. The request follows the Posts API page as read on 2026-11-29, which lists
+/// <c>w_member_social</c> for a person and <c>w_organization_social</c> for a Page. The self-serve Share on LinkedIn page
+/// still shows the older <c>/v2/ugcPosts</c>, which the Posts API page says it replaces; the first real profile post settles
+/// whether a self-serve app's token is taken here. LinkedIn has no scheduling field, so a held post is sent at its time by
 /// GeekSocial and a request carrying a time is refused by the validator.
 /// </remarks>
 public sealed class LinkedInPublisher : ISocialPublisher
 {
     private const string OrganizationUrnPrefix = "urn:li:organization:";
+    private const string PersonUrnPrefix = "urn:li:person:";
 
     /// <summary>
     /// The characters LinkedIn's "little text" format reserves in <c>commentary</c>. Each is written with a backslash before
@@ -45,35 +50,43 @@ public sealed class LinkedInPublisher : ISocialPublisher
     private readonly PublicMediaFetcher _fetcher;
     private readonly TimeProvider _clock;
 
-    public LinkedInPublisher(LinkedInClient linkedIn, LinkedInMediaUploader media, PublicMediaFetcher fetcher, TimeProvider clock)
+    /// <param name="platform">Whose posts these are: a company Page's or a profile's. Any other is a wiring mistake and stops the app.</param>
+    public LinkedInPublisher(string platform, LinkedInClient linkedIn, LinkedInMediaUploader media, PublicMediaFetcher fetcher, TimeProvider clock)
     {
+        if (platform is not (SocialPlatforms.LinkedInOrganization or SocialPlatforms.LinkedInMember))
+            throw new ArgumentException($"LinkedInPublisher cannot publish to {platform}.", nameof(platform));
+
+        Platform = platform;
         _linkedIn = linkedIn;
         _media = media;
         _fetcher = fetcher;
         _clock = clock;
     }
 
-    public string Platform => SocialPlatforms.LinkedInOrganization;
+    public string Platform { get; }
 
     public async Task<Result<SocialPostResult>> PublishAsync(
         SocialAccount account, SocialToken token, SocialPostRequest request, CancellationToken ct = default)
     {
-        if (account.Platform != SocialPlatforms.LinkedInOrganization)
-            return Result<SocialPostResult>.Failure("This publisher serves LinkedIn company Pages only.", SocialFailureCodes.InvalidRequest);
+        if (account.Platform != Platform)
+            return Result<SocialPostResult>.Failure(
+                Platform == SocialPlatforms.LinkedInOrganization
+                    ? "This publisher serves LinkedIn company Pages only."
+                    : "This publisher serves LinkedIn profiles only.",
+                SocialFailureCodes.InvalidRequest);
 
-        var valid = SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, request, _clock.GetUtcNow().UtcDateTime);
+        var valid = SocialPostRequestValidator.Validate(Platform, request, _clock.GetUtcNow().UtcDateTime);
         if (!valid.IsSuccess)
             return Result<SocialPostResult>.Failure(valid.Error!, valid.ErrorCode!);
 
         if (string.IsNullOrWhiteSpace(request.Text))
             return Result<SocialPostResult>.Failure("A post needs text.", SocialFailureCodes.InvalidRequest);
 
-        if (!long.TryParse(account.PlatformAccountId, NumberStyles.None, CultureInfo.InvariantCulture, out _))
-            return Result<SocialPostResult>.Failure(
-                "The stored LinkedIn Page id is not a LinkedIn organization id, so nothing was sent. Reconnect the Page.",
-                SocialFailureCodes.InvalidRequest);
+        var authorOf = AuthorOf(account.PlatformAccountId);
+        if (!authorOf.IsSuccess)
+            return Result<SocialPostResult>.Failure(authorOf.Error!, authorOf.ErrorCode!);
 
-        var author = OrganizationUrnPrefix + account.PlatformAccountId;
+        var author = authorOf.Value!;
         PostContent? content = null;
         switch (request.Kind)
         {
@@ -125,8 +138,25 @@ public sealed class LinkedInPublisher : ISocialPublisher
         return Result<SocialPostResult>.Success(new SocialPostResult { PlatformPostId = created.Value!, Scheduled = false });
     }
 
+    /// <summary>The URN of the Page or person the post is by. A stored id that is not one sends nothing.</summary>
+    private Result<string> AuthorOf(string platformAccountId)
+    {
+        if (Platform == SocialPlatforms.LinkedInOrganization)
+            return long.TryParse(platformAccountId, NumberStyles.None, CultureInfo.InvariantCulture, out _)
+                ? Result<string>.Success(OrganizationUrnPrefix + platformAccountId)
+                : Result<string>.Failure(
+                    "The stored LinkedIn Page id is not a LinkedIn organization id, so nothing was sent. Reconnect the Page.",
+                    SocialFailureCodes.InvalidRequest);
+
+        return LinkedInMemberConnector.IsProfileId(platformAccountId)
+            ? Result<string>.Success(PersonUrnPrefix + platformAccountId)
+            : Result<string>.Failure(
+                "The stored LinkedIn profile id is not a LinkedIn person id, so nothing was sent. Reconnect the profile.",
+                SocialFailureCodes.InvalidRequest);
+    }
+
     /// <summary>
-    /// Fetches the file at <paramref name="address"/> and uploads it to LinkedIn as the Page's. Success carries the URN the
+    /// Fetches the file at <paramref name="address"/> and uploads it to LinkedIn as the author's. Success carries the URN the
     /// post names. Every failure says nothing was posted. The bytes are held in memory only, never on disk.
     /// </summary>
     private async Task<Result<string>> UploadAsync(string address, MediaRules rules, string author, SocialToken token, CancellationToken ct)

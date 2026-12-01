@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
@@ -20,7 +21,7 @@ namespace GeekAPI.Services.Social.Connector;
 /// finder needs, and whether the role element names its Page as <c>organization</c> or <c>organizationTarget</c>, which
 /// the page's own samples disagree on, so both are read).
 /// </remarks>
-public sealed class LinkedInAccountConnector : ISocialAccountConnector, ISocialWebhookRemover
+public sealed partial class LinkedInAccountConnector : ISocialAccountConnector, ISocialWebhookRemover
 {
     private const string OrganizationUrnPrefix = "urn:li:organization:";
 
@@ -28,67 +29,30 @@ public sealed class LinkedInAccountConnector : ISocialAccountConnector, ISocialW
     private const int PageSize = 100;
     private const int MostPages = 10;
 
-    private readonly LinkedInOptions _options;
+    private readonly LinkedInSignIn _signIn;
     private readonly LinkedInClient _linkedIn;
-    private readonly TimeProvider _clock;
 
     public LinkedInAccountConnector(LinkedInOptions options, LinkedInClient linkedIn, TimeProvider clock)
     {
-        _options = options;
+        _signIn = new LinkedInSignIn(options, linkedIn, clock);
         _linkedIn = linkedIn;
-        _clock = clock;
     }
 
     public string Platform => SocialPlatforms.LinkedInOrganization;
 
-    public Result<Uri> BuildAuthorizationUrl(string state, Uri redirectUri)
-    {
-        if (_options.Missing() is { } missing)
-            return Result<Uri>.Failure(missing, SocialFailureCodes.NotConfigured);
-        if (string.IsNullOrWhiteSpace(state))
-            return Result<Uri>.Failure("A state value is required.", SocialFailureCodes.InvalidRequest);
-        if (!redirectUri.IsAbsoluteUri || redirectUri.Scheme != Uri.UriSchemeHttps && !redirectUri.IsLoopback)
-            return Result<Uri>.Failure("The redirect address must be an absolute https address.", SocialFailureCodes.InvalidRequest);
-
-        // Scopes are one space-delimited value; EscapeDataString writes each space as %20, as LinkedIn's example does.
-        var query = string.Join('&', new[]
-        {
-            Pair("response_type", "code"),
-            Pair("client_id", _options.ClientId!),
-            Pair("redirect_uri", redirectUri.ToString()),
-            Pair("state", state),
-            Pair("scope", string.Join(' ', LinkedInOptions.Scopes)),
-        });
-        return Result<Uri>.Success(new Uri($"https://www.linkedin.com/oauth/v2/authorization?{query}"));
-    }
+    public Result<Uri> BuildAuthorizationUrl(string state, Uri redirectUri) => _signIn.AuthorizationUrl(state, redirectUri);
 
     public async Task<Result<SocialConnection>> ExchangeAuthorizationCodeAsync(string code, Uri redirectUri, CancellationToken ct = default)
     {
-        if (_options.Missing() is { } missing)
-            return Result<SocialConnection>.Failure(missing, SocialFailureCodes.NotConfigured);
-        if (string.IsNullOrWhiteSpace(code))
-            return Result<SocialConnection>.Failure("LinkedIn sent no code.", SocialFailureCodes.InvalidRequest);
-
-        var exchanged = await _linkedIn.TokenAsync(new[]
-        {
-            new KeyValuePair<string, string>("grant_type", "authorization_code"),
-            new("code", code),
-            new("client_id", _options.ClientId!),
-            new("client_secret", _options.ClientSecret!),
-            new("redirect_uri", redirectUri.ToString()),
-        }, ct).ConfigureAwait(false);
-        if (!exchanged.IsSuccess)
-            return Result<SocialConnection>.Failure($"LinkedIn did not accept the sign-in. {exchanged.Error}", exchanged.ErrorCode!);
-
-        var token = TokenFrom(exchanged.Value);
-        if (!token.IsSuccess)
-            return Result<SocialConnection>.Failure(token.Error!, token.ErrorCode!);
+        var grant = await _signIn.ExchangeAsync(code, redirectUri, ct).ConfigureAwait(false);
+        if (!grant.IsSuccess)
+            return Result<SocialConnection>.Failure(grant.Error!, grant.ErrorCode!);
 
         // LinkedIn names the granted scopes in the token answer. A login that did not grant one of ours is refused here
         // with the scope named, rather than failing later at the first post.
-        if (StringOf(exchanged.Value, "scope") is { } granted)
+        var token = grant.Value!.Token;
+        if (grant.Value.Scopes is { } grantedScopes)
         {
-            var grantedScopes = granted.Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var notGranted = LinkedInOptions.Scopes.Where(s => !grantedScopes.Contains(s, StringComparer.Ordinal)).ToList();
             if (notGranted.Count > 0)
                 return Result<SocialConnection>.Failure(
@@ -96,18 +60,21 @@ public sealed class LinkedInAccountConnector : ISocialAccountConnector, ISocialW
                     SocialFailureCodes.Forbidden);
         }
 
-        var organizationIds = await AdministeredOrganizationIdsAsync(token.Value!, ct).ConfigureAwait(false);
-        if (!organizationIds.IsSuccess)
-            return Result<SocialConnection>.Failure(organizationIds.Error!, organizationIds.ErrorCode!);
-        if (organizationIds.Value!.Count == 0)
+        var roles = await AdministeredOrganizationIdsAsync(token, ct).ConfigureAwait(false);
+        if (!roles.IsSuccess)
+            return Result<SocialConnection>.Failure(roles.Error!, roles.ErrorCode!);
+
+        var (organizationIds, skipped) = roles.Value;
+        if (organizationIds.Count == 0)
             return Result<SocialConnection>.Failure(
-                "LinkedIn lists no company Page that this LinkedIn login administers, so no Page was connected. Sign in as a Page administrator.",
+                $"LinkedIn lists no company Page that this LinkedIn login administers, so no Page was connected. Sign in as a Page administrator. {string.Join(" ", skipped)}".TrimEnd(),
                 SocialFailureCodes.Forbidden);
 
         var connection = new SocialConnection();
-        foreach (var organizationId in organizationIds.Value)
+        connection.Notices.AddRange(skipped);
+        foreach (var organizationId in organizationIds)
         {
-            var named = await _linkedIn.GetAsync($"organizations/{Uri.EscapeDataString(organizationId)}", token.Value!, ct).ConfigureAwait(false);
+            var named = await _linkedIn.GetAsync($"organizations/{Uri.EscapeDataString(organizationId)}", token, ct).ConfigureAwait(false);
             if (!named.IsSuccess)
             {
                 // A Page LinkedIn will not describe to this login is left out and said so; anything else stops the connect.
@@ -120,7 +87,7 @@ public sealed class LinkedInAccountConnector : ISocialAccountConnector, ISocialW
                 return Result<SocialConnection>.Failure($"LinkedIn did not describe company Page {organizationId}. {named.Error}", named.ErrorCode!);
             }
 
-            var name = StringOf(named.Value, "localizedName");
+            var name = LinkedInSignIn.StringOf(named.Value, "localizedName");
             if (name is null)
                 return Result<SocialConnection>.Failure(
                     $"LinkedIn described company Page {organizationId} without its name, so no Page was connected.", SocialFailureCodes.PlatformRejected);
@@ -130,7 +97,7 @@ public sealed class LinkedInAccountConnector : ISocialAccountConnector, ISocialW
                 Platform = SocialPlatforms.LinkedInOrganization,
                 PlatformAccountId = organizationId,
                 DisplayName = name,
-                Token = token.Value!,
+                Token = token,
             });
         }
 
@@ -180,63 +147,60 @@ public sealed class LinkedInAccountConnector : ISocialAccountConnector, ISocialW
             ? Result<bool>.Success(false)
             : Result<bool>.Failure("This connector serves LinkedIn company Pages only.", SocialFailureCodes.InvalidRequest));
 
-    private Result<SocialToken> TokenFrom(JsonElement answer)
-    {
-        var accessToken = StringOf(answer, "access_token");
-        if (accessToken is null)
-            return Result<SocialToken>.Failure("LinkedIn accepted the sign-in and returned no token.", SocialFailureCodes.PlatformRejected);
-
-        if (!(answer.TryGetProperty("expires_in", out var expiresIn) && expiresIn.ValueKind == JsonValueKind.Number
-              && expiresIn.TryGetInt64(out var seconds) && seconds > 0))
-            return Result<SocialToken>.Failure("LinkedIn returned a token without saying how long it lasts.", SocialFailureCodes.PlatformRejected);
-
-        return Result<SocialToken>.Success(new SocialToken(accessToken, _clock.GetUtcNow().UtcDateTime.AddSeconds(seconds)));
-    }
-
-    /// <summary>The ids of the Pages the person is an approved ADMINISTRATOR of, read page by page with <c>count</c> and <c>start</c>.</summary>
-    private async Task<Result<List<string>>> AdministeredOrganizationIdsAsync(SocialToken token, CancellationToken ct)
+    /// <summary>
+    /// The ids of the Pages the person is an approved ADMINISTRATOR of, read page by page with <c>count</c> and <c>start</c>.
+    /// A role on something that is not a company Page (a brand, for one) is left out, and a sentence names it.
+    /// </summary>
+    private async Task<Result<(List<string> Ids, List<string> Skipped)>> AdministeredOrganizationIdsAsync(SocialToken token, CancellationToken ct)
     {
         var ids = new List<string>();
+        var skipped = new List<string>();
         for (var page = 0; page < MostPages; page++)
         {
             var answer = await _linkedIn.GetAsync(AclQuery(PageSize, page * PageSize), token, ct).ConfigureAwait(false);
             if (!answer.IsSuccess)
-                return Result<List<string>>.Failure($"LinkedIn did not list the Pages this login administers. {answer.Error}", answer.ErrorCode!);
+                return Refused($"LinkedIn did not list the Pages this login administers. {answer.Error}", answer.ErrorCode!);
 
             if (!answer.Value.TryGetProperty("elements", out var elements) || elements.ValueKind != JsonValueKind.Array)
-                return Result<List<string>>.Failure("LinkedIn answered the Page list without a list.", SocialFailureCodes.PlatformRejected);
+                return Refused("LinkedIn answered the Page list without a list.", SocialFailureCodes.PlatformRejected);
 
             foreach (var element in elements.EnumerateArray())
             {
-                var urn = StringOf(element, "organization") ?? StringOf(element, "organizationTarget");
-                if (urn is null || !urn.StartsWith(OrganizationUrnPrefix, StringComparison.Ordinal)
-                    || !long.TryParse(urn[OrganizationUrnPrefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out _))
-                    return Result<List<string>>.Failure("LinkedIn listed a Page role without the Page's id.", SocialFailureCodes.PlatformRejected);
+                var urn = LinkedInSignIn.StringOf(element, "organization") ?? LinkedInSignIn.StringOf(element, "organizationTarget");
+                if (urn is null)
+                    return Refused("LinkedIn listed a Page role without the Page's id.", SocialFailureCodes.PlatformRejected);
+
+                if (!urn.StartsWith(OrganizationUrnPrefix, StringComparison.Ordinal))
+                {
+                    if (!EntityUrn().IsMatch(urn))
+                        return Refused("LinkedIn listed a Page role whose id cannot be read.", SocialFailureCodes.PlatformRejected);
+                    skipped.Add($"LinkedIn lists a role on {urn}, which is not a company Page, so it was left out.");
+                    continue;
+                }
 
                 var id = urn[OrganizationUrnPrefix.Length..];
+                if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                    return Refused("LinkedIn listed a Page role without the Page's id.", SocialFailureCodes.PlatformRejected);
                 if (!ids.Contains(id, StringComparer.Ordinal))
                     ids.Add(id);
             }
 
             if (elements.GetArrayLength() < PageSize)
-                return Result<List<string>>.Success(ids);
+                return Result<(List<string>, List<string>)>.Success((ids, skipped));
         }
 
-        return Result<List<string>>.Failure(
+        return Refused(
             $"This LinkedIn login administers more than {MostPages * PageSize} company Pages; GeekSocial stopped reading the list, so none was connected.",
             SocialFailureCodes.InvalidRequest);
+
+        static Result<(List<string>, List<string>)> Refused(string error, string code) =>
+            Result<(List<string>, List<string>)>.Failure(error, code);
     }
 
     private static string AclQuery(int count, int start) =>
         $"organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED&count={count.ToString(CultureInfo.InvariantCulture)}&start={start.ToString(CultureInfo.InvariantCulture)}";
 
-    private static string Pair(string name, string value) => $"{Uri.EscapeDataString(name)}={Uri.EscapeDataString(value)}";
-
-    private static string? StringOf(JsonElement element, string name) =>
-        element.ValueKind == JsonValueKind.Object
-        && element.TryGetProperty(name, out var value)
-        && value.ValueKind == JsonValueKind.String
-        && !string.IsNullOrWhiteSpace(value.GetString())
-            ? value.GetString()
-            : null;
+    /// <summary>What a LinkedIn URN looks like: fixed words and an id, safe to show.</summary>
+    [GeneratedRegex(@"\Aurn:li:[A-Za-z]{1,40}:[A-Za-z0-9_-]{1,64}\z")]
+    private static partial Regex EntityUrn();
 }

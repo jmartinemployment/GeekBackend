@@ -86,7 +86,6 @@ public class SocialRequestValidatorTests
     [Fact]
     public void An_image_post_is_not_supported_where_the_matrix_has_not_verified_it()
     {
-        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, Image(), Now), SocialFailureCodes.NotSupported);
         AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.YouTube, Image(), Now), SocialFailureCodes.NotSupported);
     }
 
@@ -119,10 +118,10 @@ public class SocialRequestValidatorTests
     }
 
     [Fact]
-    public void Instagram_and_a_LinkedIn_profile_have_no_text_posts_and_a_LinkedIn_Page_has_them()
+    public void Instagram_has_no_text_posts_and_a_LinkedIn_Page_and_profile_have_them()
     {
         AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.Instagram, Text(), Now), SocialFailureCodes.NotSupported);
-        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, Text(), Now), SocialFailureCodes.NotSupported);
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, Text(), Now).IsSuccess);
         Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, Text(), Now).IsSuccess);
     }
 
@@ -188,7 +187,7 @@ public class SocialRequestValidatorTests
     }
 
     [Fact]
-    public void A_LinkedIn_Page_link_post_takes_a_picture_and_a_LinkedIn_profile_link_post_does_not()
+    public void A_LinkedIn_Page_and_a_LinkedIn_profile_link_post_take_a_picture()
     {
         var request = Link();
         request.ImageUrl = "https://geekatyourspot.com/thumb.png";
@@ -196,8 +195,8 @@ public class SocialRequestValidatorTests
         Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, request, Now).IsSuccess);
         Assert.True(SocialPlatformCapabilities.For(SocialPlatforms.LinkedInOrganization).LinkPostTakesPicture);
 
-        AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, request, Now), SocialFailureCodes.NotSupported);
-        Assert.False(SocialPlatformCapabilities.For(SocialPlatforms.LinkedInMember).LinkPostTakesPicture);
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, request, Now).IsSuccess);
+        Assert.True(SocialPlatformCapabilities.For(SocialPlatforms.LinkedInMember).LinkPostTakesPicture);
 
         request.ImageUrl = "http://geekatyourspot.com/thumb.png";
         AssertFails(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInOrganization, request, Now), SocialFailureCodes.InvalidRequest);
@@ -209,6 +208,12 @@ public class SocialRequestValidatorTests
         Text = "A one-minute tour.",
         VideoUrl = address,
     };
+
+    [Fact]
+    public void A_LinkedIn_profile_takes_a_picture_post()
+    {
+        Assert.True(SocialPostRequestValidator.Validate(SocialPlatforms.LinkedInMember, Image(), Now).IsSuccess);
+    }
 
     [Fact]
     public void A_LinkedIn_Page_takes_a_picture_post_and_a_video_post_with_an_https_address()

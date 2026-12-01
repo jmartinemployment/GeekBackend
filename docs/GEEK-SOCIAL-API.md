@@ -26,7 +26,7 @@ own SQL is tested only by the integration tests, which run with `TEST_DATABASE_U
 - Facebook, Instagram, LinkedIn (page and profile), Google Business Profile, X, TikTok, YouTube and Pinterest.
 - Nextdoor is not a connector: no fully automated publishing exists (see `GEEKSOCIAL-SCOPE.md`). Whether it becomes a person-completed hand-off or is dropped is deferred until every other connector is implemented (Jeff, 2026-11-29). No route exists for it.
 
-Only Facebook is built, so `platform` is `facebook` in every example below and the connect routes are Meta's. GeekSocial owns the app on each network, and a tenant connects by signing in. Accounts, drafts, comments, posts and audit rows already carry `platform`; each other platform still needs its own connector and connect routes. The scope is in `docs/GEEKSOCIAL-SCOPE.md`; the plan of work is `geek-social/plans/geek-social-roadmap-2026-11-18.md`.
+Built: Facebook Pages and Instagram (Meta's sign-in), LinkedIn company Pages, a LinkedIn profile, and the YouTube connect. `platform` is `facebook` in most examples below because the answers have the same shape on every network. LinkedIn and YouTube have not yet been run against the real networks. GeekSocial owns the app on each network, and a tenant connects by signing in. The scope is in `docs/GEEKSOCIAL-SCOPE.md`; the plan of work is `geek-social/plans/geek-social-roadmap-2026-11-18.md`.
 
 **What this page describes.** This page documents the API as built. The AI provider is replaceable, auto-send is removed, status is per tenant, every route checks the tenant, `posts/copy` the AI terms too, the capability matrix is served to the post form, post copy names the tenant's business, and every route has cross-tenant tests (roadmap Phase 0, items 1 to 7, built).
 
@@ -185,7 +185,10 @@ with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN
 
 - A sign-in whose token answer does not grant all four scopes is refused `forbidden`, naming the missing ones.
 - A login that administers no Page is refused `forbidden`.
-- A Page LinkedIn will not describe (403 or 404) is left out, and `notices` names it.
+- A Page LinkedIn will not describe (403 or 404) is left out, and `notices` names it. So is a role on something that is not
+  a company Page (a brand, for one). A role with no id that can be read stops the connect.
+- A refused call is named by its HTTP status, LinkedIn's fixed word (`ACCESS_DENIED`) and its `serviceErrorCode`, never by the
+  text LinkedIn wrote.
 - Every subscription is `active: false`: LinkedIn sends Page events only to apps with Standard access, and nothing is subscribed.
 - The token lasts 60 days and is not renewed (GeekSocial keeps no LinkedIn refresh token), so the Page asks to be
   reconnected when it expires.
@@ -220,6 +223,32 @@ with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN
 
 The redirect address must be listed under the LinkedIn app's Auth tab, Authorized redirect URLs.
 
+## Connecting a LinkedIn profile
+
+The signed-in person's own profile. It needs a second LinkedIn app, because LinkedIn lets an app with the Community
+Management product have no other: this one has Share on LinkedIn and Sign In with LinkedIn using OpenID Connect, both
+self-serve. Built and unit-tested; **not yet proven against LinkedIn**. Until GeekAPI has
+`GEEK_SOCIAL_LINKEDIN_MEMBER_CLIENT_ID` and `GEEK_SOCIAL_LINKEDIN_MEMBER_CLIENT_SECRET`, both routes answer
+`not_configured`, naming the missing variables.
+
+1. `POST api/social/connect/linkedin-profile/start` with
+   `{ "redirectUri": "https://geek-social.geekatyourspot.com/connect/linkedin-profile/callback" }` returns the sign-in
+   address. It asks for `openid`, `profile` and `w_member_social`.
+2. `POST api/social/connect/linkedin-profile/complete` with `{ "code", "state", "redirectUri" }` stores one account with
+   `platform` `linkedin_member`, the id and name from `GET /v2/userinfo` (`sub`, `name`), and the person's token.
+
+- A sign-in that did not grant `w_member_social` is refused `forbidden`. A profile without a usable id or a name is refused
+  `platform_rejected`.
+- The token lasts 60 days and is not renewed; the profile then asks to be reconnected.
+- Posting: text, link and picture posts, exactly as a company Page's and through the same code, with
+  `urn:li:person:{sub}` as the author and as the picture's owner. Video is not sent to a profile yet. LinkedIn's Share on
+  LinkedIn page still shows `/v2/ugcPosts`, which its Posts API page says it replaces; the first real post settles whether
+  a self-serve app's token is taken at `/rest/posts`.
+- Nothing is read: LinkedIn lets no new app read a profile's comments (`r_member_social` is closed). No subscription is
+  made, and Resync is not offered.
+
+The redirect address must be listed under this app's own Auth tab, Authorized redirect URLs.
+
 ## Connecting a YouTube channel
 
 Built and unit-tested against Google's documented answers; **not yet proven against Google**, because no Google Cloud
@@ -242,7 +271,8 @@ project with an OAuth client for GeekSocial exists. Until GeekAPI has `GEEK_SOCI
 - A sign-in whose token answer does not grant the scope is refused `forbidden`. A sign-in with no refresh token is refused
   `platform_rejected`. A login with no channel is refused `forbidden`.
 - Failures name the HTTP status and Google's fixed error word (`invalid_grant`, `quotaExceeded`, `insufficientPermissions`),
-  never Google's text. `quotaExceeded` is `rate_limited`: the quota is the Cloud project's, shared by every customer.
+  never Google's text. `invalid_client` and `unauthorized_client` are `not_configured`: GeekSocial's own client id or secret
+  is wrong, and no channel is asked to reconnect for it. `quotaExceeded` is `rate_limited`: the quota is the Cloud project's, shared by every customer.
 - Every subscription is `active: false`: YouTube pushes uploads, titles and descriptions only, never comments.
 - Posting to YouTube is not built, and GeekSocial's post kinds (link, picture, text) do not exist there: a channel takes
   videos only. The post writer refuses to write for `youtube`, saying so.
@@ -373,7 +403,7 @@ nothing goes out at a time the person did not choose.
 
 - `POST api/social/content/sources` with `{ "url": "https://...", "title": "...", "text": "..." }` adds a long-form source
   the business owns. `title` and `text` are optional together: with a text the source is `ready` at once; without one it is
-  `pending_extraction`, and reading a page from its address is not connected. A text needs a title; a text over 30,000
+  `pending_extraction`, and reading a page from its address is not connected. A text needs a title; a text over 100,000
   characters, or a title over 300, is refused 400 and never cut. A second source with the same address is 409 `conflict`.
 - `GET api/social/content/sources?limit=50` lists the tenant's sources, newest first.
 - `POST api/social/content/sources/{id}/short-posts` with `{ "count": 3 }` (1 to 5) returns
@@ -382,6 +412,33 @@ nothing goes out at a time the person did not choose.
   (403 `forbidden` until then). A source with no text is 409. Every proposal is checked in code: distinct hooks, a hook of at
   most 140 characters, no number the article does not contain, and the Reviewer's rules. One that fails stops the call,
   502 `model_failed`, with the reason. The caller attaches `linkUrl`; the text never carries a link.
+
+## Content (a person's own Content Creator projects and articles)
+
+Every route reads only what the signed-in person owns; another person's project is 404.
+
+- `GET api/social/content/projects` lists the projects the person created or whose Brief they saved: `{ "projects": [...] }`.
+- `GET api/social/content/projects/{id}` is one project: its saved Brief, its `version`, and the pages something can be
+  written from (pillar, blog, tool pages).
+- `GET api/social/content/projects/{id}/research` says which of the project's crawls (`site`, `partner`, `competitor`) the
+  index can be read from now, and why not where it cannot. Nothing is crawled.
+- `GET api/social/content/projects/{id}/pages/{pageId}` is the page's video script, if one is saved, and the newest run.
+- `GET api/social/content/projects/{id}/pages/{pageId}/target` is `{ "url": "..." }`, the page's published address found in
+  the crawl of the site, or null when no one page is it.
+- `POST api/social/content/projects/{id}/pages/{pageId}/video-script` with
+  `{ "provider", "length", "shape", "onCamera", "research": [...], "imagePrompts" }` writes the script through Content
+  Creator's Repurpose and replaces the one saved under the page. 202 with `jobId`; the screen is told when it ends
+  (`contentChanged`). 403 until the AI terms are accepted.
+- `PUT api/social/content/projects/{id}/pages/{pageId}/video-script` with `{ "versionId", "title", "scenes", "caption" }`
+  saves a person's edits as a new version; 409 when a newer one exists.
+- `PUT api/social/content/projects/{id}/brief` with `{ "version", "changes" }` saves the Brief through Content Creator's own
+  save; a save over a newer one is refused. The keyword is not changed from here.
+- `GET api/social/content/articles` lists the blog and use case pages in the person's own finished crawls.
+- `POST api/social/content/articles/short-posts` with `{ "runId", "pageId", "count" }` proposes short posts from one article,
+  as `sources/{id}/short-posts` does from a stored source.
+- `GET` and `PUT api/social/content/profile` read and save the six business-profile fields; `GET` and `POST
+  api/social/content/ctas` list and add calls to action. (Settled 2026-12-01: the profile, the stored sources and the short
+  posts are to be removed; they are still live.)
 
 ## Audit
 
@@ -406,6 +463,8 @@ before connecting.").
 | `draftChanged` | `{ "draftId": "uuid", "accountId": "uuid", "status": "pending" }` |
 | `commentChanged` | `{ "eventId": "uuid", "accountId": "uuid", "outcome": "blocked_no_clearance" }` |
 | `accountChanged` | `{ "accountId": "uuid", "status": "connected" }` |
+| `heldPostChanged` | `{ "heldPostId": "uuid", "status": "queued" }` |
+| `contentChanged` | `{ "projectId": "uuid", "pageId": "uuid" }` |
 
 ## Settings on GeekAPI (Railway)
 
@@ -416,6 +475,9 @@ before connecting.").
 | `GEEK_SOCIAL_META_APP_SECRET` | The Meta app's secret. Signs every webhook delivery. | Deliveries are refused and connecting fails `not_configured`. |
 | `GEEK_SOCIAL_META_VERIFY_TOKEN` | Any string, typed into the Meta app's webhook form as well. | The webhook handshake is refused. |
 | `GEEK_SOCIAL_META_LOGIN_CONFIG_ID` | The Facebook Login for Business configuration (user access token type) that grants `pages_show_list`, `pages_manage_metadata`, `pages_read_engagement`, `pages_read_user_content`, `pages_manage_posts`, `pages_manage_engagement`. | Connecting fails `not_configured`; a configuration missing a permission fails `forbidden` and names it. |
+| `GEEK_SOCIAL_LINKEDIN_CLIENT_ID`, `GEEK_SOCIAL_LINKEDIN_CLIENT_SECRET` | The LinkedIn app with the Community Management product, for company Pages. | Connecting a LinkedIn Page fails `not_configured`. |
+| `GEEK_SOCIAL_LINKEDIN_MEMBER_CLIENT_ID`, `GEEK_SOCIAL_LINKEDIN_MEMBER_CLIENT_SECRET` | The LinkedIn app with Share on LinkedIn and Sign In with LinkedIn using OpenID Connect, for a profile. | Connecting a LinkedIn profile fails `not_configured`. |
+| `GEEK_SOCIAL_YOUTUBE_CLIENT_ID`, `GEEK_SOCIAL_YOUTUBE_CLIENT_SECRET` | The Google Cloud project's OAuth web client, with the YouTube Data API on. | Connecting a YouTube channel, and every call to one, fails `not_configured`. |
 | `LlmProviders__DefaultProvider` | The AI provider for Triage, the drafter and the post writer: `anthropic`, `openai`, `gemini`, `perplexity` or `groq`, in any case. Content Creator and the receptionist read this setting too. GeekSocial takes no default when it is unset. | Every GeekSocial AI call fails `not_configured` and nothing is sent; the rest of GeekAPI runs. A value that names no provider stops GeekAPI. |
 | `LlmProviders__{Section}__Model` | The chosen provider's model. `{Section}` is `Anthropic`, `OpenAi`, `Gemini`, `Perplexity` or `Groq`. | Every GeekSocial AI call fails `not_configured` and nothing is sent. |
 | `GeekSocial` | GeekSocial's own API key for the chosen provider, a setting named `GeekSocial`, as the receptionist's is named `receptionist`. No provider-wide key and not `ANTHROPIC_API_KEY` stands in for it. Optional per section: `LlmProviders__{Section}__BaseUrl`, `__TimeoutSeconds` (default 120). | Each call fails `not_configured`; the log line names the setting, the message shown does not. |

@@ -247,13 +247,16 @@ public sealed class SocialPlatformCapabilities
             },
 
             // PLATFORM-CAPABILITIES.md 2c. r_member_social is closed to new developers, so a member
-            // profile is publish-only: no comments to read, nothing to reply to or react to.
+            // profile is publish-only: no comments to read, nothing to reply to or react to. Text, link and picture posts
+            // are the Page's own POST /rest/posts with the person as author (the Posts API lists w_member_social). Video is
+            // not sent to a profile yet.
             [SocialPlatforms.LinkedInMember] = new()
             {
                 Platform = SocialPlatforms.LinkedInMember,
-                PublishKinds = new[] { SocialPostKinds.Link },
+                PublishKinds = new[] { SocialPostKinds.Link, SocialPostKinds.Text, SocialPostKinds.Image },
                 LinkPostNeedsTitle = true,
                 LinkPostTakesPreview = true,
+                LinkPostTakesPicture = true,
                 ReactionTypes = Array.Empty<string>(),
             },
 

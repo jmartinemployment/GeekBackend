@@ -10,7 +10,7 @@ namespace GeekAPI.Services.Social.LinkedIn;
 
 /// <summary>
 /// Puts a picture or a video on LinkedIn so a post can use it, as LinkedIn's Images and Videos API pages describe
-/// (read 2026-11-29). A picture: <c>POST /rest/images?action=initializeUpload</c> with the Page as owner, then the bytes
+/// (read 2026-11-29). A picture: <c>POST /rest/images?action=initializeUpload</c> with the Page or person as owner, then the bytes
 /// PUT to the answer's <c>uploadUrl</c> with the token (the Assets API page, which the Images page defers to for this step:
 /// "The upload call requires a valid OAuth token"); the answer's <c>image</c> URN is what the post names. A video:
 /// <c>POST /rest/videos?action=initializeUpload</c> with its size, each part PUT to its <c>uploadUrl</c> without the token
@@ -21,7 +21,7 @@ namespace GeekAPI.Services.Social.LinkedIn;
 /// Nothing people see is created here: a failure at any step means no post was made, and an upload left behind is not
 /// shown anywhere. The token is sent only to an upload address on linkedin.com, so an answer naming another host never
 /// receives it. Upload addresses carry LinkedIn's signature and are never logged (the HTTP client's loggers are removed).
-/// Not proven against LinkedIn: no LinkedIn app with Community Management access exists yet. Whether LinkedIn accepts a
+/// Not proven against LinkedIn. Whether LinkedIn accepts a
 /// post naming a video that is still processing is not stated on its pages; this sends the post right after the finalize
 /// step and reports LinkedIn's answer.
 /// </remarks>

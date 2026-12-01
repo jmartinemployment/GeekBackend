@@ -1,3 +1,4 @@
+using GeekAPI.Services.Social.Realtime;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
@@ -14,19 +15,23 @@ namespace GeekAPI.Services.Social.Sending;
 /// <remarks>
 /// A platform that has no writer registered answers not_configured and nothing is sent or audited,
 /// because no call was attempted. An audit row that cannot be stored does not undo what the platform
-/// already did: the platform's result is returned, and the missing row is logged as an error.
+/// already did: the platform's result is returned, and the missing row is logged as an error. A platform
+/// that refuses the token (token_invalid) has the account marked reconnect_required, so the screen asks
+/// for it and nothing more is sent from it; the platform's refusal is what is returned.
 /// </remarks>
 public sealed class SocialSender
 {
     private readonly IServiceProvider _services;
     private readonly ISocialStore _store;
+    private readonly ISocialRealtime _realtime;
     private readonly TimeProvider _clock;
     private readonly ILogger<SocialSender> _logger;
 
-    public SocialSender(IServiceProvider services, ISocialStore store, TimeProvider clock, ILogger<SocialSender> logger)
+    public SocialSender(IServiceProvider services, ISocialStore store, ISocialRealtime realtime, TimeProvider clock, ILogger<SocialSender> logger)
     {
         _services = services;
         _store = store;
+        _realtime = realtime;
         _clock = clock;
         _logger = logger;
     }
@@ -41,6 +46,7 @@ public sealed class SocialSender
         var result = await writer.ReplyAsync(account, token, request, ct).ConfigureAwait(false);
         await AuditAsync(account, ActionKinds.Reply, result.IsSuccess, result.ErrorCode, result.Error,
             result.IsSuccess ? result.Value!.PlatformCommentId : null, draftId, actorUserId, ct).ConfigureAwait(false);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
         return result;
     }
 
@@ -54,6 +60,7 @@ public sealed class SocialSender
         var result = await publisher.PublishAsync(account, token, request, ct).ConfigureAwait(false);
         await AuditAsync(account, ActionKinds.Publish, result.IsSuccess, result.ErrorCode, result.Error,
             result.IsSuccess ? result.Value!.PlatformPostId : null, null, actorUserId, ct).ConfigureAwait(false);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
         return result;
     }
 
@@ -67,7 +74,29 @@ public sealed class SocialSender
         var result = await writer.ReactAsync(account, token, request, ct).ConfigureAwait(false);
         await AuditAsync(account, ActionKinds.React, result.IsSuccess, result.ErrorCode, result.Error,
             result.IsSuccess ? result.Value!.PlatformReactionId ?? request.PlatformTargetId : null, null, actorUserId, ct).ConfigureAwait(false);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
         return result;
+    }
+
+    /// <summary>
+    /// Marks the account reconnect_required when the platform refused its token. A mark that cannot be stored is logged as an
+    /// error and does not change what is returned: the caller already has the platform's refusal.
+    /// </summary>
+    private async Task RequireReconnectIfRefusedAsync(SocialAccount account, string? code, CancellationToken ct)
+    {
+        if (code != SocialFailureCodes.TokenInvalid)
+            return;
+
+        var marked = await _store.MarkReconnectRequiredAsync(account.TenantId, account.Id, ct).ConfigureAwait(false);
+        if (!marked.IsSuccess)
+        {
+            _logger.LogError("{Platform} refused the token of account {AccountId} and it could not be marked reconnect_required: {Code}.",
+                account.Platform, account.Id, marked.ErrorCode);
+            return;
+        }
+
+        _logger.LogWarning("{Platform} refused the token of account {AccountId}, which now needs reconnecting.", account.Platform, account.Id);
+        await _realtime.AccountChangedAsync(account.TenantId, account.Id, SocialAccountStatuses.ReconnectRequired, ct).ConfigureAwait(false);
     }
 
     private Result<T> NoWriter<T>(SocialAccount account, string action)

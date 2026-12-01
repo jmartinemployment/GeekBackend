@@ -93,7 +93,8 @@ public class LinkedInPublisherTests
 
     private static (LinkedInPublisher Publisher, Seen Seen) Publisher(
         Func<HttpRequestMessage, HttpResponseMessage>? respond = null,
-        Func<HttpRequestMessage, HttpResponseMessage>? files = null)
+        Func<HttpRequestMessage, HttpResponseMessage>? files = null,
+        string platform = SocialPlatforms.LinkedInOrganization)
     {
         var seen = new Seen();
         var linkedIn = new ScriptedModelHandler((request, body) =>
@@ -108,7 +109,7 @@ public class LinkedInPublisherTests
             seen.Fetches.Add(request.RequestUri!.ToString());
             return (files ?? Files)(request);
         })));
-        return (new LinkedInPublisher(api, uploads, fetcher, new MetaEngagementReaderTests.FixedClock(Now)), seen);
+        return (new LinkedInPublisher(platform, api, uploads, fetcher, new MetaEngagementReaderTests.FixedClock(Now)), seen);
     }
 
     private static SocialPostRequest Text(string text = "Open Saturday, 9 to 1.") => new() { Kind = SocialPostKinds.Text, Text = text };
@@ -293,6 +294,83 @@ public class LinkedInPublisherTests
         Assert.Equal(ImageUrn, content.GetProperty("media").GetProperty("id").GetString());
         Assert.False(content.TryGetProperty("article", out _));
     }
+
+    // --- A person's own profile: the same post, with the person as its author and as the picture's owner ----------
+
+    private static readonly SocialAccount Profile = new() { Platform = SocialPlatforms.LinkedInMember, PlatformAccountId = "782bbtaQ" };
+
+    [Fact]
+    public async Task A_profile_post_has_the_person_as_its_author()
+    {
+        var (publisher, seen) = Publisher(platform: SocialPlatforms.LinkedInMember);
+
+        var published = await publisher.PublishAsync(Profile, Token, Text());
+
+        Assert.True(published.IsSuccess, published.Error);
+        Assert.Equal("urn:li:share:6844785523593134080", published.Value!.PlatformPostId);
+        Assert.Equal("urn:li:person:782bbtaQ", PostBody(seen).GetProperty("author").GetString());
+    }
+
+    [Fact]
+    public async Task A_profile_picture_is_uploaded_as_the_persons_own_and_the_post_names_it()
+    {
+        var (publisher, seen) = Publisher(platform: SocialPlatforms.LinkedInMember);
+
+        var published = await publisher.PublishAsync(Profile, Token,
+            new SocialPostRequest { Kind = SocialPostKinds.Image, Text = "Our new office.", ImageUrl = PictureAddress });
+
+        Assert.True(published.IsSuccess, published.Error);
+        Assert.Equal("urn:li:person:782bbtaQ",
+            JsonDocument.Parse(seen.Calls[0].Body!).RootElement.GetProperty("initializeUploadRequest").GetProperty("owner").GetString());
+        Assert.Equal(ImageUrn, PostBody(seen).GetProperty("content").GetProperty("media").GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task A_profile_link_post_carries_the_article_and_its_picture()
+    {
+        var (publisher, seen) = Publisher(platform: SocialPlatforms.LinkedInMember);
+        var request = Link();
+        request.ImageUrl = PictureAddress;
+
+        var published = await publisher.PublishAsync(Profile, Token, request);
+
+        Assert.True(published.IsSuccess, published.Error);
+        Assert.Equal(ImageUrn, PostBody(seen).GetProperty("content").GetProperty("article").GetProperty("thumbnail").GetString());
+    }
+
+    [Theory]
+    [InlineData("urn:li:person:782bbtaQ")]
+    [InlineData("782 bbtaQ")]
+    [InlineData("")]
+    public async Task A_stored_id_that_is_not_a_profile_id_sends_nothing(string id)
+    {
+        var (publisher, seen) = Publisher(platform: SocialPlatforms.LinkedInMember);
+
+        var published = await publisher.PublishAsync(
+            new SocialAccount { Platform = SocialPlatforms.LinkedInMember, PlatformAccountId = id }, Token, Text());
+
+        Assert.Equal(SocialFailureCodes.InvalidRequest, published.ErrorCode);
+        Assert.Empty(seen.Calls);
+    }
+
+    [Fact]
+    public async Task A_profile_takes_no_video_and_a_profile_publisher_takes_no_Page()
+    {
+        var (publisher, seen) = Publisher(platform: SocialPlatforms.LinkedInMember);
+
+        var video = await publisher.PublishAsync(Profile, Token,
+            new SocialPostRequest { Kind = SocialPostKinds.Video, Text = "A tour.", VideoUrl = VideoAddress });
+        var page = await publisher.PublishAsync(Page, Token, Text());
+
+        Assert.Equal(SocialFailureCodes.NotSupported, video.ErrorCode);
+        Assert.Equal(SocialFailureCodes.InvalidRequest, page.ErrorCode);
+        Assert.Empty(seen.Calls);
+        Assert.Empty(seen.Fetches);
+    }
+
+    [Fact]
+    public void A_publisher_for_any_other_network_cannot_be_made() =>
+        Assert.Throws<ArgumentException>(() => Publisher(platform: SocialPlatforms.Facebook));
 
     [Fact]
     public async Task A_link_post_with_a_picture_uploads_it_and_names_it_as_the_articles_thumbnail()

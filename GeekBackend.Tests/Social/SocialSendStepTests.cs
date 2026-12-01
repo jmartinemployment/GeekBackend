@@ -152,8 +152,8 @@ public class SocialSendStepTests
             .BuildServiceProvider();
         var clock = new MetaEngagementReaderTests.FixedClock(Now);
         var senderLog = new RecordingLog<SocialSender>();
-        var sender = new SocialSender(services, store, clock, senderLog);
         var realtime = new FakeRealtime();
+        var sender = new SocialSender(services, store, realtime, clock, senderLog);
         var log = new RecordingLog<SocialSendStep>();
         tokens ??= FakeTokens.Good();
 
@@ -398,7 +398,7 @@ public class SocialSendStepTests
     {
         var store = new FakeSocialStore();
         var log = new RecordingLog<SocialSender>();
-        var sender = new SocialSender(new ServiceCollection().BuildServiceProvider(), store, new MetaEngagementReaderTests.FixedClock(Now), log);
+        var sender = new SocialSender(new ServiceCollection().BuildServiceProvider(), store, new FakeRealtime(), new MetaEngagementReaderTests.FixedClock(Now), log);
 
         var result = await sender.ReplyAsync(Account(), new SocialToken("t"), new SocialReplyRequest(), DraftId, null);
 
@@ -426,13 +426,90 @@ public class SocialSendStepTests
             .AddKeyedSingleton<ISocialEngagementWriter>(SocialPlatforms.Facebook, rig.Writer)
             .AddKeyedSingleton<ISocialPublisher>(SocialPlatforms.Facebook, rig.Writer)
             .BuildServiceProvider();
-        var sender = new SocialSender(services, rig.Store, new MetaEngagementReaderTests.FixedClock(Now), new RecordingLog<SocialSender>());
+        var sender = new SocialSender(services, rig.Store, new FakeRealtime(), new MetaEngagementReaderTests.FixedClock(Now), new RecordingLog<SocialSender>());
 
         await sender.PublishAsync(Account(), new SocialToken("t"), new SocialPostRequest { Text = "x", LinkUrl = PostLink }, "user-1");
         await sender.ReactAsync(Account(), new SocialToken("t"), new SocialReactionRequest { PlatformTargetId = "COMMENT1" }, "user-1");
 
         Assert.Equal(new[] { ActionKinds.Publish, ActionKinds.React }, rig.Store.Audits.Select(a => a.Action));
         Assert.Equal(new[] { "POST9", "COMMENT1" }, rig.Store.Audits.Select(a => a.PlatformObjectId));
+    }
+
+    private sealed class RefusingPublisher(string code) : ISocialPublisher
+    {
+        public int Calls { get; private set; }
+
+        public string Platform => SocialPlatforms.Facebook;
+
+        public Task<Result<SocialPostResult>> PublishAsync(SocialAccount account, SocialToken token, SocialPostRequest request, CancellationToken ct = default)
+        {
+            Calls++;
+            return Task.FromResult(Result<SocialPostResult>.Failure("The network refused it.", code));
+        }
+    }
+
+    private static (SocialSender Sender, FakeSocialStore Store, FakeRealtime Realtime, RecordingLog<SocialSender> Log, RefusingPublisher Publisher, List<Guid> Marked)
+        Refusing(string code, Func<Guid, Result<SocialAccount>>? mark = null)
+    {
+        var marked = new List<Guid>();
+        var store = new FakeSocialStore
+        {
+            OnRecordAudit = a => Result<ActionAudit>.Success(a),
+            OnMarkReconnectRequired = id =>
+            {
+                marked.Add(id);
+                return mark?.Invoke(id) ?? Result<SocialAccount>.Success(new SocialAccount { Id = id, Status = SocialAccountStatuses.ReconnectRequired });
+            },
+        };
+        var publisher = new RefusingPublisher(code);
+        var services = new ServiceCollection().AddKeyedSingleton<ISocialPublisher>(SocialPlatforms.Facebook, publisher).BuildServiceProvider();
+        var realtime = new FakeRealtime();
+        var log = new RecordingLog<SocialSender>();
+        return (new SocialSender(services, store, realtime, new MetaEngagementReaderTests.FixedClock(Now), log), store, realtime, log, publisher, marked);
+    }
+
+    [Fact]
+    public async Task A_token_the_platform_refuses_asks_for_the_account_to_be_reconnected_and_the_refusal_is_returned_once()
+    {
+        var (sender, store, realtime, _, publisher, marked) = Refusing(SocialFailureCodes.TokenInvalid);
+        var account = Account();
+
+        var result = await sender.PublishAsync(account, new SocialToken("t"), new SocialPostRequest { Text = "x" }, "user-1");
+
+        Assert.Equal(SocialFailureCodes.TokenInvalid, result.ErrorCode);
+        Assert.Equal(1, publisher.Calls);
+        Assert.Equal(new[] { account.Id }, marked);
+        Assert.Equal(("accountChanged", account.Id, account.Id, SocialAccountStatuses.ReconnectRequired), Assert.Single(realtime.Sent));
+        Assert.Equal(ActionOutcomes.Failed, Assert.Single(store.Audits).Outcome);
+    }
+
+    [Theory]
+    [InlineData(SocialFailureCodes.NotConfigured)]
+    [InlineData(SocialFailureCodes.Forbidden)]
+    [InlineData(SocialFailureCodes.PlatformUnavailable)]
+    [InlineData(SocialFailureCodes.OutcomeUnknown)]
+    public async Task No_other_refusal_asks_for_a_reconnect(string code)
+    {
+        var (sender, _, realtime, _, _, marked) = Refusing(code);
+
+        var result = await sender.PublishAsync(Account(), new SocialToken("t"), new SocialPostRequest { Text = "x" }, "user-1");
+
+        Assert.Equal(code, result.ErrorCode);
+        Assert.Empty(marked);
+        Assert.Empty(realtime.Sent);
+    }
+
+    [Fact]
+    public async Task An_account_that_could_not_be_marked_is_logged_as_an_error_and_the_refusal_still_returned()
+    {
+        var (sender, _, realtime, log, _, _) = Refusing(
+            SocialFailureCodes.TokenInvalid, _ => Result<SocialAccount>.Failure("down", SocialFailureCodes.StoreUnavailable));
+
+        var result = await sender.PublishAsync(Account(), new SocialToken("t"), new SocialPostRequest { Text = "x" }, "user-1");
+
+        Assert.Equal(SocialFailureCodes.TokenInvalid, result.ErrorCode);
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("could not be marked", StringComparison.Ordinal));
+        Assert.Empty(realtime.Sent);
     }
 
     // ----- Drafts a limit held back -----

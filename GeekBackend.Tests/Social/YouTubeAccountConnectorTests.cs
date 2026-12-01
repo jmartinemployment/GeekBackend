@@ -412,6 +412,10 @@ public class YouTubeAccountConnectorTests
     public void Googles_error_words_and_statuses_map_to_failure_codes()
     {
         Assert.Equal(SocialFailureCodes.TokenInvalid, YouTubeClient.CodeFor(HttpStatusCode.BadRequest, "invalid_grant"));
+        // GeekSocial's own client id or secret being wrong is the operator's to fix: no channel is asked to reconnect for it.
+        Assert.Equal(SocialFailureCodes.NotConfigured, YouTubeClient.CodeFor(HttpStatusCode.Unauthorized, "invalid_client"));
+        Assert.Equal(SocialFailureCodes.NotConfigured, YouTubeClient.CodeFor(HttpStatusCode.BadRequest, "unauthorized_client"));
+        Assert.Equal(SocialFailureCodes.TokenInvalid, YouTubeClient.CodeFor(HttpStatusCode.Unauthorized));
         Assert.Equal(SocialFailureCodes.PlatformRejected, YouTubeClient.CodeFor(HttpStatusCode.BadRequest));
         Assert.Equal(SocialFailureCodes.NotFound, YouTubeClient.CodeFor(HttpStatusCode.NotFound));
         Assert.Equal(SocialFailureCodes.RateLimited, YouTubeClient.CodeFor(HttpStatusCode.TooManyRequests));

@@ -90,6 +90,15 @@ public class SocialApiTests
         Assert.IsType<PostWriter>(scope.ServiceProvider.GetRequiredService<IPostWriter>());
         Assert.IsType<MetaPublisher>(scope.ServiceProvider.GetRequiredKeyedService<ISocialPublisher>(SocialPlatforms.Facebook));
         Assert.IsType<InstagramPublisher>(scope.ServiceProvider.GetRequiredKeyedService<ISocialPublisher>(SocialPlatforms.Instagram));
+        foreach (var linkedIn in new[] { SocialPlatforms.LinkedInOrganization, SocialPlatforms.LinkedInMember })
+        {
+            var publisher = Assert.IsType<LinkedInPublisher>(scope.ServiceProvider.GetRequiredKeyedService<ISocialPublisher>(linkedIn));
+            Assert.Equal(linkedIn, publisher.Platform);
+        }
+
+        Assert.IsType<LinkedInAccountConnector>(scope.ServiceProvider.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.LinkedInOrganization));
+        Assert.IsType<LinkedInMemberConnector>(scope.ServiceProvider.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.LinkedInMember));
+        Assert.IsType<LinkedInMemberConnector>(scope.ServiceProvider.GetRequiredKeyedService<ISocialWebhookRemover>(SocialPlatforms.LinkedInMember));
         Assert.IsType<MetaAccountConnector>(scope.ServiceProvider.GetRequiredKeyedService<ISocialWebhookRemover>(SocialPlatforms.Instagram));
         Assert.IsType<MetaEngagementWriter>(scope.ServiceProvider.GetRequiredKeyedService<ISocialEngagementWriter>(SocialPlatforms.Facebook));
         Assert.IsType<MetaAccountConnector>(scope.ServiceProvider.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.Facebook));

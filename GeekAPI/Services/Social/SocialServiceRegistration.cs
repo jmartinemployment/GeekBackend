@@ -204,6 +204,18 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialWebhookRemover>(
             SocialPlatforms.LinkedInOrganization,
             (sp, _) => (LinkedInAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.LinkedInOrganization));
+        // A person's own LinkedIn profile: a second LinkedIn app (LinkedInMemberOptions says why), the same client, the same
+        // publisher. It is posted to only; LinkedIn lets no new app read a profile's comments.
+        services.AddSingleton(LinkedInMemberOptions.FromEnvironment());
+        services.AddKeyedScoped<ISocialAccountConnector>(
+            SocialPlatforms.LinkedInMember,
+            (sp, _) => new LinkedInMemberConnector(
+                sp.GetRequiredService<LinkedInMemberOptions>(),
+                sp.GetRequiredService<LinkedInClient>(),
+                sp.GetRequiredService<TimeProvider>()));
+        services.AddKeyedScoped<ISocialWebhookRemover>(
+            SocialPlatforms.LinkedInMember,
+            (sp, _) => (LinkedInMemberConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.LinkedInMember));
         // YouTube channels: the connect only, until a Google Cloud project with an OAuth client exists and a first real
         // connect proves it. Its client logs nothing itself; every failure is logged by the caller.
         services.AddSingleton(YouTubeOptions.FromEnvironment());
@@ -230,13 +242,18 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialPublisher>(
             SocialPlatforms.Instagram,
             (sp, _) => new InstagramPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));
-        services.AddKeyedScoped<ISocialPublisher>(
-            SocialPlatforms.LinkedInOrganization,
-            (sp, _) => new LinkedInPublisher(
-                sp.GetRequiredService<LinkedInClient>(),
-                sp.GetRequiredService<LinkedInMediaUploader>(),
-                sp.GetRequiredService<PublicMediaFetcher>(),
-                sp.GetRequiredService<TimeProvider>()));
+        foreach (var linkedIn in new[] { SocialPlatforms.LinkedInOrganization, SocialPlatforms.LinkedInMember })
+        {
+            services.AddKeyedScoped<ISocialPublisher>(
+                linkedIn,
+                (sp, key) => new LinkedInPublisher(
+                    (string)key!,
+                    sp.GetRequiredService<LinkedInClient>(),
+                    sp.GetRequiredService<LinkedInMediaUploader>(),
+                    sp.GetRequiredService<PublicMediaFetcher>(),
+                    sp.GetRequiredService<TimeProvider>()));
+        }
+
         services.AddKeyedScoped<ISocialEngagementWriter>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaEngagementWriter(sp.GetRequiredService<MetaGraphClient>()));
