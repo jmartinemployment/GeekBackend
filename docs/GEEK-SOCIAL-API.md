@@ -96,8 +96,8 @@ to send comment text to that provider, so it is empty when no provider is set.
 ```
 
 `PUT api/social/accounts/{id}/settings` with `{ "sendsDisabled": true }` pauses (or with `false` resumes) every send
-from the account, and returns the account. It is the account's only setting: there is no auto-send, and a person
-approves every reply. A body with any other field, such as the removed `autoSendCategories`, is refused (400)
+from the account, and returns the account. It is the account's only setting: nothing sends by itself today, and a person
+approves every reply (temporary: see "Approval, for now" in `GEEKSOCIAL-SCOPE.md`). A body with any other field, such as the removed `autoSendCategories`, is refused (400)
 rather than half-applied.
 
 `POST api/social/accounts/{id}/resync` reads the comments under the account's stored posts and stores
@@ -169,8 +169,9 @@ address must be listed under "Valid OAuth Redirect URIs" in the Meta app.
 
 ## Connecting a LinkedIn company Page
 
-Built and unit-tested against LinkedIn's documented answers; **not yet proven against LinkedIn**, because no LinkedIn app
-with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN_CLIENT_ID` and
+Built and unit-tested against LinkedIn's documented answers; **not yet proven against LinkedIn**. The app exists
+(2026-12-01: verified by the Geek @ Your Spot LLC Page, Community Management Development tier requested, waiting for
+LinkedIn) and GeekAPI has its two keys; connecting works only once LinkedIn grants access. While GeekAPI lacks `GEEK_SOCIAL_LINKEDIN_CLIENT_ID` and
 `GEEK_SOCIAL_LINKEDIN_CLIENT_SECRET`, both routes answer `not_configured`, naming the missing variables.
 
 1. `POST api/social/connect/linkedin/start` with `{ "redirectUri": "https://geek-social.geekatyourspot.com/connect/linkedin/callback" }`
@@ -217,17 +218,19 @@ with Community Management access exists. Until GeekAPI has `GEEK_SOCIAL_LINKEDIN
 - Replies and reactions, as the Page: a reply is `POST /rest/socialActions/{commentUrn}/comments` with `actor` (the
   Page), `object` (the post), `message.text` and `parentComment`, its id read from `x-restli-id`; a reaction is
   `POST /rest/reactions?actor={Page URN}` with `root` (a comment or post URN) and `reactionType` (LIKE, PRAISE, EMPATHY,
-  INTEREST, APPRECIATION or ENTERTAINMENT; MAYBE is refused), its id read from the body. A person approves every reply
-  first, as on Facebook. Not proven against LinkedIn.
+  INTEREST, APPRECIATION or ENTERTAINMENT; MAYBE is refused), its id read from the body. For now a person approves every
+  reply first, as on Facebook. Not proven against LinkedIn.
 - The app's Accounts page has "Connect a LinkedIn Page"; LinkedIn returns to `/connect/linkedin/callback`.
 
 The redirect address must be listed under the LinkedIn app's Auth tab, Authorized redirect URLs.
 
 ## Connecting a LinkedIn profile
 
-The signed-in person's own profile. It needs a second LinkedIn app, because LinkedIn lets an app with the Community
-Management product have no other: this one has Share on LinkedIn and Sign In with LinkedIn using OpenID Connect, both
-self-serve. Built and unit-tested; **not yet proven against LinkedIn**. Until GeekAPI has
+The signed-in person's own profile. As built it uses a second LinkedIn app, with Share on LinkedIn and Sign In with
+LinkedIn using OpenID Connect, both self-serve, because an app with those two cannot also have Community Management.
+LinkedIn's Community Management request form also offers Profile management (seen 2026-12-01), so the Page app may be
+able to post to a profile too; which permissions that grants is not known, and this code does not use it. Order
+(Jeff, 2026-12-01): the company Page first, the personal profile second. Built and unit-tested; **not yet proven against LinkedIn**. Until GeekAPI has
 `GEEK_SOCIAL_LINKEDIN_MEMBER_CLIENT_ID` and `GEEK_SOCIAL_LINKEDIN_MEMBER_CLIENT_SECRET`, both routes answer
 `not_configured`, naming the missing variables.
 
@@ -251,8 +254,10 @@ The redirect address must be listed under this app's own Auth tab, Authorized re
 
 ## Connecting a YouTube channel
 
-Built and unit-tested against Google's documented answers; **not yet proven against Google**, because no Google Cloud
-project with an OAuth client for GeekSocial exists. Until GeekAPI has `GEEK_SOCIAL_YOUTUBE_CLIENT_ID` and
+Built and unit-tested against Google's documented answers; **not yet proven against Google**. The Google Cloud project
+exists (2026-12-01: YouTube Data API v3 on, External, In production, scope `youtube.force-ssl`, which Google lists as
+sensitive, so an unverified-app warning shows and 100 people in all can connect until Google verifies it); its OAuth
+client and keys are being entered. While GeekAPI lacks `GEEK_SOCIAL_YOUTUBE_CLIENT_ID` and
 `GEEK_SOCIAL_YOUTUBE_CLIENT_SECRET`, both routes answer `not_configured`, naming the missing variables.
 
 1. `POST api/social/connect/youtube/start` with `{ "redirectUri": "https://geek-social.geekatyourspot.com/connect/youtube/callback" }`
@@ -503,5 +508,5 @@ held to a JSON schema by each provider's own mechanism, checked against its docu
 A send is one attempt and is never retried. An account sends at most 30 replies in any hour, and
 sends nothing for 15 minutes after a send of its was throttled, failed on Meta's side or may not
 have landed. A draft a limit holds stays approved and goes at the next event taken in, or with Send.
-Nothing is sent without a person's approval; there is no auto-send. A comment the Page
+For now nothing is sent without a person's approval; nothing sends by itself. A comment the Page
 itself wrote is never triaged.

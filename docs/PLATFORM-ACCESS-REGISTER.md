@@ -254,13 +254,13 @@ the two need reconciling.
 | Field | Fact | Source |
 |---|---|---|
 | Developer account | A Google Cloud project; quota belongs to the project, and one project serves every customer. Creating several projects for more quota is prohibited. | `youtube:107`, `youtube:115-117`, `PC:335` |
-| Business verification | Sensitive or restricted scopes need Google OAuth verification with a video demonstration; whether these scopes are sensitive or restricted is UNVERIFIED. | `youtube:131-133`, `PC:340-341` |
+| Business verification | Sensitive or restricted scopes need Google OAuth verification with a video demonstration; `youtube.force-ssl` is sensitive (Google's Data Access screen, 2026-12-01). | `youtube:131-133`, `PC:340-341` |
 | App review | Quota above the default needs the YouTube API Services compliance audit ("Audit and Quota Extension Form"), a launch dependency; a re-audit within 12 months for a further extension. YouTube may audit at any time. | `youtube:112-114`, `youtube:120`, `youtube:173` |
 | Permissions | `https://www.googleapis.com/auth/youtube.force-ssl` alone (read, reply, moderate, upload, thumbnails). The scope for held comments is UNVERIFIED. | `youtube:43`, `youtube:54`, `youtube:129-130`, `PC:325-330` |
 | Account eligibility | Posting a comment needs the YouTube account merged with the Google account; only the owner moderates; custom thumbnails and uploads over 15 minutes need a verified account. | `youtube:47`, `youtube:63`, `youtube:89`, `youtube:95` |
 | Quotas | 10,000 units a day per project, plus 100 `videos.insert` and 100 `search.list` a day; reset at midnight Pacific. A reply costs 50 units, so all tenants together get about 200 replies and 100 uploads a day. | `youtube:107-109`, `youtube:115`, `PC:471-472` |
 | API price | Not in the research. | |
-| Testing limits | Unverified apps have a user cap (number UNVERIFIED); refresh tokens expire in 7 days in "Testing". The private-only lock on unverified uploads was reversed on 2026-11-02. | `youtube:134`, `youtube:138`, `youtube:182-188` |
+| Testing limits | Unverified apps have a user cap of 100 for the project's lifetime, which cannot be reset (Google's Audience screen, 2026-12-01); refresh tokens expire in 7 days in "Testing". The private-only lock on unverified uploads was reversed on 2026-11-02. | `youtube:134`, `youtube:138`, `youtube:182-188` |
 | Renewal | Access token from `expires_in`. A refresh token ends after 6 months unused, on revocation, by admin policy, or when the 101st is issued. Stored data refreshed or deleted within 30 days. | `youtube:135-139`, `youtube:157`, `youtube:164` |
 | Approval time | Sensitive-scope verification up to 10 days; the audit has no stated time. | `youtube:113`, `youtube:118`, `youtube:132` |
 | Suspension | Not in the research. | |
@@ -325,7 +325,7 @@ invalidation, how a disconnect invalidates a user's token).
 
 | Field | Fact | Source |
 |---|---|---|
-| Developer account | A new LinkedIn app with no other products, associated with the Geek @ Your Spot LLC company Page and verified by its super admin; Community Management must be the only product (Share on LinkedIn blocks the request). | `PC:575-576`, `linkedin:118`, `linkedin:132` |
+| Developer account | A new LinkedIn app with no other products, associated with the Geek @ Your Spot LLC company Page and verified by its super admin; Community Management must be the only product (Share on LinkedIn blocks the request). Order that works, seen 2026-12-01: create the app on the Page, Verify it, add no product, confirm a business email, then request Community Management. Until it is verified most products are gray. App 266799667: verified and requested 2026-12-01, waiting for LinkedIn. | `PC:575-576`, `linkedin:118`, `linkedin:132`, LinkedIn's developer screens |
 | Business verification | Development tier: a registered legal organization for commercial use, a verified business email, legal name, registered address, website and privacy policy, the Page super admin's verification, no LinkedIn or Microsoft names or logos. | `linkedin:107-108`, `PC:504` |
 | App review | Community Management API: Development tier, then Standard (full integration, overview, use case, test credentials, screen recording). A rejected app cannot reapply at either tier. Use cases: Page Management, Profile Management, Employee Advocacy. | `linkedin:101-116`, `PC:577-578` |
 | Permissions | `r_organization_social`, `w_organization_social`, `r_organization_social_feed`, `w_organization_social_feed`; webhooks need `rw_organization_admin`. | `linkedin:227`, `linkedin:168`, `PC:443-445` |
@@ -349,7 +349,8 @@ The same app, review and token rules as the organization row (`linkedin:131-132`
 - **Inbound events:** none, and no read access to fall back on, so the member path is publish-only
   (`PC:211-213`).
 - **Review:** the Profile Management recording must show "a user posting to their LinkedIn profile via your app"
-  (`linkedin:113`); whether the Development tier grants `w_member_social` is UNVERIFIED (`linkedin:133`).
+  (`linkedin:113`); whether the Development tier grants `w_member_social` is UNVERIFIED (`linkedin:133`). The Development request form
+  offers Profile management as a use case (seen 2026-12-01).
 
 LinkedIn open items: `linkedin:105`, `PC:560-565` (a second company's Page on the Development tier, refresh
 tokens, whether member comment text may go to the AI provider).

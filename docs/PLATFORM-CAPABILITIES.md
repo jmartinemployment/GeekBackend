@@ -62,8 +62,9 @@ These are fixed. Anything written for GeekSocial, including a question to a plat
    through OAuth. The tenant is the owner or administrator of those accounts.
 2. **A human approves every reply and post, at first.** The product drafts AI-written replies to incoming comments and
    reviews; a person (the business owner or their staff) must review and approve each one before it is posted. At
-   first it is not an autonomous or unattended posting bot. Autonomous sending may come later (Jeff, 2026-11-28:
-   "initially no happening but maybe"). Everything below that rests on a person approving each send, the platform
+   first it is not an autonomous or unattended posting bot. Approval is temporary and the goal is autonomous posting
+   (Jeff, 2026-11-28: "initially no happening but maybe" and "For now I approval, the goal is autonomously"; again
+   2026-12-01). The step stays until Jeff says to remove it. Everything below that rests on a person approving each send, the platform
    consent rules in 1b item 1 among it, would have to be checked again before any autonomous send is built.
 3. **A 30-day window.** Triage of a comment or review happens within 30 days of receiving it. Incoming reviews and
    comments are stored in our own database only to power an instant approval inbox (the platform's API is never
