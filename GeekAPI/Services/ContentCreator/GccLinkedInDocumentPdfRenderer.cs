@@ -27,8 +27,7 @@ namespace GeekAPI.Services.ContentCreator;
 /// covers LinkedIn document posts): slides are 1080 by 1350; every interior slide has one layout, type
 /// scale and palette; text is legible at thumbnail size, about 28pt at 1080 wide at the least. And by
 /// the site: its navy, its orange used only on the booking line (as the site sets a button, white
-/// words on orange), Sora for a title and Figtree for the lines, as the site sets headings and body
-/// text.
+/// words on orange), and its one font, Sora: bold for a title and regular for the lines.
 /// </para>
 /// <para>
 /// <b>A slide's text is fitted to its page, and never by guessing.</b> Each slide is set at the
@@ -40,8 +39,8 @@ namespace GeekAPI.Services.ContentCreator;
 /// </para>
 /// <para>
 /// <b>The fonts are inside GeekAPI.</b> The Railway container has no font to ask for by name, so no
-/// font of the machine is used at all. A character one face does not hold is drawn from the other
-/// (Sora has no arrow; Figtree has). A character neither holds would print as an empty box: a hyphen
+/// font of the machine is used at all. A character Sora does not hold, an arrow among them, would
+/// print as an empty box: a hyphen
 /// or a space of another kind is drawn as the plain one, a character with no shape of its own is left
 /// out, and anything else is reported when the deck is written (<see cref="CharactersNotHeld"/>).
 /// </para>
@@ -75,10 +74,10 @@ public static class GccLinkedInDocumentPdfRenderer
     private const string TitleFace = "GccDeckTitle";
     private const string TextFace = "GccDeckText";
 
-    /// <summary>Whether Sora holds a character, by its code point.</summary>
+    /// <summary>Whether Sora Bold holds a character, by its code point.</summary>
     private static readonly Func<int, bool> TitleFaceHolds;
 
-    /// <summary>Whether Figtree holds a character, by its code point.</summary>
+    /// <summary>Whether Sora Regular holds a character, by its code point.</summary>
     private static readonly Func<int, bool> TextFaceHolds;
 
     /// <summary>
@@ -115,7 +114,7 @@ public static class GccLinkedInDocumentPdfRenderer
         QuestPDF.Settings.CheckIfAllTextGlyphsAreAvailable = false;
 
         TitleFaceHolds = Register(TitleFace, "GeekAPI.Assets.Fonts.Sora-Bold.ttf");
-        TextFaceHolds = Register(TextFace, "GeekAPI.Assets.Fonts.Figtree-Regular.ttf");
+        TextFaceHolds = Register(TextFace, "GeekAPI.Assets.Fonts.Sora-Regular.ttf");
     }
 
     /// <summary>Registers one face under <paramref name="face"/> and answers which characters it holds.</summary>

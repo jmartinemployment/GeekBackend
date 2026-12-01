@@ -8,7 +8,7 @@ what he said, what is decided, and whether it is done. Nothing here is built unt
 1. **The site does not use his style guide.** (2026-11-16, "did you find and use my style guide?") The guide is
    `~/development/geek-style-guide.html`. The site uses a blue (`#1a5fb4`) and system fonts I chose; neither is his.
    - Agreed reading ("sounds right"): his blues are section grounds, not accents; the accent is orange `#C83803` on navy `#0B162A`.
-   - Proposed exact change, **waiting for his yes**: navy ground, Sora headings and Figtree body, orange `btn-primary` with teak hover,
+   - Proposed exact change, **waiting for his yes**: navy ground, Sora, orange `btn-primary` with teak hover,
      navy `#132340` panels, links that follow the ground, no light/dark switching. Navbar, footer and section grounds not included
      unless he asks.
 2. **The home page is "pretty lame".** It is a placeholder: a title, one sentence, two buttons. He is "very, very picky about the

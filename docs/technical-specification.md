@@ -235,7 +235,7 @@ the research like the Pillar and not from a page.
    reach (his `social` skill).
 7. **The PDF** (`GccLinkedInDocumentPdfRenderer`, QuestPDF under its Community licence): one slide a page at 1080 by 1350,
    made from the saved deck each time it is asked for and never stored. It writes no markup; `SectionHtmlRenderer` is
-   still the only producer of HTML. Sora for titles and Figtree for lines, both embedded in GeekAPI; no font of the machine
+   still the only producer of HTML. Sora throughout, bold for titles and regular for lines, embedded in GeekAPI; no font of the machine
    is used. Each slide is set at the largest of seven sizes at which it fits its page, found by laying it out; a written
    slide that does not fit at 28 points is scaled to its page and named for the operator when the deck is written, with
    the line saying to write the deck again, as is a character neither face has a shape for. A slide of questions is under

@@ -470,9 +470,8 @@ public sealed class LinkedInDocumentPdfTests
     }
 
     [Fact]
-    public void A_character_only_one_typeface_holds_is_drawn_from_the_other()
+    public void An_arrow_which_Sora_does_not_have_is_reported_and_the_PDF_is_still_made()
     {
-        // Sora, the titles' face, has no arrow; Figtree, the lines' face, has.
         var deck = new GccLinkedInDocument.SavedDeck(
             "Close → report",
             new ContentDocument(
@@ -482,15 +481,11 @@ public sealed class LinkedInDocumentPdfTests
             "A post.",
             string.Empty);
 
-        Assert.Empty(GccLinkedInDocumentPdfRenderer.CharactersNotHeld(deck));
+        var line = GccLinkedInDocumentPdfRenderer.EmptyBoxLine(GccLinkedInDocumentPdfRenderer.CharactersNotHeld(deck));
+        Assert.Contains("slide 1: →", line, StringComparison.Ordinal);
+        Assert.Contains("slide 2: →", line, StringComparison.Ordinal);
 
-        using var read = PdfDocument.Open(GccLinkedInDocumentPdfRenderer.Render(deck, Company));
-        foreach (var page in read.GetPages())
-        {
-            var arrow = Assert.Single(page.Letters, letter => letter.Value == "→");
-            var titleLetter = page.Letters.First(letter => letter.Value == "C" || letter.Value == "E");
-            Assert.NotEqual(titleLetter.FontName, arrow.FontName);
-        }
+        Assert.Equal(2, PagesOf(GccLinkedInDocumentPdfRenderer.Render(deck, Company)).Count);
     }
 
     // ---- what is read as a deck -------------------------------------------------------------------

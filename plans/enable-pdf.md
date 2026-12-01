@@ -382,13 +382,11 @@ no HTML for it. The one-page export of a deck answers the PDF.
 
 **Where step 3 differs from this plan, and what it adds. Say so if any should go back.**
 
-1. **The lines are set in Figtree, the titles in Sora.** This plan said Sora for titles and named no
-   face for the lines. Figtree is what your site sets body text in. Both are under the SIL Open Font
-   License, shipped inside GeekAPI (150 KB together) with the licence text beside each. Sora is from
-   `sora-xor/sora-font`, Figtree from `erikdkennedy/figtree`, the faces' own repositories.
+1. **Everything is set in Sora** (Jeff, 2026-12-01): bold for titles, regular for the lines. It is
+   under the SIL Open Font License, shipped inside GeekAPI with the licence text beside it. Sora Bold
+   is from `sora-xor/sora-font`, Sora Regular from Google Fonts.
 2. **A character the two faces have no shape for.** Neither has an emoji, a check mark or the
-   non-breaking hyphen the models write inside "month-end". The hyphen is drawn as a plain one. An
-   arrow, which only Figtree has, is drawn from Figtree in a title. Anything else would print as an
+   non-breaking hyphen the models write inside "month-end". The hyphen is drawn as a plain one. Anything else, an arrow included, would print as an
    empty box, so you are told when the deck is written, in one line naming the slide and the
    character, and both requests now ask for no symbol such as an arrow or a check mark (they already
    asked for no emoji).
