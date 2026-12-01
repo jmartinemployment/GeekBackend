@@ -66,6 +66,9 @@ public sealed class HeldPost
     public string? LinkUrl { get; set; }
     public string? LinkTitle { get; set; }
     public string? LinkDescription { get; set; }
+
+    /// <summary>The address of the page the post is written from, which its words may carry. Found by GeekAPI, never sent by a browser.</summary>
+    public string? ApprovedLink { get; set; }
     public DateTime PublishAt { get; set; }
     public string Status { get; set; } = SocialHeldPostStatuses.Queued;
     public DateTime? ClaimedAt { get; set; }
@@ -109,6 +112,9 @@ public sealed class HoldPostCommand
     public string? LinkUrl { get; set; }
     public string? LinkTitle { get; set; }
     public string? LinkDescription { get; set; }
+
+    /// <summary>The address of the page the post is written from, which its words may carry. Found by GeekAPI, never sent by a browser.</summary>
+    public string? ApprovedLink { get; set; }
     public DateTime PublishAt { get; set; }
     public DateTime At { get; set; }
     public List<HoldPostTargetCommand> Targets { get; set; } = new();

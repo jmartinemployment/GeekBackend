@@ -147,6 +147,8 @@ public static class SocialServiceRegistration
         services.AddScoped<IGccOwnProjectRepository>(sp =>
             new HttpGccOwnProjectRepository(sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository")));
         services.AddSingleton<ContentRunWatch>();
+        services.AddMemoryCache();
+        services.AddScoped<IContentPageAddress, ContentPageAddress>();
         // Content Creator's own Repurpose, so a script written from GeekSocial passes every gate one written there does.
         services.AddTransient<GeekAPI.Controllers.ContentCreator.GccProjectsController>();
         return services;

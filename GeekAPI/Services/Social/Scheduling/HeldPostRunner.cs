@@ -121,6 +121,7 @@ public sealed class HeldPostRunner : IHeldPostRunner
             LinkDescription = target.Kind == SocialPostKinds.Link ? held.LinkDescription : null,
             ImageUrl = target.Kind is SocialPostKinds.Image or SocialPostKinds.Link ? held.ImageUrl : null,
             VideoUrl = target.Kind == SocialPostKinds.Video ? held.VideoUrl : null,
+            ApprovedLink = held.ApprovedLink,
             ScheduledFor = null,   // GeekSocial held it; the network gets an ordinary publish-now call
         };
 

@@ -403,6 +403,29 @@ public class SocialOperatorActionsTests
     }
 
     [Fact]
+    public async Task The_words_of_a_post_may_carry_the_address_geekapi_found_for_its_page_and_no_other()
+    {
+        HoldPostCommand? stored = null;
+        var rig = Build(store => store.OnHoldPost = command =>
+        {
+            stored = command;
+            return Result<HeldPost>.Success(Held(Guid.NewGuid()));
+        });
+        var post = HeldPostRequest();
+        post.Text = "See it here: https://geekatyourspot.com/tools/rippling.";
+        post.ApprovedLink = "https://geekatyourspot.com/tools/rippling";
+
+        var held = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, post, "user-1", CancellationToken.None);
+        Assert.True(held.IsSuccess, held.Error);
+        Assert.Null(held.Value!.Violations);
+        Assert.Equal(post.ApprovedLink, stored!.ApprovedLink);
+
+        post.Text += " And https://evil.example.test/deal";
+        var refused = await rig.Actions.ScheduleAsync(TestTenant.Id, AccountId, post, "user-1", CancellationToken.None);
+        Assert.Equal([ReviewRules.UnapprovedLink], refused.Value!.Violations!);
+    }
+
+    [Fact]
     public async Task A_post_the_store_will_not_hold_is_not_armed_and_says_why()
     {
         var rig = Build(store => store.OnHoldPost = _ => Result<HeldPost>.Failure("down", SocialFailureCodes.StoreUnavailable));

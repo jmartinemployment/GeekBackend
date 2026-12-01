@@ -22,6 +22,7 @@ using GeekBackend.Tests.ContentCreator;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -259,6 +260,21 @@ public sealed class ContentProjectsControllerTests
 
         Assert.Equal(404, Assert.IsType<ObjectResult>(await controller.Page(project.Id, Guid.NewGuid(), Ct)).StatusCode);
         Assert.Equal(404, Assert.IsType<ObjectResult>(await controller.Page(project.Id, piece.Id, Ct)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_page_the_crawl_of_the_site_does_not_hold_has_no_address_and_a_store_that_is_down_is_said()
+    {
+        var project = Project() with { ProjectSiteRunId = Guid.NewGuid() };
+        var page = Page(project.Id);
+        var repo = new Repo(project, null) { Artifacts = [page], Page = page, PageBody = PageBody };
+
+        Assert.Equal(JsonValueKind.Null, Json(await Controller(new Own(project), repo).Target(project.Id, page.Id, Ct)).GetProperty("url").ValueKind);
+        Assert.Equal(404, Assert.IsType<ObjectResult>(await Controller(new Own(project), repo).Target(Guid.NewGuid(), Guid.NewGuid(), Ct)).StatusCode);
+
+        var down = Assert.IsType<ObjectResult>(await Controller(new Own(project) { Down = true }, repo).Target(project.Id, page.Id, Ct));
+        Assert.Equal(503, down.StatusCode);
+        Assert.Equal("store_unavailable", Json(down).GetProperty("code").GetString());
     }
 
     // ----- writing -----
@@ -600,7 +616,10 @@ public sealed class ContentProjectsControllerTests
         index ??= project is null ? null! : Routes.Index(project);
         return new ContentProjectsController(
             own, http, index,
-            new GccPublishedAddresses(new GccCompetitorAnalysisResolverTests.FakePages([]), Options.Create(new CompanyProfileOptions())),
+            new ContentPageAddress(
+                own, http,
+                new GccPublishedAddresses(new GccCompetitorAnalysisResolverTests.FakePages([]), Options.Create(new CompanyProfileOptions())),
+                new MemoryCache(new MemoryCacheOptions())),
             jobs,
             repo is Repo routes
                 ? Routes.Controller(routes, index)
@@ -624,6 +643,7 @@ public sealed class ContentProjectsControllerTests
         public GccProjectDto? Project => project;
         public IReadOnlyList<GccOwnProjectDto> Listed { get; init; } = [];
         public List<string> AskedAs { get; } = [];
+        public bool Down { get; init; }
 
         public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default)
         {
@@ -633,6 +653,7 @@ public sealed class ContentProjectsControllerTests
 
         public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default)
         {
+            if (Down) throw new HttpRequestException("down");
             AskedAs.Add(userId);
             return Task.FromResult(project?.Id == projectId ? project : null);
         }

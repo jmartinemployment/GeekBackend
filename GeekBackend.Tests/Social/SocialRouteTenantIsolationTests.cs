@@ -1,3 +1,4 @@
+using GeekAPI.Services.Social.Content;
 using System.Reflection;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -250,7 +251,7 @@ public class SocialRouteTenantIsolationTests
             ArticleUrl = "https://example.test/guide", ArticleTitle = "Our guide", ArticleSummary = "What to track each month.",
             Platforms = new List<string> { SocialPlatforms.Facebook },
         }, Ct),
-        "POST posts" => controller.Publish(new SocialController.PublishBody { AccountId = rows.AccountId, Post = LinkPost() }, Ct),
+        "POST posts" => controller.Publish(new SocialController.PublishBody { AccountId = rows.AccountId, Post = LinkPost() }, new PageAddress(), Ct),
         "POST accounts/{id:guid}/videos/start" => controller.StartVideo(rows.AccountId, new SocialVideoUploadRequest
         {
             Title = "A test", FileBytes = 10, ContentType = "video/mp4", MadeForKids = false, SyntheticMedia = false,
@@ -364,8 +365,8 @@ public class SocialRouteTenantIsolationTests
         var scheduled = LinkPost();
         scheduled.ScheduledFor = TwoTenantSocialStore.Now.AddHours(3);
 
-        var theirs = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = h.B.AccountId, Post = scheduled }, Ct);
-        var nowhere = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = Guid.NewGuid(), Post = scheduled }, Ct);
+        var theirs = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = h.B.AccountId, Post = scheduled }, new PageAddress(), Ct);
+        var nowhere = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = Guid.NewGuid(), Post = scheduled }, new PageAddress(), Ct);
 
         Assert.Equal(StatusCodes.Status404NotFound, StatusOf(theirs));
         Assert.Equal(Json(nowhere), Json(theirs));
@@ -375,13 +376,54 @@ public class SocialRouteTenantIsolationTests
     }
 
     [Fact]
+    public async Task A_post_written_from_a_page_is_held_with_the_address_geekapi_found_for_the_caller_and_none_the_browser_sends()
+    {
+        var h = Build();
+        const string address = "https://geekatyourspot.com/tools/rippling";
+        var page = new SocialController.PublishFromPage(Guid.NewGuid(), Guid.NewGuid());
+        var found = new PageAddress(Result<string?>.Success(address));
+        SocialPostRequest FromThePage(string? sent = null) => new()
+        {
+            Kind = SocialPostKinds.Text, Text = $"See it here: {address}", ApprovedLink = sent, ScheduledFor = TwoTenantSocialStore.Now.AddHours(3),
+        };
+
+        var held = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = h.A.AccountId, Post = FromThePage(), Page = page }, found, Ct);
+        var noPage = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = h.A.AccountId, Post = FromThePage() }, found, Ct);
+        var notTheirs = await h.As(PersonA).Publish(
+            new SocialController.PublishBody { AccountId = h.A.AccountId, Post = FromThePage(), Page = page },
+            new PageAddress(Result<string?>.Failure("That project is not one of yours.", SocialFailureCodes.NotFound)), Ct);
+
+        Assert.Equal(StatusCodes.Status200OK, StatusOf(held));
+        Assert.Contains(address, Json(held), StringComparison.Ordinal);
+        Assert.Equal((PersonA.ToString(), page.ProjectId, page.PageId), Assert.Single(found.Asked));
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, StatusOf(noPage));
+        Assert.Equal(StatusCodes.Status404NotFound, StatusOf(notTheirs));
+        Assert.Single(h.Scheduler.Registered);
+        // What a browser sends as the address is not read at all.
+        Assert.Null(JsonSerializer.Deserialize<SocialPostRequest>(
+            """{"text":"x","approvedLink":"https://evil.example.test"}""", new JsonSerializerOptions(JsonSerializerDefaults.Web))!.ApprovedLink);
+    }
+
+    /// <summary>Where a page is published, as a test says.</summary>
+    private sealed class PageAddress(Result<string?>? answer = null) : IContentPageAddress
+    {
+        public List<(string UserId, Guid ProjectId, Guid PageId)> Asked { get; } = [];
+
+        public Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct)
+        {
+            Asked.Add((userId, projectId, pageId));
+            return Task.FromResult(answer ?? Result<string?>.Success(null));
+        }
+    }
+
+    [Fact]
     public async Task A_held_post_is_scheduled_for_the_callers_own_account_and_a_scheduled_post_sends_nothing_now()
     {
         var h = Build();
         var scheduled = LinkPost();
         scheduled.ScheduledFor = TwoTenantSocialStore.Now.AddHours(3);
 
-        var own = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = h.A.AccountId, Post = scheduled }, Ct);
+        var own = await h.As(PersonA).Publish(new SocialController.PublishBody { AccountId = h.A.AccountId, Post = scheduled }, new PageAddress(), Ct);
 
         Assert.Equal(StatusCodes.Status200OK, StatusOf(own));
         Assert.Single(h.Scheduler.Registered);

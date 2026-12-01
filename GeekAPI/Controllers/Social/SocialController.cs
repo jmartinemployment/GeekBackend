@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using GeekAPI.Auth;
 using GeekAPI.Services.Social.Connector;
+using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Social.LanguageModel;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.Orchestration;
@@ -408,7 +409,12 @@ public sealed class SocialController : ControllerBase
     {
         public Guid AccountId { get; set; }
         public SocialPostRequest Post { get; set; } = new();
+
+        /// <summary>The page of the person's own project the post is written from, or null. Its words may carry that page's address.</summary>
+        public PublishFromPage? Page { get; set; }
     }
+
+    public sealed record PublishFromPage(Guid ProjectId, Guid PageId);
 
     [HttpGet("posts")]
     public async Task<IActionResult> Posts([FromQuery] Guid? accountId, [FromQuery] int? limit, CancellationToken ct)
@@ -433,13 +439,20 @@ public sealed class SocialController : ControllerBase
     /// <c>publishAt</c>): GeekSocial sends it at that time, on every network the same way.
     /// </summary>
     [HttpPost("posts")]
-    public async Task<IActionResult> Publish([FromBody] PublishBody body, CancellationToken ct)
+    public async Task<IActionResult> Publish([FromBody] PublishBody body, [FromServices] IContentPageAddress addresses, CancellationToken ct)
     {
         if (body.Post.ScheduledFor is { } at)
             body.Post.ScheduledFor = DateTime.SpecifyKind(at.ToUniversalTime(), DateTimeKind.Utc);
 
         var (tenantId, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
+
+        if (body.Page is { } page)
+        {
+            var address = await addresses.OfAsync(UserId(), page.ProjectId, page.PageId, ct);
+            if (!address.IsSuccess) return Failure(address.Error!, address.ErrorCode);
+            body.Post.ApprovedLink = address.Value;
+        }
 
         if (body.Post.ScheduledFor is not null)
         {

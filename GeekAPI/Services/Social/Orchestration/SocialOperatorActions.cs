@@ -211,7 +211,7 @@ public sealed class SocialOperatorActions
             Kind = OutboundTextKinds.Post,
             Platform = account.Value.Platform,
             Text = post.Text,
-            ApprovedLinks = string.IsNullOrWhiteSpace(post.LinkUrl) ? new List<string>() : new List<string> { post.LinkUrl },
+            ApprovedLinks = post.LinksItMayCarry(),
         });
         if (!review.IsSuccess)
             return Result<SocialReviewed<SocialPost>>.Failure(review.Error!, review.ErrorCode ?? SocialFailureCodes.InvalidRequest);
@@ -343,7 +343,7 @@ public sealed class SocialOperatorActions
             Kind = OutboundTextKinds.Post,
             Platform = account.Value.Platform,
             Text = post.Text,
-            ApprovedLinks = string.IsNullOrWhiteSpace(post.LinkUrl) ? new List<string>() : new List<string> { post.LinkUrl },
+            ApprovedLinks = post.LinksItMayCarry(),
         });
         if (!review.IsSuccess)
             return Result<SocialReviewed<HeldPost>>.Failure(review.Error!, review.ErrorCode ?? SocialFailureCodes.InvalidRequest);
@@ -359,6 +359,7 @@ public sealed class SocialOperatorActions
             LinkUrl = post.LinkUrl,
             LinkTitle = post.LinkTitle,
             LinkDescription = post.LinkDescription,
+            ApprovedLink = post.ApprovedLink,
             PublishAt = at,
             At = now,
             Targets = new List<HoldPostTargetCommand> { new() { AccountId = accountId, Kind = post.Kind } },

@@ -418,6 +418,7 @@ public class HeldPostRunnerTests
         claimed.LinkDescription = "What to track.";
         claimed.ImageUrl = "https://example.test/robot.jpg";
         claimed.VideoUrl = "https://example.test/tour.mp4";
+        claimed.ApprovedLink = "https://example.test/page";
         var rig = Build(claimed);
 
         await rig.RunAsync();
@@ -429,6 +430,8 @@ public class HeldPostRunnerTests
         Assert.Equal((SocialPostKinds.Text, (string?)null, (string?)null, (string?)null), (sent[2].Kind, sent[2].LinkUrl, sent[2].LinkTitle, sent[2].ImageUrl));
         Assert.Equal((SocialPostKinds.Video, (string?)null, (string?)null, "https://example.test/tour.mp4"), (sent[3].Kind, sent[3].LinkUrl, sent[3].ImageUrl, sent[3].VideoUrl));
         Assert.All(sent.Take(3), p => Assert.Null(p.VideoUrl));
+        // The address its words may carry goes with every one, so what passed when it was scheduled passes when it is sent.
+        Assert.All(sent, p => Assert.Equal("https://example.test/page", p.ApprovedLink));
     }
 
     [Fact]

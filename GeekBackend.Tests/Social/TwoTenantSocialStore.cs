@@ -529,6 +529,7 @@ internal sealed class TwoTenantSocialStore : ISocialStore
         {
             Id = Guid.NewGuid(), TenantId = Asked(tenantId), ActorUserId = command.ActorUserId, Text = command.Text,
             ImageUrl = command.ImageUrl, LinkUrl = command.LinkUrl, LinkTitle = command.LinkTitle, LinkDescription = command.LinkDescription,
+            ApprovedLink = command.ApprovedLink,
             PublishAt = command.PublishAt, Status = SocialHeldPostStatuses.Queued, CreatedAt = command.At,
         };
         foreach (var target in command.Targets)

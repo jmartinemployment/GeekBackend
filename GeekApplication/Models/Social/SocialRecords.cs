@@ -60,6 +60,17 @@ public sealed class SocialPostRequest
 
     /// <summary>When to publish, in UTC, or null to publish now.</summary>
     public DateTime? ScheduledFor { get; set; }
+
+    /// <summary>
+    /// The address of the page the post is written from, which its words may carry besides <see cref="LinkUrl"/>. GeekAPI
+    /// finds it; one in a request's body is never read.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ApprovedLink { get; set; }
+
+    /// <summary>The addresses the post's words may carry.</summary>
+    public List<string> LinksItMayCarry() =>
+        new[] { LinkUrl, ApprovedLink }.Where(link => !string.IsNullOrWhiteSpace(link)).Select(link => link!).ToList();
 }
 
 /// <summary>What the platform confirmed about a publish.</summary>

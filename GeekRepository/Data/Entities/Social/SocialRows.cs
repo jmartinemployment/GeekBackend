@@ -78,6 +78,7 @@ public sealed class HeldPostRow
     public string? LinkUrl { get; set; }
     public string? LinkTitle { get; set; }
     public string? LinkDescription { get; set; }
+    public string? ApprovedLink { get; set; }
     public DateTime PublishAt { get; set; }
     public string Status { get; set; } = string.Empty;
     public DateTime? ClaimedAt { get; set; }

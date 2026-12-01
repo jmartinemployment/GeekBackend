@@ -1,0 +1,62 @@
+using System.Text.Json;
+using GeekAPI.HttpClients;
+using GeekAPI.Services.ContentCreator;
+using GeekApplication.Interfaces.ContentCreator;
+using GeekApplication.Models.Social;
+using GeekApplication.Results;
+using Microsoft.Extensions.Caching.Memory;
+
+namespace GeekAPI.Services.Social.Content;
+
+/// <summary>Where one page of a person's own project is published.</summary>
+public interface IContentPageAddress
+{
+    /// <summary>
+    /// The address, or null when the crawl of the person's site holds no one page that is it. not_found for a project that
+    /// is not this person's, or a page that is not on it.
+    /// </summary>
+    Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct);
+}
+
+/// <summary>
+/// Reads it from the crawl of the person's site (<see cref="GccPublishedAddresses"/>). Never from a browser: a post may
+/// carry this address, so whoever asks for the post does not say what it is.
+/// </summary>
+public sealed class ContentPageAddress(
+    IGccOwnProjectRepository own, HttpGccRepository projects, GccPublishedAddresses published, IMemoryCache found) : IContentPageAddress
+{
+    /// <summary>A crawl and a version do not change, so an address found in them does not either. Only a found one is kept.</summary>
+    private static readonly TimeSpan Kept = TimeSpan.FromHours(1);
+
+    public async Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct)
+    {
+        try
+        {
+            if (await own.GetAsync(projectId, userId, ct).ConfigureAwait(false) is not { } project)
+                return Result<string?>.Failure("That project is not one of yours.", SocialFailureCodes.NotFound);
+            var page = await projects.GetArtifactAsync(pageId, ct).ConfigureAwait(false);
+            if (page is null || page.ProjectId != projectId)
+                return Result<string?>.Failure("That page is not one of this project's pages.", SocialFailureCodes.NotFound);
+            if (project.ProjectSiteRunId is not Guid siteRun)
+                return Result<string?>.Success(null);
+
+            var written = (await projects.ListVersionsAsync(pageId, ct).ConfigureAwait(false)).FirstOrDefault();
+            var (source, unusable) = GccRepurpose.SourceOf(page, written?.BodyDocumentJson);
+            if (source is null)
+                return Result<string?>.Failure(unusable!, SocialFailureCodes.InvalidRequest);
+
+            var key = (nameof(ContentPageAddress), siteRun, written!.Id);
+            if (found.TryGetValue(key, out string? address))
+                return Result<string?>.Success(address);
+
+            address = await published.OfAsync(siteRun, source, ct).ConfigureAwait(false);
+            if (address is not null) found.Set(key, address, Kept);
+            return Result<string?>.Success(address);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            return Result<string?>.Failure(
+                $"Where the page is published could not be read just now ({ex.GetType().Name}). Nothing was changed.", SocialFailureCodes.StoreUnavailable);
+        }
+    }
+}

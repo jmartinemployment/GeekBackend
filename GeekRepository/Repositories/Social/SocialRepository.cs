@@ -88,6 +88,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
         link_url AS LinkUrl,
         link_title AS LinkTitle,
         link_description AS LinkDescription,
+        approved_link AS ApprovedLink,
         publish_at AS PublishAt,
         status AS Status,
         claimed_at AS ClaimedAt,
@@ -1163,6 +1164,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
                 LinkUrl = command.LinkUrl,
                 LinkTitle = command.LinkTitle,
                 LinkDescription = command.LinkDescription,
+                ApprovedLink = command.ApprovedLink,
                 PublishAt = SocialTime.Normalize(command.PublishAt),
                 Status = SocialHeldPostStatuses.Queued,
                 CreatedAt = SocialTime.Normalize(command.At),
@@ -1727,6 +1729,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
         public string? LinkUrl { get; set; }
         public string? LinkTitle { get; set; }
         public string? LinkDescription { get; set; }
+        public string? ApprovedLink { get; set; }
         public DateTime PublishAt { get; set; }
         public string Status { get; set; } = string.Empty;
         public DateTime? ClaimedAt { get; set; }
@@ -1744,6 +1747,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
             LinkUrl = LinkUrl,
             LinkTitle = LinkTitle,
             LinkDescription = LinkDescription,
+            ApprovedLink = ApprovedLink,
             PublishAt = PublishAt,
             Status = Status,
             ClaimedAt = ClaimedAt,

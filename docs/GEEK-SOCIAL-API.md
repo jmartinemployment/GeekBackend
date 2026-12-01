@@ -403,6 +403,10 @@ with a past `authorExpiresAt` was removed after its retention period.
   again when the time comes. The answer is the held post: `{ "id", "tenantId", "text", "imageUrl", "videoUrl", "linkUrl", "publishAt",
   "status": "queued", "targets": [ { "id", "accountId", "platform", "kind", "status": "queued" } ] }`. A post goes to one
   account per call.
+  With `"page": { "projectId", "pageId" }` beside `post`, the words may carry that page's published address on any kind of
+  post, a picture post too. GeekAPI finds the address itself (`GET .../target` below), keeps it with a held post
+  (`held_posts.approved_link`, migration 0102) and never reads one from the request. 404 when the project or page is not
+  the caller's; 503 when the address could not be read, with nothing posted.
 - `GET api/social/held-posts?limit=50` returns the tenant's held posts, newest first, each with its accounts. A post is
   `queued`, `processing`, `published` (every account), `partly_published`, `failed`, `missed` or `cancelled`; an account
   is `queued`, `processing`, `published` (with `platformPostId`), `refused`, `outcome_unknown`, `missed` or `cancelled`,
@@ -446,13 +450,19 @@ Every route reads only what the signed-in person owns; another person's project 
   written from (pillar, blog, tool pages).
 - `GET api/social/content/projects/{id}/research` says which of the project's crawls (`site`, `partner`, `competitor`) the
   index can be read from now, and why not where it cannot. Nothing is crawled.
-- `GET api/social/content/projects/{id}/pages/{pageId}` is the page's video script, if one is saved, and the newest run.
+- `GET api/social/content/projects/{id}/pages/{pageId}` is the page's video script, if one is saved, with the newest run in
+  `run` when it wrote a script, and the newest post written for each network in `posts`
+  (`{ "network", "versionId", "writtenAt", "body": { "text" } }`), with the newest run in `postsRun` when it wrote posts.
 - `GET api/social/content/projects/{id}/pages/{pageId}/target` is `{ "url": "..." }`, the page's published address found in
   the crawl of the site, or null when no one page is it.
 - `POST api/social/content/projects/{id}/pages/{pageId}/video-script` with
   `{ "provider", "length", "shape", "onCamera", "research": [...], "imagePrompts" }` writes the script through Content
   Creator's Repurpose and replaces the one saved under the page. 202 with `jobId`; the screen is told when it ends
   (`contentChanged`). 403 until the AI terms are accepted.
+- `POST api/social/content/projects/{id}/pages/{pageId}/posts` with `{ "provider", "networks": ["facebook"] }` writes one
+  post for each network named (`facebook`, `instagram`, `linkedin`; LinkedIn's serves a Page and a profile) with Content
+  Creator's own writer and replaces the ones saved under the page for those networks. Nothing is posted. 202 with `jobId`,
+  as the video script; 400 for a network no post is written for.
 - `PUT api/social/content/projects/{id}/pages/{pageId}/video-script` with `{ "versionId", "title", "scenes", "caption" }`
   saves a person's edits as a new version; 409 when a newer one exists.
 - `PUT api/social/content/projects/{id}/brief` with `{ "version", "changes" }` saves the Brief through Content Creator's own

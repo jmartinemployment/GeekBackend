@@ -35,7 +35,7 @@ public sealed class ContentProjectsController(
     IGccOwnProjectRepository own,
     HttpGccRepository projects,
     GccDeclaredUrlValidator index,
-    GccPublishedAddresses published,
+    IContentPageAddress addresses,
     GccJobStore jobs,
     GccProjectsController contentCreator,
     ContentRunWatch watch,
@@ -163,13 +163,17 @@ public sealed class ContentProjectsController(
     [HttpGet("{id:guid}/pages/{pageId:guid}/target")]
     public async Task<IActionResult> Target(Guid id, Guid pageId, CancellationToken ct)
     {
-        var (_, project, refusal) = await OwnProjectAsync(id, ct);
+        var (_, userId, refusal) = await PersonAsync(ct);
         if (refusal is not null) return refusal;
-        if (project!.ProjectSiteRunId is not Guid siteRun) return Ok(new { url = (string?)null });
 
-        var (source, unreadable) = await SourceAsync(id, pageId, ct);
-        if (unreadable is not null) return unreadable;
-        return Ok(new { url = await published.OfAsync(siteRun, source!, ct) });
+        var address = await addresses.OfAsync(userId, id, pageId, ct);
+        if (address.IsSuccess) return Ok(new { url = address.Value });
+        return Failure(address.ErrorCode switch
+        {
+            SocialFailureCodes.NotFound => StatusCodes.Status404NotFound,
+            SocialFailureCodes.StoreUnavailable => StatusCodes.Status503ServiceUnavailable,
+            _ => StatusCodes.Status400BadRequest,
+        }, address.Error!, address.ErrorCode);
     }
 
     // ----- what is written -----
@@ -330,15 +334,6 @@ public sealed class ContentProjectsController(
             Error = live?.Error ?? run.Error,
             Result = Parsed(result),
         };
-    }
-
-    private async Task<(GccRepurposeSource? Source, IActionResult? Refusal)> SourceAsync(Guid projectId, Guid pageId, CancellationToken ct)
-    {
-        var page = await projects.GetArtifactAsync(pageId, ct);
-        if (page is null || page.ProjectId != projectId) return (null, NoSuchPage());
-        var written = (await projects.ListVersionsAsync(pageId, ct)).FirstOrDefault();
-        var (source, refusal) = GccRepurpose.SourceOf(page, written?.BodyDocumentJson);
-        return source is null ? (null, Invalid(refusal!)) : (source, null);
     }
 
     private async Task<(Guid TenantId, string UserId, IActionResult? Refusal)> PersonAsync(CancellationToken ct)
