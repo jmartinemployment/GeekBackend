@@ -179,6 +179,7 @@ public class SocialRouteTenantIsolationTests
         "POST comments/{id:guid}/rerun",
         "POST comments/{id:guid}/react",
         "POST posts",
+        "POST accounts/{id:guid}/videos/start",
         "DELETE held-posts/{id:guid}",
     };
 
@@ -250,6 +251,10 @@ public class SocialRouteTenantIsolationTests
             Platforms = new List<string> { SocialPlatforms.Facebook },
         }, Ct),
         "POST posts" => controller.Publish(new SocialController.PublishBody { AccountId = rows.AccountId, Post = LinkPost() }, Ct),
+        "POST accounts/{id:guid}/videos/start" => controller.StartVideo(rows.AccountId, new SocialVideoUploadRequest
+        {
+            Title = "A test", FileBytes = 10, ContentType = "video/mp4", MadeForKids = false, SyntheticMedia = false,
+        }, Ct),
         "GET audit" => controller.Audit(rows.AccountId, null, Ct),
         _ => throw new ArgumentOutOfRangeException(nameof(route), route, "Not in the route table."),
     };

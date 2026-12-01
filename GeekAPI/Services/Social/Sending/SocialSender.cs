@@ -64,6 +64,28 @@ public sealed class SocialSender
         return result;
     }
 
+    /// <summary>
+    /// Opens a video's upload. No audit row is written: nothing is on the platform until the file reaches it, which the
+    /// person's browser does. A failure is logged and returned.
+    /// </summary>
+    public async Task<Result<SocialVideoUploadStart>> StartVideoUploadAsync(
+        SocialAccount account, SocialToken token, SocialVideoUploadRequest request, CancellationToken ct = default)
+    {
+        var uploader = _services.GetKeyedService<ISocialVideoUploader>(account.Platform);
+        if (uploader is null)
+        {
+            _logger.LogError("No video uploader is registered for {Platform}; nothing was opened for account {AccountId}.", account.Platform, account.Id);
+            return Result<SocialVideoUploadStart>.Failure(
+                $"GeekSocial cannot upload a video to {account.Platform}.", SocialFailureCodes.NotSupported);
+        }
+
+        var result = await uploader.StartAsync(account, token, request, ct).ConfigureAwait(false);
+        if (!result.IsSuccess)
+            _logger.LogError("A video upload on {Platform} for account {AccountId} was not opened: {Code}. {Error}", account.Platform, account.Id, result.ErrorCode, result.Error);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
+        return result;
+    }
+
     public async Task<Result<SocialReactionResult>> ReactAsync(
         SocialAccount account, SocialToken token, SocialReactionRequest request, string? actorUserId, CancellationToken ct = default)
     {

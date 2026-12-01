@@ -254,10 +254,10 @@ The redirect address must be listed under this app's own Auth tab, Authorized re
 
 ## Connecting a YouTube channel
 
-Built and unit-tested against Google's documented answers; **not yet proven against Google**. The Google Cloud project
-exists (2026-12-01: YouTube Data API v3 on, External, In production, scope `youtube.force-ssl`, which Google lists as
-sensitive, so an unverified-app warning shows and 100 people in all can connect until Google verifies it); its OAuth
-client and keys are being entered. While GeekAPI lacks `GEEK_SOCIAL_YOUTUBE_CLIENT_ID` and
+Built and unit-tested against Google's documented answers; **proven against Google on 2026-12-01**: a brand
+channel was connected. The Google Cloud project has the YouTube Data API v3 on, is External and In production, with scope
+`youtube.force-ssl`, which Google lists as sensitive, so an unverified-app warning shows and 100 people in all can connect
+until Google verifies it. While GeekAPI lacks `GEEK_SOCIAL_YOUTUBE_CLIENT_ID` and
 `GEEK_SOCIAL_YOUTUBE_CLIENT_SECRET`, both routes answer `not_configured`, naming the missing variables.
 
 1. `POST api/social/connect/youtube/start` with `{ "redirectUri": "https://geek-social.geekatyourspot.com/connect/youtube/callback" }`
@@ -284,6 +284,25 @@ client and keys are being entered. While GeekAPI lacks `GEEK_SOCIAL_YOUTUBE_CLIE
 - Disconnecting a channel revokes the Google sign-in, unless another connected channel holds the same one (see
   `DELETE api/social/accounts/{id}`).
 - While the Google project's consent screen is in "Testing", Google's refresh tokens last 7 days.
+
+### Sending a finished video to YouTube
+
+`POST api/social/accounts/{id}/videos/start` with `title`, `description`, `fileBytes`, `contentType` (`video/...`),
+`madeForKids` and `syntheticMedia` (both required; YouTube asks for them) opens one upload and answers `{ "uploadUrl" }`.
+The browser then `PUT`s the file to that address: the file never reaches GeekAPI or Vercel and is kept on neither.
+
+- The upload is always **private** and notifies no subscriber. Google's default for a missing privacy is public, so it is
+  always sent.
+- The Reviewer passes the title and description first (422 `review_refused`); no link may be in them yet.
+- Before opening, Google is asked which channel the sign-in is for; anything but exactly this channel is 403 `forbidden`.
+- The address must be Google's own upload path at `https://www.googleapis.com`; any other is 503 `platform_rejected`.
+- A network with no video upload is 422 `not_supported`. 429 `rate_limited` for `uploadLimitExceeded` or `quotaExceeded`
+  (100 uploads a day for the whole Google project).
+- Nothing is stored yet, and no audit row is written: opening an upload puts nothing on YouTube.
+- **Not proven yet:** Google's upload page shows the file being sent with an `Authorization` header and does not say
+  whether it is required; a browser sends it without one. The page `/connect/youtube/test-video` proves it with one
+  private video. A permission check (preflight) to the upload path allows `PUT` from a browser (2026-12-01).
+- GeekSocial makes no video (Jeff, 2026-12-01: "DO NOT BUILD THE VIDEO CREATION INSIDE THIS PROJECT").
 
 The app's Accounts page has "Connect a YouTube channel"; Google returns to `/connect/youtube/callback`, which must be
 listed under the OAuth client's Authorized redirect URIs in the Google Cloud console.

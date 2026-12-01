@@ -19,6 +19,12 @@ public sealed class YouTubeOptions
     /// </summary>
     public const string Scope = "https://www.googleapis.com/auth/youtube.force-ssl";
 
+    /// <summary>
+    /// GeekSocial's own address. It is sent as <c>Origin</c> when an upload is opened, because the file is then sent from a
+    /// page at this address; Google's upload page says nothing about browsers, so the first real upload settles it.
+    /// </summary>
+    public const string ScreenOrigin = "https://geek-social.geekatyourspot.com";
+
     public string? ClientId { get; init; }
 
     /// <summary>Proves the app at Google's token endpoint. It travels in a form body only and is never logged.</summary>

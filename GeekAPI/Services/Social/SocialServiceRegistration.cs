@@ -216,8 +216,8 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialWebhookRemover>(
             SocialPlatforms.LinkedInMember,
             (sp, _) => (LinkedInMemberConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.LinkedInMember));
-        // YouTube channels: the connect only, until a Google Cloud project with an OAuth client exists and a first real
-        // connect proves it. Its client logs nothing itself; every failure is logged by the caller.
+        // YouTube channels: the connect (first real one 2026-12-01) and the opening of a video upload. Its client logs
+        // nothing itself; every failure is logged by the caller.
         services.AddSingleton(YouTubeOptions.FromEnvironment());
         services.AddHttpClient<YouTubeClient>(client =>
         {
@@ -236,6 +236,11 @@ public static class SocialServiceRegistration
         services.AddKeyedScoped<ISocialAccessRevoker>(
             SocialPlatforms.YouTube,
             (sp, _) => (YouTubeAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.YouTube));
+        services.AddKeyedScoped<ISocialVideoUploader>(
+            SocialPlatforms.YouTube,
+            (sp, _) => new YouTubeVideoUploader(
+                (YouTubeAccountConnector)sp.GetRequiredKeyedService<ISocialAccountConnector>(SocialPlatforms.YouTube),
+                sp.GetRequiredService<YouTubeClient>()));
         services.AddKeyedScoped<ISocialPublisher>(
             SocialPlatforms.Facebook,
             (sp, _) => new MetaPublisher(sp.GetRequiredService<MetaGraphClient>(), sp.GetRequiredService<TimeProvider>()));

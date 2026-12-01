@@ -455,6 +455,24 @@ public sealed class SocialController : ControllerBase
         return published.Value!.Violations is { } violations ? Refused(violations) : Ok(published.Value.Value);
     }
 
+    // ----- Videos -----
+
+    /// <summary>
+    /// Opens a private upload for a finished video and answers the address the browser sends the file to. GeekAPI never
+    /// receives the file. 422 not_supported on a network with no video upload.
+    /// </summary>
+    [HttpPost("accounts/{id:guid}/videos/start")]
+    public async Task<IActionResult> StartVideo(Guid id, [FromBody] SocialVideoUploadRequest body, CancellationToken ct)
+    {
+        var (tenantId, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+
+        var started = await _actions.StartVideoUploadAsync(tenantId, id, body, UserId(), ct);
+        if (!started.IsSuccess)
+            return Failure(started.Error!, started.ErrorCode);
+        return started.Value!.Violations is { } violations ? Refused(violations) : Ok(started.Value.Value);
+    }
+
     // ----- Held posts -----
 
     /// <summary>The tenant's held posts, newest first, each with its accounts and what became of each send.</summary>

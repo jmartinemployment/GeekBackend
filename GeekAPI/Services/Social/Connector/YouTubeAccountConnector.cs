@@ -21,10 +21,10 @@ namespace GeekAPI.Services.Social.Connector;
 /// request asks for <c>access_type=offline</c>, which is what makes Google return a refresh token, and <c>prompt=consent</c>,
 /// because without it Google returns a refresh token only on the first authorization.
 /// <para>
-/// Not proven against Google: no Google Cloud project with an OAuth client for GeekSocial exists yet. Each step follows
-/// Google's OAuth web-server guide, the YouTube authentication guide, and the channels and channels.list pages as read on
-/// 2026-11-29. The first real connect settles what they leave open: whether <c>youtube.force-ssl</c> is enough for
-/// channels.list, and which channel <c>mine=true</c> returns for a login with several (brand) channels.
+/// First real connect 2026-12-01: <c>youtube.force-ssl</c> is enough for channels.list, and for a brand channel chosen on
+/// Google's own screen <c>mine=true</c> answered one channel. Each step follows Google's OAuth web-server guide, the YouTube
+/// authentication guide, and the channels and channels.list pages as read on 2026-11-29. A login that owns several channels
+/// has not been connected.
 /// </para>
 /// </remarks>
 public sealed class YouTubeAccountConnector : ISocialAccountConnector, ISocialWebhookRemover, ISocialAccessRevoker

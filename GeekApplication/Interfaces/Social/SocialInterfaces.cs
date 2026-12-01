@@ -28,6 +28,17 @@ public interface ISocialPublisher
         SocialAccount account, SocialToken token, SocialPostRequest request, CancellationToken ct = default);
 }
 
+/// <summary>Opens the upload of a finished video on one account. The file itself never passes through GeekSocial.</summary>
+public interface ISocialVideoUploader
+{
+    /// <summary>
+    /// Opens a private upload on exactly this account, notifying no subscriber. One attempt. Nothing is on the platform until
+    /// the file is sent to the address it answers with.
+    /// </summary>
+    Task<Result<SocialVideoUploadStart>> StartAsync(
+        SocialAccount account, SocialToken token, SocialVideoUploadRequest request, CancellationToken ct = default);
+}
+
 /// <summary>Reads comments and turns webhook deliveries into <see cref="EngagementEvent"/> rows.</summary>
 public interface ISocialEngagementReader
 {

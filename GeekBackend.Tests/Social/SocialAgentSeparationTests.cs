@@ -58,6 +58,7 @@ public class SocialAgentSeparationTests
             var taken = Taken(type).ToList();
             Assert.DoesNotContain(typeof(ISocialModelClient), taken);
             Assert.DoesNotContain(typeof(ISocialPublisher), taken);
+            Assert.DoesNotContain(typeof(ISocialVideoUploader), taken);
             Assert.DoesNotContain(typeof(ISocialEngagementWriter), taken);
             Assert.DoesNotContain(typeof(ISocialEngagementReader), taken);
         }
@@ -66,7 +67,8 @@ public class SocialAgentSeparationTests
     [Fact]
     public void Only_the_sender_may_take_a_platform_writer()
     {
-        var writers = TypesTaking(typeof(ISocialPublisher)).Concat(TypesTaking(typeof(ISocialEngagementWriter)));
+        var writers = TypesTaking(typeof(ISocialPublisher)).Concat(TypesTaking(typeof(ISocialVideoUploader)))
+            .Concat(TypesTaking(typeof(ISocialEngagementWriter)));
 
         Assert.All(writers, t => Assert.Equal("GeekAPI.Services.Social.Sending", t.Namespace));
     }

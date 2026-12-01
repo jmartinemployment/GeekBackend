@@ -8,7 +8,7 @@ using GeekApplication.Results;
 namespace GeekAPI.Services.Social.YouTube;
 
 /// <summary>
-/// One HTTP call to Google: the OAuth token endpoint, or a YouTube Data API v3 read. The access token travels in the
+/// One HTTP call to Google: the OAuth token endpoint, a YouTube Data API v3 read, or the opening of one video upload. The access token travels in the
 /// Authorization header and the client secret and refresh token in a form body, never in an address. A failure is a
 /// failed Result carrying a <see cref="SocialFailureCodes"/> value; its message names the HTTP status and, where Google
 /// gives one, a fixed error word (an OAuth error such as <c>invalid_grant</c>, or a Data API reason such as
@@ -91,6 +91,72 @@ public sealed partial class YouTubeClient
         return await ReadAsync(request, ct).ConfigureAwait(false);
     }
 
+    /// <summary>The path every upload address Google answers with must be on, at https://www.googleapis.com.</summary>
+    public const string UploadPath = "/upload/youtube/v3/videos";
+
+    /// <summary>
+    /// Opens a resumable upload: <c>POST /upload/youtube/v3/videos?uploadType=resumable</c> with the video's words as JSON and
+    /// the file's size and type in <c>X-Upload-Content-Length</c> and <c>X-Upload-Content-Type</c>. Google answers 200 with
+    /// the upload's address in <c>Location</c>. An address anywhere but Google's own upload path is refused, so a browser is
+    /// never told to send a person's video to another host. One attempt.
+    /// </summary>
+    public async Task<Result<Uri>> OpenUploadAsync(
+        string part, string json, long fileBytes, string contentType, SocialToken accessToken, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post, $"{UploadPath.TrimStart('/')}?uploadType=resumable&part={part}&notifySubscribers=false")
+        {
+            Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Reveal());
+        request.Headers.Add("X-Upload-Content-Length", fileBytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        request.Headers.Add("X-Upload-Content-Type", contentType);
+        request.Headers.Add("Origin", YouTubeOptions.ScreenOrigin);
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            return Result<Uri>.Failure("Google could not be reached.", SocialFailureCodes.PlatformUnavailable);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result<Uri>.Failure("Google did not answer in time.", SocialFailureCodes.PlatformUnavailable);
+        }
+
+        using (response)
+        {
+            if (response.StatusCode != HttpStatusCode.OK)
+            {
+                var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                string? word = null;
+                try
+                {
+                    using var document = JsonDocument.Parse(body);
+                    word = ErrorWord(document.RootElement);
+                }
+                catch (JsonException)
+                {
+                }
+
+                var described = word is null
+                    ? $"Google refused the call (HTTP {(int)response.StatusCode})."
+                    : $"Google refused the call (HTTP {(int)response.StatusCode}, {word}).";
+                return Result<Uri>.Failure(described, CodeFor(response.StatusCode, word));
+            }
+
+            var address = response.Headers.Location;
+            return address is { IsAbsoluteUri: true } && address.Scheme == Uri.UriSchemeHttps && address.IsDefaultPort
+                && address.Host == "www.googleapis.com" && address.AbsolutePath == UploadPath && address.UserInfo.Length == 0
+                ? Result<Uri>.Success(address)
+                : Result<Uri>.Failure(
+                    "Google's answer named no upload address of its own, so no file was asked for.", SocialFailureCodes.PlatformRejected);
+        }
+    }
+
     private async Task<Result<JsonElement>> ReadAsync(HttpRequestMessage request, CancellationToken ct)
     {
         HttpResponseMessage response;
@@ -147,7 +213,7 @@ public sealed partial class YouTubeClient
     {
         "invalid_grant" => SocialFailureCodes.TokenInvalid,
         "invalid_client" or "unauthorized_client" => SocialFailureCodes.NotConfigured,
-        "quotaExceeded" => SocialFailureCodes.RateLimited,
+        "quotaExceeded" or "uploadLimitExceeded" => SocialFailureCodes.RateLimited,
         _ => status switch
         {
             HttpStatusCode.Unauthorized => SocialFailureCodes.TokenInvalid,

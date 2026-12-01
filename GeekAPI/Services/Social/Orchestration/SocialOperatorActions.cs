@@ -254,6 +254,49 @@ public sealed class SocialOperatorActions
     }
 
     /// <summary>
+    /// Opens a private upload for a finished video a person is about to send. The Reviewer checks its title and description
+    /// first; a refusal opens nothing. The file goes from the person's browser to the address this answers with.
+    /// </summary>
+    public async Task<Result<SocialReviewed<SocialVideoUploadStart>>> StartVideoUploadAsync(
+        Guid tenantId, Guid accountId, SocialVideoUploadRequest video, string actorUserId, CancellationToken ct)
+    {
+        var account = await _store.GetAccountAsync(tenantId, accountId, ct).ConfigureAwait(false);
+        if (!account.IsSuccess)
+            return Pass<SocialReviewed<SocialVideoUploadStart>>(account.Error, account.ErrorCode, "load the account");
+        if (account.Value!.Status != SocialAccountStatuses.Connected)
+            return Result<SocialReviewed<SocialVideoUploadStart>>.Failure("The account must be reconnected before it can post.", SocialFailureCodes.TokenInvalid);
+        if (account.Value.SendsDisabled)
+            return Result<SocialReviewed<SocialVideoUploadStart>>.Failure("Sends are paused for this account.", SocialFailureCodes.Conflict);
+
+        var valid = SocialVideoUploadValidator.Validate(video);
+        if (!valid.IsSuccess)
+            return Result<SocialReviewed<SocialVideoUploadStart>>.Failure(valid.Error!, valid.ErrorCode!);
+
+        var review = _reviewer.Review(new OutboundText
+        {
+            Kind = OutboundTextKinds.Post,
+            Platform = account.Value.Platform,
+            Text = valid.Value!.Description.Length == 0 ? valid.Value.Title : $"{valid.Value.Title}\n{valid.Value.Description}",
+            ApprovedLinks = new List<string>(),
+        });
+        if (!review.IsSuccess)
+            return Result<SocialReviewed<SocialVideoUploadStart>>.Failure(review.Error!, review.ErrorCode ?? SocialFailureCodes.InvalidRequest);
+        if (!review.Value!.Passed)
+            return Result<SocialReviewed<SocialVideoUploadStart>>.Success(SocialReviewed<SocialVideoUploadStart>.Refused(review.Value.Violations));
+
+        var token = await _tokens.GetTokenAsync(tenantId, accountId, ct).ConfigureAwait(false);
+        if (!token.IsSuccess)
+            return Pass<SocialReviewed<SocialVideoUploadStart>>(token.Error, token.ErrorCode, "get the token");
+
+        var started = await _sender.StartVideoUploadAsync(account.Value, token.Value!, valid.Value, ct).ConfigureAwait(false);
+        if (!started.IsSuccess)
+            return Result<SocialReviewed<SocialVideoUploadStart>>.Failure(started.Error!, started.ErrorCode!);
+
+        _logger.LogInformation("Account {AccountId}: a private video upload was opened by {UserId}.", accountId, actorUserId);
+        return Result<SocialReviewed<SocialVideoUploadStart>>.Success(SocialReviewed<SocialVideoUploadStart>.Made(started.Value!));
+    }
+
+    /// <summary>
     /// Holds a post for a chosen time. GeekSocial keeps it and sends it then, the same way for every network: the network is
     /// asked to publish at that moment, never to schedule. The same checks as a post sent now run first (the account is
     /// connected and not paused, the post is the shape the network takes, the Reviewer passes the text), and they run again
