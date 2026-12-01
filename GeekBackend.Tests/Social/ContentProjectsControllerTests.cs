@@ -45,6 +45,8 @@ public sealed class ContentProjectsControllerTests
     private static readonly ContentProjectsController.WriteVideoScriptRequest ShortTallMe =
         new("OpenAi", "short", "tall", "me", null);
 
+    private static readonly ContentProjectsController.WritePostsRequest OnFacebook = new("OpenAi", ["facebook"]);
+
     // ----- whose -----
 
     [Fact]
@@ -77,6 +79,7 @@ public sealed class ContentProjectsControllerTests
         Assert.IsType<ForbidResult>(await controller.List(Ct));
         Assert.IsType<ForbidResult>(await controller.Get(own.Project!.Id, Ct));
         Assert.IsType<ForbidResult>(await controller.WriteVideoScript(own.Project.Id, Guid.NewGuid(), ShortTallMe, Ct));
+        Assert.IsType<ForbidResult>(await controller.WritePosts(own.Project.Id, Guid.NewGuid(), OnFacebook, Ct));
         Assert.Empty(own.AskedAs);
     }
 
@@ -95,6 +98,7 @@ public sealed class ContentProjectsControllerTests
             await controller.Page(project.Id, page.Id, Ct),
             await controller.Target(project.Id, page.Id, Ct),
             await controller.WriteVideoScript(project.Id, page.Id, ShortTallMe, Ct),
+            await controller.WritePosts(project.Id, page.Id, OnFacebook, Ct),
             await controller.SaveVideoScript(project.Id, page.Id, new VideoScriptEdit(Guid.NewGuid(), "T", [], null), Ct),
         ];
 
@@ -222,6 +226,30 @@ public sealed class ContentProjectsControllerTests
     }
 
     [Fact]
+    public async Task A_page_shows_the_newest_post_for_each_network_and_the_run_that_wrote_them()
+    {
+        var project = Project();
+        var page = Page(project.Id);
+        var older = Page(project.Id) with { Type = "facebook", ParentArtifactId = page.Id, LatestVersionAtUtc = DateTime.UtcNow.AddDays(-2) };
+        var newer = older with { Id = Guid.NewGuid(), LatestVersionAtUtc = DateTime.UtcNow };
+        var elsewhere = older with { Id = Guid.NewGuid(), Type = "linkedin", ParentArtifactId = Guid.NewGuid() };
+        var run = Routes.Job(project.Id) with { RequestedTypes = ["facebook"], Status = "failed", Error = "Refused: a figure.", SourcePageId = page.Id };
+        var repo = new Repo(project, null)
+        {
+            Artifacts = [page, older, newer, elsewhere], Page = newer, PageBody = """{"text":"Which ad worked?"}""", LatestRepurpose = run,
+        };
+
+        var body = Json(await Controller(new Own(project), repo).Page(project.Id, page.Id, Ct));
+
+        var post = Assert.Single(body.GetProperty("posts").EnumerateArray());
+        Assert.Equal("facebook", post.GetProperty("network").GetString());
+        Assert.Equal("Which ad worked?", post.GetProperty("body").GetProperty("text").GetString());
+        Assert.Equal("Refused: a figure.", body.GetProperty("postsRun").GetProperty("error").GetString());
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("run").ValueKind);
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("script").ValueKind);
+    }
+
+    [Fact]
     public async Task A_page_that_is_not_on_the_project_or_is_a_piece_under_one_is_a_404()
     {
         var project = Project();
@@ -273,6 +301,43 @@ public sealed class ContentProjectsControllerTests
     }
 
     [Fact]
+    public async Task Writing_posts_starts_content_creators_own_repurpose_for_just_the_networks_asked_for()
+    {
+        var project = Project();
+        var page = Page(project.Id);
+        var repo = new Repo(project, Routes.Create(project.Id)) { Page = page, PageBody = PageBody };
+
+        var accepted = Assert.IsType<AcceptedResult>(await Controller(new Own(project), repo)
+            .WritePosts(project.Id, page.Id, new("OpenAi", ["linkedin", "facebook", "facebook"]), Ct));
+
+        var start = Assert.Single(repo.Starts);
+        Assert.Equal(["facebook", "linkedin"], start.RequestedTypes.Order());
+        Assert.Equal(page.Id, start.SourcePageId);
+        Assert.Equal(start.Id, JsonSerializer.SerializeToElement(accepted.Value, Web).GetProperty("jobId").GetGuid());
+        await repo.Failed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("pillar")]
+    [InlineData("email")]
+    [InlineData("youtube")]
+    [InlineData("Facebook")]
+    public async Task A_network_no_post_is_written_for_is_refused_and_nothing_starts(string? network)
+    {
+        var project = Project();
+        var page = Page(project.Id);
+        var repo = new Repo(project, null) { Page = page, PageBody = PageBody };
+
+        var refused = await Controller(new Own(project), repo)
+            .WritePosts(project.Id, page.Id, new("OpenAi", network is null ? null : [network]), Ct);
+
+        Assert.Equal(400, Assert.IsType<ObjectResult>(refused).StatusCode);
+        Assert.Empty(repo.Starts);
+    }
+
+    [Fact]
     public async Task Nothing_is_sent_to_the_ai_provider_before_the_ai_terms_are_accepted()
     {
         var project = Project();
@@ -280,8 +345,10 @@ public sealed class ContentProjectsControllerTests
         var repo = new Repo(project, null) { Page = page, PageBody = PageBody };
 
         var refused = await Controller(new Own(project), repo, acceptedAiTerms: false).WriteVideoScript(project.Id, page.Id, ShortTallMe, Ct);
+        var refusedPosts = await Controller(new Own(project), repo, acceptedAiTerms: false).WritePosts(project.Id, page.Id, OnFacebook, Ct);
 
         Assert.Equal(403, Assert.IsType<ObjectResult>(refused).StatusCode);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(refusedPosts).StatusCode);
         Assert.Empty(repo.Starts);
     }
 
@@ -444,6 +511,32 @@ public sealed class ContentProjectsControllerTests
 
         Assert.Equal([("contentChanged", page, project, string.Empty)], realtime.Sent);
         Assert.Equal([Tenant], realtime.Tenants);
+    }
+
+    [Fact]
+    public async Task A_wait_for_a_run_that_has_already_ended_or_is_not_here_ends_at_once()
+    {
+        var jobs = new GccJobStore();
+        var ended = jobs.Create("generate", Guid.NewGuid(), Routes.Sub);
+        jobs.Complete(ended.Id, new { });
+
+        await jobs.WhenEndedAsync(ended.Id).WaitAsync(TimeSpan.FromSeconds(10));
+        await jobs.WhenEndedAsync(Guid.NewGuid()).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task Every_wait_for_one_run_ends_with_it_and_another_runs_does_not()
+    {
+        var jobs = new GccJobStore();
+        var job = jobs.Create("generate", Guid.NewGuid(), Routes.Sub);
+        var other = jobs.Create("generate", Guid.NewGuid(), Routes.Sub);
+        var (first, second, still) = (jobs.WhenEndedAsync(job.Id), jobs.WhenEndedAsync(job.Id), jobs.WhenEndedAsync(other.Id));
+        Assert.False(first.IsCompleted);
+
+        jobs.Complete(job.Id, new { });
+
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(still.IsCompleted);
     }
 
     // ----- helpers -----

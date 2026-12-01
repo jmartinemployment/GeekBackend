@@ -8,6 +8,9 @@ public class GccJobStore
 {
     private readonly ConcurrentDictionary<Guid, GccJob> _jobs = new();
 
+    /// <summary>One signal for each running job something is waiting on. Removed when it is given.</summary>
+    private readonly ConcurrentDictionary<Guid, TaskCompletionSource> _waiting = new();
+
     /// <summary>
     /// How long a finished job stays readable. The terminal hub event carries the result, and nothing
     /// reads a job back afterwards except a late JoinGccGenerate from a reconnecting client, which
@@ -52,9 +55,24 @@ public class GccJobStore
 
     public GccJob? Get(Guid id) => _jobs.TryGetValue(id, out var j) ? j : null;
 
+    /// <summary>Ends when the job does, and at once for a job that has ended or is not here. Nothing asks again and again.</summary>
+    public Task WhenEndedAsync(Guid id)
+    {
+        var signal = _waiting.GetOrAdd(id, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        // Read after the signal is kept, so a job that ends between the two still gives it.
+        if (Get(id) is not { CompletedAtUtc: null }) Signal(id);
+        return signal.Task;
+    }
+
+    private void Signal(Guid id)
+    {
+        if (_waiting.TryRemove(id, out var signal)) signal.TrySetResult();
+    }
+
     private void Update(Guid id, Func<GccJob, GccJob> mutator)
     {
-        _jobs.AddOrUpdate(id, _ => throw new KeyNotFoundException(), (_, cur) => mutator(cur));
+        var job = _jobs.AddOrUpdate(id, _ => throw new KeyNotFoundException(), (_, cur) => mutator(cur));
+        if (job.CompletedAtUtc is not null) Signal(id);
     }
 }
 

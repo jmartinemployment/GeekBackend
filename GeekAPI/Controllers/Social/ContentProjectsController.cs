@@ -132,7 +132,7 @@ public sealed class ContentProjectsController(
         });
     }
 
-    /// <summary>One page: the script written from it, and the newest run from it.</summary>
+    /// <summary>One page: the script and the posts written from it, and the newest run from it.</summary>
     [HttpGet("{id:guid}/pages/{pageId:guid}")]
     public async Task<IActionResult> Page(Guid id, Guid pageId, CancellationToken ct)
     {
@@ -154,6 +154,8 @@ public sealed class ContentProjectsController(
                 ? null
                 : new { VersionId = version.Id, WrittenAt = version.CreatedAtUtc, Body = Parsed(version.BodyDocumentJson) },
             Run = run is null || !run.RequestedTypes.Any(GccVideoScript.IsType) ? null : RunView(run),
+            Posts = await PostsUnderAsync(page.Id, artifacts, ct),
+            PostsRun = run is null || !run.RequestedTypes.Any(IsPost) ? null : RunView(run),
         });
     }
 
@@ -183,27 +185,27 @@ public sealed class ContentProjectsController(
     public async Task<IActionResult> WriteVideoScript(
         Guid id, Guid pageId, [FromBody] WriteVideoScriptRequest? request, CancellationToken ct)
     {
-        var (tenantId, _, refusal) = await OwnProjectAsync(id, ct);
-        if (refusal is not null) return refusal;
+        return await RepurposeAsync(id, pageId, new GccProjectsController.RepurposeRequest(
+            [GccChannelTypes.VideoScript], request?.Provider, request?.ImagePrompts ?? false,
+            new GccVideoScriptRequest(request?.Length, request?.Shape, request?.OnCamera, request?.Research)), ct);
+    }
 
-        var tenant = await social.GetTenantAsync(tenantId, ct);
-        if (!tenant.IsSuccess)
-            return Failure(StatusCodes.Status503ServiceUnavailable, tenant.Error ?? "Your account could not be loaded.", tenant.ErrorCode);
-        if (tenant.Value!.AiConsentAcceptedAt is null)
-            return Failure(StatusCodes.Status403Forbidden, "Accept the AI terms before GeekSocial sends a page to the AI provider.", SocialFailureCodes.Forbidden);
+    /// <param name="Networks">The networks to write a post for, each one of <see cref="PostNetworks"/>.</param>
+    public sealed record WritePostsRequest(string? Provider, IReadOnlyList<string>? Networks);
 
-        contentCreator.ControllerContext = ControllerContext;
-        var answer = await contentCreator.Repurpose(
-            id, pageId,
-            new GccProjectsController.RepurposeRequest(
-                [GccChannelTypes.VideoScript], request?.Provider, request?.ImagePrompts ?? false,
-                new GccVideoScriptRequest(request?.Length, request?.Shape, request?.OnCamera, request?.Research)),
-            ct);
+    /// <summary>
+    /// Writes one post for each network asked for from one page, as Content Creator's Repurpose does, and replaces the
+    /// ones saved under the page for those networks. 202 with the run; the screen is told when it ends. Nothing is posted.
+    /// </summary>
+    [HttpPost("{id:guid}/pages/{pageId:guid}/posts")]
+    public async Task<IActionResult> WritePosts(Guid id, Guid pageId, [FromBody] WritePostsRequest? request, CancellationToken ct)
+    {
+        var asked = (request?.Networks ?? []).Distinct(StringComparer.Ordinal).ToList();
+        if (asked.Count == 0) return Invalid("Choose at least one network to write for.");
+        if (asked.FirstOrDefault(network => !PostNetworks.Contains(network)) is { } unknown)
+            return Invalid($"Content Creator writes no post for \"{unknown}\". It writes for {string.Join(", ", PostNetworks)}.");
 
-        if (answer is not AcceptedResult accepted) return Said(answer);
-        var jobId = JsonSerializer.SerializeToElement(accepted.Value).GetProperty("jobId").GetGuid();
-        _ = watch.WatchAsync(tenantId, id, pageId, jobId);
-        return Accepted(new { jobId, projectId = id, pageId, status = Running });
+        return await RepurposeAsync(id, pageId, new GccProjectsController.RepurposeRequest(asked, request!.Provider), ct);
     }
 
     /// <summary>
@@ -253,6 +255,55 @@ public sealed class ContentProjectsController(
     }
 
     // ----- shared -----
+
+    /// <summary>
+    /// The networks a post is written for, as Content Creator's writer stores them. Its one LinkedIn post serves a
+    /// company Page and a person's profile.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> PostNetworks = [SocialPlatforms.Facebook, SocialPlatforms.Instagram, "linkedin"];
+
+    private static bool IsPost(string type) => PostNetworks.Contains(type, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Starts Content Creator's own Repurpose of one page, and the watch that tells the screen when it ends.</summary>
+    private async Task<IActionResult> RepurposeAsync(Guid id, Guid pageId, GccProjectsController.RepurposeRequest request, CancellationToken ct)
+    {
+        var (tenantId, _, refusal) = await OwnProjectAsync(id, ct);
+        if (refusal is not null) return refusal;
+
+        var tenant = await social.GetTenantAsync(tenantId, ct);
+        if (!tenant.IsSuccess)
+            return Failure(StatusCodes.Status503ServiceUnavailable, tenant.Error ?? "Your account could not be loaded.", tenant.ErrorCode);
+        if (tenant.Value!.AiConsentAcceptedAt is null)
+            return Failure(StatusCodes.Status403Forbidden, "Accept the AI terms before GeekSocial sends a page to the AI provider.", SocialFailureCodes.Forbidden);
+
+        contentCreator.ControllerContext = ControllerContext;
+        var answer = await contentCreator.Repurpose(id, pageId, request, ct);
+
+        if (answer is not AcceptedResult accepted) return Said(answer);
+        var jobId = JsonSerializer.SerializeToElement(accepted.Value).GetProperty("jobId").GetGuid();
+        _ = watch.WatchAsync(tenantId, id, pageId, jobId);
+        return Accepted(new { jobId, projectId = id, pageId, status = Running });
+    }
+
+    /// <summary>The newest post under the page for each network that has one.</summary>
+    private async Task<IReadOnlyList<object>> PostsUnderAsync(Guid pageId, IReadOnlyList<GccArtifactDto> artifacts, CancellationToken ct)
+    {
+        var newest = PostNetworks
+            .Select(network => (Network: network, Post: artifacts
+                .Where(a => a.ParentArtifactId == pageId && string.Equals(a.Type, network, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(a => a.LatestVersionAtUtc ?? a.CreatedAtUtc)
+                .FirstOrDefault()))
+            .Where(found => found.Post is not null);
+
+        var posts = new List<object>();
+        foreach (var (network, post) in newest)
+        {
+            if ((await projects.ListVersionsAsync(post!.Id, ct)).FirstOrDefault() is not { } version) continue;
+            posts.Add(new { Network = network, VersionId = version.Id, WrittenAt = version.CreatedAtUtc, Body = Parsed(version.BodyDocumentJson) });
+        }
+
+        return posts;
+    }
 
     private static bool IsPage(GccArtifactDto artifact) =>
         artifact.ParentArtifactId is null && GccRepurpose.IsSourceType(artifact.Type);
