@@ -32,6 +32,12 @@ public interface IVpsMediaClient
 
     /// <summary>Deletes one of the tenant's files and its sidecar. not_found when the tenant has no such file.</summary>
     Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct);
+
+    /// <summary>
+    /// Queues a transcription of one of the tenant's uploads for one run's step. The server answers at once and reports the result
+    /// later, naming the step's log. not_found when the tenant has no such upload; the same step queued twice is one job.
+    /// </summary>
+    Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct);
 }
 
 /// <summary>
@@ -84,6 +90,26 @@ public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings set
             {
                 HttpStatusCode.NoContent => Result<bool>.Success(true),
                 HttpStatusCode.NotFound => Result<bool>.Failure("Your workspace has no file with that id.", RepurposingFailureCodes.NotFound),
+                _ => Unavailable<bool>(route, $"answered {(int)response.StatusCode}"),
+            };
+        }
+        catch (Exception ex) when (IsTransportFailure(ex, ct))
+        {
+            return Unavailable<bool>(route, ex.GetType().Name);
+        }
+    }
+
+    public async Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct)
+    {
+        if (!settings.Configured) return NotConfigured<bool>();
+        const string route = "internal/transcriptions";
+        try
+        {
+            using var response = await http.PostAsJsonAsync(route, new { tenantId, workflowId, stepLogId, mediaId }, Json, ct).ConfigureAwait(false);
+            return response.StatusCode switch
+            {
+                HttpStatusCode.Accepted => Result<bool>.Success(true),
+                HttpStatusCode.NotFound => Result<bool>.Failure("The upload is no longer on the media server.", RepurposingFailureCodes.NotFound),
                 _ => Unavailable<bool>(route, $"answered {(int)response.StatusCode}"),
             };
         }

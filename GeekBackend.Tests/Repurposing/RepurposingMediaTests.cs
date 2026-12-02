@@ -237,6 +237,9 @@ public sealed class RepurposingMediaTests
             Deleted.Add((tenantId, mediaId));
             return Task.FromResult(Result<bool>.Success(true));
         }
+
+        public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) =>
+            throw new NotSupportedException();
     }
 
     private static RepurposingMediaController Routes(Server server, References references, RepurposingMediaSettings? settings = null, long quota = Quota)
@@ -391,7 +394,7 @@ public sealed class RepurposingMediaTests
 
     // ----- The internal routes -----
 
-    private sealed class Heard : IRepurposeProgressNotifier
+    internal sealed class Heard : IRepurposeProgressNotifier
     {
         public List<(Guid Tenant, Guid Media)> Stored { get; } = [];
 
@@ -401,7 +404,14 @@ public sealed class RepurposingMediaTests
             return Task.CompletedTask;
         }
 
-        public Task WorkflowProgressAsync(Guid tenantId, Guid workflowId, string status, string currentStep, long? stepLogSeq, CancellationToken ct) => throw new NotSupportedException();
+        public List<(Guid Workflow, string Status, string Step)> Progress { get; } = [];
+
+        public Task WorkflowProgressAsync(Guid tenantId, Guid workflowId, string status, string currentStep, long? stepLogSeq, CancellationToken ct)
+        {
+            Progress.Add((workflowId, status, currentStep));
+            return Task.CompletedTask;
+        }
+
         public Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct) => throw new NotSupportedException();
     }
 
@@ -409,7 +419,9 @@ public sealed class RepurposingMediaTests
     {
         var context = new DefaultHttpContext();
         if (caller is not null) context.Items[ApiCallerKeys.CallerItem] = caller;
-        return new RepurposingMediaInternalController(new OneTenant { Exists = tenantExists }, references ?? new References(false), heard)
+        return new RepurposingMediaInternalController(
+            new OneTenant { Exists = tenantExists }, references ?? new References(false), heard, new RepurposeWorkQueue(),
+            NullLogger<RepurposingMediaInternalController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = context },
         };

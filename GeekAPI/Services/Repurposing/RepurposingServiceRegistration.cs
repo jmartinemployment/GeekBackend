@@ -43,6 +43,7 @@ public static class RepurposingServiceRegistration
         services.AddScoped<RepurposeOrchestrator>();
         services.AddSingleton(RepurposeWorkerSettings.From(readEnvironment));
         services.AddSingleton<RepurposeLeaseTimers>();
+        services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();
 

@@ -64,6 +64,7 @@ public sealed class RepurposeWorkflowProcessor(
     HttpGccRepository projects,
     IGeekCrawlerRagClient rag,
     RepurposeOrchestrator orchestrator,
+    RepurposeVpsHandoff vps,
     IRepurposeProgressNotifier notifier,
     RepurposeWorkerSettings settings,
     TimeProvider clock,
@@ -141,6 +142,10 @@ public sealed class RepurposeWorkflowProcessor(
             var outputs = RepurposeOutputs.From(workflow);
             switch (step)
             {
+                case RepurposeWorkflowSteps.VpsTranscription:
+                    // The media server has the workflow from here; its report queues it again at the brief.
+                    await vps.TranscribeAsync(workflow, lockId, ct).ConfigureAwait(false);
+                    return ProcessOutcome.Finished;
                 case RepurposeWorkflowSteps.IngestionAgent:
                 {
                     var run = await ContextAsync(workflow, lockId, outputs, ingestion: true, ct).ConfigureAwait(false);
@@ -186,7 +191,7 @@ public sealed class RepurposeWorkflowProcessor(
                     return ProcessOutcome.Finished;
                 }
                 default:
-                    throw new RepurposeStepException($"The worker has no phase for step {step}: a video run waits for the media server (Step 4).");
+                    throw new RepurposeStepException($"The worker has no phase for step {step}: cutting a video's clips is not built yet.");
             }
 
             await NotifyAsync(workflow, ct).ConfigureAwait(false);
@@ -236,7 +241,7 @@ public sealed class RepurposeWorkflowProcessor(
                 sourceTitle = outputs.Page?.Title;
                 break;
             default:
-                throw new RepurposeStepException($"A {workflow.SourceType} run waits for the media server (Step 4).");
+                throw new RepurposeStepException($"A {workflow.SourceType} run's brief is not built yet: it is written from the transcript, which comes next.");
         }
 
         return new RepurposeRunContext(workflow, lockId, ragOwner, sourceText, sourceTitle, corpora, active.Value!);

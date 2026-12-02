@@ -85,7 +85,15 @@ public class RepurposeWorkerTests
         public Task<Result<RepurposeWorkflow>> GetAsync(Guid tenantId, Guid workflowId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<RepurposeWorkflow>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> WaitForVpsAsync(Guid workflowId, WaitForVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public List<WaitForVpsCommand> Waits { get; } = [];
+
+        public Task<Result<RepurposeWorkflow>> WaitForVpsAsync(Guid workflowId, WaitForVpsCommand command, CancellationToken ct = default)
+        {
+            Waits.Add(command);
+            Workflow = Workflow with { Status = RepurposeWorkflowStatuses.WaitingForVps, WorkerLockId = null };
+            return Task.FromResult(Result<RepurposeWorkflow>.Success(Workflow));
+        }
+
         public Task<Result<RepurposeWorkflow>> ResumeAfterVpsAsync(Guid tenantId, Guid workflowId, ResumeAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RepurposeWorkflow>> FailAfterVpsAsync(Guid tenantId, Guid workflowId, FailAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid tenantId, Guid mediaId, CancellationToken ct = default) => throw new NotSupportedException();
@@ -116,6 +124,27 @@ public class RepurposeWorkerTests
         public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
+    /// <summary>A media server these runs never reach: a text run has no step on it.</summary>
+    private sealed class NoMediaServer : GeekAPI.Services.Repurposing.Media.IVpsMediaClient
+    {
+        public Task<Result<GeekAPI.Services.Repurposing.Media.TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    /// <summary>A media server that takes every transcription; the uploads it was asked for are kept.</summary>
+    private sealed class TakingMediaServer : GeekAPI.Services.Repurposing.Media.IVpsMediaClient
+    {
+        public List<Guid> Queued { get; } = [];
+        public Task<Result<GeekAPI.Services.Repurposing.Media.TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct)
+        {
+            Queued.Add(mediaId);
+            return Task.FromResult(Result<bool>.Success(true));
+        }
+    }
+
     private sealed class Notices : IRepurposeProgressNotifier
     {
         public List<(string Status, string Step)> Progress { get; } = [];
@@ -139,13 +168,14 @@ public class RepurposeWorkerTests
         stored?.Brief is null ? null : stored.BriefJson(), stored?.Post is null ? null : stored.EditorialJson(), stored?.Script is null ? null : stored.VideoJson(),
         null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
 
-    private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(Store store, RoutedModel model)
+    private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(Store store, RoutedModel model, GeekAPI.Services.Repurposing.Media.IVpsMediaClient? media = null)
     {
         var (orchestrator, _) = Build(model);
         var notices = new Notices();
         var processor = new RepurposeWorkflowProcessor(
             store, new Tenants(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
-            new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator, notices,
+            new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
+            new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, NullLogger<RepurposeVpsHandoff>.Instance), notices,
             new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1), TimeProvider.System, NullLogger<RepurposeWorkflowProcessor>.Instance);
         return (processor, notices);
     }
@@ -279,14 +309,30 @@ public class RepurposeWorkerTests
     }
 
     [Fact]
-    public async Task A_video_run_has_no_phase_yet_and_fails_saying_so()
+    public async Task A_video_run_at_its_transcription_is_handed_to_the_media_server_and_the_worker_lets_go()
     {
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.VpsTranscription) with { SourceType = RepurposeSourceTypes.Video });
+        var run = TextWorkflow(RepurposeWorkflowSteps.VpsTranscription) with { SourceType = RepurposeSourceTypes.Video, SourceMediaId = Guid.NewGuid() };
+        var store = new Store(run);
+        var server = new TakingMediaServer();
+        var (processor, _) = Processor(store, new RoutedModel(), server);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Equal(RepurposeWorkflowSteps.VpsTranscription, Assert.Single(store.Waits).Step);
+        Assert.Equal(run.SourceMediaId, Assert.Single(server.Queued));
+        Assert.Empty(store.Fails);
+        Assert.Empty(store.Releases);
+    }
+
+    [Fact]
+    public async Task A_video_run_past_its_brief_has_no_phase_yet_and_fails_saying_so()
+    {
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.VpsFfmpegSlicing) with { SourceType = RepurposeSourceTypes.Video });
         var (processor, _) = Processor(store, new RoutedModel());
 
         await processor.ProcessAsync(store.Workflow.Id, default);
 
-        Assert.Contains("media server", Assert.Single(store.Fails).Error, StringComparison.Ordinal);
+        Assert.Contains("not built yet", Assert.Single(store.Fails).Error, StringComparison.Ordinal);
     }
 
     // ----- timers and settings -----
