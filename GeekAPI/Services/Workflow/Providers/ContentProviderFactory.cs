@@ -8,6 +8,14 @@ public interface IContentProviderFactory
 {
     IContentGenerationProvider Get(LlmProviderType providerType);
     IContentGenerationProvider GetDefault();
+
+    /// <summary>
+    /// The provider's tool turn, through <see cref="Get"/> and so behind the same kill switch. A provider that does not call tools
+    /// (Groq) is refused, never swapped for one that does.
+    /// </summary>
+    IToolCallingProvider GetToolCalling(LlmProviderType providerType) =>
+        Get(providerType) as IToolCallingProvider
+        ?? throw new ContentGenerationException($"{providerType} does not call tools; choose OpenAi or Anthropic for the agents.");
 }
 
 /// <summary>

@@ -202,6 +202,8 @@ builder.Services.AddSocialAgents();
 builder.Services.AddSocialSending();
 // GeekSocial's Content screen over the Content Creator's services registered above.
 builder.Services.AddSocialContent();
+// Geek-Social-v2 (plans in Geek-Social-v2/plans/multi-agent-repurposing-and-uploader.md): its store over repo/repurposing/*.
+GeekAPI.Services.Repurposing.RepurposingServiceRegistration.AddRepurposing(builder.Services);
 builder.Services.AddScoped<GeekAPI.Services.Rag.RagLibrary>();
 // Geek-CRM: geek_crm on GeekRepository through repo/crm/* (docs/GEEK-CRM-DATA-MODEL.md).
 builder.Services.AddScoped<GeekApplication.Interfaces.Crm.ICrmStore>(sp =>
@@ -311,6 +313,17 @@ builder.Services.AddAuthorizationBuilder()
                 (claim.Type is "scope" or "scp")
                 && claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
                     .Contains(GeekAPI.Auth.GeekSocialAuthConstants.ManageScope, StringComparer.Ordinal)));
+    })
+    // Geek-Social-v2's routes and hub (api/repurposing/*, /hubs/repurpose). Same reading of the scope claim.
+    .AddPolicy(GeekAPI.Auth.RepurposingAuthConstants.ManagePolicy, policy =>
+    {
+        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+        policy.RequireAuthenticatedUser();
+        policy.RequireAssertion(context =>
+            context.User.Claims.Any(static claim =>
+                (claim.Type is "scope" or "scp")
+                && claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Contains(GeekAPI.Auth.RepurposingAuthConstants.ManageScope, StringComparer.Ordinal)));
     });
 
 var geekCrawlerRagUrl = (Environment.GetEnvironmentVariable("GEEK_CRAWLER_RAG_URL") ?? "").Trim().TrimEnd('/');
@@ -429,6 +442,7 @@ app.MapControllers();
 app.MapHub<GeekCrawlerRealtimeHub>("/hubs/geek-crawler-realtime");
 app.MapHub<WorkflowRealtimeHub>("/hubs/workflow-realtime");
 app.MapHub<GeekAPI.Controllers.Social.Hubs.SocialRealtimeHub>("/hubs/social-realtime");
+app.MapHub<GeekAPI.Controllers.Repurposing.Hubs.RepurposeHub>(GeekAPI.Controllers.Repurposing.Hubs.RepurposeHub.Path);
 
 // Workflow: loads persisted projects/clients from GeekRepository at startup.
 await app.HydrateWorkflowAsync();

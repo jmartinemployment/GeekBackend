@@ -28,8 +28,18 @@ public class AnthropicSendsNoTemperatureTests
     {
         var dto = typeof(AnthropicProvider)
             .GetNestedTypes(BindingFlags.NonPublic | BindingFlags.Public)
-            .Single(t => t.Name.Contains("Request"));
+            .Single(t => t.Name == "AnthropicRequest");
         return dto.GetProperty("Temperature", BindingFlags.Public | BindingFlags.Instance)!;
+    }
+
+    [Fact]
+    public void The_tool_turn_request_has_no_temperature_to_send()
+    {
+        var dto = typeof(AnthropicProvider)
+            .GetNestedTypes(BindingFlags.NonPublic | BindingFlags.Public)
+            .Single(t => t.Name == "AnthropicToolRequest");
+
+        Assert.Null(dto.GetProperty("Temperature", BindingFlags.Public | BindingFlags.Instance));
     }
 
     [Fact]

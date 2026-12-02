@@ -1,0 +1,416 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using GeekAPI.HttpClients;
+using GeekAPI.Services.Repurposing;
+using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.Repurposing.Tools;
+using GeekAPI.Services.Workflow.Domain.Enums;
+using GeekAPI.Services.Workflow.Providers;
+using GeekApplication.Interfaces.ContentCreator;
+using GeekApplication.Interfaces.Repurposing;
+using GeekApplication.Models.ContentCreator;
+using GeekApplication.Models.Repurposing;
+using GeekApplication.Results;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using Microsoft.SemanticKernel;
+using static GeekBackend.Tests.Repurposing.RepurposeOrchestratorTests;
+
+namespace GeekBackend.Tests.Repurposing;
+
+/// <summary>
+/// The durable half: a claimed workflow goes through its phases and leaves its drafts; a phase's outputs are written when it ends; a
+/// step that cannot go on fails the workflow with its reason; a lost lock stops it without writing; a shutdown releases it; a held
+/// lock is looked at again when it lapses. Also the tools' arguments as the model sends them, and the article's schema as offered.
+/// </summary>
+public class RepurposeWorkerTests
+{
+    private static readonly Guid Owner = Guid.Parse("aaaaaaaa-0000-0000-0000-00000000000a");
+
+    private sealed class Store(RepurposeWorkflow workflow) : IRepurposeWorkflowStore
+    {
+        public RepurposeWorkflow Workflow { get; private set; } = workflow;
+        public string ClaimOutcome { get; init; } = WorkflowClaimOutcomes.Claimed;
+        public DateTimeOffset? HeldUntil { get; init; }
+        public string? AdvanceRefusal { get; init; }
+        public List<AdvanceWorkflowCommand> Advances { get; } = [];
+        public List<FailWorkflowCommand> Fails { get; } = [];
+        public List<ReleaseWorkflowCommand> Releases { get; } = [];
+        public CompleteWorkflowCommand? Completed { get; private set; }
+
+        public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default) =>
+            Task.FromResult(Result<WorkflowClaim>.Success(ClaimOutcome == WorkflowClaimOutcomes.Claimed
+                ? new WorkflowClaim(ClaimOutcome, Workflow with { WorkerLockId = command.LockId }, DateTimeOffset.UtcNow.AddSeconds(command.LeaseSeconds), RepurposeWorkflowStatuses.InProgress)
+                : new WorkflowClaim(ClaimOutcome, null, HeldUntil, Workflow.Status)));
+
+        public Task<Result<WorkflowLease>> RenewLockAsync(Guid workflowId, RenewWorkflowLockCommand command, CancellationToken ct = default) =>
+            Task.FromResult(Result<WorkflowLease>.Success(new WorkflowLease(DateTimeOffset.UtcNow.AddSeconds(command.LeaseSeconds))));
+
+        public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default)
+        {
+            if (AdvanceRefusal is { } code) return Task.FromResult(Result<RepurposeWorkflow>.Failure("Refused.", code));
+            Advances.Add(command);
+            Workflow = Workflow with
+            {
+                CurrentStep = command.ToStep,
+                ContentBrief = command.ContentBrief ?? Workflow.ContentBrief,
+                EditorialOutputs = command.EditorialOutputs ?? Workflow.EditorialOutputs,
+                VideoOutputs = command.VideoOutputs ?? Workflow.VideoOutputs,
+                QaReport = command.QaReport ?? Workflow.QaReport,
+            };
+            return Task.FromResult(Result<RepurposeWorkflow>.Success(Workflow));
+        }
+
+        public Task<Result<RepurposeWorkflow>> FailAsync(Guid workflowId, FailWorkflowCommand command, CancellationToken ct = default)
+        {
+            Fails.Add(command);
+            return Task.FromResult(Result<RepurposeWorkflow>.Success(Workflow with { Status = RepurposeWorkflowStatuses.Failed }));
+        }
+
+        public Task<Result<RepurposeWorkflow>> ReleaseAsync(Guid workflowId, ReleaseWorkflowCommand command, CancellationToken ct = default)
+        {
+            Releases.Add(command);
+            return Task.FromResult(Result<RepurposeWorkflow>.Success(Workflow));
+        }
+
+        public Task<Result<IReadOnlyList<HeldPost>>> CompleteWithHeldPostsAsync(Guid workflowId, CompleteWorkflowCommand command, CancellationToken ct = default)
+        {
+            Completed = command;
+            return Task.FromResult(Result<IReadOnlyList<HeldPost>>.Success(command.Posts.Select(p => new HeldPost(
+                Guid.NewGuid(), Workflow.TenantId, workflowId, p.Platform, p.PostType, p.Title, p.BodyText, p.MediaId, p.CarouselSlides, p.Hashtags,
+                HeldPostStatuses.Draft, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)).ToList()));
+        }
+
+        public Task<Result<RepurposeWorkflow>> CreateAsync(Guid tenantId, CreateRepurposeWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RepurposeWorkflow>> GetAsync(Guid tenantId, Guid workflowId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<RepurposeWorkflow>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RepurposeWorkflow>> WaitForVpsAsync(Guid workflowId, WaitForVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RepurposeWorkflow>> ResumeAfterVpsAsync(Guid tenantId, Guid workflowId, ResumeAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RepurposeWorkflow>> FailAfterVpsAsync(Guid tenantId, Guid workflowId, FailAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid tenantId, Guid mediaId, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class Tenants : IRepurposingTenantStore
+    {
+        public Task<Result<RepurposingTenant>> GetAsync(Guid tenantId, CancellationToken ct = default) =>
+            Task.FromResult(Result<RepurposingTenant>.Success(new RepurposingTenant(tenantId, Owner, "Geek", 1, DateTimeOffset.UtcNow)));
+        public Task<Result<RepurposingTenant>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RepurposingTenant>> CreateAsync(CreateRepurposingTenantCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class Ctas : IRepurposingCtaStore
+    {
+        public Task<Result<IReadOnlyList<RepurposingCta>>> ListAsync(Guid tenantId, bool activeOnly, int limit, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<RepurposingCta>>.Success(
+                [new RepurposingCta(Cta, tenantId, "Close review", "Offer a review of the close.", "https://site.test/review", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)]));
+        public Task<Result<RepurposingCta>> GetAsync(Guid tenantId, Guid ctaId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RepurposingCta>> CreateAsync(Guid tenantId, SaveRepurposingCtaCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RepurposingCta>> UpdateAsync(Guid tenantId, Guid ctaId, SaveRepurposingCtaCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid ctaId, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class NoProjects : IGccOwnProjectRepository
+    {
+        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class Notices : IRepurposeProgressNotifier
+    {
+        public List<(string Status, string Step)> Progress { get; } = [];
+        public List<Guid> Posts { get; } = [];
+        public Task WorkflowProgressAsync(Guid tenantId, Guid workflowId, string status, string currentStep, long? stepLogSeq, CancellationToken ct)
+        {
+            lock (Progress) Progress.Add((status, currentStep));
+            return Task.CompletedTask;
+        }
+        public Task MediaStoredAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
+        public Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct)
+        {
+            lock (Posts) Posts.Add(heldPostId);
+            return Task.CompletedTask;
+        }
+    }
+
+    private static RepurposeWorkflow TextWorkflow(string step, RepurposeOutputs? stored = null) => new(
+        Guid.NewGuid(), Tenant, RepurposeSourceTypes.Text, null, null, null, null, SourceText, "Closing faster",
+        RepurposeWorkflowStatuses.Queued, step,
+        stored?.Brief is null ? null : stored.BriefJson(), stored?.Post is null ? null : stored.EditorialJson(), stored?.Script is null ? null : stored.VideoJson(),
+        null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
+
+    private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(Store store, RoutedModel model)
+    {
+        var (orchestrator, _) = Build(model);
+        var notices = new Notices();
+        var processor = new RepurposeWorkflowProcessor(
+            store, new Tenants(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
+            new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator, notices,
+            new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1), TimeProvider.System, NullLogger<RepurposeWorkflowProcessor>.Instance);
+        return (processor, notices);
+    }
+
+    [Fact]
+    public async Task A_text_run_goes_from_its_brief_to_its_drafts_writing_each_phase_when_it_ends()
+    {
+        var model = new RoutedModel()
+            .On(RepurposeSpecialists.Orchestrator,
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.SourceBrief)), RoutedModel.Submit(Done),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.Article), Delegate(RepurposeSpecialists.Script)),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.Post), Delegate(RepurposeSpecialists.Carousel)),
+                RoutedModel.Submit(Done))
+            .On(RepurposeSpecialists.SourceBrief, RoutedModel.Submit(TextBrief))
+            .On(RepurposeSpecialists.Article, RoutedModel.Submit(ArticleJson))
+            .On(RepurposeSpecialists.Script, RoutedModel.Submit(ScriptJson))
+            .On(RepurposeSpecialists.Post, RoutedModel.Submit(PostJson))
+            .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(CarouselJson));
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent));
+        var (processor, notices) = Processor(store, model);
+
+        var outcome = await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Null(outcome.LookAgainAt);
+        Assert.Empty(store.Fails);
+        Assert.Equal(
+            [(RepurposeWorkflowSteps.IngestionAgent, RepurposeWorkflowSteps.ParallelGeneration),
+             (RepurposeWorkflowSteps.ParallelGeneration, RepurposeWorkflowSteps.ChannelQaAgent),
+             (RepurposeWorkflowSteps.ChannelQaAgent, RepurposeWorkflowSteps.PlannerInsertion)],
+            store.Advances.Select(a => (a.FromStep, a.ToStep)));
+        Assert.NotNull(store.Advances[0].ContentBrief);
+        Assert.Null(store.Advances[0].EditorialOutputs);
+        Assert.True(store.Advances[2].QaReport!.Value.GetProperty("passed").GetBoolean());
+
+        var posts = store.Completed!.Posts;
+        Assert.Equal([HeldPostTypes.Article, HeldPostTypes.AuthorityPost, HeldPostTypes.CarouselPdf, HeldPostTypes.ShortScript], posts.Select(p => p.PostType));
+        Assert.EndsWith("Close review", posts[0].BodyText, StringComparison.Ordinal);
+        Assert.Equal("Why the close drags", posts[0].Title);
+        Assert.Equal(["accounting", "monthEnd", "finance"], posts[1].Hashtags!.Value.EnumerateArray().Select(t => t.GetString()));
+        Assert.Equal(6, posts[2].CarouselSlides!.Value.GetArrayLength());
+        Assert.StartsWith("Hook: Your close takes 9 days.", posts[3].BodyText, StringComparison.Ordinal);
+        Assert.Equal(4, notices.Posts.Count);
+        Assert.Equal((RepurposeWorkflowStatuses.Completed, RepurposeWorkflowSteps.Done), notices.Progress[^1]);
+    }
+
+    [Fact]
+    public void The_cta_frozen_at_qa_is_what_the_article_draft_closes_on()
+    {
+        var stored = Written();
+        stored.Cta = new ChosenCta(Cta.ToString(), "Book the close review", "https://site.test/review");
+        var workflow = TextWorkflow(RepurposeWorkflowSteps.PlannerInsertion, stored);
+
+        var posts = RepurposeWorkflowProcessor.PostsOf(workflow, RepurposeOutputs.From(workflow));
+
+        Assert.EndsWith("Book the close review", posts[0].BodyText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Pieces_still_failing_after_their_revision_fail_the_workflow_at_qa_with_the_rules_they_broke()
+    {
+        var stored = Written();
+        stored.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(BadPostJson).RootElement, "linkedin_post_agent");
+        var model = new RoutedModel()
+            .On(RepurposeSpecialists.Orchestrator, RoutedModel.Turn(Delegate(RepurposeSpecialists.ChannelQa)), RoutedModel.Turn(Revise(RepurposeSpecialists.Post)), RoutedModel.Submit(Done))
+            .On(RepurposeSpecialists.ChannelQa, RoutedModel.Submit("""{"revisions":[{"agent":"linkedin_post_agent","instructions":"Use a full stop."}]}"""))
+            .On(RepurposeSpecialists.Post, RoutedModel.Submit(BadPostJson));
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.ChannelQaAgent, stored));
+        var (processor, notices) = Processor(store, model);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        var fail = Assert.Single(store.Fails);
+        Assert.Equal(RepurposeWorkflowSteps.ChannelQaAgent, fail.FailureStep);
+        Assert.Contains("after their one revision", fail.Error, StringComparison.Ordinal);
+        Assert.Contains("linkedin_post_agent em_dash", fail.Error, StringComparison.Ordinal);
+        Assert.Empty(store.Advances);
+        Assert.Null(store.Completed);
+        Assert.Equal(RepurposeWorkflowStatuses.Failed, notices.Progress[^1].Status);
+    }
+
+    [Fact]
+    public async Task A_lock_lost_at_a_write_stops_the_run_without_writing_a_failure()
+    {
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.ChannelQaAgent, Written())) { AdvanceRefusal = RepurposingFailureCodes.LockLost };
+        var (processor, _) = Processor(store, new RoutedModel());
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Empty(store.Fails);
+        Assert.Empty(store.Releases);
+    }
+
+    [Fact]
+    public async Task A_workflow_another_worker_holds_is_looked_at_again_when_its_lease_lapses()
+    {
+        var until = DateTimeOffset.UtcNow.AddSeconds(42);
+        var model = new RoutedModel();
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent)) { ClaimOutcome = WorkflowClaimOutcomes.Held, HeldUntil = until };
+        var (processor, _) = Processor(store, model);
+
+        var outcome = await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Equal(until, outcome.LookAgainAt);
+        Assert.Empty(model.Requests);
+    }
+
+    [Fact]
+    public async Task A_shutdown_mid_phase_releases_the_workflow_and_writes_no_failure()
+    {
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = new RoutedModel()
+            .On(RepurposeSpecialists.Orchestrator, RoutedModel.Turn(Delegate(RepurposeSpecialists.SourceBrief)))
+            .OnCancellable(RepurposeSpecialists.SourceBrief, async (_, ct) =>
+            {
+                asked.SetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+                throw new InvalidOperationException("Unreachable.");
+            });
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent));
+        var (processor, _) = Processor(store, model);
+        using var stopping = new CancellationTokenSource();
+
+        var run = processor.ProcessAsync(store.Workflow.Id, stopping.Token);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await stopping.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Single(store.Releases);
+        Assert.Empty(store.Fails);
+        Assert.Empty(store.Advances);
+    }
+
+    [Fact]
+    public async Task A_video_run_has_no_phase_yet_and_fails_saying_so()
+    {
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.VpsTranscription) with { SourceType = RepurposeSourceTypes.Video });
+        var (processor, _) = Processor(store, new RoutedModel());
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Contains("media server", Assert.Single(store.Fails).Error, StringComparison.Ordinal);
+    }
+
+    // ----- timers and settings -----
+
+    [Fact]
+    public void A_lease_timer_wakes_once_just_past_the_lapse_and_a_later_one_replaces_it()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-02T12:00:00Z"));
+        var queue = new RepurposeWorkQueue();
+        using var timers = new RepurposeLeaseTimers(queue, clock);
+        var workflow = Guid.NewGuid();
+
+        timers.LookAgainAt(workflow, clock.GetUtcNow().AddSeconds(5));
+        timers.LookAgainAt(workflow, clock.GetUtcNow().AddSeconds(20));
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.False(queue.Reader.TryRead(out _));
+
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(queue.Reader.TryRead(out var woken));
+        Assert.Equal(workflow, woken);
+        Assert.False(queue.Reader.TryRead(out _));
+        Assert.Equal(0, timers.Armed);
+    }
+
+    [Fact]
+    public void The_sweep_waits_out_railways_overlap_and_draining_and_two_leases()
+    {
+        var settings = RepurposeWorkerSettings.From(name => name switch
+        {
+            "RAILWAY_DEPLOYMENT_OVERLAP_SECONDS" => "20",
+            "RAILWAY_DEPLOYMENT_DRAINING_SECONDS" => "30",
+            _ => null,
+        });
+
+        Assert.Equal(TimeSpan.FromSeconds(20 + 30 + 180), settings.SweepDelay);
+        Assert.Equal(TimeSpan.FromSeconds(180), RepurposeWorkerSettings.From(_ => null).SweepDelay);
+        Assert.Throws<InvalidOperationException>(() => RepurposeWorkerSettings.From(name => name == "RAILWAY_DEPLOYMENT_DRAINING_SECONDS" ? "soon" : null));
+    }
+
+    // ----- tools as the model calls them -----
+
+    private sealed class OneAgentModel(params ToolTurnReply[] turns) : IContentGenerationProvider, IToolCallingProvider
+    {
+        private readonly Queue<ToolTurnReply> _turns = new(turns);
+        public List<ToolTurnRequest> Requests { get; } = [];
+        public LlmProviderType ProviderType => LlmProviderType.OpenAi;
+        public string ModelFor(ChatCompletionRequest request) => "gpt-4.1";
+        public Task<ChatCompletionResult> CompleteAsync(ChatCompletionRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<ToolTurnReply> CompleteTurnAsync(ToolTurnRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(_turns.Dequeue());
+        }
+    }
+
+    private sealed class OneAgentFactory(OneAgentModel model) : IContentProviderFactory
+    {
+        public IContentGenerationProvider Get(LlmProviderType providerType) => model;
+        public IContentGenerationProvider GetDefault() => model;
+    }
+
+    private static ToolTurnReply Reply(string name, string args) =>
+        new(null, [new LlmToolCall(Guid.NewGuid().ToString("N"), name, args)], "gpt-4.1", 1, 1, "tool_calls");
+
+    private static AgentRunInput Input() => new(Guid.NewGuid(), "lock", RepurposeWorkflowSteps.ParallelGeneration, 1, JsonDocument.Parse("{}").RootElement, "Write.", null);
+
+    [Fact]
+    public async Task Slides_sent_as_the_model_writes_them_are_read_by_name()
+    {
+        var model = new OneAgentModel(
+            Reply("channel-fit_slides", """{"title":"Shorter close","slides":[{"heading":"Step 1","body":"Reconcile."},{"heading":"Step 2","body":"Close."}]}"""),
+            Reply("result-submit", $$"""{"output":{{CarouselJson}}}"""));
+        var runner = new RepurposeAgentRunner(new OneAgentFactory(model), RepurposingAgentSettings.From(_ => "OpenAi"), new RecordedStepLogs(), TimeProvider.System);
+        var brief = Written().Brief!;
+
+        await runner.RunAsync(RepurposeSpecialists.CarouselSpec(new BriefTools(brief, SourceText), new ChannelTools(new Fits(2)), false), Input(), default);
+
+        var fitted = JsonDocument.Parse(model.Requests[1].Messages.OfType<ToolTurnResultMessage>().Single().Content).RootElement;
+        Assert.Equal(2, fitted.GetProperty("slides").GetInt32());
+        Assert.Equal([2], fitted.GetProperty("tooFull").EnumerateArray().Select(n => n.GetInt32()));
+    }
+
+    [Fact]
+    public async Task The_article_is_offered_its_section_schema_with_the_definitions_at_the_top_of_the_tool()
+    {
+        var model = new OneAgentModel(Reply("result-submit", $$"""{"output":{{ArticleJson}}}"""));
+        var runner = new RepurposeAgentRunner(new OneAgentFactory(model), RepurposingAgentSettings.From(_ => "OpenAi"), new RecordedStepLogs(), TimeProvider.System);
+        var brief = Written().Brief!;
+
+        await runner.RunAsync(RepurposeSpecialists.ArticleSpec(new BriefTools(brief, SourceText), new CtaTools([]), false), Input(), default);
+
+        var submit = JsonNode.Parse(model.Requests[0].Tools.Single(t => t.Name == "result-submit").InputSchemaJson)!;
+        Assert.NotNull(submit["$defs"]!["section"]);
+        Assert.Null(submit["properties"]!["output"]!["$defs"]);
+        Assert.Equal("#/$defs/section", submit["properties"]!["output"]!["properties"]!["lede"]!["$ref"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void The_source_and_cta_tools_say_only_what_the_run_holds()
+    {
+        var source = new SourceTools(SourceText);
+        Assert.True(JsonDocument.Parse(source.CheckQuote("reconcile every  day, not every month.".Replace("reconcile", "Reconcile", StringComparison.Ordinal))).RootElement.GetProperty("found").GetBoolean());
+        Assert.False(JsonDocument.Parse(source.CheckQuote("Reconcile every week.")).RootElement.GetProperty("found").GetBoolean());
+        Assert.Equal(1, JsonDocument.Parse(source.FindInSource("matching")).RootElement.GetProperty("matches").GetArrayLength());
+        Assert.Throws<ToolRefusedException>(() => source.ReadSource(SourceText.Length, 10));
+
+        var ctas = JsonDocument.Parse(new CtaTools(
+            [new RepurposingCta(Cta, Tenant, "Close review", "Offer a review.", "https://site.test/review", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)]).ListCtas()).RootElement;
+        var listed = ctas.GetProperty("ctas")[0];
+        Assert.Equal(Cta.ToString(), listed.GetProperty("id").GetString());
+        Assert.False(listed.TryGetProperty("targetUrl", out _));
+
+        var brief = new BriefTools(Written().Brief!, SourceText);
+        Assert.Equal(["70%"], JsonDocument.Parse(brief.CheckFigures("It took 9 days for 70% of firms.")).RootElement.GetProperty("unsupported").EnumerateArray().Select(f => f.GetString()));
+        Assert.Throws<ToolRefusedException>(() => brief.Citation("c1"));
+    }
+
+    [Fact]
+    public void A_script_draft_reads_as_the_author_records_it()
+    {
+        var script = RepurposingSchemas.Parse<ScriptOutput>(JsonDocument.Parse(ScriptJson).RootElement, "script_agent");
+
+        Assert.Equal(
+            "Hook: Your close takes 9 days.\n\n1. Daily matching cut it to 4 days.\n   B-roll: Spreadsheet\n\n2. Reconcile every day.\n   B-roll: Calendar\n\nClose: Read the whole piece.",
+            RepurposeWorkflowProcessor.ScriptText(script));
+    }
+}

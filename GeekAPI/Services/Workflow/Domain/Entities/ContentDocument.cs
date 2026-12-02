@@ -48,6 +48,8 @@ public sealed record Run(
 /// projection. Do not write a second one.</item>
 /// <item><c>ContentCreator/Guardrail/ContentGuardrail.CleanParagraph</c> — an unhandled type
 /// bypasses cliché/filler cleaning entirely.</item>
+/// <item><c>Repurposing/Agents/ChannelQaJudge.RunsOf</c> — Geek-Social-v2's pass/fail check; an
+/// unhandled type raises there rather than passing unread.</item>
 /// </list>
 ///
 /// <para><b>The converter is declared here, not registered per call site.</b> This type is abstract,

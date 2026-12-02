@@ -1,0 +1,378 @@
+using System.Text;
+using System.Text.Json;
+using GeekAPI.HttpClients;
+using GeekAPI.Services.ContentCreator;
+using GeekAPI.Services.GeekCrawler;
+using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.Repurposing.Tools;
+using GeekAPI.Services.Workflow.Services;
+using GeekApplication.Interfaces.ContentCreator;
+using GeekApplication.Interfaces.Repurposing;
+using GeekApplication.Models.Repurposing;
+using GeekApplication.Results;
+
+namespace GeekAPI.Services.Repurposing;
+
+/// <summary>How one claim of a workflow came out, for the worker: nothing more to do, or a lock held until a time it should look again.</summary>
+public sealed record ProcessOutcome(DateTimeOffset? LookAgainAt)
+{
+    public static readonly ProcessOutcome Finished = new((DateTimeOffset?)null);
+}
+
+/// <summary>The worker's lease: how long a claim lasts, how often it is renewed, and when the one sweep after a start runs.</summary>
+public sealed record RepurposeWorkerSettings(int LeaseSeconds, TimeSpan RenewEvery, TimeSpan SweepDelay, int MaxConcurrentRuns)
+{
+    public const int DefaultLeaseSeconds = 90;
+    public static readonly TimeSpan DefaultRenewEvery = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Past the time an outgoing instance can still run after this one starts: Railway's overlap and draining (its own service
+    /// variables, RAILWAY_DEPLOYMENT_OVERLAP_SECONDS and RAILWAY_DEPLOYMENT_DRAINING_SECONDS; unset counts as none), plus two leases, so a
+    /// lock the outgoing instance held has lapsed too.
+    /// </summary>
+    public static readonly TimeSpan SweepMargin = TimeSpan.FromSeconds(2 * DefaultLeaseSeconds);
+
+    public static RepurposeWorkerSettings From(Func<string, string?> readEnvironment)
+    {
+        static int Seconds(Func<string, string?> read, string name)
+        {
+            var value = read(name);
+            if (string.IsNullOrWhiteSpace(value)) return 0;
+            return int.TryParse(value.Trim(), out var seconds) && seconds >= 0
+                ? seconds
+                : throw new InvalidOperationException($"{name} is \"{value}\"; it is a whole number of seconds.");
+        }
+
+        var outgoing = TimeSpan.FromSeconds(Seconds(readEnvironment, "RAILWAY_DEPLOYMENT_OVERLAP_SECONDS") + Seconds(readEnvironment, "RAILWAY_DEPLOYMENT_DRAINING_SECONDS"));
+        return new RepurposeWorkerSettings(DefaultLeaseSeconds, DefaultRenewEvery, outgoing + SweepMargin, MaxConcurrentRuns: 3);
+    }
+}
+
+/// <summary>
+/// One workflow, claimed and taken through its phases by the durable half of the run (plan, Step 2). It owns the state, the lease and
+/// the step boundaries; each agent phase is handed to <see cref="RepurposeOrchestrator"/>. A phase's outputs are written once, when it
+/// ends. A step that cannot go on fails the workflow with its reason. A lost lease stops the run without writing anything: another
+/// worker holds it. A shutdown stops the phase and releases the workflow, which closes its open step logs, so the next start runs the
+/// phase again from its beginning.
+/// </summary>
+public sealed class RepurposeWorkflowProcessor(
+    IRepurposeWorkflowStore workflows,
+    IRepurposingTenantStore tenants,
+    IRepurposingCtaStore ctas,
+    RepurposingRagAccess ragAccess,
+    IGccOwnProjectRepository ownProjects,
+    HttpGccRepository projects,
+    IGeekCrawlerRagClient rag,
+    RepurposeOrchestrator orchestrator,
+    IRepurposeProgressNotifier notifier,
+    RepurposeWorkerSettings settings,
+    TimeProvider clock,
+    ILogger<RepurposeWorkflowProcessor> logger)
+{
+    /// <summary>The workflow as last written, so a failure is recorded at the step it happened in.</summary>
+    private RepurposeWorkflow? _current;
+
+    /// <summary>How long a release or a failure is given to be written once the worker is stopping.</summary>
+    private static readonly TimeSpan FinalWrite = TimeSpan.FromSeconds(10);
+
+    public async Task<ProcessOutcome> ProcessAsync(Guid workflowId, CancellationToken stopping)
+    {
+        var lockId = $"{Environment.MachineName}:{Guid.NewGuid():N}";
+        var claim = await workflows.ClaimAsync(workflowId, new ClaimWorkflowCommand(lockId, settings.LeaseSeconds), stopping).ConfigureAwait(false);
+        if (!claim.IsSuccess)
+        {
+            if (claim.ErrorCode == RepurposingFailureCodes.NotFound) return ProcessOutcome.Finished;
+            logger.LogError("Workflow {WorkflowId} could not be claimed: {Error}. Looking again when a lease would have lapsed.", workflowId, claim.Error);
+            return new ProcessOutcome(clock.GetUtcNow().AddSeconds(settings.LeaseSeconds));
+        }
+
+        switch (claim.Value!.Outcome)
+        {
+            case WorkflowClaimOutcomes.Held:
+                return new ProcessOutcome(claim.Value.LockedUntil ?? clock.GetUtcNow().AddSeconds(settings.LeaseSeconds));
+            case WorkflowClaimOutcomes.NotClaimable:
+                return ProcessOutcome.Finished;
+        }
+
+        var workflow = claim.Value.Workflow ?? throw new InvalidOperationException("A claimed workflow comes back with its row.");
+        using var leaseLost = new CancellationTokenSource();
+        using var phase = CancellationTokenSource.CreateLinkedTokenSource(stopping, leaseLost.Token);
+        using var renewing = new CancellationTokenSource();
+        var renewal = RenewAsync(workflowId, lockId, leaseLost, renewing.Token);
+        try
+        {
+            return await RunAsync(workflow, lockId, phase.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (leaseLost.IsCancellationRequested)
+        {
+            logger.LogWarning("Workflow {WorkflowId}'s lease was lost; another worker holds it, so nothing more is written here.", workflowId);
+            return ProcessOutcome.Finished;
+        }
+        catch (RepurposeStepException ex) when (ex.LockLost)
+        {
+            logger.LogWarning("Workflow {WorkflowId}'s lock was lost at a write; another worker holds it.", workflowId);
+            return ProcessOutcome.Finished;
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+            await ReleaseAsync(workflowId, lockId).ConfigureAwait(false);
+            return ProcessOutcome.Finished;
+        }
+        catch (Exception ex)
+        {
+            // Everything else, a cancellation that is neither the lease nor the shutdown (a call's own time limit) among it, is a fault.
+            return await FailAsync(_current ?? workflow, lockId, ex).ConfigureAwait(false);
+        }
+        finally
+        {
+            await renewing.CancelAsync().ConfigureAwait(false);
+            await renewal.ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The phases from wherever the workflow stands, each written when it ends.</summary>
+    private async Task<ProcessOutcome> RunAsync(RepurposeWorkflow workflow, string lockId, CancellationToken ct)
+    {
+        await NotifyAsync(workflow, ct).ConfigureAwait(false);
+        while (true)
+        {
+            _current = workflow;
+            var step = workflow.CurrentStep;
+            var outputs = RepurposeOutputs.From(workflow);
+            switch (step)
+            {
+                case RepurposeWorkflowSteps.IngestionAgent:
+                {
+                    var run = await ContextAsync(workflow, lockId, outputs, ingestion: true, ct).ConfigureAwait(false);
+                    await orchestrator.IngestAsync(run, outputs, ct).ConfigureAwait(false);
+                    workflow = await AdvanceAsync(workflow, lockId, RepurposeWorkflowSteps.ParallelGeneration, outputs.BriefJson(), null, null, null, ct).ConfigureAwait(false);
+                    break;
+                }
+                case RepurposeWorkflowSteps.ParallelGeneration:
+                {
+                    var run = await ContextAsync(workflow, lockId, outputs, ingestion: false, ct).ConfigureAwait(false);
+                    await orchestrator.GenerateAsync(run, outputs, ct).ConfigureAwait(false);
+                    workflow = await AdvanceAsync(workflow, lockId, RepurposeWorkflowSteps.ChannelQaAgent, null, outputs.EditorialJson(), outputs.VideoJson(), null, ct).ConfigureAwait(false);
+                    break;
+                }
+                case RepurposeWorkflowSteps.ChannelQaAgent:
+                {
+                    var run = await ContextAsync(workflow, lockId, outputs, ingestion: false, ct).ConfigureAwait(false);
+                    var outcome = await orchestrator.QaAsync(run, outputs, ct).ConfigureAwait(false);
+                    if (!outcome.Passed)
+                    {
+                        throw new RepurposeStepException("The pieces still break the rules"
+                            + (outcome.Instructions is null ? "" : " after their one revision")
+                            + ": " + string.Join("; ", outcome.Final.Violations.Select(v => $"{v.Agent} {v.Rule}" + (v.Text is null ? "" : $" (\"{v.Text}\")"))));
+                    }
+
+                    var report = JsonSerializer.SerializeToElement(new
+                    {
+                        passed = true,
+                        first = outcome.First.Violations,
+                        revisions = outcome.Instructions?.Revisions ?? [],
+                        final = outcome.Final.Violations,
+                    }, Web);
+                    workflow = await AdvanceAsync(workflow, lockId, RepurposeWorkflowSteps.PlannerInsertion, null, outputs.EditorialJson(), outputs.VideoJson(), report, ct).ConfigureAwait(false);
+                    break;
+                }
+                case RepurposeWorkflowSteps.PlannerInsertion:
+                {
+                    var completed = await workflows.CompleteWithHeldPostsAsync(workflow.Id, new CompleteWorkflowCommand(lockId, PostsOf(workflow, outputs)), ct).ConfigureAwait(false);
+                    if (!completed.IsSuccess) throw Unwritten("Its drafts", completed);
+                    foreach (var post in completed.Value!)
+                        await notifier.HeldPostUpdatedAsync(workflow.TenantId, post.Id, post.Status, ct).ConfigureAwait(false);
+                    await notifier.WorkflowProgressAsync(workflow.TenantId, workflow.Id, RepurposeWorkflowStatuses.Completed, RepurposeWorkflowSteps.Done, null, ct).ConfigureAwait(false);
+                    return ProcessOutcome.Finished;
+                }
+                default:
+                    throw new RepurposeStepException($"The worker has no phase for step {step}: a video run waits for the media server (Step 4).");
+            }
+
+            await NotifyAsync(workflow, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// What the run stands on, read by code before each agent phase: the tenant and whether it is the RAG owner's, the source, the
+    /// active CTA library, and at ingestion of a project run the project's indexed crawls and the page it starts from. A project run whose
+    /// tenant has lost RAG access stops here.
+    /// </summary>
+    private async Task<RepurposeRunContext> ContextAsync(RepurposeWorkflow workflow, string lockId, RepurposeOutputs outputs, bool ingestion, CancellationToken ct)
+    {
+        var tenant = await tenants.GetAsync(workflow.TenantId, ct).ConfigureAwait(false);
+        if (!tenant.IsSuccess) throw new RepurposeStepException($"The workspace could not be read: {tenant.Error}");
+        var owner = tenant.Value!.OwnerUserId;
+        var ragOwner = ragAccess.Allows(owner);
+
+        var active = await ctas.ListAsync(workflow.TenantId, activeOnly: true, RepurposingLimits.MaxListLimit, ct).ConfigureAwait(false);
+        if (!active.IsSuccess) throw new RepurposeStepException($"The CTA library could not be read: {active.Error}");
+
+        string sourceText;
+        string? sourceTitle;
+        ProjectCorpora? corpora = null;
+        switch (workflow.SourceType)
+        {
+            case RepurposeSourceTypes.Text:
+                sourceText = string.IsNullOrWhiteSpace(workflow.SourceText)
+                    ? throw new RepurposeStepException("A text run has no text.")
+                    : workflow.SourceText;
+                sourceTitle = workflow.SourceTitle;
+                break;
+            case RepurposeSourceTypes.RagProject:
+                if (!ragOwner) throw new RepurposeStepException("The RAG library is not available to this workspace.");
+                var projectId = workflow.RagProjectId ?? throw new RepurposeStepException("A project run names no project.");
+                if (ingestion)
+                {
+                    corpora = await ProjectCorpora.LoadAsync(ownProjects, rag, owner, projectId, ct).ConfigureAwait(false);
+                    if (workflow.RagPageId is { } pageId) outputs.Page = await PageAsync(projectId, pageId, ct).ConfigureAwait(false);
+                }
+                else if (workflow.RagPageId is not null && outputs.Page is null)
+                {
+                    throw new RepurposeStepException("The page this run starts from was not kept with its brief.");
+                }
+
+                sourceText = outputs.Page?.Text ?? "";
+                sourceTitle = outputs.Page?.Title;
+                break;
+            default:
+                throw new RepurposeStepException($"A {workflow.SourceType} run waits for the media server (Step 4).");
+        }
+
+        return new RepurposeRunContext(workflow, lockId, ragOwner, sourceText, sourceTitle, corpora, active.Value!);
+    }
+
+    /// <summary>The published page a run starts from, read as Content Creator's own Repurpose reads it. A read that fails raises; a page that cannot be read refuses the run.</summary>
+    private async Task<StartingPage> PageAsync(Guid projectId, Guid pageId, CancellationToken ct)
+    {
+        var page = (await projects.ListProjectArtifactsAsync(projectId, ct).ConfigureAwait(false)).FirstOrDefault(a => a.Id == pageId)
+            ?? throw new RepurposeStepException("The page this run starts from is no longer on the project.");
+        var written = (await projects.ListVersionsAsync(pageId, ct).ConfigureAwait(false)).FirstOrDefault();
+        var (source, refusal) = GccRepurpose.SourceOf(page, written?.BodyDocumentJson);
+        return source is null
+            ? throw new RepurposeStepException(refusal ?? "The page has no text to write from.")
+            : new StartingPage(pageId, source.Title, source.Text);
+    }
+
+    /// <summary>
+    /// The drafts a run leaves in the planner, all from code: the article (its CTA attached as a closing link, as it was frozen when the
+    /// run passed), the post with its hashtags, the carousel and its slides, and the script to record.
+    /// </summary>
+    internal static IReadOnlyList<NewHeldPost> PostsOf(RepurposeWorkflow workflow, RepurposeOutputs outputs)
+    {
+        var posts = new List<NewHeldPost>();
+        if (outputs.Article is { } article)
+        {
+            var document = outputs.Cta is { } cta ? ContentDocumentText.AppendClosingLink(article.Document, cta.Label, cta.TargetUrl) : article.Document;
+            var title = new[] { article.Lede.Heading, workflow.SourceTitle, article.Sections.FirstOrDefault()?.Heading }
+                .FirstOrDefault(t => !string.IsNullOrWhiteSpace(t) && t.Trim().Length <= 255);
+            posts.Add(new NewHeldPost(HeldPostPlatforms.LinkedIn, HeldPostTypes.Article, title, ContentDocumentText.Flatten(document), null, null));
+        }
+
+        var post = outputs.Post ?? throw new RepurposeStepException("The run has no LinkedIn post to hold.");
+        posts.Add(new NewHeldPost(HeldPostPlatforms.LinkedIn, HeldPostTypes.AuthorityPost, null, post.Text, null, null,
+            JsonSerializer.SerializeToElement(post.Hashtags, Web)));
+
+        var carousel = outputs.Carousel ?? throw new RepurposeStepException("The run has no carousel to hold.");
+        posts.Add(new NewHeldPost(HeldPostPlatforms.LinkedIn, HeldPostTypes.CarouselPdf, carousel.Title, carousel.Title, null,
+            JsonSerializer.SerializeToElement(carousel.Slides, Web)));
+
+        var script = outputs.Script ?? throw new RepurposeStepException("The run has no script to hold.");
+        posts.Add(new NewHeldPost(HeldPostPlatforms.YouTube, HeldPostTypes.ShortScript, script.Hook.Length <= 255 ? script.Hook : null, ScriptText(script), null, null));
+        return posts;
+    }
+
+    /// <summary>A script as the author reads it to record: the hook, each beat with its B-roll, and the close. Plain text, laid out by code.</summary>
+    internal static string ScriptText(ScriptOutput script)
+    {
+        var text = new StringBuilder("Hook: ").Append(script.Hook.Trim()).Append("\n\n");
+        for (var i = 0; i < script.Beats.Count; i++)
+            text.Append(i + 1).Append(". ").Append(script.Beats[i].Spoken.Trim()).Append("\n   B-roll: ").Append(script.Beats[i].BRoll.Trim()).Append("\n\n");
+        return text.Append("Close: ").Append(script.Close.Trim()).ToString();
+    }
+
+    private async Task<RepurposeWorkflow> AdvanceAsync(
+        RepurposeWorkflow workflow, string lockId, string to, JsonElement? brief, JsonElement? editorial, JsonElement? video, JsonElement? qa, CancellationToken ct)
+    {
+        var advanced = await workflows.AdvanceAsync(workflow.Id, new AdvanceWorkflowCommand(
+            lockId, workflow.CurrentStep, to, settings.LeaseSeconds, brief, editorial, video, qa, null), ct).ConfigureAwait(false);
+        return advanced.IsSuccess ? advanced.Value! : throw Unwritten($"The {workflow.CurrentStep} phase's outputs", advanced);
+    }
+
+    private static RepurposeStepException Unwritten<T>(string what, Result<T> result) =>
+        new($"{what} could not be stored: {result.Error}", result.ErrorCode == RepurposingFailureCodes.LockLost);
+
+    /// <summary>Fails the workflow with the reason. When the failure itself cannot be written, the lease is left to lapse and the worker looks again then.</summary>
+    private async Task<ProcessOutcome> FailAsync(RepurposeWorkflow workflow, string lockId, Exception ex)
+    {
+        var reason = ex is RepurposeStepException ? ex.Message : $"{ex.GetType().Name}: {ex.Message}";
+        if (ex is not RepurposeStepException) logger.LogError(ex, "Workflow {WorkflowId} failed at {Step} on a fault.", workflow.Id, workflow.CurrentStep);
+
+        using var write = new CancellationTokenSource(FinalWrite);
+        var step = workflow.CurrentStep;
+        var failed = await workflows.FailAsync(workflow.Id, new FailWorkflowCommand(lockId, step, reason), write.Token).ConfigureAwait(false);
+        if (failed.IsSuccess)
+        {
+            await notifier.WorkflowProgressAsync(workflow.TenantId, workflow.Id, RepurposeWorkflowStatuses.Failed, step, null, write.Token).ConfigureAwait(false);
+            return ProcessOutcome.Finished;
+        }
+
+        if (failed.ErrorCode == RepurposingFailureCodes.LockLost) return ProcessOutcome.Finished;
+        logger.LogError("Workflow {WorkflowId} failed at {Step} ({Reason}) and the failure could not be written: {Error}. Its lease will lapse and it is looked at again.",
+            workflow.Id, step, reason, failed.Error);
+        return new ProcessOutcome(clock.GetUtcNow().AddSeconds(settings.LeaseSeconds));
+    }
+
+    private async Task ReleaseAsync(Guid workflowId, string lockId)
+    {
+        using var write = new CancellationTokenSource(FinalWrite);
+        try
+        {
+            var released = await workflows.ReleaseAsync(workflowId, new ReleaseWorkflowCommand(lockId), write.Token).ConfigureAwait(false);
+            if (!released.IsSuccess && released.ErrorCode != RepurposingFailureCodes.LockLost)
+                logger.LogError("Workflow {WorkflowId} could not be released at shutdown: {Error}. Its lease lapses and the next start takes it.", workflowId, released.Error);
+        }
+        catch (OperationCanceledException ex)
+        {
+            logger.LogError(ex, "Workflow {WorkflowId} could not be released in time at shutdown. Its lease lapses and the next start takes it.", workflowId);
+        }
+    }
+
+    /// <summary>The lease, renewed while the run goes on. A renewal that is refused (the lock is gone) or fails past the lease stops the run.</summary>
+    private async Task RenewAsync(Guid workflowId, string lockId, CancellationTokenSource leaseLost, CancellationToken until)
+    {
+        using var timer = new PeriodicTimer(settings.RenewEvery, clock);
+        var lastRenewed = clock.GetUtcNow();
+        try
+        {
+            while (await timer.WaitForNextTickAsync(until).ConfigureAwait(false))
+            {
+                var renewed = await workflows.RenewLockAsync(workflowId, new RenewWorkflowLockCommand(lockId, settings.LeaseSeconds), until).ConfigureAwait(false);
+
+                if (renewed.IsSuccess)
+                {
+                    lastRenewed = clock.GetUtcNow();
+                    continue;
+                }
+
+                if (renewed.ErrorCode == RepurposingFailureCodes.LockLost
+                    || clock.GetUtcNow() - lastRenewed >= TimeSpan.FromSeconds(settings.LeaseSeconds) - settings.RenewEvery)
+                {
+                    logger.LogWarning("Workflow {WorkflowId}'s lease could not be renewed ({Error}); the run stops.", workflowId, renewed.Error);
+                    await leaseLost.CancelAsync().ConfigureAwait(false);
+                    return;
+                }
+
+                logger.LogWarning("Workflow {WorkflowId}'s lease renewal failed ({Error}); the next one is due in {Seconds}s.", workflowId, renewed.Error, settings.RenewEvery.TotalSeconds);
+            }
+        }
+        catch (OperationCanceledException) when (until.IsCancellationRequested)
+        {
+        }
+    }
+
+    private Task NotifyAsync(RepurposeWorkflow workflow, CancellationToken ct) =>
+        notifier.WorkflowProgressAsync(workflow.TenantId, workflow.Id, workflow.Status, workflow.CurrentStep, null, ct);
+
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+}

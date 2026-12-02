@@ -115,6 +115,16 @@ public interface IGeekCrawlerRagClient
         IReadOnlyList<string>? entityTags = null,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Whether each quote is on its page in <paramref name="runId"/>: Geek-Crawler-Rag's <c>POST /v1/verify</c>, the only place that
+    /// question is answered. <see cref="GeekCrawlerRagQuoteVerdict.Found"/> is the only verdict. Raises when the library is not
+    /// configured or cannot answer, so a quote is never taken as found, or as missing, because the check did not run. The default
+    /// raises too: a client that has not implemented the check cannot be read as one that found nothing wrong.
+    /// </summary>
+    Task<IReadOnlyList<GeekCrawlerRagQuoteVerdict>> VerifyQuotesAsync(
+        Guid runId, IReadOnlyList<GeekCrawlerRagQuoteCheck> quotes, CancellationToken ct = default) =>
+        throw new InvalidOperationException($"{GetType().Name} cannot verify quotes.");
+
     /// <summary>Fetch a page's block-text projection by pageId. Null when disabled or 404. Optional runId scopes the library page.</summary>
     Task<GeekCrawlerRagPageText?> GetPageTextAsync(
         string pageId,
@@ -155,6 +165,12 @@ public sealed class GeekCrawlerRagThemeDto
     public string? CrawlType { get; init; }
     public double? Score { get; init; }
 }
+
+/// <summary>One quote to check: the page it is said to be on, and its words.</summary>
+public sealed record GeekCrawlerRagQuoteCheck(string PageId, string Quote);
+
+/// <summary>The library's verdict on one quote. <see cref="Reason"/> says why it was not found; it is never a verdict itself.</summary>
+public sealed record GeekCrawlerRagQuoteVerdict(string PageId, string Quote, bool Found, string? Reason);
 
 public sealed class GeekCrawlerRagQueryResult
 {
@@ -765,6 +781,45 @@ public sealed class HttpGeekCrawlerRagClient : IGeekCrawlerRagClient
                 Warning = "Template query unavailable.",
             };
         }
+    }
+
+    public async Task<IReadOnlyList<GeekCrawlerRagQuoteVerdict>> VerifyQuotesAsync(
+        Guid runId, IReadOnlyList<GeekCrawlerRagQuoteCheck> quotes, CancellationToken ct = default)
+    {
+        if (!_enabled) throw new InvalidOperationException("Geek-Crawler-Rag is not configured (GEEK_CRAWLER_RAG_URL), so no quote can be verified.");
+        if (runId == Guid.Empty) throw new ArgumentException("A run is required to verify quotes.", nameof(runId));
+        if (quotes.Count is 0 or > 200) throw new ArgumentException("Between 1 and 200 quotes are verified at a time.", nameof(quotes));
+
+        using var response = await _http.PostAsJsonAsync("v1/verify", new
+        {
+            runId = runId.ToString(),
+            quotes = quotes.Select(q => new { pageId = q.PageId, quote = q.Quote }).ToList(),
+        }, JsonOpts, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            _logger.LogError("Geek-Crawler-Rag verify answered {Status} for run {RunId}.", (int)response.StatusCode, runId);
+            throw new HttpRequestException($"Geek-Crawler-Rag could not verify the quotes ({(int)response.StatusCode}).");
+        }
+
+        var answer = await response.Content.ReadFromJsonAsync<VerifyAnswerDto>(JsonOpts, ct).ConfigureAwait(false)
+            ?? throw new HttpRequestException("Geek-Crawler-Rag answered the verify with an empty body.");
+        if (answer.Results is null || answer.Results.Count != quotes.Count)
+            throw new HttpRequestException($"Geek-Crawler-Rag answered {answer.Results?.Count ?? 0} verdicts for {quotes.Count} quotes.");
+        return answer.Results.Select(r => new GeekCrawlerRagQuoteVerdict(r.PageId ?? "", r.Quote ?? "", r.Found, r.Reason)).ToList();
+    }
+
+    private sealed class VerifyAnswerDto
+    {
+        public string? RunId { get; init; }
+        public List<VerdictDto>? Results { get; init; }
+    }
+
+    private sealed class VerdictDto
+    {
+        public string? PageId { get; init; }
+        public string? Quote { get; init; }
+        public bool Found { get; init; }
+        public string? Reason { get; init; }
     }
 
     public async Task<GeekCrawlerRagPageText?> GetPageTextAsync(

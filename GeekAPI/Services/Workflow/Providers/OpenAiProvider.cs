@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 namespace GeekAPI.Services.Workflow.Providers;
 
 /// <summary>Talks to the OpenAI Chat Completions API (https://api.openai.com/v1/chat/completions).</summary>
-public class OpenAiProvider : IContentGenerationProvider
+public partial class OpenAiProvider : IContentGenerationProvider
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {

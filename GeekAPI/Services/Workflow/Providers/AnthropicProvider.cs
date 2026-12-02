@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 namespace GeekAPI.Services.Workflow.Providers;
 
 /// <summary>Talks to the Anthropic Messages API (https://api.anthropic.com/v1/messages).</summary>
-public class AnthropicProvider : IContentGenerationProvider
+public partial class AnthropicProvider : IContentGenerationProvider
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
