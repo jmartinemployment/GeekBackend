@@ -2,13 +2,19 @@ using System.Security.Claims;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Social;
 using GeekAPI.HttpClients;
+using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.Repurposing;
+using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.Workflow.Services;
+using GeekAPI.Services.Workflow.Services.Export;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
+using System.Text.Json;
 
 namespace GeekAPI.Controllers.Repurposing;
 
@@ -27,7 +33,8 @@ public sealed class RepurposingController(
     IRepurposingCtaStore ctas,
     IHeldPostStore heldPosts,
     RepurposeWorkflowStarter starter,
-    RepurposingRagAccess rag) : ControllerBase
+    RepurposingRagAccess rag,
+    IOptions<CompanyProfileOptions> company) : ControllerBase
 {
     // ----- Tenant -----
 
@@ -84,6 +91,32 @@ public sealed class RepurposingController(
         var (tenantId, _, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
         return Answer(await stepLogs.ListAsync(tenantId, workflowId, after, limit ?? RepurposingLimits.MaxListLimit, ct));
+    }
+
+    /// <summary>A run's article as it reads, rendered by <see cref="SectionHtmlRenderer"/>.</summary>
+    /// <param name="Html">The body fragment, the one renderer's output; the app shows it as it is.</param>
+    /// <param name="Cta">The CTA it closes on, attached as a link once the run has passed; null before that, or when it chose none.</param>
+    public sealed record ArticleView(string Title, string Html, int Words, ChosenCta? Cta);
+
+    /// <summary>
+    /// The run's long-form article. 404 for a run that starts from a published page (the page is its long-form piece) and for one whose
+    /// article is not written yet. A stored article that cannot be read is a fault and is not answered as missing.
+    /// </summary>
+    [HttpGet("workflows/{workflowId:guid}/article")]
+    public async Task<IActionResult> Article(Guid workflowId, CancellationToken ct)
+    {
+        var (tenantId, _, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+        var workflow = await workflows.GetAsync(tenantId, workflowId, ct);
+        if (!workflow.IsSuccess) return Failure(workflow.Error, workflow.ErrorCode);
+        if (workflow.Value!.RagPageId is not null)
+            return Failure("This run starts from a published page, which is its long-form piece; it writes no article.", RepurposingFailureCodes.NotFound);
+
+        var outputs = RepurposeOutputs.From(workflow.Value);
+        if (outputs.Article is not { } article) return Failure("The article is not written yet.", RepurposingFailureCodes.NotFound);
+        var document = outputs.Cta is { } cta ? ContentDocumentText.AppendClosingLink(article.Document, cta.Label, cta.TargetUrl) : article.Document;
+        var title = string.IsNullOrWhiteSpace(article.Lede.Heading) ? workflow.Value.SourceTitle ?? "" : article.Lede.Heading;
+        return Ok(new ArticleView(title, SectionHtmlRenderer.RenderFragment(document), ContentDocumentText.CountWords(document), outputs.Cta));
     }
 
     // ----- CTA library -----
@@ -154,6 +187,28 @@ public sealed class RepurposingController(
         return command is null
             ? Failure("A draft is required.", RepurposingFailureCodes.InvalidRequest)
             : Answer(await heldPosts.UpdateDraftAsync(tenantId, heldPostId, command, ct));
+    }
+
+    /// <summary>
+    /// A carousel draft as the PDF LinkedIn takes, made in memory by the deck renderer that the judge measured it with. 400 for a post
+    /// that is not a carousel. Slides that cannot be read are a fault and are not answered as an empty deck.
+    /// </summary>
+    [HttpGet("held-posts/{heldPostId:guid}/carousel.pdf")]
+    public async Task<IActionResult> CarouselPdf(Guid heldPostId, CancellationToken ct)
+    {
+        var (tenantId, _, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+        var post = await heldPosts.GetAsync(tenantId, heldPostId, ct);
+        if (!post.IsSuccess) return Failure(post.Error, post.ErrorCode);
+        if (post.Value!.PostType != HeldPostTypes.CarouselPdf || post.Value.CarouselSlides is not { ValueKind: JsonValueKind.Array } stored)
+            return Failure("That post is not a carousel.", RepurposingFailureCodes.InvalidRequest);
+
+        var slides = stored.Deserialize<List<CarouselSlide>>(new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            ?? throw new JsonException($"Held post {heldPostId}'s slides read as nothing.");
+        if (slides.Count == 0) return Failure("The carousel has no slides.", RepurposingFailureCodes.InvalidRequest);
+        var title = string.IsNullOrWhiteSpace(post.Value.Title) ? slides[0].Heading : post.Value.Title.Trim();
+        var pdf = GccLinkedInDocumentPdfRenderer.Render(CarouselDeckFitter.DeckOf(new CarouselOutput(title, slides)), company.Value);
+        return File(pdf, "application/pdf", $"carousel-{heldPostId:N}.pdf");
     }
 
     [HttpDelete("held-posts/{heldPostId:guid}")]
