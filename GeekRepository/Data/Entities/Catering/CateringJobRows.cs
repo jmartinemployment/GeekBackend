@@ -1,0 +1,123 @@
+namespace GeekRepository.Data.Entities.Catering;
+
+public sealed class CateringAccountRow
+{
+    public Guid Id { get; set; }
+    public Guid LocationId { get; set; }
+    public string Name { get; set; } = "";
+    public string? BillingEmail { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+public sealed class CateringContactRow
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    public string? Email { get; set; }
+    public string? Phone { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+public sealed class CateringAccountContactRow
+{
+    public Guid AccountId { get; set; }
+    public Guid ContactId { get; set; }
+}
+
+public sealed class CateringBookingRow
+{
+    public Guid Id { get; set; }
+    public Guid LocationId { get; set; }
+    public Guid? AccountId { get; set; }
+    public Guid? ContactId { get; set; }
+    public DateTime CreatedAt { get; set; }
+
+    /// <summary>Postgres xmin. Not a column in 0104.</summary>
+    public uint Version { get; set; }
+}
+
+public sealed class CateringLeadRow
+{
+    public Guid Id { get; set; }
+    public Guid BookingId { get; set; }
+    public Guid LocationId { get; set; }
+    public string? Source { get; set; }
+    public string? Notes { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+public sealed class CateringProposalVersionRow
+{
+    public Guid Id { get; set; }
+    public Guid BookingId { get; set; }
+    public int VersionNumber { get; set; }
+    public int GuestCount { get; set; }
+    public string ServiceStyle { get; set; } = "";
+    public DateTime KitchenReadyAt { get; set; }
+    public DateTime DriverPickupAt { get; set; }
+    public DateTime DeliverByAt { get; set; }
+    public DateTime ServeEndAt { get; set; }
+    public string Venue { get; set; } = "";
+    public string? DietaryNotes { get; set; }
+    public string Status { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public uint Version { get; set; }
+}
+
+public sealed class CateringProposalLineRow
+{
+    public Guid Id { get; set; }
+    public Guid ProposalVersionId { get; set; }
+    public Guid CateringItemId { get; set; }
+    public string Name { get; set; } = "";
+    public string PricingMode { get; set; } = "";
+    public int? Servings { get; set; }
+    public int Quantity { get; set; }
+    public int UnitPriceCents { get; set; }
+    public int SortOrder { get; set; }
+}
+
+public sealed class CateringFulfillmentRow
+{
+    public Guid Id { get; set; }
+    public Guid LocationId { get; set; }
+    public Guid? BookingId { get; set; }
+    public Guid? AccountId { get; set; }
+    public Guid? ContactId { get; set; }
+    public Guid? SourceProposalVersionId { get; set; }
+    public string Channel { get; set; } = "";
+    public string ServiceStyle { get; set; } = "";
+    public int GuestCount { get; set; }
+    public string Venue { get; set; } = "";
+    public string? DietaryNotes { get; set; }
+    public DateTime KitchenReadyAt { get; set; }
+    public DateTime DriverPickupAt { get; set; }
+    public DateTime DeliverByAt { get; set; }
+    public DateTime ServeEndAt { get; set; }
+    public string Status { get; set; } = "";
+    public int Revision { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public uint Version { get; set; }
+}
+
+public sealed class CateringFulfillmentLineRow
+{
+    public Guid Id { get; set; }
+    public Guid FulfillmentId { get; set; }
+    public Guid CateringItemId { get; set; }
+    public string Name { get; set; } = "";
+    public string PricingMode { get; set; } = "";
+    public int? Servings { get; set; }
+    public int Quantity { get; set; }
+    public int UnitPriceCents { get; set; }
+    public int SortOrder { get; set; }
+}
+
+public sealed class CateringFulfillmentRevisionRow
+{
+    public Guid Id { get; set; }
+    public Guid FulfillmentId { get; set; }
+    public int Revision { get; set; }
+    public string Summary { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}

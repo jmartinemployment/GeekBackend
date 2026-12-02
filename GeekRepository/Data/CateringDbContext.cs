@@ -6,7 +6,7 @@ namespace GeekRepository.Data;
 
 /// <summary>
 /// The geek_catering schema, served to GeekAPI through repo/catering/*.
-/// No EF migrations: Migrations/Sql/0103_geek_catering_schema.sql creates it, like geek_crm.
+/// No EF migrations: Migrations/Sql/0103 and 0104 create it, like geek_crm.
 /// </summary>
 public sealed class CateringDbContext(DbContextOptions<CateringDbContext> options) : DbContext(options)
 {
@@ -14,6 +14,16 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
 
     public DbSet<CateringLocationRow> Locations => Set<CateringLocationRow>();
     public DbSet<CateringItemRow> Items => Set<CateringItemRow>();
+    public DbSet<CateringAccountRow> Accounts => Set<CateringAccountRow>();
+    public DbSet<CateringContactRow> Contacts => Set<CateringContactRow>();
+    public DbSet<CateringAccountContactRow> AccountContacts => Set<CateringAccountContactRow>();
+    public DbSet<CateringBookingRow> Bookings => Set<CateringBookingRow>();
+    public DbSet<CateringLeadRow> Leads => Set<CateringLeadRow>();
+    public DbSet<CateringProposalVersionRow> ProposalVersions => Set<CateringProposalVersionRow>();
+    public DbSet<CateringProposalLineRow> ProposalLines => Set<CateringProposalLineRow>();
+    public DbSet<CateringFulfillmentRow> Fulfillments => Set<CateringFulfillmentRow>();
+    public DbSet<CateringFulfillmentLineRow> FulfillmentLines => Set<CateringFulfillmentLineRow>();
+    public DbSet<CateringFulfillmentRevisionRow> FulfillmentRevisions => Set<CateringFulfillmentRevisionRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -28,6 +38,63 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.LocationId);
         });
+        modelBuilder.Entity<CateringAccountRow>(e =>
+        {
+            e.ToTable("accounts", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.LocationId);
+        });
+        modelBuilder.Entity<CateringContactRow>(e =>
+        {
+            e.ToTable("contacts", Schema);
+            e.HasKey(x => x.Id);
+        });
+        modelBuilder.Entity<CateringAccountContactRow>(e =>
+        {
+            e.ToTable("account_contacts", Schema);
+            e.HasKey(x => new { x.AccountId, x.ContactId });
+        });
+        modelBuilder.Entity<CateringBookingRow>(e =>
+        {
+            e.ToTable("bookings", Schema);
+            e.HasKey(x => x.Id);
+        });
+        modelBuilder.Entity<CateringLeadRow>(e =>
+        {
+            e.ToTable("leads", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.BookingId).IsUnique();
+        });
+        modelBuilder.Entity<CateringProposalVersionRow>(e =>
+        {
+            e.ToTable("proposal_versions", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.BookingId, x.VersionNumber }).IsUnique();
+        });
+        modelBuilder.Entity<CateringProposalLineRow>(e =>
+        {
+            e.ToTable("proposal_lines", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.ProposalVersionId);
+        });
+        modelBuilder.Entity<CateringFulfillmentRow>(e =>
+        {
+            e.ToTable("fulfillments", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Status);
+        });
+        modelBuilder.Entity<CateringFulfillmentLineRow>(e =>
+        {
+            e.ToTable("fulfillment_lines", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.FulfillmentId);
+        });
+        modelBuilder.Entity<CateringFulfillmentRevisionRow>(e =>
+        {
+            e.ToTable("fulfillment_revisions", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.FulfillmentId, x.Revision }).IsUnique();
+        });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
         {
@@ -35,8 +102,11 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
                 property.SetColumnName(ToSnakeCase(property.Name));
         }
 
-        // After snake_case, so Version stays the system column and is not a "version" column the script does not have.
+        // After snake_case, so Version stays xmin and is not a column the scripts do not have.
         modelBuilder.Entity<CateringItemRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
+        modelBuilder.Entity<CateringBookingRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
+        modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
+        modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
     }
 
     private static string ToSnakeCase(string name)

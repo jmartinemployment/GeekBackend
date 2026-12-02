@@ -112,6 +112,7 @@ public static class ServiceRegistration
 
         // OrderStack Catering (geek_catering), through CateringDbContext.
         services.AddScoped<ICateringMenuStore, CateringMenuRepository>();
+        services.AddScoped<ICateringJobStore, CateringJobRepository>();
 
         // Geek-CRM (geek_crm), through CrmDbContext.
         services.AddScoped<ICrmTenantScope, PostgresCrmTenantScope>();

@@ -1,0 +1,136 @@
+using System.Globalization;
+using GeekAPI.Auth;
+using GeekApplication.Interfaces.Catering;
+using GeekApplication.Models.Catering;
+using GeekApplication.Results;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace GeekAPI.Controllers.Catering;
+
+/// <summary>Phone orders and quotes. Every route needs catering.manage. The store is GeekRepository.</summary>
+[ApiController]
+[Route("api/catering")]
+[Authorize(Policy = CateringAuthConstants.ManagePolicy)]
+public sealed class CateringJobsController(ICateringJobStore store) : ControllerBase
+{
+    [HttpGet("jobs")]
+    public async Task<IActionResult> ListJobs([FromQuery] string? status, CancellationToken ct) =>
+        ToAction(await store.ListJobsAsync(status, ct));
+
+    [HttpGet("jobs/{id:guid}")]
+    public async Task<IActionResult> GetJob(Guid id, CancellationToken ct)
+    {
+        var result = await store.GetJobAsync(id, ct);
+        if (result.IsSuccess) SetEtag(result.Value!.Version);
+        return ToAction(result);
+    }
+
+    [HttpPost("jobs")]
+    public async Task<IActionResult> CreateJob([FromBody] CateringEventCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A job is required.");
+        var result = await store.CreatePhoneJobAsync(command, ct);
+        if (!result.IsSuccess) return ToAction(result);
+        SetEtag(result.Value!.Version);
+        return Created($"/api/catering/jobs/{result.Value.Id}", result.Value);
+    }
+
+    [HttpPut("jobs/{id:guid}")]
+    public async Task<IActionResult> UpdateJob(Guid id, [FromBody] UpdateCateringJobCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A job is required.");
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the job version.");
+        var write = await store.UpdateJobAsync(id, version, command, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Job is not null)
+        {
+            SetEtag(write.Job.Version);
+            return Conflict(write.Job);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringJob>.Failure(write.Error ?? "The job update failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Job!.Version);
+        return Ok(write.Job);
+    }
+
+    [HttpGet("quotes")]
+    public async Task<IActionResult> ListQuotes(CancellationToken ct) =>
+        ToAction(await store.ListQuotesAsync(ct));
+
+    [HttpGet("quotes/{id:guid}")]
+    public async Task<IActionResult> GetQuote(Guid id, CancellationToken ct)
+    {
+        var result = await store.GetQuoteAsync(id, ct);
+        if (result.IsSuccess) SetEtag(result.Value!.Current.Version);
+        return ToAction(result);
+    }
+
+    [HttpPost("quotes")]
+    public async Task<IActionResult> CreateQuote([FromBody] CateringEventCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A quote is required.");
+        var result = await store.CreateQuoteAsync(command, ct);
+        if (!result.IsSuccess) return ToAction(result);
+        SetEtag(result.Value!.Current.Version);
+        return Created($"/api/catering/quotes/{result.Value.Id}", result.Value);
+    }
+
+    [HttpPost("quotes/{id:guid}/versions")]
+    public async Task<IActionResult> ReviseQuote(Guid id, [FromBody] CateringEventCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A quote is required.");
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the quote version.");
+        var write = await store.ReviseQuoteAsync(id, version, command, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Quote is not null)
+        {
+            SetEtag(write.Quote.Current.Version);
+            return Conflict(write.Quote);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringQuote>.Failure(write.Error ?? "The quote revision failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Quote!.Current.Version);
+        return Ok(write.Quote);
+    }
+
+    [HttpPost("quotes/{id:guid}/confirm")]
+    public async Task<IActionResult> ConfirmQuote(Guid id, CancellationToken ct)
+    {
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the quote version.");
+        var write = await store.ConfirmQuoteAsync(id, version, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Quote is not null)
+        {
+            SetEtag(write.Quote.Current.Version);
+            return Conflict(write.Quote);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringJob>.Failure(write.Error ?? "The quote confirmation failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Job!.Version);
+        return Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
+    }
+
+    private bool TryIfMatch(out uint version)
+    {
+        version = 0;
+        var raw = Request.Headers.IfMatch.ToString().Trim().Trim('"');
+        return uint.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out version);
+    }
+
+    private void SetEtag(uint version) =>
+        Response.Headers.ETag = $"\"{version.ToString(CultureInfo.InvariantCulture)}\"";
+
+    private IActionResult ToAction<T>(Result<T> result)
+    {
+        if (result.IsSuccess) return Ok(result.Value);
+        var message = string.IsNullOrWhiteSpace(result.Error) ? "The catering store failed." : result.Error;
+        return result.ErrorCode switch
+        {
+            CateringFailureCodes.NotFound => NotFound(message),
+            CateringFailureCodes.InvalidRequest => BadRequest(message),
+            CateringFailureCodes.Conflict => Conflict(message),
+            _ => StatusCode(StatusCodes.Status503ServiceUnavailable, message),
+        };
+    }
+}

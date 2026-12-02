@@ -1,0 +1,698 @@
+using GeekApplication.Interfaces.Catering;
+using GeekApplication.Models.Catering;
+using GeekApplication.Results;
+using GeekRepository.Data;
+using GeekRepository.Data.Entities.Catering;
+using Microsoft.EntityFrameworkCore;
+
+namespace GeekRepository.Repositories.Catering;
+
+public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobStore
+{
+    public async Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, CancellationToken ct = default)
+    {
+        var query = db.Fulfillments.AsNoTracking();
+        if (string.IsNullOrWhiteSpace(status))
+        {
+            query = query.Where(x =>
+                x.Status == CateringJobStatuses.Confirmed
+                || x.Status == CateringJobStatuses.InProduction
+                || x.Status == CateringJobStatuses.OutForDelivery);
+        }
+        else if (!CateringJobStatuses.IsKnown(status))
+        {
+            return Result<IReadOnlyList<CateringJobSummary>>.Failure("That job status is unknown.", CateringFailureCodes.InvalidRequest);
+        }
+        else
+        {
+            query = query.Where(x => x.Status == status);
+        }
+
+        var rows = await query.OrderBy(x => x.DeliverByAt).ToListAsync(ct);
+        var names = await NamesAsync(rows.Select(x => x.AccountId), rows.Select(x => x.ContactId), ct);
+        IReadOnlyList<CateringJobSummary> items = rows.Select(row => new CateringJobSummary(
+            row.Id,
+            NameOf(names.Accounts, row.AccountId),
+            NameOf(names.Contacts, row.ContactId),
+            row.Channel,
+            row.ServiceStyle,
+            row.GuestCount,
+            row.Venue,
+            row.Status,
+            row.Revision,
+            row.DeliverByAt,
+            row.Version)).ToList();
+        return Result<IReadOnlyList<CateringJobSummary>>.Success(items);
+    }
+
+    public async Task<Result<CateringJob>> GetJobAsync(Guid id, CancellationToken ct = default)
+    {
+        var job = await LoadJobAsync(id, ct);
+        return job is null
+            ? Result<CateringJob>.Failure("That job does not exist.", CateringFailureCodes.NotFound)
+            : Result<CateringJob>.Success(job);
+    }
+
+    public async Task<Result<CateringJob>> CreatePhoneJobAsync(CateringEventCommand command, CancellationToken ct = default)
+    {
+        var error = ValidateEvent(command, requireContact: false);
+        if (error is not null)
+            return Result<CateringJob>.Failure(error, CateringFailureCodes.InvalidRequest);
+        var built = await BuildFreshLinesAsync(command, ct);
+        if (built.Error is not null)
+            return Result<CateringJob>.Failure(built.Error, built.Code ?? CateringFailureCodes.InvalidRequest);
+
+        var people = await AddPeopleAsync(command, ct);
+        var now = DateTime.UtcNow;
+        var booking = new CateringBookingRow
+        {
+            Id = Guid.NewGuid(),
+            LocationId = command.LocationId,
+            AccountId = people.AccountId,
+            ContactId = people.ContactId,
+            CreatedAt = now,
+        };
+        var fulfillment = new CateringFulfillmentRow
+        {
+            Id = Guid.NewGuid(),
+            LocationId = command.LocationId,
+            BookingId = booking.Id,
+            AccountId = people.AccountId,
+            ContactId = people.ContactId,
+            Channel = CateringChannels.Phone,
+            ServiceStyle = command.ServiceStyle,
+            GuestCount = command.GuestCount,
+            Venue = command.Venue.Trim(),
+            DietaryNotes = BlankToNull(command.DietaryNotes),
+            KitchenReadyAt = Utc(command.KitchenReadyAt),
+            DriverPickupAt = Utc(command.DriverPickupAt),
+            DeliverByAt = Utc(command.DeliverByAt),
+            ServeEndAt = Utc(command.ServeEndAt),
+            Status = CateringJobStatuses.Confirmed,
+            Revision = 1,
+            CreatedAt = now,
+        };
+        db.Bookings.Add(booking);
+        db.Fulfillments.Add(fulfillment);
+        AddFulfillmentLines(fulfillment.Id, built.Lines!);
+        db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
+        {
+            Id = Guid.NewGuid(),
+            FulfillmentId = fulfillment.Id,
+            Revision = 1,
+            Summary = "Phone order.",
+            CreatedAt = now,
+        });
+        await db.SaveChangesAsync(ct);
+        return Result<CateringJob>.Success((await LoadJobAsync(fulfillment.Id, ct))!);
+    }
+
+    public async Task<CateringJobWrite> UpdateJobAsync(Guid id, uint version, UpdateCateringJobCommand command, CancellationToken ct = default)
+    {
+        var error = ValidateUpdate(command);
+        if (error is not null)
+            return CateringJobWrite.Fail(error, CateringFailureCodes.InvalidRequest);
+
+        var row = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null)
+            return CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound);
+        var lines = await db.FulfillmentLines.Where(x => x.FulfillmentId == id).OrderBy(x => x.SortOrder).ToListAsync(ct);
+        var priced = lines.Select(x => new CateringPricedLine(x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList();
+        var quantityError = CateringQuantities.WithGuestCount(priced, command.GuestCount, out var recomputed);
+        if (quantityError is not null)
+            return CateringJobWrite.Fail(quantityError, CateringFailureCodes.InvalidRequest);
+
+        var guestChanged = row.GuestCount != command.GuestCount;
+        var summary = ChangeSummary(row, command, guestChanged);
+        db.Entry(row).Property(x => x.Version).OriginalValue = version;
+        if (summary is null)
+            return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
+
+        row.GuestCount = command.GuestCount;
+        row.ServiceStyle = command.ServiceStyle;
+        row.Venue = command.Venue.Trim();
+        row.DietaryNotes = BlankToNull(command.DietaryNotes);
+        row.KitchenReadyAt = Utc(command.KitchenReadyAt);
+        row.DriverPickupAt = Utc(command.DriverPickupAt);
+        row.DeliverByAt = Utc(command.DeliverByAt);
+        row.ServeEndAt = Utc(command.ServeEndAt);
+        row.Status = command.Status;
+        row.Revision += 1;
+        if (guestChanged)
+        {
+            for (var i = 0; i < lines.Count; i++)
+            {
+                lines[i].Quantity = recomputed[i].Quantity;
+                lines[i].UnitPriceCents = recomputed[i].UnitPriceCents;
+            }
+        }
+        db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
+        {
+            Id = Guid.NewGuid(),
+            FulfillmentId = id,
+            Revision = row.Revision,
+            Summary = summary,
+            CreatedAt = DateTime.UtcNow,
+        });
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await LoadJobAsync(id, ct);
+            return current is null
+                ? CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound)
+                : CateringJobWrite.Stale(current);
+        }
+
+        return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
+    }
+
+    public async Task<Result<IReadOnlyList<CateringQuoteSummary>>> ListQuotesAsync(CancellationToken ct = default)
+    {
+        var drafts = await db.ProposalVersions.AsNoTracking()
+            .Where(x => x.Status == CateringProposalStatuses.Draft)
+            .OrderBy(x => x.DeliverByAt)
+            .ToListAsync(ct);
+        var bookingIds = drafts.Select(x => x.BookingId).ToArray();
+        var leads = await db.Leads.AsNoTracking().Where(x => bookingIds.Contains(x.BookingId)).ToListAsync(ct);
+        var bookings = await db.Bookings.AsNoTracking().Where(x => bookingIds.Contains(x.Id)).ToListAsync(ct);
+        var names = await NamesAsync(bookings.Select(x => x.AccountId), bookings.Select(x => x.ContactId), ct);
+        var leadByBooking = leads.ToDictionary(x => x.BookingId);
+        var bookingById = bookings.ToDictionary(x => x.Id);
+        IReadOnlyList<CateringQuoteSummary> items = drafts
+            .Where(x => leadByBooking.ContainsKey(x.BookingId) && bookingById.ContainsKey(x.BookingId))
+            .Select(x =>
+            {
+                var booking = bookingById[x.BookingId];
+                return new CateringQuoteSummary(
+                    leadByBooking[x.BookingId].Id,
+                    NameOf(names.Accounts, booking.AccountId),
+                    NameOf(names.Contacts, booking.ContactId),
+                    x.VersionNumber,
+                    x.GuestCount,
+                    x.Venue,
+                    x.DeliverByAt,
+                    x.Version);
+            })
+            .ToList();
+        return Result<IReadOnlyList<CateringQuoteSummary>>.Success(items);
+    }
+
+    public async Task<Result<CateringQuote>> GetQuoteAsync(Guid leadId, CancellationToken ct = default)
+    {
+        var quote = await LoadQuoteAsync(leadId, ct);
+        return quote is null
+            ? Result<CateringQuote>.Failure("That quote does not exist.", CateringFailureCodes.NotFound)
+            : Result<CateringQuote>.Success(quote);
+    }
+
+    public async Task<Result<CateringQuote>> CreateQuoteAsync(CateringEventCommand command, CancellationToken ct = default)
+    {
+        var error = ValidateEvent(command, requireContact: true);
+        if (error is not null)
+            return Result<CateringQuote>.Failure(error, CateringFailureCodes.InvalidRequest);
+        var built = await BuildFreshLinesAsync(command, ct);
+        if (built.Error is not null)
+            return Result<CateringQuote>.Failure(built.Error, built.Code ?? CateringFailureCodes.InvalidRequest);
+
+        var people = await AddPeopleAsync(command, ct);
+        var now = DateTime.UtcNow;
+        var booking = new CateringBookingRow
+        {
+            Id = Guid.NewGuid(),
+            LocationId = command.LocationId,
+            AccountId = people.AccountId,
+            ContactId = people.ContactId,
+            CreatedAt = now,
+        };
+        var lead = new CateringLeadRow
+        {
+            Id = Guid.NewGuid(),
+            BookingId = booking.Id,
+            LocationId = command.LocationId,
+            Source = BlankToNull(command.Source),
+            Notes = BlankToNull(command.Notes),
+            CreatedAt = now,
+        };
+        var proposal = NewProposal(booking.Id, 1, command, CateringProposalStatuses.Draft, now);
+        db.Bookings.Add(booking);
+        db.Leads.Add(lead);
+        db.ProposalVersions.Add(proposal);
+        AddProposalLines(proposal.Id, built.Lines!);
+        await db.SaveChangesAsync(ct);
+        return Result<CateringQuote>.Success((await LoadQuoteAsync(lead.Id, ct))!);
+    }
+
+    public async Task<CateringQuoteWrite> ReviseQuoteAsync(Guid leadId, uint version, CateringEventCommand command, CancellationToken ct = default)
+    {
+        var error = ValidateEvent(command, requireContact: false);
+        if (error is not null)
+            return CateringQuoteWrite.Fail(error, CateringFailureCodes.InvalidRequest);
+        var lead = await db.Leads.AsNoTracking().FirstOrDefaultAsync(x => x.Id == leadId, ct);
+        if (lead is null)
+            return CateringQuoteWrite.Fail("That quote does not exist.", CateringFailureCodes.NotFound);
+        var draft = await db.ProposalVersions.FirstOrDefaultAsync(
+            x => x.BookingId == lead.BookingId && x.Status == CateringProposalStatuses.Draft, ct);
+        if (draft is null)
+            return CateringQuoteWrite.Fail("This quote has no draft to revise.", CateringFailureCodes.InvalidRequest);
+
+        var previous = await db.ProposalLines.AsNoTracking()
+            .Where(x => x.ProposalVersionId == draft.Id)
+            .ToListAsync(ct);
+        var built = await BuildRevisedLinesAsync(command, previous, ct);
+        if (built.Error is not null)
+            return CateringQuoteWrite.Fail(built.Error, built.Code ?? CateringFailureCodes.InvalidRequest);
+
+        db.Entry(draft).Property(x => x.Version).OriginalValue = version;
+        draft.Status = CateringProposalStatuses.Superseded;
+        var proposal = NewProposal(lead.BookingId, draft.VersionNumber + 1, command, CateringProposalStatuses.Draft, DateTime.UtcNow);
+        db.ProposalVersions.Add(proposal);
+        AddProposalLines(proposal.Id, built.Lines!);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await LoadQuoteAsync(leadId, ct);
+            return current is null
+                ? CateringQuoteWrite.Fail("That quote does not exist.", CateringFailureCodes.NotFound)
+                : CateringQuoteWrite.Stale(current);
+        }
+
+        return CateringQuoteWrite.Ok((await LoadQuoteAsync(leadId, ct))!);
+    }
+
+    public async Task<CateringConfirmWrite> ConfirmQuoteAsync(Guid leadId, uint version, CancellationToken ct = default)
+    {
+        var lead = await db.Leads.AsNoTracking().FirstOrDefaultAsync(x => x.Id == leadId, ct);
+        if (lead is null)
+            return CateringConfirmWrite.Fail("That quote does not exist.", CateringFailureCodes.NotFound);
+        var draft = await db.ProposalVersions.FirstOrDefaultAsync(
+            x => x.BookingId == lead.BookingId && x.Status == CateringProposalStatuses.Draft, ct);
+        if (draft is null)
+            return CateringConfirmWrite.Fail("This quote has no draft to confirm.", CateringFailureCodes.InvalidRequest);
+        var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == lead.BookingId, ct);
+        var lines = await db.ProposalLines.AsNoTracking().Where(x => x.ProposalVersionId == draft.Id).OrderBy(x => x.SortOrder).ToListAsync(ct);
+
+        db.Entry(draft).Property(x => x.Version).OriginalValue = version;
+        draft.Status = CateringProposalStatuses.Confirmed;
+        var now = DateTime.UtcNow;
+        var fulfillment = new CateringFulfillmentRow
+        {
+            Id = Guid.NewGuid(),
+            LocationId = lead.LocationId,
+            BookingId = lead.BookingId,
+            AccountId = booking.AccountId,
+            ContactId = booking.ContactId,
+            SourceProposalVersionId = draft.Id,
+            Channel = CateringChannels.Proposal,
+            ServiceStyle = draft.ServiceStyle,
+            GuestCount = draft.GuestCount,
+            Venue = draft.Venue,
+            DietaryNotes = draft.DietaryNotes,
+            KitchenReadyAt = draft.KitchenReadyAt,
+            DriverPickupAt = draft.DriverPickupAt,
+            DeliverByAt = draft.DeliverByAt,
+            ServeEndAt = draft.ServeEndAt,
+            Status = CateringJobStatuses.Confirmed,
+            Revision = 1,
+            CreatedAt = now,
+        };
+        db.Fulfillments.Add(fulfillment);
+        foreach (var line in lines)
+        {
+            db.FulfillmentLines.Add(new CateringFulfillmentLineRow
+            {
+                Id = Guid.NewGuid(),
+                FulfillmentId = fulfillment.Id,
+                CateringItemId = line.CateringItemId,
+                Name = line.Name,
+                PricingMode = line.PricingMode,
+                Servings = line.Servings,
+                Quantity = line.Quantity,
+                UnitPriceCents = line.UnitPriceCents,
+                SortOrder = line.SortOrder,
+            });
+        }
+        db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
+        {
+            Id = Guid.NewGuid(),
+            FulfillmentId = fulfillment.Id,
+            Revision = 1,
+            Summary = $"Confirmed from proposal version {draft.VersionNumber}.",
+            CreatedAt = now,
+        });
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await LoadQuoteAsync(leadId, ct);
+            return current is null
+                ? CateringConfirmWrite.Fail("That quote does not exist.", CateringFailureCodes.NotFound)
+                : CateringConfirmWrite.Stale(current);
+        }
+
+        return CateringConfirmWrite.Ok((await LoadJobAsync(fulfillment.Id, ct))!);
+    }
+
+    private async Task<CateringJob?> LoadJobAsync(Guid id, CancellationToken ct)
+    {
+        var row = await db.Fulfillments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null) return null;
+        var lines = await db.FulfillmentLines.AsNoTracking().Where(x => x.FulfillmentId == id).OrderBy(x => x.SortOrder).ToListAsync(ct);
+        var names = await NamesAsync([row.AccountId], [row.ContactId], ct);
+        return new CateringJob(
+            row.Id,
+            row.LocationId,
+            row.AccountId,
+            row.ContactId,
+            NameOf(names.Accounts, row.AccountId),
+            NameOf(names.Contacts, row.ContactId),
+            row.SourceProposalVersionId,
+            row.Channel,
+            row.ServiceStyle,
+            row.GuestCount,
+            row.Venue,
+            row.DietaryNotes,
+            row.KitchenReadyAt,
+            row.DriverPickupAt,
+            row.DeliverByAt,
+            row.ServeEndAt,
+            row.Status,
+            row.Revision,
+            row.Version,
+            lines.Select(ToLine).ToList());
+    }
+
+    private async Task<CateringQuote?> LoadQuoteAsync(Guid leadId, CancellationToken ct)
+    {
+        var lead = await db.Leads.AsNoTracking().FirstOrDefaultAsync(x => x.Id == leadId, ct);
+        if (lead is null) return null;
+        var versions = await db.ProposalVersions.AsNoTracking().Where(x => x.BookingId == lead.BookingId).ToListAsync(ct);
+        var current = versions.FirstOrDefault(x => x.Status == CateringProposalStatuses.Draft)
+            ?? versions.OrderByDescending(x => x.VersionNumber).FirstOrDefault();
+        if (current is null) return null;
+        var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == lead.BookingId, ct);
+        var lines = await db.ProposalLines.AsNoTracking()
+            .Where(x => x.ProposalVersionId == current.Id)
+            .OrderBy(x => x.SortOrder)
+            .ToListAsync(ct);
+        var fulfillmentId = await db.Fulfillments.AsNoTracking()
+            .Where(x => x.SourceProposalVersionId == current.Id)
+            .Select(x => (Guid?)x.Id)
+            .FirstOrDefaultAsync(ct);
+        var names = await NamesAsync([booking.AccountId], [booking.ContactId], ct);
+        return new CateringQuote(
+            lead.Id,
+            lead.BookingId,
+            lead.LocationId,
+            fulfillmentId,
+            NameOf(names.Accounts, booking.AccountId),
+            NameOf(names.Contacts, booking.ContactId),
+            lead.Source,
+            lead.Notes,
+            new CateringProposal(
+                current.Id,
+                current.VersionNumber,
+                current.GuestCount,
+                current.ServiceStyle,
+                current.Venue,
+                current.DietaryNotes,
+                current.KitchenReadyAt,
+                current.DriverPickupAt,
+                current.DeliverByAt,
+                current.ServeEndAt,
+                current.Status,
+                current.Version,
+                lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList()));
+    }
+
+    private async Task<(Guid? AccountId, Guid? ContactId)> AddPeopleAsync(CateringEventCommand command, CancellationToken ct)
+    {
+        var accountName = BlankToNull(command.AccountName);
+        var contactName = BlankToNull(command.ContactName);
+        Guid? accountId = null;
+        Guid? contactId = null;
+        var now = DateTime.UtcNow;
+        if (accountName is not null)
+        {
+            accountId = Guid.NewGuid();
+            db.Accounts.Add(new CateringAccountRow
+            {
+                Id = accountId.Value,
+                LocationId = command.LocationId,
+                Name = accountName,
+                BillingEmail = BlankToNull(command.ContactEmail),
+                CreatedAt = now,
+            });
+        }
+        if (contactName is not null)
+        {
+            contactId = Guid.NewGuid();
+            db.Contacts.Add(new CateringContactRow
+            {
+                Id = contactId.Value,
+                Name = contactName,
+                Email = BlankToNull(command.ContactEmail),
+                Phone = BlankToNull(command.ContactPhone),
+                CreatedAt = now,
+            });
+        }
+        if (accountId is not null && contactId is not null)
+        {
+            db.AccountContacts.Add(new CateringAccountContactRow { AccountId = accountId.Value, ContactId = contactId.Value });
+        }
+        await Task.CompletedTask;
+        ct.ThrowIfCancellationRequested();
+        return (accountId, contactId);
+    }
+
+    private async Task<Built> BuildFreshLinesAsync(CateringEventCommand command, CancellationToken ct)
+    {
+        var inputs = command.Lines ?? [];
+        if (inputs.Count == 0) return Built.Fail("Choose at least one menu item.", CateringFailureCodes.InvalidRequest);
+        if (inputs.Select(x => x.CateringItemId).Distinct().Count() != inputs.Count)
+            return Built.Fail("A menu item can only appear once.", CateringFailureCodes.InvalidRequest);
+        var ids = inputs.Select(x => x.CateringItemId).ToArray();
+        var items = await db.Items.AsNoTracking().Where(x => ids.Contains(x.Id) && x.LocationId == command.LocationId).ToListAsync(ct);
+        if (items.Count != ids.Length)
+            return Built.Fail("A menu item does not exist at this location.", CateringFailureCodes.NotFound);
+        var byId = items.ToDictionary(x => x.Id);
+        var lines = new List<BuiltLine>();
+        for (var i = 0; i < inputs.Count; i++)
+        {
+            var input = inputs[i];
+            var item = byId[input.CateringItemId];
+            var quantityError = QuantityFor(item.PricingMode, item.Servings, command.GuestCount, input.Quantity, out var quantity);
+            if (quantityError is not null) return Built.Fail(quantityError, CateringFailureCodes.InvalidRequest);
+            var bound = Bound(item.Name, item.MinQty, item.MaxQty, quantity);
+            if (bound is not null) return Built.Fail(bound, CateringFailureCodes.InvalidRequest);
+            lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, item.UnitPriceCents));
+        }
+        return Built.Ok(lines);
+    }
+
+    private async Task<Built> BuildRevisedLinesAsync(CateringEventCommand command, List<CateringProposalLineRow> previous, CancellationToken ct)
+    {
+        var inputs = command.Lines ?? [];
+        if (inputs.Count == 0) return Built.Fail("Choose at least one menu item.", CateringFailureCodes.InvalidRequest);
+        if (inputs.Select(x => x.CateringItemId).Distinct().Count() != inputs.Count)
+            return Built.Fail("A menu item can only appear once.", CateringFailureCodes.InvalidRequest);
+        var previousByItem = previous.ToDictionary(x => x.CateringItemId);
+        var allIds = inputs.Select(x => x.CateringItemId).ToArray();
+        var freshIds = allIds.Where(id => !previousByItem.ContainsKey(id)).ToArray();
+        var items = await db.Items.AsNoTracking()
+            .Where(x => allIds.Contains(x.Id) && x.LocationId == command.LocationId)
+            .ToListAsync(ct);
+        if (freshIds.Any(id => items.All(item => item.Id != id)))
+            return Built.Fail("A menu item does not exist at this location.", CateringFailureCodes.NotFound);
+        var byId = items.ToDictionary(x => x.Id);
+        var lines = new List<BuiltLine>();
+        foreach (var input in inputs)
+        {
+            if (previousByItem.TryGetValue(input.CateringItemId, out var kept))
+            {
+                var quantityError = QuantityFor(kept.PricingMode, kept.Servings, command.GuestCount, input.Quantity ?? kept.Quantity, out var quantity);
+                if (quantityError is not null) return Built.Fail(quantityError, CateringFailureCodes.InvalidRequest);
+                if (byId.TryGetValue(kept.CateringItemId, out var stillThere))
+                {
+                    var bound = Bound(kept.Name, stillThere.MinQty, stillThere.MaxQty, quantity);
+                    if (bound is not null) return Built.Fail(bound, CateringFailureCodes.InvalidRequest);
+                }
+                lines.Add(new BuiltLine(kept.CateringItemId, kept.Name, kept.PricingMode, kept.Servings, quantity, kept.UnitPriceCents));
+            }
+            else
+            {
+                var item = byId[input.CateringItemId];
+                var quantityError = QuantityFor(item.PricingMode, item.Servings, command.GuestCount, input.Quantity, out var quantity);
+                if (quantityError is not null) return Built.Fail(quantityError, CateringFailureCodes.InvalidRequest);
+                var bound = Bound(item.Name, item.MinQty, item.MaxQty, quantity);
+                if (bound is not null) return Built.Fail(bound, CateringFailureCodes.InvalidRequest);
+                lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, item.UnitPriceCents));
+            }
+        }
+        return Built.Ok(lines);
+    }
+
+    private static string? QuantityFor(string pricingMode, int? servings, int guestCount, int? requested, out int quantity)
+    {
+        quantity = 0;
+        if (pricingMode == CateringPricingModes.PerPerson)
+        {
+            var error = CateringQuantities.WithGuestCount(
+                [new CateringPricedLine(pricingMode, servings, 0, 0)], guestCount, out var next);
+            if (error is not null) return error;
+            quantity = next[0].Quantity;
+            return null;
+        }
+        if (requested is null or < 1) return "A fixed item needs a quantity of at least 1.";
+        quantity = requested.Value;
+        return null;
+    }
+
+    private static string? Bound(string name, int? min, int? max, int quantity)
+    {
+        if (min is { } lower && quantity < lower) return $"{name} quantity {quantity} is below the minimum of {lower}.";
+        if (max is { } upper && quantity > upper) return $"{name} quantity {quantity} is above the maximum of {upper}.";
+        return null;
+    }
+
+    private static string? ValidateEvent(CateringEventCommand command, bool requireContact)
+    {
+        if (command.LocationId == Guid.Empty) return "A location is required.";
+        if (!CateringServiceStyles.IsKnown(command.ServiceStyle)) return "That service style is unknown.";
+        if (command.GuestCount < 1) return "Guest count must be at least 1.";
+        if (string.IsNullOrWhiteSpace(command.Venue)) return "A venue is required.";
+        if (command.KitchenReadyAt == default || command.DriverPickupAt == default || command.DeliverByAt == default || command.ServeEndAt == default)
+            return "The four clocks are required.";
+        if (requireContact && string.IsNullOrWhiteSpace(command.ContactName)) return "A contact name is required.";
+        return null;
+    }
+
+    private static string? ValidateUpdate(UpdateCateringJobCommand command)
+    {
+        if (!CateringServiceStyles.IsKnown(command.ServiceStyle)) return "That service style is unknown.";
+        if (!CateringJobStatuses.IsKnown(command.Status)) return "That job status is unknown.";
+        if (command.GuestCount < 1) return "Guest count must be at least 1.";
+        if (string.IsNullOrWhiteSpace(command.Venue)) return "A venue is required.";
+        if (command.KitchenReadyAt == default || command.DriverPickupAt == default || command.DeliverByAt == default || command.ServeEndAt == default)
+            return "The four clocks are required.";
+        return null;
+    }
+
+    private static string? ChangeSummary(CateringFulfillmentRow row, UpdateCateringJobCommand command, bool guestChanged)
+    {
+        var parts = new List<string>();
+        if (guestChanged) parts.Add($"Guest count {row.GuestCount} to {command.GuestCount}. Per-person quantities recomputed. Fixed quantities and prices unchanged.");
+        if (row.ServiceStyle != command.ServiceStyle) parts.Add($"Service style {row.ServiceStyle} to {command.ServiceStyle}.");
+        if (row.Venue != command.Venue.Trim()) parts.Add("Venue changed.");
+        if (BlankToNull(row.DietaryNotes) != BlankToNull(command.DietaryNotes)) parts.Add("Dietary notes changed.");
+        if (row.KitchenReadyAt != Utc(command.KitchenReadyAt)
+            || row.DriverPickupAt != Utc(command.DriverPickupAt)
+            || row.DeliverByAt != Utc(command.DeliverByAt)
+            || row.ServeEndAt != Utc(command.ServeEndAt))
+            parts.Add("A clock changed.");
+        if (row.Status != command.Status) parts.Add($"Status {row.Status} to {command.Status}.");
+        return parts.Count == 0 ? null : string.Join(" ", parts);
+    }
+
+    private static CateringProposalVersionRow NewProposal(Guid bookingId, int number, CateringEventCommand command, string status, DateTime now) => new()
+    {
+        Id = Guid.NewGuid(),
+        BookingId = bookingId,
+        VersionNumber = number,
+        GuestCount = command.GuestCount,
+        ServiceStyle = command.ServiceStyle,
+        KitchenReadyAt = Utc(command.KitchenReadyAt),
+        DriverPickupAt = Utc(command.DriverPickupAt),
+        DeliverByAt = Utc(command.DeliverByAt),
+        ServeEndAt = Utc(command.ServeEndAt),
+        Venue = command.Venue.Trim(),
+        DietaryNotes = BlankToNull(command.DietaryNotes),
+        Status = status,
+        CreatedAt = now,
+    };
+
+    private void AddFulfillmentLines(Guid fulfillmentId, List<BuiltLine> lines)
+    {
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            db.FulfillmentLines.Add(new CateringFulfillmentLineRow
+            {
+                Id = Guid.NewGuid(),
+                FulfillmentId = fulfillmentId,
+                CateringItemId = line.ItemId,
+                Name = line.Name,
+                PricingMode = line.PricingMode,
+                Servings = line.Servings,
+                Quantity = line.Quantity,
+                UnitPriceCents = line.UnitPriceCents,
+                SortOrder = i,
+            });
+        }
+    }
+
+    private void AddProposalLines(Guid proposalId, List<BuiltLine> lines)
+    {
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            db.ProposalLines.Add(new CateringProposalLineRow
+            {
+                Id = Guid.NewGuid(),
+                ProposalVersionId = proposalId,
+                CateringItemId = line.ItemId,
+                Name = line.Name,
+                PricingMode = line.PricingMode,
+                Servings = line.Servings,
+                Quantity = line.Quantity,
+                UnitPriceCents = line.UnitPriceCents,
+                SortOrder = i,
+            });
+        }
+    }
+
+    private async Task<(Dictionary<Guid, string> Accounts, Dictionary<Guid, string> Contacts)> NamesAsync(
+        IEnumerable<Guid?> accountIds, IEnumerable<Guid?> contactIds, CancellationToken ct)
+    {
+        var accounts = accountIds.Where(x => x is not null).Select(x => x!.Value).Distinct().ToArray();
+        var contacts = contactIds.Where(x => x is not null).Select(x => x!.Value).Distinct().ToArray();
+        var accountRows = await db.Accounts.AsNoTracking().Where(x => accounts.Contains(x.Id)).ToListAsync(ct);
+        var contactRows = await db.Contacts.AsNoTracking().Where(x => contacts.Contains(x.Id)).ToListAsync(ct);
+        return (accountRows.ToDictionary(x => x.Id, x => x.Name), contactRows.ToDictionary(x => x.Id, x => x.Name));
+    }
+
+    private static string? NameOf(Dictionary<Guid, string> names, Guid? id) =>
+        id is { } key && names.TryGetValue(key, out var name) ? name : null;
+
+    private static CateringLine ToLine(CateringFulfillmentLineRow row) =>
+        new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents);
+
+    private static DateTime Utc(DateTime value) =>
+        value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+    private static string? BlankToNull(string? value)
+    {
+        var trimmed = value?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
+    }
+
+    private sealed record BuiltLine(Guid ItemId, string Name, string PricingMode, int? Servings, int Quantity, int UnitPriceCents);
+
+    private sealed record Built(List<BuiltLine>? Lines, string? Error, string? Code)
+    {
+        public static Built Ok(List<BuiltLine> lines) => new(lines, null, null);
+        public static Built Fail(string error, string code) => new(null, error, code);
+    }
+}
