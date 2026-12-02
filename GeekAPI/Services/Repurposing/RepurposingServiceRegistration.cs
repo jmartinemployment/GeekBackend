@@ -1,5 +1,6 @@
 using GeekAPI.HttpClients;
 using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.Repurposing.Media;
 using GeekApplication.Interfaces.Repurposing;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -10,7 +11,8 @@ public static class RepurposingServiceRegistration
     /// <summary>
     /// Geek-Social-v2's GeekAPI side: its store over repo/repurposing/* (one <see cref="HttpRepurposingRepository"/> per request,
     /// serving all five store interfaces), the RAG-owner gate (read once here, so a malformed owner stops the start), the worker's
-    /// wake queue, the hub notifier, the run starter, and the agents, their judge and the worker that runs them.
+    /// wake queue, the hub notifier, the run starter, the agents, their judge and the worker that runs them, and the media server's
+    /// settings, upload-token signer and client.
     /// </summary>
     public static IServiceCollection AddRepurposing(this IServiceCollection services) =>
         services.AddRepurposing(Environment.GetEnvironmentVariable);
@@ -43,6 +45,18 @@ public static class RepurposingServiceRegistration
         services.AddSingleton<RepurposeLeaseTimers>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();
+
+        // The media server: read once here, so a half-set or malformed setting stops the start. Unset, the media routes answer not_configured.
+        var media = RepurposingMediaSettings.From(readEnvironment);
+        services.AddSingleton(media);
+        services.AddSingleton<MediaUploadTokenSigner>();
+        services.AddHttpClient<IVpsMediaClient, VpsMediaClient>(client =>
+        {
+            client.Timeout = VpsMediaClient.Timeout;
+            if (!media.Configured) return;
+            client.BaseAddress = media.BaseUrl;
+            client.DefaultRequestHeaders.Add(VpsMediaClient.ApiKeyHeader, media.ApiKey);
+        });
         return services;
     }
 }

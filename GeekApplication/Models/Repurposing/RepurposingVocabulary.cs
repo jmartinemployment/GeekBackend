@@ -184,8 +184,14 @@ public static class RepurposingFailureCodes
     /// <summary>GeekAPI's own: the signed-in person may not do this (no tenant yet, or RAG for a tenant that is not Jeff's).</summary>
     public const string Forbidden = "forbidden";
 
-    /// <summary>GeekAPI's own: a setting a run needs is missing (the agents' provider), so nothing was started.</summary>
+    /// <summary>GeekAPI's own: a setting a run needs is missing (the agents' provider, the media server), so nothing was started.</summary>
     public const string NotConfigured = "not_configured";
+
+    /// <summary>
+    /// GeekAPI's own: the media server could not be reached, answered late, or answered something GeekAPI could not read. Nothing is
+    /// known to have changed on it, and the caller reports it rather than reading it as "no files".
+    /// </summary>
+    public const string MediaUnavailable = "media_unavailable";
 }
 
 /// <summary>How a claim came out. Not finding the workflow at all is a not_found failure, not an outcome.</summary>

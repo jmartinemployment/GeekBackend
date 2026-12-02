@@ -1,0 +1,117 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using GeekApplication.Models.Repurposing;
+using GeekApplication.Results;
+
+namespace GeekAPI.Services.Repurposing.Media;
+
+/// <summary>What a stored file is: an upload (<see cref="Source"/>) or a clip the server cut from one (<see cref="Derived"/>).</summary>
+public static class MediaKinds
+{
+    public const string Source = "source";
+    public const string Derived = "derived";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal) { Source, Derived };
+}
+
+/// <summary>
+/// One of a tenant's files on the media server, as its sidecar records it. <see cref="DeletesAt"/> is the day the server's sweep deletes
+/// an upload nothing uses; a clip has none, because it lives as long as something references it.
+/// </summary>
+public sealed record MediaItem(Guid MediaId, string Kind, string ContentType, long Bytes, string Name, DateTimeOffset CreatedAt, DateTimeOffset? DeletesAt);
+
+/// <summary>A tenant's files and the bytes they take, the figure its quota is held to.</summary>
+public sealed record TenantMedia(IReadOnlyList<MediaItem> Media, long UsedBytes);
+
+/// <summary>The media server's internal routes, as GeekAPI calls them.</summary>
+public interface IVpsMediaClient
+{
+    /// <summary>The tenant's files, newest first, with the bytes they take. A tenant with no files answers an empty list.</summary>
+    Task<Result<TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct);
+
+    /// <summary>Deletes one of the tenant's files and its sidecar. not_found when the tenant has no such file.</summary>
+    Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct);
+}
+
+/// <summary>
+/// <c>GET</c> and <c>DELETE /internal/media/{tenantId}[/{mediaId}]</c> on the media server, with <c>X-API-Key</c>. A server that cannot
+/// be reached, answers late, answers a status it should not, or answers a body that does not read is media_unavailable and logged with
+/// the status and the route, never the body. Nothing here turns a failure into an empty list.
+/// </summary>
+public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings settings, ILogger<VpsMediaClient> logger) : IVpsMediaClient
+{
+    public const string ApiKeyHeader = "X-API-Key";
+
+    /// <summary>How long one call to the server may take. Its internal routes read sidecars and delete files; none streams media.</summary>
+    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    private sealed record ListBody(List<MediaItem>? Media, long? UsedBytes);
+
+    public async Task<Result<TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct)
+    {
+        if (!settings.Configured) return NotConfigured<TenantMedia>();
+        var route = $"internal/media/{tenantId:D}";
+        try
+        {
+            using var response = await http.GetAsync(route, ct).ConfigureAwait(false);
+            if (response.StatusCode != HttpStatusCode.OK) return Unavailable<TenantMedia>(route, $"answered {(int)response.StatusCode}");
+
+            var body = await response.Content.ReadFromJsonAsync<ListBody>(Json, ct).ConfigureAwait(false);
+            if (body?.Media is not { } media || body.UsedBytes is not { } used || used < 0)
+                return Unavailable<TenantMedia>(route, "answered a list without its files or their size");
+            if (media.Any(item => !IsReadable(item)))
+                return Unavailable<TenantMedia>(route, "answered a file it could not describe");
+
+            return Result<TenantMedia>.Success(new TenantMedia(media.OrderByDescending(item => item.CreatedAt).ToList(), used));
+        }
+        catch (Exception ex) when (IsTransportFailure(ex, ct))
+        {
+            return Unavailable<TenantMedia>(route, ex.GetType().Name);
+        }
+    }
+
+    public async Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct)
+    {
+        if (!settings.Configured) return NotConfigured<bool>();
+        var route = $"internal/media/{tenantId:D}/{mediaId:D}";
+        try
+        {
+            using var response = await http.DeleteAsync(route, ct).ConfigureAwait(false);
+            return response.StatusCode switch
+            {
+                HttpStatusCode.NoContent => Result<bool>.Success(true),
+                HttpStatusCode.NotFound => Result<bool>.Failure("Your workspace has no file with that id.", RepurposingFailureCodes.NotFound),
+                _ => Unavailable<bool>(route, $"answered {(int)response.StatusCode}"),
+            };
+        }
+        catch (Exception ex) when (IsTransportFailure(ex, ct))
+        {
+            return Unavailable<bool>(route, ex.GetType().Name);
+        }
+    }
+
+    private static bool IsReadable(MediaItem? item) =>
+        item is not null
+        && item.MediaId != Guid.Empty
+        && item.Kind is not null && MediaKinds.All.Contains(item.Kind)
+        && !string.IsNullOrWhiteSpace(item.ContentType)
+        && item.Bytes >= 0
+        && item.Name is not null;
+
+    /// <summary>The failures that mean the server's answer is unknown. The caller's own cancellation is not one of them and is raised.</summary>
+    private static bool IsTransportFailure(Exception ex, CancellationToken ct) =>
+        ex is HttpRequestException or JsonException or NotSupportedException
+        || (ex is TaskCanceledException && !ct.IsCancellationRequested);
+
+    private Result<T> Unavailable<T>(string route, string what)
+    {
+        logger.LogError("The media server {What} on {Route}.", what, route);
+        return Result<T>.Failure("The media server could not be reached just now. Nothing was changed.", RepurposingFailureCodes.MediaUnavailable);
+    }
+
+    private static Result<T> NotConfigured<T>() =>
+        Result<T>.Failure(RepurposingMediaSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+}
