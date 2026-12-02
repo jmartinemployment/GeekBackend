@@ -17,6 +17,8 @@ using GeekRepository.Repositories.Social;
 using GeekRepository.Repositories.Crm;
 using GeekApplication.Interfaces.Voice;
 using GeekRepository.Repositories.Voice;
+using GeekApplication.Interfaces.Repurposing;
+using GeekRepository.Repositories.Repurposing;
 using GeekApplication.Interfaces.Crm;
 using GeekRepository.Repositories.Visitors;
 using GeekRepository.Services;
@@ -118,6 +120,14 @@ public static class ServiceRegistration
         services.AddScoped<IVoiceSignupAnswerStore, VoiceRepository>();
         services.AddScoped<IVoiceOwnerStore, VoiceOwnerRepository>();
         services.AddScoped<IVoiceBillingStore, VoiceBillingRepository>();
+
+        // Geek-Social-v2 (geek_repurposing): tenants, workflows, step logs and held posts for repo/repurposing/*, over Dapper.
+        // Geek-Social-v2/plans/multi-agent-repurposing-and-uploader.md, Step 1.
+        services.AddScoped<IRepurposingTenantStore, RepurposingTenantRepository>();
+        services.AddScoped<IRepurposeWorkflowStore, RepurposeWorkflowRepository>();
+        services.AddScoped<IWorkflowStepLogStore, WorkflowStepLogRepository>();
+        services.AddScoped<IHeldPostStore, HeldPostRepository>();
+        services.AddScoped<IRepurposingCtaStore, RepurposingCtaRepository>();
 
         return services;
     }

@@ -1,0 +1,221 @@
+namespace GeekApplication.Models.Repurposing;
+
+/// <summary>
+/// Where a workflow's content comes from. <see cref="RagProject"/> is an indexed Content Creator project and is allowed for one
+/// tenant only (GeekAPI decides that, from REPURPOSING_RAG_OWNER_USER_ID); <see cref="Video"/> is an upload on the media server;
+/// <see cref="Text"/> is text the person pasted.
+/// </summary>
+public static class RepurposeSourceTypes
+{
+    public const string RagProject = "rag_project";
+    public const string Video = "video";
+    public const string Text = "text";
+
+    public static readonly IReadOnlyList<string> All = [RagProject, Video, Text];
+}
+
+/// <summary>
+/// A workflow's state. <see cref="Queued"/> is ready to be claimed at its current step; <see cref="InProgress"/> is held by a worker
+/// (a lock id and a lease); <see cref="WaitingForVps"/> is released while the media server works and is moved on only by the
+/// server's report; <see cref="Completed"/> and <see cref="Failed"/> are final.
+/// </summary>
+public static class RepurposeWorkflowStatuses
+{
+    public const string Queued = "queued";
+    public const string WaitingForVps = "waiting_for_vps";
+    public const string InProgress = "in_progress";
+    public const string Completed = "completed";
+    public const string Failed = "failed";
+
+    public static readonly IReadOnlyList<string> All = [Queued, WaitingForVps, InProgress, Completed, Failed];
+
+    /// <summary>The states a worker may claim from. A held row whose lease has lapsed is claimable: its worker stopped.</summary>
+    public static readonly IReadOnlyList<string> Claimable = [Queued, InProgress];
+}
+
+/// <summary>
+/// A workflow's steps, in the order they run. A workflow only ever moves forward through this list; <see cref="Pending"/> is the
+/// directive's column default and is never stored by the repository, which sets the first step from the source type.
+/// </summary>
+public static class RepurposeWorkflowSteps
+{
+    public const string Pending = "pending";
+    public const string VpsTranscription = "vps_transcription";
+    public const string IngestionAgent = "ingestion_agent";
+    public const string ParallelGeneration = "parallel_generation";
+    public const string VpsFfmpegSlicing = "vps_ffmpeg_slicing";
+    public const string ChannelQaAgent = "channel_qa_agent";
+    public const string PlannerInsertion = "planner_insertion";
+    public const string Done = "done";
+
+    public static readonly IReadOnlyList<string> All =
+        [Pending, VpsTranscription, IngestionAgent, ParallelGeneration, VpsFfmpegSlicing, ChannelQaAgent, PlannerInsertion, Done];
+
+    /// <summary>The step a new workflow starts at: a video is transcribed first; an indexed project and text go straight to the brief.</summary>
+    public static string FirstFor(string sourceType) => sourceType switch
+    {
+        RepurposeSourceTypes.Video => VpsTranscription,
+        RepurposeSourceTypes.RagProject or RepurposeSourceTypes.Text => IngestionAgent,
+        _ => throw new ArgumentOutOfRangeException(nameof(sourceType), sourceType, "Not a source type."),
+    };
+
+    /// <summary>The step's place in the run order, or -1 for a word that is not a step.</summary>
+    public static int Position(string? step) => step is null ? -1 : All.ToList().IndexOf(step);
+}
+
+/// <summary>One agent's run within a step, as its step log records it.</summary>
+public static class WorkflowStepLogStatuses
+{
+    public const string Started = "started";
+    public const string Succeeded = "succeeded";
+    public const string Failed = "failed";
+
+    public static readonly IReadOnlyList<string> All = [Started, Succeeded, Failed];
+
+    /// <summary>The two states a started log can be finished in.</summary>
+    public static readonly IReadOnlyList<string> Finished = [Succeeded, Failed];
+}
+
+/// <summary>A held post's state. Only Step 6's scheduler moves a post past <see cref="Draft"/>.</summary>
+public static class HeldPostStatuses
+{
+    public const string Draft = "draft";
+    public const string Scheduled = "scheduled";
+    public const string Publishing = "publishing";
+    public const string Published = "published";
+    public const string Failed = "failed";
+
+    public static readonly IReadOnlyList<string> All = [Draft, Scheduled, Publishing, Published, Failed];
+
+    /// <summary>States in which a post still needs its media file: everything but published.</summary>
+    public static readonly IReadOnlyList<string> HoldingMedia = [Draft, Scheduled, Publishing, Failed];
+
+    /// <summary>States a person may delete a post from: one that is not on its way to a network and has not reached one.</summary>
+    public static readonly IReadOnlyList<string> Deletable = [Draft, Failed];
+}
+
+/// <summary>The network a held post is for.</summary>
+public static class HeldPostPlatforms
+{
+    public const string LinkedIn = "linkedin";
+    public const string YouTube = "youtube";
+    public const string Facebook = "facebook";
+    public const string Instagram = "instagram";
+
+    public static readonly IReadOnlyList<string> All = [LinkedIn, YouTube, Facebook, Instagram];
+}
+
+/// <summary>
+/// A LinkedIn post's tags: 3 to 5 plain words of letters and digits, starting with a letter, without the #. LinkedIn's text format
+/// reserves #, so a tag is sent as its hashtag template, never typed into the text. The planner, GeekRepository and the pass/fail check
+/// all hold tags to this one rule.
+/// </summary>
+public static class HeldPostHashtags
+{
+    public const int MinCount = 3;
+    public const int MaxCount = 5;
+    public const int MaxLength = 40;
+
+    public static bool IsPlain(string? tag) =>
+        tag is { Length: >= 2 and <= MaxLength } && char.IsAsciiLetter(tag[0]) && tag.All(char.IsAsciiLetterOrDigit);
+
+    /// <summary>Why <paramref name="tags"/> are not a post's tags, or null when they are: a JSON array of 3 to 5 plain, distinct words.</summary>
+    public static string? Problem(System.Text.Json.JsonElement tags)
+    {
+        if (tags.ValueKind != System.Text.Json.JsonValueKind.Array) return "A post's hashtags are a JSON array.";
+        var words = new List<string>();
+        foreach (var item in tags.EnumerateArray())
+        {
+            if (item.ValueKind != System.Text.Json.JsonValueKind.String || !IsPlain(item.GetString()))
+                return "A hashtag is one plain word of letters and digits, starting with a letter, without the #.";
+            words.Add(item.GetString()!);
+        }
+        if (words.Count is < MinCount or > MaxCount) return $"A post has {MinCount} to {MaxCount} hashtags.";
+        if (words.Distinct(StringComparer.OrdinalIgnoreCase).Count() != words.Count) return "A hashtag is given once.";
+        return null;
+    }
+}
+
+/// <summary>What a held post is, and the networks each kind may be held for.</summary>
+public static class HeldPostTypes
+{
+    /// <summary>The long-form article. LinkedIn has no public API for articles, so it is copied, never published.</summary>
+    public const string Article = "article";
+    public const string AuthorityPost = "authority_post";
+    public const string CarouselPdf = "carousel_pdf";
+    public const string ShortVideo = "short_video";
+    /// <summary>A talking-head script to record; the recording is uploaded and starts a video workflow.</summary>
+    public const string ShortScript = "short_script";
+
+    public static readonly IReadOnlyList<string> All = [Article, AuthorityPost, CarouselPdf, ShortVideo, ShortScript];
+
+    /// <summary>Whether a post of <paramref name="postType"/> may be held for <paramref name="platform"/>. The migration checks the same pairs.</summary>
+    public static bool Fits(string postType, string platform) => postType switch
+    {
+        Article or AuthorityPost or CarouselPdf => platform == HeldPostPlatforms.LinkedIn,
+        ShortScript => platform == HeldPostPlatforms.YouTube,
+        ShortVideo => platform is HeldPostPlatforms.YouTube or HeldPostPlatforms.Facebook or HeldPostPlatforms.Instagram,
+        _ => false,
+    };
+}
+
+/// <summary>
+/// The machine-readable reasons a repurposing store call is refused. GeekRepository maps them to HTTP, and GeekAPI reads the code,
+/// never the wording.
+/// </summary>
+public static class RepurposingFailureCodes
+{
+    public const string InvalidRequest = "invalid_request";
+    public const string NotFound = "not_found";
+    public const string Conflict = "conflict";
+
+    /// <summary>
+    /// The caller's lock is no longer the workflow's: its lease lapsed and another worker claimed it, or it was released. Nothing was
+    /// written; the caller stops the step.
+    /// </summary>
+    public const string LockLost = "lock_lost";
+
+    /// <summary>
+    /// GeekAPI's own, never GeekRepository's: GeekRepository could not be reached, answered late, or answered something GeekAPI
+    /// could not read. Nothing is known to have been written, and the caller reports it rather than reading it as "nothing there".
+    /// </summary>
+    public const string StoreUnavailable = "store_unavailable";
+
+    /// <summary>GeekAPI's own: the signed-in person may not do this (no tenant yet, or RAG for a tenant that is not Jeff's).</summary>
+    public const string Forbidden = "forbidden";
+
+    /// <summary>GeekAPI's own: a setting a run needs is missing (the agents' provider), so nothing was started.</summary>
+    public const string NotConfigured = "not_configured";
+}
+
+/// <summary>How a claim came out. Not finding the workflow at all is a not_found failure, not an outcome.</summary>
+public static class WorkflowClaimOutcomes
+{
+    /// <summary>The caller now holds the workflow.</summary>
+    public const string Claimed = "claimed";
+
+    /// <summary>Another worker holds it, with a lease that has not lapsed; the claim carries when it does.</summary>
+    public const string Held = "held";
+
+    /// <summary>It is waiting for the media server, or finished; no worker may claim it.</summary>
+    public const string NotClaimable = "not_claimable";
+}
+
+/// <summary>Limits the store enforces on every call that carries them.</summary>
+public static class RepurposingLimits
+{
+    public const int DefaultListLimit = 50;
+    public const int MaxListLimit = 200;
+
+    /// <summary>The shortest and longest lease a worker may ask for. Step 2's worker asks for 90 seconds and renews every 30.</summary>
+    public const int MinLeaseSeconds = 15;
+    public const int MaxLeaseSeconds = 600;
+
+    /// <summary>The directive's default quota: 50 GiB of media per tenant.</summary>
+    public const long DefaultStorageQuotaBytes = 53_687_091_200;
+
+    /// <summary>A CTA's limits, v1's (<c>ContentProfileLimits</c>) and the columns' widths.</summary>
+    public const int MaxCtaLabelCharacters = 120;
+    public const int MaxCtaPurposeCharacters = 500;
+    public const int MaxCtaUrlCharacters = 2048;
+}

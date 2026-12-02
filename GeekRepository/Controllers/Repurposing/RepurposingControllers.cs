@@ -1,0 +1,227 @@
+using GeekApplication.Interfaces.Repurposing;
+using GeekApplication.Models.Repurposing;
+using GeekRepository.Auth;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+using static GeekRepository.Controllers.Repurposing.RepurposingResults;
+
+namespace GeekRepository.Controllers.Repurposing;
+
+/// <summary>
+/// repo/repurposing/tenants: Geek-Social-v2's tenants. GeekAPI finds the signed-in person's tenant by their sub, and makes one only
+/// on an explicit sign-up, never by reading.
+/// </summary>
+[ApiController]
+[Route("repo/repurposing/tenants")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class RepurposingTenantsController(IRepurposingTenantStore tenants) : ControllerBase
+{
+    /// <summary>404 when the person has no tenant yet.</summary>
+    [HttpGet("by-owner/{ownerUserId:guid}")]
+    public async Task<IActionResult> GetByOwner(Guid ownerUserId, CancellationToken ct) =>
+        ToAction(this, await tenants.GetByOwnerAsync(ownerUserId, ct));
+
+    [HttpGet("{tenantId:guid}")]
+    public async Task<IActionResult> Get(Guid tenantId, CancellationToken ct) =>
+        ToAction(this, await tenants.GetAsync(tenantId, ct));
+
+    /// <summary>409 when the person already has a tenant.</summary>
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] CreateRepurposingTenantCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A tenant") : ToAction(this, await tenants.CreateAsync(command, ct));
+}
+
+/// <summary>
+/// repo/repurposing/workflows: one tenant's workflows, named by the X-Repurposing-Tenant-Id header on every call. The media
+/// server's reports arrive here too, through GeekAPI, because they carry the tenant the file belongs to.
+/// </summary>
+[ApiController]
+[Route("repo/repurposing/workflows")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class RepurposeWorkflowsController(IRepurposeWorkflowStore workflows, IWorkflowStepLogStore stepLogs) : ControllerBase
+{
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] CreateRepurposeWorkflowCommand? command, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A workflow") : ToAction(this, await workflows.CreateAsync(tenantId, command, ct));
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery] int limit = RepurposingLimits.DefaultListLimit, CancellationToken ct = default)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await workflows.ListAsync(tenantId, limit, ct));
+    }
+
+    [HttpGet("{workflowId:guid}")]
+    public async Task<IActionResult> Get(Guid workflowId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await workflows.GetAsync(tenantId, workflowId, ct));
+    }
+
+    /// <summary>The workflow's timeline, in order; only the logs after <paramref name="after"/> when a page is catching up.</summary>
+    [HttpGet("{workflowId:guid}/step-logs")]
+    public async Task<IActionResult> StepLogs(Guid workflowId, [FromQuery] long? after, [FromQuery] int limit = RepurposingLimits.MaxListLimit, CancellationToken ct = default)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await stepLogs.ListAsync(tenantId, workflowId, after, limit, ct));
+    }
+
+    [HttpPost("{workflowId:guid}/vps-completed")]
+    public async Task<IActionResult> VpsCompleted(Guid workflowId, [FromBody] ResumeAfterVpsCommand? command, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "The media server's report") : ToAction(this, await workflows.ResumeAfterVpsAsync(tenantId, workflowId, command, ct));
+    }
+
+    [HttpPost("{workflowId:guid}/vps-failed")]
+    public async Task<IActionResult> VpsFailed(Guid workflowId, [FromBody] FailAfterVpsCommand? command, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "The media server's report") : ToAction(this, await workflows.FailAfterVpsAsync(tenantId, workflowId, command, ct));
+    }
+}
+
+/// <summary>
+/// repo/repurposing/worker: GeekAPI's orchestrator worker. Its calls name a workflow by id and carry the worker's lock id, which
+/// guards every write; they carry no tenant, because the worker serves every tenant and reads the tenant off the workflow it claims.
+/// </summary>
+[ApiController]
+[Route("repo/repurposing/worker")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class RepurposeWorkerController(IRepurposeWorkflowStore workflows, IWorkflowStepLogStore stepLogs) : ControllerBase
+{
+    [HttpGet("recoverable")]
+    public async Task<IActionResult> Recoverable(CancellationToken ct) =>
+        ToAction(this, await workflows.ListRecoverableAsync(ct));
+
+    [HttpPost("workflows/{workflowId:guid}/claim")]
+    public async Task<IActionResult> Claim(Guid workflowId, [FromBody] ClaimWorkflowCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A claim") : ToAction(this, await workflows.ClaimAsync(workflowId, command, ct));
+
+    [HttpPost("workflows/{workflowId:guid}/renew")]
+    public async Task<IActionResult> Renew(Guid workflowId, [FromBody] RenewWorkflowLockCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A renewal") : ToAction(this, await workflows.RenewLockAsync(workflowId, command, ct));
+
+    [HttpPost("workflows/{workflowId:guid}/advance")]
+    public async Task<IActionResult> Advance(Guid workflowId, [FromBody] AdvanceWorkflowCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "An advance") : ToAction(this, await workflows.AdvanceAsync(workflowId, command, ct));
+
+    [HttpPost("workflows/{workflowId:guid}/wait-for-vps")]
+    public async Task<IActionResult> WaitForVps(Guid workflowId, [FromBody] WaitForVpsCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A step") : ToAction(this, await workflows.WaitForVpsAsync(workflowId, command, ct));
+
+    [HttpPost("workflows/{workflowId:guid}/release")]
+    public async Task<IActionResult> Release(Guid workflowId, [FromBody] ReleaseWorkflowCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A release") : ToAction(this, await workflows.ReleaseAsync(workflowId, command, ct));
+
+    [HttpPost("workflows/{workflowId:guid}/fail")]
+    public async Task<IActionResult> Fail(Guid workflowId, [FromBody] FailWorkflowCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A failure") : ToAction(this, await workflows.FailAsync(workflowId, command, ct));
+
+    [HttpPost("workflows/{workflowId:guid}/complete")]
+    public async Task<IActionResult> Complete(Guid workflowId, [FromBody] CompleteWorkflowCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A completion") : ToAction(this, await workflows.CompleteWithHeldPostsAsync(workflowId, command, ct));
+
+    [HttpPost("workflows/{workflowId:guid}/step-logs")]
+    public async Task<IActionResult> StartStepLog(Guid workflowId, [FromBody] StartStepLogCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A step log") : ToAction(this, await stepLogs.StartAsync(workflowId, command, ct));
+
+    [HttpPost("workflows/{workflowId:guid}/step-logs/{stepLogId:guid}/finish")]
+    public async Task<IActionResult> FinishStepLog(Guid workflowId, Guid stepLogId, [FromBody] FinishStepLogCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A finish") : ToAction(this, await stepLogs.FinishAsync(workflowId, stepLogId, command, ct));
+}
+
+/// <summary>repo/repurposing/held-posts: one tenant's planner. Step 1 reads, edits and deletes drafts; Step 6 adds scheduling.</summary>
+[ApiController]
+[Route("repo/repurposing/held-posts")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class RepurposingHeldPostsController(IHeldPostStore heldPosts) : ControllerBase
+{
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery] string? status, [FromQuery] int limit = RepurposingLimits.DefaultListLimit, CancellationToken ct = default)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await heldPosts.ListAsync(tenantId, status, limit, ct));
+    }
+
+    [HttpGet("{heldPostId:guid}")]
+    public async Task<IActionResult> Get(Guid heldPostId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await heldPosts.GetAsync(tenantId, heldPostId, ct));
+    }
+
+    [HttpPatch("{heldPostId:guid}")]
+    public async Task<IActionResult> UpdateDraft(Guid heldPostId, [FromBody] UpdateHeldPostDraftCommand? command, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "An edit") : ToAction(this, await heldPosts.UpdateDraftAsync(tenantId, heldPostId, command, ct));
+    }
+
+    [HttpDelete("{heldPostId:guid}")]
+    public async Task<IActionResult> Delete(Guid heldPostId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await heldPosts.DeleteAsync(tenantId, heldPostId, ct));
+    }
+}
+
+/// <summary>repo/repurposing/ctas: one tenant's CTA library, the addresses a long-form article may link to.</summary>
+[ApiController]
+[Route("repo/repurposing/ctas")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class RepurposingCtasController(IRepurposingCtaStore ctas) : ControllerBase
+{
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery] bool activeOnly = false, [FromQuery] int limit = RepurposingLimits.MaxListLimit, CancellationToken ct = default)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await ctas.ListAsync(tenantId, activeOnly, limit, ct));
+    }
+
+    [HttpGet("{ctaId:guid}")]
+    public async Task<IActionResult> Get(Guid ctaId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await ctas.GetAsync(tenantId, ctaId, ct));
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] SaveRepurposingCtaCommand? command, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A CTA") : ToAction(this, await ctas.CreateAsync(tenantId, command, ct));
+    }
+
+    [HttpPut("{ctaId:guid}")]
+    public async Task<IActionResult> Update(Guid ctaId, [FromBody] SaveRepurposingCtaCommand? command, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A CTA") : ToAction(this, await ctas.UpdateAsync(tenantId, ctaId, command, ct));
+    }
+
+    [HttpDelete("{ctaId:guid}")]
+    public async Task<IActionResult> Delete(Guid ctaId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await ctas.DeleteAsync(tenantId, ctaId, ct));
+    }
+}
+
+/// <summary>repo/repurposing/media: whether a file on the media server is still needed, asked before the sweep deletes it.</summary>
+[ApiController]
+[Route("repo/repurposing/media")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class RepurposingMediaController(IRepurposeWorkflowStore workflows) : ControllerBase
+{
+    [HttpGet("{mediaId:guid}/referenced")]
+    public async Task<IActionResult> Referenced(Guid mediaId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await workflows.IsMediaReferencedAsync(tenantId, mediaId, ct));
+    }
+}

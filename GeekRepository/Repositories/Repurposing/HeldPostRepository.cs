@@ -1,0 +1,199 @@
+using Dapper;
+using GeekApplication.Interfaces.Repurposing;
+using GeekApplication.Models.Repurposing;
+using GeekApplication.Results;
+using GeekRepository.Infrastructure;
+using Npgsql;
+
+using static GeekRepository.Repositories.Repurposing.RepurposingDb;
+
+namespace GeekRepository.Repositories.Repurposing;
+
+/// <summary>
+/// geek_repurposing.held_posts over Dapper, one tenant at a time: the planner reads, edits and deletes drafts here. Drafts are
+/// written only by a workflow's completion (<see cref="RepurposeWorkflowRepository.CompleteWithHeldPostsAsync"/>), and a post moves
+/// past draft only through Step 6's scheduler. An edit or delete is compare-and-set on the post's state, so a post that was
+/// scheduled a moment ago is never edited or deleted under the scheduler.
+/// </summary>
+public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPostRepository> logger) : IHeldPostStore
+{
+    internal const string Columns = """
+        id AS Id,
+        tenant_id AS TenantId,
+        workflow_id AS WorkflowId,
+        platform AS Platform,
+        post_type AS PostType,
+        title AS Title,
+        body_text AS BodyText,
+        media_id AS MediaId,
+        carousel_slides::text AS CarouselSlides,
+        hashtags::text AS Hashtags,
+        status AS Status,
+        scheduled_for AS ScheduledFor,
+        published_at AS PublishedAt,
+        error_message AS ErrorMessage,
+        created_at AS CreatedAt,
+        updated_at AS UpdatedAt
+        """;
+
+    public async Task<Result<IReadOnlyList<HeldPost>>> ListAsync(Guid tenantId, string? status, int limit, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty) return Invalid<IReadOnlyList<HeldPost>>("A tenant is required.");
+        if (status is not null && !HeldPostStatuses.All.Contains(status))
+            return Invalid<IReadOnlyList<HeldPost>>($"A status is one of {string.Join(", ", HeldPostStatuses.All)}.");
+        if (LimitProblem(limit) is { } problem) return Invalid<IReadOnlyList<HeldPost>>(problem);
+
+        await using var conn = await OpenAsync(db, ct);
+        var rows = await conn.QueryAsync<HeldPostRow>(new CommandDefinition($"""
+            SELECT {Columns}
+              FROM geek_repurposing.held_posts
+             WHERE tenant_id = @tenantId
+               AND (@status::text IS NULL OR status = @status)
+             ORDER BY created_at DESC, id
+             LIMIT @limit;
+            """, new { tenantId, status, limit }, cancellationToken: ct));
+        return Result<IReadOnlyList<HeldPost>>.Success(rows.Select(r => r.ToModel()).ToList());
+    }
+
+    public async Task<Result<HeldPost>> GetAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || heldPostId == Guid.Empty) return Invalid<HeldPost>("A tenant and a post are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<HeldPostRow>(new CommandDefinition(
+            $"SELECT {Columns} FROM geek_repurposing.held_posts WHERE id = @heldPostId AND tenant_id = @tenantId;",
+            new { tenantId, heldPostId }, cancellationToken: ct));
+        return row is null ? NotFound<HeldPost>("No post has that id.") : Result<HeldPost>.Success(row.ToModel());
+    }
+
+    public async Task<Result<HeldPost>> UpdateDraftAsync(Guid tenantId, Guid heldPostId, UpdateHeldPostDraftCommand command, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || heldPostId == Guid.Empty) return Invalid<HeldPost>("A tenant and a post are required.");
+        if (command is null) return Invalid<HeldPost>("An edit is required.");
+        if (Blank(command.BodyText)) return Invalid<HeldPost>("A post's text is required.");
+        if (command.BodyText.Contains('\0')) return Invalid<HeldPost>("A post's text cannot hold a NUL character.");
+        if (TitleProblem(command.Title) is { } titleProblem) return Invalid<HeldPost>(titleProblem);
+        if (command.CarouselSlides is { } slides && IsJson(slides) && !IsJsonArray(slides))
+            return Invalid<HeldPost>("A carousel's slides are a JSON array.");
+        if (command.Hashtags is { } tags && IsJson(tags) && HeldPostHashtags.Problem(tags) is { } tagProblem)
+            return Invalid<HeldPost>(tagProblem);
+
+        try
+        {
+            await using var conn = await OpenAsync(db, ct);
+            var row = await conn.QuerySingleOrDefaultAsync<HeldPostRow>(new CommandDefinition($"""
+                UPDATE geek_repurposing.held_posts
+                   SET title = @Title,
+                       body_text = @BodyText,
+                       carousel_slides = COALESCE(@CarouselSlides::jsonb, carousel_slides),
+                       hashtags = COALESCE(@Hashtags::jsonb, hashtags)
+                 WHERE id = @heldPostId
+                   AND tenant_id = @tenantId
+                   AND status = 'draft'
+                   AND (@CarouselSlides::jsonb IS NULL OR post_type = 'carousel_pdf')
+                   AND (@Hashtags::jsonb IS NULL OR post_type = 'authority_post')
+                RETURNING {Columns};
+                """,
+                new
+                {
+                    tenantId,
+                    heldPostId,
+                    Title = Blank(command.Title) ? null : command.Title!.Trim(),
+                    command.BodyText,
+                    CarouselSlides = JsonText(command.CarouselSlides),
+                    Hashtags = JsonText(command.Hashtags),
+                },
+                cancellationToken: ct));
+            if (row is not null) return Result<HeldPost>.Success(row.ToModel());
+
+            var current = await ReadAsync(conn, tenantId, heldPostId, ct);
+            if (current is null) return NotFound<HeldPost>("No post has that id.");
+            if (current.Status != HeldPostStatuses.Draft) return Conflict<HeldPost>($"The post is {current.Status}; only a draft is edited.");
+            return Invalid<HeldPost>(command.CarouselSlides is { } sent && IsJson(sent) ? "Only a carousel has slides." : "Only a LinkedIn post has hashtags.");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            logger.LogWarning("A draft edit was refused by a check: constraint {Constraint}.", ex.ConstraintName);
+            return Invalid<HeldPost>("The edit was refused by the database.");
+        }
+    }
+
+    public async Task<Result<bool>> DeleteAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || heldPostId == Guid.Empty) return Invalid<bool>("A tenant and a post are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var deleted = await conn.ExecuteAsync(new CommandDefinition("""
+            DELETE FROM geek_repurposing.held_posts
+             WHERE id = @heldPostId
+               AND tenant_id = @tenantId
+               AND status IN ('draft', 'failed');
+            """, new { tenantId, heldPostId }, cancellationToken: ct));
+        if (deleted == 1) return Result<bool>.Success(true);
+
+        var current = await ReadAsync(conn, tenantId, heldPostId, ct);
+        return current is null
+            ? NotFound<bool>("No post has that id.")
+            : Conflict<bool>($"The post is {current.Status}; only a draft or a failed post is deleted.");
+    }
+
+    private static Task<HeldPostRow?> ReadAsync(NpgsqlConnection conn, Guid tenantId, Guid heldPostId, CancellationToken ct) =>
+        conn.QuerySingleOrDefaultAsync<HeldPostRow>(new CommandDefinition(
+            $"SELECT {Columns} FROM geek_repurposing.held_posts WHERE id = @heldPostId AND tenant_id = @tenantId;",
+            new { tenantId, heldPostId }, cancellationToken: ct));
+
+    /// <summary>A draft as the planner step writes it, checked here before the database's own checks see it.</summary>
+    internal static string? NewPostProblem(NewHeldPost? post)
+    {
+        if (post is null) return "A draft is required.";
+        if (!HeldPostPlatforms.All.Contains(post.Platform)) return $"A network is one of {string.Join(", ", HeldPostPlatforms.All)}.";
+        if (!HeldPostTypes.All.Contains(post.PostType)) return $"A post type is one of {string.Join(", ", HeldPostTypes.All)}.";
+        if (!HeldPostTypes.Fits(post.PostType, post.Platform)) return $"A {post.PostType} is not held for {post.Platform}.";
+        if (Blank(post.BodyText)) return "A draft's text is required.";
+        if (post.BodyText.Contains('\0')) return "A draft's text cannot hold a NUL character.";
+        if (TitleProblem(post.Title) is { } titleProblem) return titleProblem;
+        var isCarousel = post.PostType == HeldPostTypes.CarouselPdf;
+        if (isCarousel != IsJsonArray(post.CarouselSlides))
+            return isCarousel ? "A carousel's slides are a JSON array." : "Only a carousel has slides.";
+        if (post.Hashtags is { } tags && IsJson(tags))
+        {
+            if (post.PostType != HeldPostTypes.AuthorityPost) return "Only a LinkedIn post has hashtags.";
+            if (HeldPostHashtags.Problem(tags) is { } tagProblem) return tagProblem;
+        }
+        if (post.MediaId == Guid.Empty) return "A media id cannot be empty.";
+        if (post.PostType == HeldPostTypes.ShortVideo && post.MediaId is null) return "A Short names its file on the media server.";
+        return null;
+    }
+
+    private static string? TitleProblem(string? title)
+    {
+        if (title is null) return null;
+        if (title.Trim().Length > 255) return "A title is at most 255 characters.";
+        if (HasControl(title)) return "A title cannot hold control characters.";
+        return null;
+    }
+
+    internal sealed class HeldPostRow
+    {
+        public Guid Id { get; init; }
+        public Guid TenantId { get; init; }
+        public Guid? WorkflowId { get; init; }
+        public string Platform { get; init; } = "";
+        public string PostType { get; init; } = "";
+        public string? Title { get; init; }
+        public string BodyText { get; init; } = "";
+        public Guid? MediaId { get; init; }
+        public string? CarouselSlides { get; init; }
+        public string? Hashtags { get; init; }
+        public string Status { get; init; } = "";
+        public DateTime? ScheduledFor { get; init; }
+        public DateTime? PublishedAt { get; init; }
+        public string? ErrorMessage { get; init; }
+        public DateTime CreatedAt { get; init; }
+        public DateTime UpdatedAt { get; init; }
+
+        public HeldPost ToModel() => new(
+            Id, TenantId, WorkflowId, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags), Status,
+            Utc(ScheduledFor), Utc(PublishedAt), ErrorMessage, Utc(CreatedAt), Utc(UpdatedAt));
+    }
+}

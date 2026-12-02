@@ -127,7 +127,7 @@ Controllers use **InternalService** policy (the signed GeekAPI token, `internal.
 
 ## Service-to-service auth: GeekAPI to GeekRepository
 
-GeekRepository answers only GeekAPI, by proof of identity (Jeff, 2026-11-23). There is no shared key.
+GeekRepository answers only GeekAPI, by proof of identity (Jeff, 2026-11-23). There is no shared key. `AGENTS.md` § "Service topology & trust boundaries" was written in response to the Railway breach of 2026-10-23 (Jeff, 2026-12-02).
 
 | Property | Value |
 |----------|--------|
@@ -192,7 +192,9 @@ Sellability comes from the boundaries: a clean copy-out stays possible ("copy, n
 | Variable | Purpose |
 |----------|---------|
 | `REPO_URL` | GeekRepository base URL |
-| `GEEK_BACKEND_API_KEY` | Inbound trust for auth-storage and admin adapters |
+| `GEEK_API_CALLERS`, `GEEK_API_KEY_<NAME>` | Inbound `X-API-Key`, one per caller (`ApiCallerKeys`, since 2026-11-23). Callers on 2026-12-02: `geekatyourspot`, `geek-crawler`, `geek-crawler-rag` (the RAG container on the Hostinger VPS), `geek-receptionist`, `geek-reports`. A key opens every `X-API-Key` route; the name records whose call it was |
+| `GEEK_BACKEND_API_KEY` | The legacy shared key: accepted as `legacy`, with a warning on every use, until it is removed |
+| `GEEK_API_REPOSITORY_SIGNING_KEY` | Signs the token GeekRepository accepts (GeekAPI only) |
 | `CORS_ORIGINS` | Browser origins allowed to call API |
 | `PORT` | Listen port |
 | Geek-Receptionist variables | The complete list of Railway environment variables for Geek-Receptionist (and the migration mapping from deprecated single-tenant v0 variables) is documented in [`docs/Geek-Receptionist.md`](docs/Geek-Receptionist.md) (Section 8). |
@@ -201,16 +203,17 @@ Sellability comes from the boundaries: a clean copy-out stays possible ("copy, n
 
 | Variable | Purpose |
 |----------|---------|
-| `DATABASE_URL` | PostgreSQL (Supabase/Railway) |
+| `DATABASE_URL` | The Supabase Postgres, GeekRepository's alone |
+| `GEEK_API_PUBLIC_KEY` | Verifies GeekAPI's token (GeekRepository only) |
 
-**Target additions (replace repo API key)**
+**Target additions (replace repo API key)** *(superseded 2026-11-23: the repository key is replaced by GeekAPI's ES256 token, above; kept as history)*
 
 | Variable | Service | Purpose |
 |----------|---------|---------|
 | `AUTH_SERVER_URL` | GeekRepository (and GeekAPI token client) | Issuer URL for JWT validation / token acquisition (`https://auth.geekatyourspot.com`) |
 | `GEEKAPI_CLIENT_ID` / secret | GeekAPI | Machine client for `client_credentials` (names illustrative; use platform secret store) |
 
-**Remove from Railway when JWT S2S is live**
+**Remove from Railway when JWT S2S is live** *(GeekAPI to GeekRepository has been live since 2026-11-23; list not re-checked)*
 
 - `OPENIDDICT_*`, `GEEK_*_CLIENT_SECRET` (issuer-era), `AUTH_SERVER_URL` pointing at **api** as issuer, `GEEK_SEO_*`
 
@@ -222,7 +225,7 @@ Sellability comes from the boundaries: a clean copy-out stays possible ("copy, n
 2. **Least privilege** — `internal.api` only on repo; product scopes only on user tokens from auth.
 3. **Single data path** — GeekAPI → GeekRepository; products do not hold DB URLs for platform data.
 4. **Secrets in platform vault** — Railway variables or external secret manager; never commit; rotate on leak.
-5. **`GEEK_BACKEND_API_KEY`** is for **trusted backends calling GeekAPI** (e.g. auth adapter). It is separate from repo S2S and must not be confused with user sessions.
+5. **Per-caller keys (`GEEK_API_KEY_<NAME>`)** are for **trusted backends calling GeekAPI**, one per caller; `GEEK_BACKEND_API_KEY` is the legacy shared one. They are separate from repo S2S and must not be confused with user sessions.
 
 ---
 
@@ -241,9 +244,11 @@ dotnet test GEEKBACKEND.slnx
 
 Integration tests generate a fresh signing key pair per run (`GeekApiTestFactory`); no key is committed.
 
+`GeekBackend.IntegrationTests` run only with `TEST_DATABASE_URL` set; without it each returns at once and proves nothing. CI (`.github/workflows/sonarcloud.yml`) builds and analyses and runs no tests. A SQL script first runs for real in `SqlMigrationRunner` when GeekRepository starts, and Railway starts it on every push to `main` (no CI gate, checked 2026-12-02); a failing script stops GeekRepository.
+
 ---
 
 ## Related docs
 
 - [README.md](./README.md) — build, run, status table
-- [GeekAPI/README.md](./GeekAPI/README.md) — GeekAPI routes and env (update when JWT S2S lands)
+- [GeekAPI/README.md](./GeekAPI/README.md) — GeekAPI routes and env (not in the repository as of 2026-12-02)

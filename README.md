@@ -2,7 +2,7 @@
 
 Platform backend for Geek applications: auth storage APIs, TOTP 2FA, multi-device management, real-time session sync, and public content APIs.
 
-**Status:** GeekAPI is the platform gateway (no authorization server in this repo). GeekRepository holds PostgreSQL data (Dapper for auth tables, EF Core for content). Authorization server is a separate .NET deployment at `auth.geekatyourspot.com` (planned).
+**Status:** GeekAPI is the platform gateway (no authorization server in this repo). GeekRepository holds the PostgreSQL data, in Supabase (`DATABASE_URL`, GeekRepository's alone), and answers only a short-lived ES256 token GeekAPI signs for each request (since 2026-11-23). Authorization server is a separate .NET deployment at `auth.geekatyourspot.com` (planned).
 
 ## Architecture
 
@@ -29,7 +29,7 @@ Layer boundaries enforced at `.csproj` reference level. See [Architecture.md](./
 | **Runtime** | .NET 10 / ASP.NET Core | Minimal APIs / Controllers |
 | **Auth data** | Dapper 2.x | Atomic operations, race-condition safe |
 | **Content data** | EF Core 10 | Relational, migrations |
-| **Database** | PostgreSQL 16 | Self-hosted; Railway deployment |
+| **Database** | PostgreSQL (Supabase) | GeekRepository's `DATABASE_URL`. GeekOAuth's own Railway Postgres is identity only |
 | **Real-time** | SignalR (WebSocket) | Session sync, last-write-wins |
 | **2FA** | TOTP (RFC 6238) | Trusted devices (30-day window) |
 | **Device mgmt** | SHA-256 fingerprint + challenge-response | FIPS 140-2 compatible |
@@ -41,7 +41,7 @@ Layer boundaries enforced at `.csproj` reference level. See [Architecture.md](./
 ### Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download)
-- PostgreSQL 16+ (local or Railway)
+- A PostgreSQL URL only to run GeekRepository itself (`DATABASE_URL`) or the integration tests (`TEST_DATABASE_URL`, see Tests)
 - `dotnet-ef` CLI tools:
   ```bash
   dotnet tool install --global dotnet-ef
@@ -65,7 +65,7 @@ Layer boundaries enforced at `.csproj` reference level. See [Architecture.md](./
 
 3. **Restore packages:**
    ```bash
-   dotnet restore GeekBackend.sln
+   dotnet restore GEEKBACKEND.slnx
    ```
 
 4. **Apply migrations:**
@@ -181,9 +181,15 @@ RATE_LIMIT_GENERAL_PER_SECOND=10           # Global rate limit
 LOG_LEVEL="Information"                    # Debug, Information, Warning, Error
 SERILOG_MIN_LEVEL="Information"
 
-# GeekAPI → GeekRepository
+# GeekAPI → GeekRepository (a short-lived ES256 token signed for each request; no shared key since 2026-11-23)
 REPO_URL="https://your-geekrepository.up.railway.app"
-GEEK_BACKEND_API_KEY="api-key-for-inbound-calls"
+GEEK_API_REPOSITORY_SIGNING_KEY="base64 PKCS#8, on GeekAPI only"
+GEEK_API_PUBLIC_KEY="base64 SubjectPublicKeyInfo, on GeekRepository only"
+
+# Callers of GeekAPI: one X-API-Key per caller (ApiCallerKeys)
+GEEK_API_CALLERS="geekatyourspot,geek-crawler,geek-crawler-rag,geek-receptionist,geek-reports"
+GEEK_API_KEY_GEEK_CRAWLER_RAG="one key per listed caller, GEEK_API_KEY_<NAME>"
+# GEEK_BACKEND_API_KEY is the legacy shared key: accepted as "legacy", with a warning on every use, until it is removed
 CORS_ORIGINS="https://www.geekatyourspot.com,http://127.0.0.1"
 
 # Integration tests (optional)
@@ -199,6 +205,12 @@ Run automated tests:
 dotnet test GEEKBACKEND.slnx
 TEST_DATABASE_URL="postgresql://..." dotnet test GEEKBACKEND.slnx
 ```
+
+Without `TEST_DATABASE_URL`, each test in `GeekBackend.IntegrationTests` returns at once and proves nothing, and CI
+(`.github/workflows/sonarcloud.yml`, build and analysis only) does not run them. Earlier changes whose SQL did not run said so
+(for example `978f115b`, "unverified against Postgres"). A SQL migration first runs for real in `SqlMigrationRunner` when
+GeekRepository starts after a push to `main`; a failing script stops GeekRepository. Some schemas also have static tests that read
+the script against the code (`*SchemaParityTests`).
 
 ### appsettings.json Example
 
@@ -279,7 +291,10 @@ Auth integration tests were removed with M4–M6. Add new tests against content 
 
 ### Railway
 
-**Two Railway projects** from this repo (do not share one root `railway.toml`):
+**One Railway project, "GeekAPI", holds the services built from this repo** (checked 2026-12-02: GeekAPI, GeekRepository and
+geek-mcp-gateway). GeekAPI and GeekRepository both build from `main` on every push, with no CI gate (`checkSuites: false`), so a
+push deploys both at once and GeekRepository's start runs any new SQL migration against the database. Do not share one root
+`railway.toml`:
 
 | Service | Dockerfile | Config-as-code |
 |---------|------------|----------------|
@@ -289,14 +304,13 @@ Auth integration tests were removed with M4–M6. Add new tests against content 
 GeekRepository clones **Geek-SEO** at the SHA in `Geek-SEO.commit` (includes `DropExtractedTools`;
 do not recreate `geek_seo.extracted_tools`).
 
-1. **Create PostgreSQL:** Railway Marketplace > PostgreSQL 16
-2. **Create service:** Railway Marketplace > .NET Runtime
-3. **Connect:** Link PostgreSQL to service; Railway auto-injects `DATABASE_URL`
-4. **Deploy:** Push to `main` branch or use Railway CLI:
+1. **Database:** GeekRepository's `DATABASE_URL` is the Supabase Postgres. The Railway Postgres in the GeekOAuth project is
+   GeekOAuth's identity store only, and nothing else goes in it.
+2. **Deploy:** Push to `main` branch or use Railway CLI:
    ```bash
    railway deploy
    ```
-5. **Verify:** Health check endpoint returns 200 OK:
+3. **Verify:** Health check endpoint returns 200 OK:
    ```bash
    curl https://{service}.railway.app/health
    ```
@@ -330,7 +344,7 @@ docker run --name geekbackend \
 - **[Architecture.md](./Architecture.md)** — historical 3-tier design notes (issuer sections superseded)
 - **[COMPREHENSIVE_IMPLEMENTATION_PLAN.md](./GeekRepository/plan/COMPREHENSIVE_IMPLEMENTATION_PLAN.md)** — Authoritative specification (v3.4)
 - **[CONTRIBUTING.md](./CONTRIBUTING.md)** — Commit standards (no AI attribution), local tooling rules
-- **[GeekAPI/README.md](./GeekAPI/README.md)** — GeekAPI routes and environment
+- **[GeekAPI/README.md](./GeekAPI/README.md)** — GeekAPI routes and environment (not in the repository as of 2026-12-02)
 
 ## License
 

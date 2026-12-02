@@ -625,16 +625,18 @@ SMTP_*.
   afternoon's tool-name, list-name and made-up-figure changes, after the tests of the removed question searches went; theory rows included;
   2,151 earlier that day; 2,139 on 2026-10-12; 1,972 on 2026-10-07), using EphemeralMongo and EF InMemory with scripted model providers, so they prove wiring and the
   checks and nothing about model behaviour. IntegrationTests (44 tests; 33 on 2026-10-07) need `TEST_DATABASE_URL` and run
-  the app through `WebApplicationFactory`. content-creator-v2: `node --test`, 84 tests on 2026-10-13 (63 on 2026-10-12; 14 on 2026-10-07),
+  the app through `WebApplicationFactory`; without it each returns at once and proves nothing, and CI does not run them. Earlier changes whose SQL did not run said so, for example `978f115b` (2026-12-02). content-creator-v2: `node --test`, 84 tests on 2026-10-13 (63 on 2026-10-12; 14 on 2026-10-07),
   plus a CI of typecheck, lint and build. The form's tests render pages against a GeekAPI answered from fixtures; none
   follows a run over the hub.
-- **CI:** the only GeekBackend workflow is `geek-crawler-playwright.yml` (daily and manual). There is no build or deploy CI;
-  Railway deploys on push to `main`, and a push restarts the API, which ends a running Generate.
+- **CI:** the only GeekBackend workflow is `sonarcloud.yml` (checked 2026-12-02): on a push or pull request to `main` it builds
+  the solution and runs SonarQube Cloud analysis, and it runs no tests. There is no deploy CI: Railway builds GeekAPI and
+  GeekRepository from `main` on every push with no CI gate (`checkSuites: false`), and a push restarts the API, which ends a
+  running Generate. GeekRepository's start runs any new SQL script (`SqlMigrationRunner`); a failing script stops it.
 - **Not in the repo:** a Railway healthcheck path and start commands for GeekAPI (**not determined**).
 
 ## 14. Where documents disagree with the code
 
-`README.md` names `GeekBackend.sln` (it is `GEEKBACKEND.slnx`). `content-creator-v2`'s `README.md` and `architecture.md` name
+`AGENTS.md` names `GeekRepository/CLAUDE.md` and `GeekAPI/CLAUDE.md`, and `Architecture.md` and `README.md` name `GeekAPI/README.md`; none of the three is in the repository (2026-12-02). `content-creator-v2`'s `README.md` and `architecture.md` name
 the hub `/hubs/gcc-v2-realtime` and the key `NEXT_PUBLIC_GCC_V2_HUB_URL`; the code reads `/hubs/workflow-realtime` and
 `NEXT_PUBLIC_WORKFLOW_HUB_URL`, and `architecture.md` names the API prefix `api/geek-content-creator-v2` (the code uses
 `api/geek-content-creator`). The Geek-Crawler-v2 README says "no browser" while its link harvest uses headless Chromium and

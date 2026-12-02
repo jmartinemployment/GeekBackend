@@ -1,0 +1,228 @@
+using System.Text.Json;
+
+namespace GeekApplication.Models.Repurposing;
+
+// ----- Tenants -----
+
+/// <summary>
+/// One tenant per GeekOAuth user: <see cref="OwnerUserId"/> is the token's sub. GeekAPI finds the tenant from the signed-in user
+/// and sends its id with every tenant-scoped call; GeekOAuth tokens carry no tenant claim.
+/// </summary>
+public sealed record RepurposingTenant(Guid Id, Guid OwnerUserId, string Name, long StorageQuotaBytes, DateTimeOffset CreatedAt);
+
+/// <summary>An explicit sign-up. A tenant is never made by reading; a second one for the same owner is a conflict.</summary>
+public sealed record CreateRepurposingTenantCommand(Guid OwnerUserId, string Name);
+
+// ----- Workflows -----
+
+/// <summary>
+/// One repurposing run. The four outputs are the agents' structured results, stored as JSON: GeekRepository keeps them as given and
+/// never reads inside them, because their shapes (the article is a ContentDocument) belong to GeekAPI.
+/// </summary>
+public sealed record RepurposeWorkflow(
+    Guid Id,
+    Guid TenantId,
+    string SourceType,
+    Guid? RagProjectId,
+    string? RagAngle,
+    Guid? RagPageId,
+    Guid? SourceMediaId,
+    string? SourceText,
+    string? SourceTitle,
+    string Status,
+    string CurrentStep,
+    JsonElement? ContentBrief,
+    JsonElement? EditorialOutputs,
+    JsonElement? VideoOutputs,
+    JsonElement? QaReport,
+    IReadOnlyList<Guid> DerivedMediaIds,
+    string? FailureStep,
+    string? ErrorMessage,
+    string? WorkerLockId,
+    DateTimeOffset? LockedUntil,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? CompletedAt);
+
+/// <summary>
+/// A new workflow. Exactly the source its type names is given: a project id for rag_project, a media id for video, text for text.
+/// The first step is set from the type, never taken from the caller.
+/// </summary>
+public sealed record CreateRepurposeWorkflowCommand(
+    string SourceType,
+    Guid? RagProjectId,
+    string? RagAngle,
+    Guid? SourceMediaId,
+    string? SourceText,
+    string? SourceTitle,
+    Guid? RagPageId = null);
+
+/// <summary>A workflow a worker should look at after a start: one to claim now, or one held by a lease that lapses at <see cref="LockedUntil"/>.</summary>
+public sealed record RecoverableWorkflow(Guid Id, Guid TenantId, string Status, string CurrentStep, DateTimeOffset? LockedUntil);
+
+/// <summary>A worker asks to hold a workflow for <see cref="LeaseSeconds"/>. <see cref="LockId"/> is the worker's own id for this hold.</summary>
+public sealed record ClaimWorkflowCommand(string LockId, int LeaseSeconds);
+
+/// <summary>
+/// How a claim came out (<see cref="WorkflowClaimOutcomes"/>). <see cref="Workflow"/> is set only when it was claimed;
+/// <see cref="LockedUntil"/> only when another worker holds it.
+/// </summary>
+public sealed record WorkflowClaim(string Outcome, RepurposeWorkflow? Workflow, DateTimeOffset? LockedUntil, string Status);
+
+/// <summary>A worker extends its hold. Refused with lock_lost when the hold is no longer its own.</summary>
+public sealed record RenewWorkflowLockCommand(string LockId, int LeaseSeconds);
+
+/// <summary>When the worker's hold now lapses.</summary>
+public sealed record WorkflowLease(DateTimeOffset LockedUntil);
+
+/// <summary>
+/// The end of one step, written once: the workflow moves from <see cref="FromStep"/> to the later <see cref="ToStep"/> and keeps
+/// its worker's hold, renewed for <see cref="LeaseSeconds"/>. An output left null keeps what is stored.
+/// </summary>
+public sealed record AdvanceWorkflowCommand(
+    string LockId,
+    string FromStep,
+    string ToStep,
+    int LeaseSeconds,
+    JsonElement? ContentBrief,
+    JsonElement? EditorialOutputs,
+    JsonElement? VideoOutputs,
+    JsonElement? QaReport,
+    IReadOnlyList<Guid>? DerivedMediaIds);
+
+/// <summary>The worker has handed <see cref="Step"/> to the media server and releases the workflow until the server reports.</summary>
+public sealed record WaitForVpsCommand(string LockId, string Step);
+
+/// <summary>The worker is stopping (a deploy) and gives the workflow back, so the next worker claims it at once.</summary>
+public sealed record ReleaseWorkflowCommand(string LockId);
+
+/// <summary>The workflow failed at <see cref="FailureStep"/>. Its open step logs are closed as failed with it.</summary>
+public sealed record FailWorkflowCommand(string LockId, string FailureStep, string Error);
+
+/// <summary>
+/// The media server finished <see cref="FromStep"/>: the workflow is queued again at <see cref="ToStep"/> (the same step when a QA
+/// revision was re-cut), and the step's open log, <see cref="StepLogId"/>, is closed with the server's output.
+/// </summary>
+public sealed record ResumeAfterVpsCommand(
+    string FromStep,
+    string ToStep,
+    Guid StepLogId,
+    JsonElement Output,
+    int? DurationMs,
+    IReadOnlyList<Guid>? DerivedMediaIds);
+
+/// <summary>The media server could not finish <see cref="Step"/>: the workflow fails there and the step's open log is closed as failed.</summary>
+public sealed record FailAfterVpsCommand(string Step, Guid StepLogId, string Error);
+
+/// <summary>
+/// The last step: the drafts are written and the workflow is completed, in one transaction, so a workflow is never completed without
+/// its drafts nor its drafts written twice.
+/// </summary>
+public sealed record CompleteWorkflowCommand(string LockId, IReadOnlyList<NewHeldPost> Posts);
+
+/// <summary>One draft the planner step writes. Its tenant and workflow are the workflow's own.</summary>
+public sealed record NewHeldPost(
+    string Platform,
+    string PostType,
+    string? Title,
+    string BodyText,
+    Guid? MediaId,
+    JsonElement? CarouselSlides,
+    JsonElement? Hashtags = null);
+
+// ----- Step logs -----
+
+/// <summary>
+/// One agent's (or the judge's) run within a step: what it was given, what it returned, the model and tokens, and every tool call.
+/// <see cref="Seq"/> orders the logs and lets a page that missed events read only the logs after the last one it saw.
+/// </summary>
+public sealed record WorkflowStepLog(
+    Guid Id,
+    long Seq,
+    Guid WorkflowId,
+    Guid TenantId,
+    string Step,
+    string AgentName,
+    short AttemptNumber,
+    string Status,
+    JsonElement InputPayload,
+    JsonElement? OutputPayload,
+    string? QaCritique,
+    JsonElement ToolCalls,
+    string? ModelUsed,
+    int? PromptTokens,
+    int? CompletionTokens,
+    int? DurationMs,
+    string? ErrorDetails,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? FinishedAt);
+
+/// <summary>A worker starts a log while it holds the workflow. Attempt 2 is a QA revision, with the QA agent's instructions as the critique.</summary>
+public sealed record StartStepLogCommand(
+    string LockId,
+    string Step,
+    string AgentName,
+    short AttemptNumber,
+    JsonElement InputPayload,
+    string? QaCritique,
+    string? ModelUsed);
+
+/// <summary>
+/// A worker finishes a log it started, while it still holds the workflow. <see cref="ToolCalls"/> is a JSON array; a failed log
+/// carries its error.
+/// </summary>
+public sealed record FinishStepLogCommand(
+    string LockId,
+    string Status,
+    JsonElement? OutputPayload,
+    JsonElement ToolCalls,
+    string? ModelUsed,
+    int? PromptTokens,
+    int? CompletionTokens,
+    int? DurationMs,
+    string? ErrorDetails);
+
+// ----- Held posts -----
+
+/// <summary>A draft in the planner, or a post on its way to or at a network.</summary>
+public sealed record HeldPost(
+    Guid Id,
+    Guid TenantId,
+    Guid? WorkflowId,
+    string Platform,
+    string PostType,
+    string? Title,
+    string BodyText,
+    Guid? MediaId,
+    JsonElement? CarouselSlides,
+    JsonElement? Hashtags,
+    string Status,
+    DateTimeOffset? ScheduledFor,
+    DateTimeOffset? PublishedAt,
+    string? ErrorMessage,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>A person's edit of a draft. Only a draft is edited; the slides are given only for a carousel.</summary>
+public sealed record UpdateHeldPostDraftCommand(string? Title, string BodyText, JsonElement? CarouselSlides, JsonElement? Hashtags = null);
+
+// ----- Media -----
+
+/// <summary>Whether a media file is still needed: by a workflow that has not finished, or by a post that has not been published.</summary>
+public sealed record MediaReference(Guid MediaId, bool Referenced);
+
+// ----- CTA library -----
+
+/// <summary>One of a tenant's calls to action, an assessment being one: what a long-form article may link to.</summary>
+public sealed record RepurposingCta(
+    Guid Id,
+    Guid TenantId,
+    string Label,
+    string Purpose,
+    string TargetUrl,
+    bool IsActive,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>A CTA as the tenant writes it, whole, for a new one or in place of an existing one.</summary>
+public sealed record SaveRepurposingCtaCommand(string Label, string Purpose, string TargetUrl, bool IsActive);
