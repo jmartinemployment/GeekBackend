@@ -228,6 +228,10 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Crm.ICrmWorkStore>(sp =>
     new GeekAPI.HttpClients.HttpCrmRepository(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCrmRepository>>()));
+builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringMenuStore>(sp =>
+    new GeekAPI.HttpClients.HttpCateringMenuStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringMenuStore>>()));
 // The voice AI behind the consent step: GeekAPI's configured default LLM provider (LlmProviders__DefaultProvider), no default.
 builder.Services.AddReceptionistRelay();
 
@@ -324,6 +328,17 @@ builder.Services.AddAuthorizationBuilder()
                 (claim.Type is "scope" or "scp")
                 && claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
                     .Contains(GeekAPI.Auth.RepurposingAuthConstants.ManageScope, StringComparer.Ordinal)));
+    })
+    // OrderStack Catering's menu. Same reading of the scope claim.
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.ManagePolicy, policy =>
+    {
+        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+        policy.RequireAuthenticatedUser();
+        policy.RequireAssertion(context =>
+            context.User.Claims.Any(static claim =>
+                (claim.Type is "scope" or "scp")
+                && claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Contains(GeekAPI.Auth.CateringAuthConstants.ManageScope, StringComparer.Ordinal)));
     });
 
 var geekCrawlerRagUrl = (Environment.GetEnvironmentVariable("GEEK_CRAWLER_RAG_URL") ?? "").Trim().TrimEnd('/');

@@ -1,0 +1,50 @@
+namespace GeekApplication.Models.Catering;
+
+/// <summary>
+/// One row of the catering menu. <see cref="Version"/> is Postgres xmin, returned so the next write can send it as If-Match.
+/// </summary>
+public sealed record CateringItem(
+    Guid Id,
+    Guid LocationId,
+    string Name,
+    string PricingMode,
+    int? Servings,
+    int LeadTimeMinutes,
+    int? MinQty,
+    int? MaxQty,
+    int UnitPriceCents,
+    uint Version);
+
+public sealed record CateringLocation(Guid Id, string Name);
+
+/// <summary>An update. On conflict, <see cref="Item"/> is the row that won and <see cref="ErrorCode"/> is <c>conflict</c>.</summary>
+public sealed record CateringWrite(CateringItem? Item, string? Error, string? ErrorCode)
+{
+    public bool IsSuccess => Item is not null && ErrorCode is null;
+
+    public static CateringWrite Ok(CateringItem item) => new(item, null, null);
+
+    public static CateringWrite Fail(string error, string errorCode) => new(null, error, errorCode);
+
+    public static CateringWrite Stale(CateringItem current) =>
+        new(current, "The menu item changed. Reload it and try again.", CateringFailureCodes.Conflict);
+}
+
+public sealed record CreateCateringItemCommand(
+    Guid LocationId,
+    string Name,
+    string PricingMode,
+    int? Servings,
+    int LeadTimeMinutes,
+    int? MinQty,
+    int? MaxQty,
+    int UnitPriceCents);
+
+public sealed record UpdateCateringItemCommand(
+    string Name,
+    string PricingMode,
+    int? Servings,
+    int LeadTimeMinutes,
+    int? MinQty,
+    int? MaxQty,
+    int UnitPriceCents);

@@ -20,6 +20,8 @@ using GeekRepository.Repositories.Voice;
 using GeekApplication.Interfaces.Repurposing;
 using GeekRepository.Repositories.Repurposing;
 using GeekApplication.Interfaces.Crm;
+using GeekApplication.Interfaces.Catering;
+using GeekRepository.Repositories.Catering;
 using GeekRepository.Repositories.Visitors;
 using GeekRepository.Services;
 
@@ -107,6 +109,9 @@ public static class ServiceRegistration
         services.AddScoped<ISocialAccountRemover>(sp => (SocialRepository)sp.GetRequiredService<ISocialStore>());
         services.AddScoped<IContentSourceStore, ContentSourceRepository>();
         services.AddScoped<IContentProfileStore, ContentProfileRepository>();
+
+        // OrderStack Catering (geek_catering), through CateringDbContext.
+        services.AddScoped<ICateringMenuStore, CateringMenuRepository>();
 
         // Geek-CRM (geek_crm), through CrmDbContext.
         services.AddScoped<ICrmTenantScope, PostgresCrmTenantScope>();

@@ -119,6 +119,12 @@ builder.Services.AddDbContext<GeekRepository.Data.CrmDbContext>(options => optio
     .UseNpgsql(connectionString)
     .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
 
+// OrderStack Catering (geek_catering): locations and menu items, served to GeekAPI through
+// repo/catering/*. Created by Migrations/Sql/0103_geek_catering_schema.sql. No EF migrations.
+builder.Services.AddDbContext<GeekRepository.Data.CateringDbContext>(options => options
+    .UseNpgsql(connectionString)
+    .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
+
 builder.Services.AddGeekRepository(connectionString);
 builder.Services.AddGeekRepositoryAuth();
 builder.Services.AddExceptionHandler<GeekRepository.Infrastructure.DbUpdateConcurrencyExceptionHandler>();
