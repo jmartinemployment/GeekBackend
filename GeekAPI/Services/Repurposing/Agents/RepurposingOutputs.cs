@@ -61,6 +61,15 @@ public sealed record ScriptOutput(string Hook, IReadOnlyList<ScriptBeat> Beats, 
     public string SpokenText => string.Join(" ", new[] { Hook }.Concat(Beats.Select(b => b.Spoken)).Append(Close));
 }
 
+/// <summary>
+/// One Short to cut from the tenant's video: whole transcript segments, <see cref="FirstSegment"/> to <see cref="LastSegment"/>, and what
+/// it is called and says. The model names segments only; code reads the times off the transcript and the media server cuts them.
+/// </summary>
+public sealed record ShortCut(int FirstSegment, int LastSegment, string Title, string Caption);
+
+/// <summary>The Shorts a video run cuts, in order: the <c>ffmpeg_cut_manifest</c>.</summary>
+public sealed record ShortsOutput(IReadOnlyList<ShortCut> Cuts);
+
 public sealed record RevisionInstruction(string Agent, string Instructions);
 
 public sealed record QaInstructionsOutput(IReadOnlyList<RevisionInstruction> Revisions);
@@ -145,6 +154,14 @@ public static class RepurposingSchemas
         ("close", Str(maxLength: 200))
     ).ToJsonString();
 
+    public static string Shorts { get; } = Obj(
+        ("cuts", Arr(Obj(
+            ("firstSegment", new JsonObject { ["type"] = "integer", ["minimum"] = 0 }),
+            ("lastSegment", new JsonObject { ["type"] = "integer", ["minimum"] = 0 }),
+            ("title", Str(maxLength: RepurposingOutputLimits.MaxShortTitleCharacters)),
+            ("caption", Str(maxLength: RepurposingOutputLimits.MaxShortCaptionCharacters))), RepurposingOutputLimits.MinShorts, RepurposingOutputLimits.MaxShorts))
+    ).ToJsonString();
+
     public static string QaInstructions { get; } = Obj(
         ("revisions", Arr(Obj(("agent", Str(maxLength: 48)), ("instructions", Str(maxLength: 2000))), 1, 6))
     ).ToJsonString();
@@ -199,4 +216,11 @@ public static class RepurposingOutputLimits
     public const int MaxSpokenSeconds = 60;
     public const double WordsPerSecond = 2.5;
     public const int MinArticleSections = 3;
+
+    /// <summary>A video run's Shorts: 3 to 5, each 60 seconds or less, with a YouTube-length title and a short caption.</summary>
+    public const int MinShorts = 3;
+    public const int MaxShorts = 5;
+    public const int MaxShortSeconds = 60;
+    public const int MaxShortTitleCharacters = 100;
+    public const int MaxShortCaptionCharacters = 500;
 }

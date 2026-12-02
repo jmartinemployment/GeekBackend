@@ -3,14 +3,17 @@ using GeekAPI.Services.Repurposing.Agents;
 using GeekAPI.Services.Repurposing.Media;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
+using GeekApplication.Results;
 
 namespace GeekAPI.Services.Repurposing;
 
 /// <summary>
-/// The worker's side of a step the media server runs. The step's log is started while the worker still holds the workflow; then the
-/// workflow is released as waiting for the media server, and only then is the job sent, so the server's report can never arrive
-/// before the workflow is waiting for it. From the release on, this worker holds nothing: a job the server will not take is failed
-/// here exactly as the server's own failure report would fail it (<see cref="IRepurposeWorkflowStore.FailAfterVpsAsync"/>).
+/// The worker's side of the steps the media server runs: a video's transcription, and cutting its Shorts. The step's log is started
+/// while the worker still holds the workflow; then the workflow is released as waiting for the media server, and only then is the job
+/// sent, so the server's report can never arrive before the workflow is waiting for it. From the release on, this worker holds
+/// nothing: a job the server will not take is failed here exactly as the server's own failure report would fail it
+/// (<see cref="IRepurposeWorkflowStore.FailAfterVpsAsync"/>). Also the two reads a video run makes of what the server did: the
+/// transcript it reported, and whether the clips it cut are still on it.
 /// </summary>
 public sealed class RepurposeVpsHandoff(
     IRepurposeWorkflowStore workflows,
@@ -29,17 +32,39 @@ public sealed class RepurposeVpsHandoff(
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
     /// <summary>Hands a video run's transcription to the media server. The worker is done with the workflow when this returns.</summary>
-    public async Task TranscribeAsync(RepurposeWorkflow workflow, string lockId, CancellationToken ct)
+    public Task TranscribeAsync(RepurposeWorkflow workflow, string lockId, CancellationToken ct)
     {
-        const string step = RepurposeWorkflowSteps.VpsTranscription;
         var mediaId = workflow.SourceMediaId ?? throw new RepurposeStepException("A video run names no upload.");
+        return HandOverAsync(
+            workflow, new WaitForVpsCommand(lockId, RepurposeWorkflowSteps.VpsTranscription), new { mediaId }, "the transcription",
+            (stepLogId, token) => media.QueueTranscriptionAsync(workflow.TenantId, workflow.Id, stepLogId, mediaId, token), ct);
+    }
 
+    /// <summary>
+    /// Hands the cutting of a video run's Shorts to the media server, at <paramref name="wait"/>'s step: <c>vps_ffmpeg_slicing</c> after
+    /// generation, or <c>channel_qa_agent</c> when a QA revision changed which segments a Short runs over, with the revised outputs and
+    /// the QA report written as the workflow is released. The worker is done with the workflow when this returns.
+    /// </summary>
+    public Task SliceAsync(RepurposeWorkflow workflow, WaitForVpsCommand wait, IReadOnlyList<ClipCut> cuts, CancellationToken ct)
+    {
+        var mediaId = workflow.SourceMediaId ?? throw new RepurposeStepException("A video run names no upload.");
+        if (cuts.Count == 0) throw new RepurposeStepException("The run has no Shorts to cut.");
+        return HandOverAsync(
+            workflow, wait, new { mediaId, cuts }, "the cutting of the Shorts",
+            (stepLogId, token) => media.QueueSliceAsync(workflow.TenantId, workflow.Id, stepLogId, mediaId, cuts, token), ct);
+    }
+
+    private async Task HandOverAsync(
+        RepurposeWorkflow workflow, WaitForVpsCommand wait, object input, string what,
+        Func<Guid, CancellationToken, Task<Result<bool>>> send, CancellationToken ct)
+    {
+        var step = wait.Step;
         var log = await stepLogs.StartAsync(workflow.Id, new StartStepLogCommand(
-            lockId, step, AgentName, 1, JsonSerializer.SerializeToElement(new { mediaId }, Web), null, null), ct).ConfigureAwait(false);
+            wait.LockId, step, AgentName, 1, JsonSerializer.SerializeToElement(input, Web), null, null), ct).ConfigureAwait(false);
         if (!log.IsSuccess)
-            throw new RepurposeStepException($"The transcription's log could not be started: {log.Error}", log.ErrorCode == RepurposingFailureCodes.LockLost);
+            throw new RepurposeStepException($"The log of {what} could not be started: {log.Error}", log.ErrorCode == RepurposingFailureCodes.LockLost);
 
-        var waiting = await workflows.WaitForVpsAsync(workflow.Id, new WaitForVpsCommand(lockId, step), ct).ConfigureAwait(false);
+        var waiting = await workflows.WaitForVpsAsync(workflow.Id, wait, ct).ConfigureAwait(false);
         if (!waiting.IsSuccess)
             throw new RepurposeStepException($"The workflow could not be handed to the media server: {waiting.Error}", waiting.ErrorCode == RepurposingFailureCodes.LockLost);
 
@@ -49,15 +74,15 @@ public sealed class RepurposeVpsHandoff(
         string reason;
         try
         {
-            var queued = await media.QueueTranscriptionAsync(workflow.TenantId, workflow.Id, log.Value.Id, mediaId, afterRelease.Token).ConfigureAwait(false);
+            var queued = await send(log.Value.Id, afterRelease.Token).ConfigureAwait(false);
             if (queued.IsSuccess) return;
-            reason = $"The media server did not take the transcription: {queued.Error}";
+            reason = $"The media server did not take {what}: {queued.Error}";
         }
         catch (Exception ex)
         {
             // The worker no longer holds the workflow, so nothing above this catches for it: whatever stopped the send fails the run here.
-            logger.LogError(ex, "Sending workflow {WorkflowId}'s transcription to the media server threw.", workflow.Id);
-            reason = $"The transcription could not be sent to the media server: {ex.GetType().Name}.";
+            logger.LogError(ex, "Sending workflow {WorkflowId}'s {What} to the media server threw.", workflow.Id, what);
+            reason = $"Sending {what} to the media server failed: {ex.GetType().Name}.";
         }
 
         using var failing = new CancellationTokenSource(AfterRelease);
@@ -69,7 +94,38 @@ public sealed class RepurposeVpsHandoff(
         }
 
         logger.LogCritical(
-            "Workflow {WorkflowId} waits for a transcription the media server never took ({Reason}), and could not be failed: {Error}. It waits until an operator fails it.",
-            workflow.Id, reason, failed.Error);
+            "Workflow {WorkflowId} waits for {What} the media server never took ({Reason}), and could not be failed: {Error}. It waits until an operator fails it.",
+            workflow.Id, what, reason, failed.Error);
+    }
+
+    /// <summary>
+    /// The transcript the media server reported for a video run: the output of its last succeeded transcription log. A run with none,
+    /// or one that cannot be read, is a <see cref="RepurposeStepException"/>, as is a store that cannot answer.
+    /// </summary>
+    public async Task<Transcript> TranscriptAsync(RepurposeWorkflow workflow, CancellationToken ct)
+    {
+        var logs = await stepLogs.ListAsync(workflow.TenantId, workflow.Id, null, RepurposingLimits.MaxListLimit, ct).ConfigureAwait(false);
+        if (!logs.IsSuccess) throw new RepurposeStepException($"The run's transcript could not be read: {logs.Error}");
+        var transcribed = logs.Value!.LastOrDefault(l =>
+            l.Step == RepurposeWorkflowSteps.VpsTranscription && l.AgentName == AgentName && l.Status == WorkflowStepLogStatuses.Succeeded);
+        if (transcribed?.OutputPayload is not { } output)
+            throw new RepurposeStepException("The run has no finished transcription to write from.");
+        return Transcript.FromMediaServer(output);
+    }
+
+    /// <summary>
+    /// Before a video run's drafts are written: one clip for each Short, each still on the media server as a clip of this tenant's.
+    /// Anything else, or a server that cannot say, fails the step; a Short is never written without its file.
+    /// </summary>
+    public async Task CheckClipsAsync(RepurposeWorkflow workflow, int shorts, CancellationToken ct)
+    {
+        if (workflow.DerivedMediaIds.Count != shorts)
+            throw new RepurposeStepException($"The run has {workflow.DerivedMediaIds.Count} clips for {shorts} Shorts.");
+        var listed = await media.ListAsync(workflow.TenantId, ct).ConfigureAwait(false);
+        if (!listed.IsSuccess) throw new RepurposeStepException($"Whether the Shorts' clips are on the media server could not be read: {listed.Error}");
+        var clips = listed.Value!.Media.Where(m => m.Kind == MediaKinds.Derived).Select(m => m.MediaId).ToHashSet();
+        var missing = workflow.DerivedMediaIds.Where(id => !clips.Contains(id)).ToList();
+        if (missing.Count > 0)
+            throw new RepurposeStepException($"{missing.Count} of the run's {shorts} clips are not on the media server: {string.Join(", ", missing)}.");
     }
 }

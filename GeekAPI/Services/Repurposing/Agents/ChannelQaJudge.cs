@@ -17,8 +17,9 @@ public sealed record JudgeReport(IReadOnlyList<JudgeViolation> Violations)
 
 /// <summary>
 /// Everything the judge reads: the run's outputs, the evidence they may draw on, and the run's own facts. <paramref name="SourceText"/>
-/// is the tenant's text, or the published page a run starts from; empty for a project run that writes a new article.
-/// <paramref name="OperatorsWords"/> is what the tenant typed for the run (the angle, the title).
+/// is the tenant's text, the published page a run starts from, or a video's transcript; empty for a project run that writes a new
+/// article. <paramref name="OperatorsWords"/> is what the tenant typed for the run (the angle, the title). <paramref name="Transcript"/>
+/// is a video run's, which its Shorts are cut from.
 /// </summary>
 public sealed record JudgeInput(
     string SourceType,
@@ -31,7 +32,9 @@ public sealed record JudgeInput(
     ArticleOutput? Article,
     LinkedInPostOutput? Post,
     CarouselOutput? Carousel,
-    ScriptOutput? Script);
+    ScriptOutput? Script,
+    ShortsOutput? Shorts = null,
+    Transcript? Transcript = null);
 
 /// <summary>Whether each slide of a carousel can be set legibly (28 pt or more) on one page.</summary>
 public interface ICarouselFitter
@@ -55,6 +58,7 @@ public sealed partial class ChannelQaJudge(ICarouselFitter fitter)
     public const string AgentPost = "linkedin_post_agent";
     public const string AgentCarousel = "carousel_agent";
     public const string AgentScript = "script_agent";
+    public const string AgentShorts = "shorts_agent";
 
     private const int MatchTimeoutMilliseconds = 2000;
     private const char EmDash = '—';
@@ -95,6 +99,7 @@ public sealed partial class ChannelQaJudge(ICarouselFitter fitter)
         if (input.Post is { } post) JudgePost(input, post, evidence, violations);
         if (input.Carousel is { } carousel) JudgeCarousel(input, carousel, evidence, violations);
         if (input.Script is { } script) JudgeScript(input, script, evidence, violations);
+        if (input.Shorts is { } shorts) JudgeShorts(input, shorts, evidence, violations);
         return new JudgeReport(violations);
     }
 
@@ -167,6 +172,39 @@ public sealed partial class ChannelQaJudge(ICarouselFitter fitter)
         if (seconds > RepurposingOutputLimits.MaxSpokenSeconds)
             violations.Add(new(Agent, "too_long", $"The script runs about {seconds:0} seconds spoken; the most is {RepurposingOutputLimits.MaxSpokenSeconds}.", null));
         JudgeText(input, Agent, string.Join(Environment.NewLine, new[] { script.SpokenText }.Concat(script.Beats.Select(b => b.BRoll))), evidence, violations);
+    }
+
+    /// <summary>
+    /// A video run's Shorts: 3 to 5, each whole segments of the transcript in order and 60 seconds or less, each title and caption
+    /// within its length, and every word held to the text rules. Their spoken words are the video's own, so there is no quote to check.
+    /// </summary>
+    private static void JudgeShorts(JudgeInput input, ShortsOutput shorts, string evidence, List<JudgeViolation> violations)
+    {
+        const string Agent = AgentShorts;
+        if (shorts.Cuts.Count is < RepurposingOutputLimits.MinShorts or > RepurposingOutputLimits.MaxShorts)
+            violations.Add(new(Agent, "short_count", $"The run has {shorts.Cuts.Count} Shorts; it takes {RepurposingOutputLimits.MinShorts} to {RepurposingOutputLimits.MaxShorts}.", null));
+
+        for (var i = 0; i < shorts.Cuts.Count; i++)
+        {
+            var cut = shorts.Cuts[i];
+            if (input.Transcript?.SpanOf(cut.FirstSegment, cut.LastSegment) is not { } span)
+            {
+                var segments = input.Transcript?.Segments.Count ?? 0;
+                violations.Add(new(Agent, "cut_out_of_range",
+                    $"Short {i + 1} names segments {cut.FirstSegment} to {cut.LastSegment}; the transcript has segments 0 to {segments - 1}, and a Short runs from one to a later one.", cut.Title));
+            }
+            else if (span.Seconds > RepurposingOutputLimits.MaxShortSeconds)
+            {
+                violations.Add(new(Agent, "too_long", $"Short {i + 1} runs {span.Seconds:0.#} seconds; the most is {RepurposingOutputLimits.MaxShortSeconds}.", cut.Title));
+            }
+
+            if (cut.Title.Length > RepurposingOutputLimits.MaxShortTitleCharacters)
+                violations.Add(new(Agent, "title_too_long", $"Short {i + 1}'s title is {cut.Title.Length} characters; the most is {RepurposingOutputLimits.MaxShortTitleCharacters}.", cut.Title));
+            if (cut.Caption.Length > RepurposingOutputLimits.MaxShortCaptionCharacters)
+                violations.Add(new(Agent, "caption_too_long", $"Short {i + 1}'s caption is {cut.Caption.Length} characters; the most is {RepurposingOutputLimits.MaxShortCaptionCharacters}.", null));
+        }
+
+        JudgeText(input, Agent, string.Join(Environment.NewLine, shorts.Cuts.SelectMany(c => new[] { c.Title, c.Caption })), evidence, violations);
     }
 
     /// <summary>The text rules and the figure rule, for one agent's text.</summary>

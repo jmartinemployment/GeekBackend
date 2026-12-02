@@ -21,6 +21,9 @@ public static class MediaKinds
 /// </summary>
 public sealed record MediaItem(Guid MediaId, string Kind, string ContentType, long Bytes, string Name, DateTimeOffset CreatedAt, DateTimeOffset? DeletesAt);
 
+/// <summary>One clip to cut from an upload: where it starts and ends in the video, read off the transcript by code.</summary>
+public sealed record ClipCut(int StartMs, int EndMs);
+
 /// <summary>A tenant's files and the bytes they take, the figure its quota is held to.</summary>
 public sealed record TenantMedia(IReadOnlyList<MediaItem> Media, long UsedBytes);
 
@@ -38,10 +41,17 @@ public interface IVpsMediaClient
     /// later, naming the step's log. not_found when the tenant has no such upload; the same step queued twice is one job.
     /// </summary>
     Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct);
+
+    /// <summary>
+    /// Queues the cutting of a run's Shorts from one of the tenant's uploads, each clip vertical, in the order given. The server answers
+    /// at once and reports the clips' ids later, in the same order. not_found when the tenant has no such upload.
+    /// </summary>
+    Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct);
 }
 
 /// <summary>
-/// <c>GET</c> and <c>DELETE /internal/media/{tenantId}[/{mediaId}]</c> on the media server, with <c>X-API-Key</c>. A server that cannot
+/// <c>GET</c> and <c>DELETE /internal/media/{tenantId}[/{mediaId}]</c>, and <c>POST /internal/transcriptions</c> and <c>/internal/slices</c>,
+/// on the media server, with <c>X-API-Key</c>. A server that cannot
 /// be reached, answers late, answers a status it should not, or answers a body that does not read is media_unavailable and logged with
 /// the status and the route, never the body. Nothing here turns a failure into an empty list.
 /// </summary>
@@ -99,13 +109,19 @@ public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings set
         }
     }
 
-    public async Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct)
+    public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) =>
+        QueueAsync("internal/transcriptions", new { tenantId, workflowId, stepLogId, mediaId }, ct);
+
+    public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) =>
+        QueueAsync("internal/slices", new { tenantId, workflowId, stepLogId, mediaId, cuts }, ct);
+
+    /// <summary>A job for the server's queue: 202 is taken, 404 is an upload the tenant no longer has, anything else is media_unavailable.</summary>
+    private async Task<Result<bool>> QueueAsync(string route, object job, CancellationToken ct)
     {
         if (!settings.Configured) return NotConfigured<bool>();
-        const string route = "internal/transcriptions";
         try
         {
-            using var response = await http.PostAsJsonAsync(route, new { tenantId, workflowId, stepLogId, mediaId }, Json, ct).ConfigureAwait(false);
+            using var response = await http.PostAsJsonAsync(route, job, Json, ct).ConfigureAwait(false);
             return response.StatusCode switch
             {
                 HttpStatusCode.Accepted => Result<bool>.Success(true),

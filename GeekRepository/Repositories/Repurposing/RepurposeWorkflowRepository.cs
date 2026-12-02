@@ -268,19 +268,34 @@ public sealed class RepurposeWorkflowRepository(IDbConnectionFactory db, ILogger
         if (LockProblem(command.LockId) is { } lockProblem) return Invalid<RepurposeWorkflow>(lockProblem);
         if (!VpsSteps.Contains(command.Step))
             return Invalid<RepurposeWorkflow>($"A workflow waits for the media server only at {string.Join(", ", VpsSteps)}.");
+        if (OutputsProblem(null, command.EditorialOutputs, command.VideoOutputs, command.QaReport) is { } outputProblem)
+            return Invalid<RepurposeWorkflow>(outputProblem);
 
         await using var conn = await OpenAsync(db, ct);
         var row = await conn.QuerySingleOrDefaultAsync<WorkflowRow>(new CommandDefinition($"""
             UPDATE geek_repurposing.repurpose_workflows
                SET status = 'waiting_for_vps',
                    worker_lock_id = NULL,
-                   locked_until = NULL
+                   locked_until = NULL,
+                   editorial_outputs = COALESCE(@EditorialOutputs::jsonb, editorial_outputs),
+                   video_outputs = COALESCE(@VideoOutputs::jsonb, video_outputs),
+                   qa_report = COALESCE(@QaReport::jsonb, qa_report)
              WHERE id = @workflowId
                AND status = 'in_progress'
                AND worker_lock_id = @LockId
                AND current_step = @Step
             RETURNING {Columns};
-            """, new { workflowId, command.LockId, command.Step }, cancellationToken: ct));
+            """,
+            new
+            {
+                workflowId,
+                command.LockId,
+                command.Step,
+                EditorialOutputs = JsonText(command.EditorialOutputs),
+                VideoOutputs = JsonText(command.VideoOutputs),
+                QaReport = JsonText(command.QaReport),
+            },
+            cancellationToken: ct));
         if (row is not null) return Result<RepurposeWorkflow>.Success(row.ToModel());
 
         return Unwritten<RepurposeWorkflow>(await ReadStateAsync(conn, null, workflowId, null, ct), command.LockId, command.Step);

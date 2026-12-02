@@ -86,6 +86,7 @@ public sealed class RepurposingTranscriptionTests
 
         public Task<Result<TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private static RepurposeWorkflow VideoRun() => new(

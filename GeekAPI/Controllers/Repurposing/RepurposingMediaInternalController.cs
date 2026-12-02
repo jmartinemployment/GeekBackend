@@ -1,6 +1,7 @@
 using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Services.Repurposing;
+using GeekAPI.Services.Repurposing.Agents;
 using GeekAPI.Services.Repurposing.Media;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
@@ -25,8 +26,9 @@ public sealed class RepurposingMediaInternalController(
     ILogger<RepurposingMediaInternalController> logger) : ControllerBase
 {
     /// <summary>
-    /// What the media server reports: a stored upload (<see cref="MediaStoredEvent"/>), or how a transcription it was given is going
-    /// (<see cref="TranscriptionEvent"/>, with <see cref="State"/> one of <see cref="TranscriptionStates"/>).
+    /// What the media server reports: a stored upload (<see cref="MediaStoredEvent"/>), or how a job it was given is going: a
+    /// transcription (<see cref="TranscriptionEvent"/>) or the cutting of a run's Shorts (<see cref="SliceEvent"/>), with
+    /// <see cref="State"/> one of <see cref="TranscriptionStates"/>.
     /// </summary>
     public sealed record MediaEvent(
         string? Type,
@@ -39,13 +41,17 @@ public sealed class RepurposingMediaInternalController(
         string? Language = null,
         long? MediaDurationMs = null,
         int? DurationMs = null,
-        string? Error = null);
+        string? Error = null,
+        IReadOnlyList<Guid>? DerivedMediaIds = null);
 
     /// <summary>An upload finished and is on disk under its tenant.</summary>
     public const string MediaStoredEvent = "media_stored";
 
     /// <summary>A transcription the worker handed to the server: waiting for the work-mode lock, started, completed or failed.</summary>
     public const string TranscriptionEvent = "transcription";
+
+    /// <summary>The Shorts the worker handed to the server to cut: waiting, started, completed with the clips' ids in order, or failed.</summary>
+    public const string SliceEvent = "slice";
 
     public static class TranscriptionStates
     {
@@ -81,6 +87,8 @@ public sealed class RepurposingMediaInternalController(
             }
             case TranscriptionEvent:
                 return await TranscriptionAsync(tenantId, report, ct);
+            case SliceEvent:
+                return await SliceAsync(tenantId, report, ct);
             default:
                 return Invalid($"\"{report.Type}\" is not a report GeekAPI takes.");
         }
@@ -136,6 +144,82 @@ public sealed class RepurposingMediaInternalController(
             default:
                 return Invalid($"\"{report.State}\" is not a transcription state.");
         }
+    }
+
+    /// <summary>
+    /// How the cutting of a run's Shorts is going. The workflow is read first, because where it waits says what comes next: cut after
+    /// generation (<c>vps_ffmpeg_slicing</c>), it goes on to QA; cut again after a QA revision (<c>channel_qa_agent</c>), to the planner.
+    /// A report of fewer or more clips than the run has Shorts fails the run, since its drafts could not be matched to their files.
+    /// </summary>
+    private async Task<IActionResult> SliceAsync(Guid tenantId, MediaEvent report, CancellationToken ct)
+    {
+        if (report.WorkflowId is not { } workflowId || workflowId == Guid.Empty) return Invalid("A slicing report names its run.");
+        if (report.StepLogId is not { } stepLogId || stepLogId == Guid.Empty) return Invalid("A slicing report names its step's log.");
+        if (report.State is not (TranscriptionStates.Waiting or TranscriptionStates.Started or TranscriptionStates.Completed or TranscriptionStates.Failed))
+            return Invalid($"\"{report.State}\" is not a slicing state.");
+
+        var read = await workflows.GetAsync(tenantId, workflowId, ct);
+        if (!read.IsSuccess) return Unwritten(workflowId, read.Error, read.ErrorCode);
+        var workflow = read.Value!;
+        var step = workflow.CurrentStep;
+        if (workflow.Status != RepurposeWorkflowStatuses.WaitingForVps
+            || step is not (RepurposeWorkflowSteps.VpsFfmpegSlicing or RepurposeWorkflowSteps.ChannelQaAgent))
+            return Unwritten(workflowId, $"The workflow is {workflow.Status} at {step}, not waiting for its Shorts to be cut.", RepurposingFailureCodes.Conflict);
+
+        switch (report.State)
+        {
+            case TranscriptionStates.Waiting:
+            case TranscriptionStates.Started:
+                await notifier.WorkflowProgressAsync(tenantId, workflowId, RepurposeWorkflowStatuses.WaitingForVps, step, null, ct);
+                return Accepted();
+
+            case TranscriptionStates.Completed:
+            {
+                var clips = report.DerivedMediaIds;
+                if (clips is null || clips.Count == 0 || clips.Any(id => id == Guid.Empty) || clips.Distinct().Count() != clips.Count)
+                    return Invalid("A cut that completed names each clip it made, once.");
+                if (report.DurationMs is < 0) return Invalid("A duration cannot be negative.");
+
+                int shorts;
+                try
+                {
+                    shorts = RepurposeOutputs.From(workflow).Shorts?.Cuts.Count ?? 0;
+                }
+                catch (RepurposeStepException ex)
+                {
+                    return await FailSliceAsync(tenantId, workflowId, step, stepLogId, ex.Message, ct);
+                }
+
+                if (clips.Count != shorts)
+                    return await FailSliceAsync(tenantId, workflowId, step, stepLogId, $"The media server cut {clips.Count} clips for {shorts} Shorts.", ct);
+
+                var next = step == RepurposeWorkflowSteps.VpsFfmpegSlicing ? RepurposeWorkflowSteps.ChannelQaAgent : RepurposeWorkflowSteps.PlannerInsertion;
+                var resumed = await workflows.ResumeAfterVpsAsync(tenantId, workflowId,
+                    new ResumeAfterVpsCommand(step, next, stepLogId, JsonSerializer.SerializeToElement(new { derivedMediaIds = clips }), report.DurationMs, clips), ct);
+                if (!resumed.IsSuccess) return Unwritten(workflowId, resumed.Error, resumed.ErrorCode);
+
+                if (!queue.Wake(workflowId))
+                    logger.LogError("Workflow {WorkflowId} was queued after its Shorts were cut but the worker could not be woken (shutting down); the next start claims it.", workflowId);
+                await notifier.WorkflowProgressAsync(tenantId, workflowId, resumed.Value!.Status, resumed.Value.CurrentStep, null, ct);
+                return Accepted();
+            }
+
+            default:
+            {
+                if (string.IsNullOrWhiteSpace(report.Error)) return Invalid("A failure says what failed.");
+                var reason = report.Error.Trim();
+                if (reason.Length > MaxErrorCharacters) reason = reason[..MaxErrorCharacters];
+                return await FailSliceAsync(tenantId, workflowId, step, stepLogId, $"The media server could not cut the Shorts: {reason}", ct);
+            }
+        }
+    }
+
+    private async Task<IActionResult> FailSliceAsync(Guid tenantId, Guid workflowId, string step, Guid stepLogId, string reason, CancellationToken ct)
+    {
+        var failed = await workflows.FailAfterVpsAsync(tenantId, workflowId, new FailAfterVpsCommand(step, stepLogId, reason), ct);
+        if (!failed.IsSuccess) return Unwritten(workflowId, failed.Error, failed.ErrorCode);
+        await notifier.WorkflowProgressAsync(tenantId, workflowId, RepurposeWorkflowStatuses.Failed, step, null, ct);
+        return Accepted();
     }
 
     /// <summary>Why the segments are not a transcript, or null when they are: in order, each with its times and some text, within the limits.</summary>

@@ -65,6 +65,74 @@ public sealed class SourceTools(string sourceText)
         ToolJson.Of(new { quote, found = RepurposeEvidence.Contains(sourceText, quote ?? "") });
 }
 
+/// <summary>
+/// A video's transcript, for the Shorts agent: its segments by number, where a phrase is said, and how long a run of segments lasts.
+/// The agent chooses Shorts by segment numbers; these are the same numbers and times code cuts by.
+/// </summary>
+public sealed class TranscriptTools(Transcript transcript)
+{
+    public const string PluginName = "transcript";
+    public const int MaxSegmentsRead = 200;
+    public const int MaxMatches = 10;
+
+    [KernelFunction("read_segments")]
+    [Description("Reads the transcript's segments from one number on: each with its number, its start and end in milliseconds, and its words.")]
+    public string ReadSegments(
+        [Description("The first segment's number, from 0.")] int first,
+        [Description("How many segments to read, at most 200.")] int count)
+    {
+        if (first < 0 || first >= transcript.Segments.Count)
+            throw new ToolRefusedException($"The transcript has segments 0 to {transcript.Segments.Count - 1}; start inside them.");
+        if (count is < 1 or > MaxSegmentsRead) throw new ToolRefusedException($"Read between 1 and {MaxSegmentsRead} segments.");
+        var last = Math.Min(transcript.Segments.Count, first + count);
+        var segments = Enumerable.Range(first, last - first).Select(i => new
+        {
+            segment = i,
+            startMs = transcript.Segments[i].StartMs,
+            endMs = transcript.Segments[i].EndMs,
+            text = RepurposeEvidence.Normal(transcript.Segments[i].Text),
+        });
+        return ToolJson.Of(new { segments, total = transcript.Segments.Count, more = last < transcript.Segments.Count });
+    }
+
+    [KernelFunction("find_in_transcript")]
+    [Description("Finds a phrase in the transcript, ignoring case, and returns the number of the segment each place starts in, with that segment's words.")]
+    public string FindInTranscript([Description("The phrase to find.")] string phrase)
+    {
+        var wanted = RepurposeEvidence.Normal(phrase ?? "");
+        if (wanted.Length == 0) throw new ToolRefusedException("Say what to find.");
+        var text = transcript.Text;
+        var matches = new List<object>();
+        for (var at = text.IndexOf(wanted, StringComparison.OrdinalIgnoreCase);
+             at >= 0 && matches.Count < MaxMatches;
+             at = text.IndexOf(wanted, at + wanted.Length, StringComparison.OrdinalIgnoreCase))
+        {
+            var segment = transcript.SegmentAt(at);
+            matches.Add(new { segment, startMs = transcript.Segments[segment].StartMs, text = RepurposeEvidence.Normal(transcript.Segments[segment].Text) });
+        }
+
+        return ToolJson.Of(new { phrase = wanted, matches, more = matches.Count == MaxMatches });
+    }
+
+    [KernelFunction("cut_seconds")]
+    [Description("How long a Short of whole segments, from the first to the last, runs, against the 60-second limit.")]
+    public string CutSeconds(
+        [Description("The number of the Short's first segment.")] int firstSegment,
+        [Description("The number of its last segment.")] int lastSegment)
+    {
+        var span = transcript.SpanOf(firstSegment, lastSegment)
+            ?? throw new ToolRefusedException($"Name two segments in order, from 0 to {transcript.Segments.Count - 1}.");
+        return ToolJson.Of(new
+        {
+            seconds = Math.Round(span.Seconds, 1),
+            startMs = span.StartMs,
+            endMs = span.EndMs,
+            limit = RepurposingOutputLimits.MaxShortSeconds,
+            over = span.Seconds > RepurposingOutputLimits.MaxShortSeconds,
+        });
+    }
+}
+
 /// <summary>The brief every writer works from: its verified citations, and whether a text's figures are in the run's evidence.</summary>
 public sealed class BriefTools(ContentBrief brief, string evidence)
 {
@@ -139,7 +207,7 @@ public sealed class QaTools(RepurposeOutputs outputs)
     public const string PluginName = "qa";
 
     [KernelFunction("read_output")]
-    [Description("Reads one of the run's outputs as JSON: brief, article, post, carousel or script.")]
-    public string ReadOutput([Description("brief, article, post, carousel or script.")] string kind) =>
+    [Description("Reads one of the run's outputs as JSON: brief, article, post, carousel, script or shorts.")]
+    public string ReadOutput([Description("brief, article, post, carousel, script or shorts.")] string kind) =>
         outputs.Read(kind) ?? throw new ToolRefusedException($"This run has no {kind}. Its outputs are: {string.Join(", ", outputs.Kinds)}.");
 }

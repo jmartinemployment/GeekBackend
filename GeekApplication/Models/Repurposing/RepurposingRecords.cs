@@ -90,8 +90,17 @@ public sealed record AdvanceWorkflowCommand(
     JsonElement? QaReport,
     IReadOnlyList<Guid>? DerivedMediaIds);
 
-/// <summary>The worker has handed <see cref="Step"/> to the media server and releases the workflow until the server reports.</summary>
-public sealed record WaitForVpsCommand(string LockId, string Step);
+/// <summary>
+/// The worker has handed <see cref="Step"/> to the media server and releases the workflow until the server reports. Outputs given
+/// are written with the release, as an advance writes them (null keeps what is stored): a QA revision whose Shorts are cut again
+/// keeps its revised pieces and its report while it waits.
+/// </summary>
+public sealed record WaitForVpsCommand(
+    string LockId,
+    string Step,
+    JsonElement? EditorialOutputs = null,
+    JsonElement? VideoOutputs = null,
+    JsonElement? QaReport = null);
 
 /// <summary>The worker is stopping (a deploy) and gives the workflow back, so the next worker claims it at once.</summary>
 public sealed record ReleaseWorkflowCommand(string LockId);
@@ -100,8 +109,9 @@ public sealed record ReleaseWorkflowCommand(string LockId);
 public sealed record FailWorkflowCommand(string LockId, string FailureStep, string Error);
 
 /// <summary>
-/// The media server finished <see cref="FromStep"/>: the workflow is queued again at <see cref="ToStep"/> (the same step when a QA
-/// revision was re-cut), and the step's open log, <see cref="StepLogId"/>, is closed with the server's output.
+/// The media server finished <see cref="FromStep"/>: the workflow is queued again at <see cref="ToStep"/> (the planner, when the Shorts
+/// a QA revision changed were cut again), and the step's open log, <see cref="StepLogId"/>, is closed with the server's output. Derived
+/// media ids given replace the stored ones: a re-cut's clips replace the first cut's, which nothing then uses.
 /// </summary>
 public sealed record ResumeAfterVpsCommand(
     string FromStep,

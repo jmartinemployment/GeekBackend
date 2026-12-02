@@ -5,6 +5,7 @@ using GeekAPI.Controllers.Repurposing;
 using GeekAPI.Controllers.Repurposing.Hubs;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.Repurposing;
+using GeekAPI.Services.Repurposing.Media;
 using GeekAPI.Services.Social.Content;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.Repurposing;
@@ -21,8 +22,8 @@ namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
 /// Starting a run: every check that can be made before a row exists is made, and a refused run writes nothing and wakes nothing.
-/// RAG is the owner's alone; video stays closed until the media server is live; a page must be the project's own long-form page and
-/// have a published address in the crawl.
+/// RAG is the owner's alone; a video must be one of the workspace's own uploads on the media server; a page must be the project's own
+/// long-form page and have a published address in the crawl.
 /// </summary>
 public class RepurposeWorkflowStarterTests
 {
@@ -113,10 +114,34 @@ public class RepurposeWorkflowStarterTests
     private static GccArtifactDto PageOf(Guid projectId, string type = "pillar", Guid? parent = null) =>
         new(Page, Guid.NewGuid(), projectId, parent, type, "Cloud costs for accountants", "ready", DateTime.UtcNow, DateTime.UtcNow);
 
+    /// <summary>The media server's list of the workspace's files, or the failure given.</summary>
+    private sealed class Uploads(IReadOnlyList<MediaItem> media, string? failure = null) : IVpsMediaClient
+    {
+        public Task<Result<TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct) =>
+            Task.FromResult(failure is null
+                ? Result<TenantMedia>.Success(new TenantMedia(media, media.Sum(m => m.Bytes)))
+                : Result<TenantMedia>.Failure("The media server could not be reached just now. Nothing was changed.", failure));
+
+        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    private static readonly Guid Upload = Guid.Parse("dddddddd-0000-0000-0000-00000000000d");
+    private static readonly Guid Clip = Guid.Parse("dddddddd-0000-0000-0000-0000000000c1");
+
+    private static IReadOnlyList<MediaItem> TheUploads() =>
+    [
+        new(Upload, MediaKinds.Source, "video/mp4", 1_000, "Close faster talk.mp4", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(14)),
+        new(Clip, MediaKinds.Derived, "video/mp4", 100, "Close faster talk.mp4 (clip 1)", DateTimeOffset.UtcNow, null),
+    ];
+
     private sealed record Harness(
         RepurposeWorkflowStarter Starter, RecordingWorkflows Workflows, OwnProjects Projects, Addresses Addresses, RepurposeWorkQueue Queue, RecordingNotifier Notifier);
 
-    private static Harness Build(Guid? ragOwner = null, GccArtifactDto? page = null, string? address = "https://www.geekatyourspot.com/cloud-costs", bool storeFails = false, string? agentProvider = "OpenAi")
+    private static Harness Build(
+        Guid? ragOwner = null, GccArtifactDto? page = null, string? address = "https://www.geekatyourspot.com/cloud-costs", bool storeFails = false,
+        string? agentProvider = "OpenAi", string? mediaFailure = null)
     {
         var workflows = new RecordingWorkflows();
         var projects = new OwnProjects();
@@ -127,7 +152,8 @@ public class RepurposeWorkflowStarterTests
         var gcc = new HttpGccRepository(new HttpClient(new ArtifactHandler(page, storeFails)) { BaseAddress = new Uri("http://geek-repository.test/") },
             NullLogger<HttpGccRepository>.Instance);
         var agents = GeekAPI.Services.Repurposing.Agents.RepurposingAgentSettings.From(_ => agentProvider);
-        var starter = new RepurposeWorkflowStarter(workflows, rag, agents, projects, gcc, addresses, queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance);
+        var starter = new RepurposeWorkflowStarter(
+            workflows, rag, agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance);
         return new Harness(starter, workflows, projects, addresses, queue, notifier);
     }
 
@@ -167,15 +193,68 @@ public class RepurposeWorkflowStarterTests
         AssertNothingStarted(h);
     }
 
+    private static StartRepurposeRequest Video(Guid? media, string? title = null) => new(RepurposeSourceTypes.Video, null, null, null, media, null, title);
+
     [Fact]
-    public async Task A_video_run_is_refused_until_the_media_server_is_live()
+    public async Task A_video_run_of_one_of_the_workspaces_uploads_is_started_and_named_by_the_file_when_untitled()
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Tenant, Other, new StartRepurposeRequest(RepurposeSourceTypes.Video, null, null, null, Guid.NewGuid(), null, null), default);
+        var result = await h.Starter.StartAsync(Tenant, Other, Video(Upload), default);
+
+        Assert.True(result.IsSuccess, result.Error);
+        var created = Assert.Single(h.Workflows.Created);
+        Assert.Equal(Upload, created.SourceMediaId);
+        Assert.Equal("Close faster talk.mp4", created.SourceTitle);
+        Assert.True(h.Queue.Reader.TryRead(out _));
+    }
+
+    [Fact]
+    public async Task A_video_run_keeps_the_title_it_was_given()
+    {
+        var h = Build();
+
+        await h.Starter.StartAsync(Tenant, Other, Video(Upload, "Closing faster"), default);
+
+        Assert.Equal("Closing faster", Assert.Single(h.Workflows.Created).SourceTitle);
+    }
+
+    [Fact]
+    public async Task A_video_that_is_not_one_of_the_workspaces_uploads_is_refused_as_not_found()
+    {
+        foreach (var media in new[] { Guid.NewGuid(), Clip })
+        {
+            var h = Build();
+
+            var result = await h.Starter.StartAsync(Tenant, Other, Video(media), default);
+
+            Assert.Equal(RepurposingFailureCodes.NotFound, result.ErrorCode);
+            AssertNothingStarted(h);
+        }
+    }
+
+    [Fact]
+    public async Task A_video_run_without_a_video_is_refused()
+    {
+        var h = Build();
+
+        var result = await h.Starter.StartAsync(Tenant, Other, Video(null), default);
 
         Assert.Equal(RepurposingFailureCodes.InvalidRequest, result.ErrorCode);
-        Assert.DoesNotContain(RepurposeSourceTypes.Video, RepurposeWorkflowStarter.OpenSourceTypes);
+        AssertNothingStarted(h);
+    }
+
+    [Theory]
+    [InlineData(RepurposingFailureCodes.MediaUnavailable)]
+    [InlineData(RepurposingFailureCodes.NotConfigured)]
+    public async Task A_media_server_that_cannot_say_which_uploads_there_are_refuses_the_run_with_its_reason(string failure)
+    {
+        var h = Build(mediaFailure: failure);
+
+        var result = await h.Starter.StartAsync(Tenant, Other, Video(Upload), default);
+
+        Assert.Equal(failure, result.ErrorCode);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, RepurposingController.StatusFor(result.ErrorCode));
         AssertNothingStarted(h);
     }
 

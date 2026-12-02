@@ -130,6 +130,7 @@ public class RepurposeWorkerTests
         public Task<Result<GeekAPI.Services.Repurposing.Media.TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<GeekAPI.Services.Repurposing.Media.ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
     }
 
     /// <summary>A media server that takes every transcription; the uploads it was asked for are kept.</summary>
@@ -143,6 +144,8 @@ public class RepurposeWorkerTests
             Queued.Add(mediaId);
             return Task.FromResult(Result<bool>.Success(true));
         }
+
+        public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<GeekAPI.Services.Repurposing.Media.ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private sealed class Notices : IRepurposeProgressNotifier
@@ -325,14 +328,16 @@ public class RepurposeWorkerTests
     }
 
     [Fact]
-    public async Task A_video_run_past_its_brief_has_no_phase_yet_and_fails_saying_so()
+    public async Task A_video_run_at_its_cutting_with_no_shorts_fails_saying_so_and_sends_no_job()
     {
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.VpsFfmpegSlicing) with { SourceType = RepurposeSourceTypes.Video });
-        var (processor, _) = Processor(store, new RoutedModel());
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.VpsFfmpegSlicing) with { SourceType = RepurposeSourceTypes.Video, SourceMediaId = Guid.NewGuid() });
+        var server = new TakingMediaServer();
+        var (processor, _) = Processor(store, new RoutedModel(), server);
 
         await processor.ProcessAsync(store.Workflow.Id, default);
 
-        Assert.Contains("not built yet", Assert.Single(store.Fails).Error, StringComparison.Ordinal);
+        Assert.Equal("The run has no Shorts to cut.", Assert.Single(store.Fails).Error);
+        Assert.Empty(store.Waits);
     }
 
     // ----- timers and settings -----

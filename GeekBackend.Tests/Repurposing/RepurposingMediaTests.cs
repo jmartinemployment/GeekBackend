@@ -240,6 +240,9 @@ public sealed class RepurposingMediaTests
 
         public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) =>
             throw new NotSupportedException();
+
+        public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) =>
+            throw new NotSupportedException();
     }
 
     private static RepurposingMediaController Routes(Server server, References references, RepurposingMediaSettings? settings = null, long quota = Quota)

@@ -6,9 +6,9 @@ namespace GeekAPI.Services.Repurposing.Agents;
 
 /// <summary>
 /// The facts of one run that code finds before an agent phase, so no agent reads anything else: the workflow, the lock it runs under,
-/// whether its tenant is the RAG owner's, the source (the tenant's text, or the published page a project run starts from; empty for a
-/// project run that writes a new article), the tenant's own words for the run, the project's indexed crawls (ingestion of a project
-/// run only), and the tenant's active CTA library.
+/// whether its tenant is the RAG owner's, the source (the tenant's text, the published page a project run starts from, or a video's
+/// transcript; empty for a project run that writes a new article), the tenant's own words for the run, the project's indexed crawls
+/// (ingestion of a project run only), the tenant's active CTA library, and a video run's transcript.
 /// </summary>
 public sealed record RepurposeRunContext(
     RepurposeWorkflow Workflow,
@@ -17,9 +17,13 @@ public sealed record RepurposeRunContext(
     string SourceText,
     string? SourceTitle,
     ProjectCorpora? Corpora,
-    IReadOnlyList<RepurposingCta> ActiveCtas)
+    IReadOnlyList<RepurposingCta> ActiveCtas,
+    Transcript? Transcript = null)
 {
     public bool IsProjectRun => Workflow.SourceType == RepurposeSourceTypes.RagProject;
+
+    /// <summary>A run from the tenant's video: its brief is written from the transcript and its video branch cuts Shorts, not a script.</summary>
+    public bool IsVideoRun => Workflow.SourceType == RepurposeSourceTypes.Video;
 
     /// <summary>A project run from a published page: the page is the long-form piece, so no article is written.</summary>
     public bool StartsFromPage => Workflow.RagPageId is not null;
@@ -46,6 +50,7 @@ public static class RepurposeSpecialists
     public const string Post = ChannelQaJudge.AgentPost;
     public const string Carousel = ChannelQaJudge.AgentCarousel;
     public const string Script = ChannelQaJudge.AgentScript;
+    public const string Shorts = ChannelQaJudge.AgentShorts;
     public const string ChannelQa = "channel_qa_agent";
     public const string Judge = "channel_qa_judge";
 
@@ -54,7 +59,7 @@ public static class RepurposeSpecialists
     public const int RevisionRounds = 2;
 
     /// <summary>The writers whose output the judge can fail and the QA pass can have revised.</summary>
-    public static readonly IReadOnlyList<string> Writers = [Article, Post, Carousel, Script];
+    public static readonly IReadOnlyList<string> Writers = [Article, Post, Carousel, Script, Shorts];
 
     /// <summary>The rules every piece of text is held to, as each writer is told them.</summary>
     public static string TextRules(bool ragOwnerTenant) =>
@@ -84,12 +89,19 @@ public static class RepurposeSpecialists
         RepurposingSchemas.Brief,
         WritingRounds);
 
-    public static AgentSpec SourceBriefSpec(SourceTools source, bool ragOwnerTenant) => new(
+    public static AgentSpec SourceBriefSpec(SourceTools source, bool ragOwnerTenant, bool video = false) => new(
         SourceBrief,
-        "You build the brief that every later piece of this run is written from, from the source the tenant gave, which is below. "
+        (video
+            ? "You build the brief that every later piece of this run is written from, from the transcript of the tenant's video, which is "
+              + "below: what the speaker says, as speech-to-text heard it. "
+            : "You build the brief that every later piece of this run is written from, from the source the tenant gave, which is below. ")
         + "angle: the one idea the pieces carry. audience: who they are for. keyPoints: 3 to 8 points, each one sentence, from the source. "
-        + "quotableMoments: the source's own lines worth quoting, each word for word and checked with check_quote; startMs and endMs are "
-        + "null. citationIds is empty: this run has no library.\n\n" + TextRules(ragOwnerTenant),
+        + (video
+            ? "quotableMoments: the speaker's own lines worth quoting, each word for word as the transcript has it and checked with "
+              + "check_quote; startMs and endMs are null, because code finds where each line is said in the video. "
+            : "quotableMoments: the source's own lines worth quoting, each word for word and checked with check_quote; startMs and endMs are "
+              + "null. ")
+        + "citationIds is empty: this run has no library.\n\n" + TextRules(ragOwnerTenant),
         Plugins(KernelPluginFactory.CreateFromObject(source, SourceTools.PluginName)),
         "The brief.",
         RepurposingSchemas.Brief,
@@ -143,6 +155,22 @@ public static class RepurposeSpecialists
         RepurposingSchemas.Script,
         rounds);
 
+    public static AgentSpec ShortsSpec(BriefTools brief, TranscriptTools transcript, bool ragOwnerTenant, int rounds = WritingRounds) => new(
+        Shorts,
+        $"You choose the Shorts this run cuts from the tenant's video, from the brief and the video's transcript below, whose lines are "
+        + $"numbered segments with their times. Choose {RepurposingOutputLimits.MinShorts} to {RepurposingOutputLimits.MaxShorts} moments "
+        + "that each stand on their own as a vertical Short for someone who has not seen the video: one complete thought that makes one of "
+        + "the brief's points, opening on a line that gives the viewer a reason to stay. Each Short is a run of whole segments, "
+        + $"firstSegment to lastSegment, and runs {RepurposingOutputLimits.MaxShortSeconds} seconds or less: time each one with "
+        + "cut_seconds. Code cuts the video from those segments; you write no times. Read segments with read_segments and find where a "
+        + $"phrase is said with find_in_transcript. title: what the Short is called, at most {RepurposingOutputLimits.MaxShortTitleCharacters} "
+        + "characters. caption: one or two sentences shown with it, at most "
+        + $"{RepurposingOutputLimits.MaxShortCaptionCharacters} characters, with no link and no hashtag.\n\n" + TextRules(ragOwnerTenant),
+        Plugins(Only(KernelPluginFactory.CreateFromObject(brief, BriefTools.PluginName), "check_figures"), KernelPluginFactory.CreateFromObject(transcript, TranscriptTools.PluginName)),
+        "The Shorts.",
+        RepurposingSchemas.Shorts,
+        rounds);
+
     public static AgentSpec ChannelQaSpec(QaTools qa) => new(
         ChannelQa,
         "The run's pieces were checked by code and broke the rules listed below. You do not decide whether anything passes; code does, again, "
@@ -154,13 +182,14 @@ public static class RepurposeSpecialists
         RepurposingSchemas.QaInstructions,
         WritingRounds);
 
-    /// <summary>A writer's spec by name, for a revision: the same instructions and tools, two rounds.</summary>
-    public static AgentSpec WriterSpec(string agent, BriefTools brief, CtaTools ctas, ChannelTools channel, bool ragOwnerTenant, int rounds) => agent switch
+    /// <summary>A writer's spec by name, for a revision: the same instructions and tools, two rounds. The Shorts agent needs the transcript's tools.</summary>
+    public static AgentSpec WriterSpec(string agent, BriefTools brief, CtaTools ctas, ChannelTools channel, TranscriptTools? transcript, bool ragOwnerTenant, int rounds) => agent switch
     {
         Article => ArticleSpec(brief, ctas, ragOwnerTenant, rounds),
         Post => PostSpec(brief, channel, ragOwnerTenant, rounds),
         Carousel => CarouselSpec(brief, channel, ragOwnerTenant, rounds),
         Script => ScriptSpec(brief, channel, ragOwnerTenant, rounds),
+        Shorts => ShortsSpec(brief, transcript ?? throw new ArgumentNullException(nameof(transcript), "The Shorts agent revises from the transcript."), ragOwnerTenant, rounds),
         _ => throw new ArgumentOutOfRangeException(nameof(agent), agent, "Not a writer."),
     };
 

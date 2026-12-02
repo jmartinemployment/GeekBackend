@@ -156,6 +156,10 @@ public sealed class RepurposingRepositoryValidationTests
     public Task A_workflow_waits_for_the_media_server_only_at_a_step_the_server_runs(string step) =>
         AssertInvalid(Workflows().WaitForVpsAsync(Workflow, new WaitForVpsCommand(Lock, step)));
 
+    [Fact]
+    public Task A_wait_writes_only_json_objects() =>
+        AssertInvalid(Workflows().WaitForVpsAsync(Workflow, new WaitForVpsCommand(Lock, RepurposeWorkflowSteps.ChannelQaAgent, VideoOutputs: AString)));
+
     [Theory]
     [InlineData(RepurposeWorkflowSteps.IngestionAgent, "")]
     [InlineData("nowhere", "The brief failed.")]

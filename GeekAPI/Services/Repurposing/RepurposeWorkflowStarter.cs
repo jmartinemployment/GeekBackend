@@ -1,6 +1,7 @@
 using System.Text.Json;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.Repurposing.Media;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.Social.Content;
 using GeekApplication.Interfaces.ContentCreator;
@@ -26,8 +27,10 @@ public sealed record StartRepurposeRequest(
 /// Starts a run for the signed-in person's tenant, after every check that can be made before a row exists, so a run that cannot
 /// succeed is refused here rather than failing later in the worker:
 /// <list type="bullet">
-/// <item>the source type is one whose whole run is built. <c>video</c> stays closed until the media server (Step 4) is live, by the
-/// house practice that a new type gets a whole-run test before its gate opens;</item>
+/// <item>the source type is one whose whole run is built and tested from end to end, by the house practice that a new type gets a
+/// whole-run test before its gate opens;</item>
+/// <item>a video is one of the tenant's own uploads on the media server, an upload and not a clip cut from one; with no title given,
+/// the run is called by the file's name;</item>
 /// <item>an indexed project is RAG, which only the RAG owner's tenant may use (<see cref="RepurposingRagAccess"/>);</item>
 /// <item>the project is the person's own (<see cref="IGccOwnProjectRepository"/>; another person's answers not found, as one that
 /// does not exist does);</item>
@@ -43,15 +46,17 @@ public sealed class RepurposeWorkflowStarter(
     IGccOwnProjectRepository ownProjects,
     HttpGccRepository projects,
     IContentPageAddress addresses,
+    IVpsMediaClient media,
     RepurposeWorkQueue queue,
     IRepurposeProgressNotifier notifier,
     ILogger<RepurposeWorkflowStarter> logger)
 {
-    /// <summary>The source types whose whole run is built and tested. <c>video</c> opens with Step 4.</summary>
+    /// <summary>The source types whose whole run is built and tested.</summary>
     public static readonly IReadOnlySet<string> OpenSourceTypes = new HashSet<string>(StringComparer.Ordinal)
     {
         RepurposeSourceTypes.RagProject,
         RepurposeSourceTypes.Text,
+        RepurposeSourceTypes.Video,
     };
 
     public async Task<Result<RepurposeWorkflow>> StartAsync(Guid tenantId, Guid ownerUserId, StartRepurposeRequest? request, CancellationToken ct)
@@ -61,7 +66,19 @@ public sealed class RepurposeWorkflowStarter(
         if (string.IsNullOrWhiteSpace(request.SourceType) || !RepurposeSourceTypes.All.Contains(request.SourceType))
             return Invalid($"The source type is one of {string.Join(", ", RepurposeSourceTypes.All)}.");
         if (!OpenSourceTypes.Contains(request.SourceType))
-            return Invalid("A video run opens once the media server is set up; use an indexed project or text for now.");
+            return Invalid($"A {request.SourceType} run is not open yet.");
+
+        var title = request.SourceTitle;
+        if (request.SourceType == RepurposeSourceTypes.Video)
+        {
+            if (request.SourceMediaId is not { } mediaId || mediaId == Guid.Empty) return Invalid("A video is required.");
+            var listed = await media.ListAsync(tenantId, ct).ConfigureAwait(false);
+            if (!listed.IsSuccess) return Result<RepurposeWorkflow>.Failure(listed.Error ?? "The media server could not be read.", listed.ErrorCode);
+            var upload = listed.Value!.Media.FirstOrDefault(m => m.MediaId == mediaId && m.Kind == MediaKinds.Source);
+            if (upload is null)
+                return Result<RepurposeWorkflow>.Failure("That video is not one of this workspace's uploads.", RepurposingFailureCodes.NotFound);
+            if (string.IsNullOrWhiteSpace(title)) title = upload.Name;
+        }
 
         if (request.SourceType == RepurposeSourceTypes.RagProject)
         {
@@ -80,7 +97,7 @@ public sealed class RepurposeWorkflowStarter(
             request.RagAngle,
             request.SourceMediaId,
             request.SourceText,
-            request.SourceTitle,
+            title,
             request.RagPageId), ct).ConfigureAwait(false);
         if (!created.IsSuccess) return created;
 

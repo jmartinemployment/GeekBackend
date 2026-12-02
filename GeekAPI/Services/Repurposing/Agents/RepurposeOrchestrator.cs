@@ -67,12 +67,14 @@ public sealed class RepurposeOrchestrator(
         else
         {
             var sourceTools = new SourceTools(run.SourceText);
+            var transcript = run.IsVideoRun ? run.Transcript ?? throw new InvalidOperationException("A video run's ingestion is given its transcript.") : null;
             delegations.Add(RepurposeSpecialists.SourceBrief, "Has the brief written from the tenant's source.", async (instructions, token) =>
             {
-                var spec = RepurposeSpecialists.SourceBriefSpec(sourceTools, run.RagOwnerTenant);
-                var message = Message(instructions, ("The source's title", run.SourceTitle), ("The source", run.SourceText));
+                var spec = RepurposeSpecialists.SourceBriefSpec(sourceTools, run.RagOwnerTenant, video: transcript is not null);
+                var message = Message(instructions, ("The source's title", run.SourceTitle), (transcript is null ? "The source" : "The video's transcript", run.SourceText));
                 var output = await SpecialistAsync(run, Step, spec, 1, message, new { title = run.SourceTitle }, null, token).ConfigureAwait(false);
-                outputs.Brief = Cited(RepurposingSchemas.Parse<BriefDraft>(output, spec.AgentName), ledger, spec.AgentName);
+                var brief = Cited(RepurposingSchemas.Parse<BriefDraft>(output, spec.AgentName), ledger, spec.AgentName);
+                outputs.Brief = transcript is null ? brief : Timed(brief, transcript);
                 return BriefSummary(outputs.Brief);
             });
         }
@@ -91,7 +93,7 @@ public sealed class RepurposeOrchestrator(
 
     // ----- parallel_generation -----
 
-    /// <summary>The article (unless the run starts from a published page), the post and the carousel from it, and the script from the brief.</summary>
+    /// <summary>The article (unless the run starts from a published page), the post and the carousel from it, and the script from the brief, or a video run's Shorts from its transcript.</summary>
     public async Task GenerateAsync(RepurposeRunContext run, RepurposeOutputs outputs, CancellationToken ct)
     {
         const string Step = RepurposeWorkflowSteps.ParallelGeneration;
@@ -130,20 +132,37 @@ public sealed class RepurposeOrchestrator(
             return ToolJson.Of(new { title = outputs.Carousel.Title, slides = outputs.Carousel.Slides.Select(s => s.Heading) });
         }, WaitsForArticle);
 
-        delegations.Add(RepurposeSpecialists.Script, "Has the talking-head script for a Short written from the brief.", async (instructions, token) =>
+        if (run.IsVideoRun)
         {
-            var spec = RepurposeSpecialists.ScriptSpec(tools.Brief, tools.Channel, run.RagOwnerTenant);
-            var output = await SpecialistAsync(run, Step, spec, 1, Message(instructions, ("The brief", Json(brief))), new { brief }, null, token).ConfigureAwait(false);
-            outputs.Script = RepurposingSchemas.Parse<ScriptOutput>(output, spec.AgentName);
-            return ToolJson.Of(new { seconds = ChannelQaJudge.SpokenSeconds(outputs.Script.SpokenText), beats = outputs.Script.Beats.Count });
-        });
+            var transcript = tools.Transcript ?? throw new InvalidOperationException("A video run's generation is given its transcript.");
+            delegations.Add(RepurposeSpecialists.Shorts, "Has the Shorts chosen from the video's transcript.", async (instructions, token) =>
+            {
+                var spec = RepurposeSpecialists.ShortsSpec(tools.Brief, transcript, run.RagOwnerTenant);
+                var output = await SpecialistAsync(run, Step, spec, 1,
+                    Message(instructions, ("The brief", Json(brief)), ("The video's transcript, one numbered segment a line", run.Transcript!.Lines)),
+                    new { brief }, null, token).ConfigureAwait(false);
+                outputs.Shorts = RepurposingSchemas.Parse<ShortsOutput>(output, spec.AgentName);
+                return ShortsSummary(outputs.Shorts, run.Transcript);
+            });
+        }
+        else
+        {
+            delegations.Add(RepurposeSpecialists.Script, "Has the talking-head script for a Short written from the brief.", async (instructions, token) =>
+            {
+                var spec = RepurposeSpecialists.ScriptSpec(tools.Brief, tools.Channel, run.RagOwnerTenant);
+                var output = await SpecialistAsync(run, Step, spec, 1, Message(instructions, ("The brief", Json(brief))), new { brief }, null, token).ConfigureAwait(false);
+                outputs.Script = RepurposingSchemas.Parse<ScriptOutput>(output, spec.AgentName);
+                return ToolJson.Of(new { seconds = ChannelQaJudge.SpokenSeconds(outputs.Script.SpokenText), beats = outputs.Script.Beats.Count });
+            });
+        }
 
+        var video = run.IsVideoRun ? "The Shorts are chosen from the video's transcript" : "The script is written from the brief";
         await DirectAsync(run, Step, delegations, null,
             "This is the generation phase. Direct every delegation you have, each once, with instructions on what that piece should stress "
             + "for its channel and reader. "
             + (run.WritesArticle
-                ? "The article comes first: the post and the carousel are written from it. The script is written from the brief and may run "
-                  + "beside the article. Calls you make in one turn run side by side. "
+                ? $"The article comes first: the post and the carousel are written from it. {video} and may run beside the article. Calls "
+                  + "you make in one turn run side by side. "
                 : "The run starts from a published page, which is the long-form piece: no article is written. ")
             + "When every piece has reported back, submit a one-line note.",
             RunFacts(run) + "\n\nThe brief:\n" + Json(brief), ct).ConfigureAwait(false);
@@ -152,7 +171,8 @@ public sealed class RepurposeOrchestrator(
         if (run.WritesArticle && outputs.Article is null) missing.Add("the article");
         if (outputs.Post is null) missing.Add("the LinkedIn post");
         if (outputs.Carousel is null) missing.Add("the carousel");
-        if (outputs.Script is null) missing.Add("the script");
+        if (run.IsVideoRun && outputs.Shorts is null) missing.Add("the Shorts");
+        if (!run.IsVideoRun && outputs.Script is null) missing.Add("the script");
         if (missing.Count > 0)
             throw new RepurposeStepException($"The orchestrator ended the generation phase without {string.Join(", ", missing)}.");
     }
@@ -199,13 +219,14 @@ public sealed class RepurposeOrchestrator(
             delegations.Add(agent, $"Has {agent} revise its piece once, for its violations.", async (orchestratorSays, token) =>
             {
                 var revision = instructions!.Revisions.First(r => r.Agent == agent).Instructions;
-                var spec = RepurposeSpecialists.WriterSpec(agent, tools.Brief, tools.Ctas, tools.Channel, run.RagOwnerTenant, RepurposeSpecialists.RevisionRounds);
+                var spec = RepurposeSpecialists.WriterSpec(agent, tools.Brief, tools.Ctas, tools.Channel, tools.Transcript, run.RagOwnerTenant, RepurposeSpecialists.RevisionRounds);
                 var message = Message(orchestratorSays,
                     ("Your piece broke these rules, and code will check it again", Described(new JudgeReport(mine))),
                     ("The revision to make", revision),
                     ("Your piece as it stands", outputs.Read(KindOf(agent))),
                     ("The brief", Json(brief)),
-                    ("The long-form piece", agent is RepurposeSpecialists.Post or RepurposeSpecialists.Carousel ? LongForm(run, outputs) : null));
+                    ("The long-form piece", agent is RepurposeSpecialists.Post or RepurposeSpecialists.Carousel ? LongForm(run, outputs) : null),
+                    ("The video's transcript, one numbered segment a line", agent == RepurposeSpecialists.Shorts ? run.Transcript?.Lines : null));
                 var output = await SpecialistAsync(run, Step, spec, 2, message, new { violations = mine }, revision, token).ConfigureAwait(false);
                 Revised(agent, output, outputs);
                 return ToolJson.Of(new { agent, revised = true });
@@ -245,6 +266,7 @@ public sealed class RepurposeOrchestrator(
             case RepurposeSpecialists.Post: outputs.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(output, agent); break;
             case RepurposeSpecialists.Carousel: outputs.Carousel = RepurposingSchemas.Parse<CarouselOutput>(output, agent); break;
             case RepurposeSpecialists.Script: outputs.Script = RepurposingSchemas.Parse<ScriptOutput>(output, agent); break;
+            case RepurposeSpecialists.Shorts: outputs.Shorts = RepurposingSchemas.Parse<ShortsOutput>(output, agent); break;
             default: throw new ArgumentOutOfRangeException(nameof(agent), agent, "Not a writer.");
         }
     }
@@ -255,6 +277,7 @@ public sealed class RepurposeOrchestrator(
         RepurposeSpecialists.Post => RepurposeOutputs.PostKind,
         RepurposeSpecialists.Carousel => RepurposeOutputs.CarouselKind,
         RepurposeSpecialists.Script => RepurposeOutputs.ScriptKind,
+        RepurposeSpecialists.Shorts => RepurposeOutputs.ShortsKind,
         _ => throw new ArgumentOutOfRangeException(nameof(agent), agent, "Not a writer."),
     };
 
@@ -319,7 +342,8 @@ public sealed class RepurposeOrchestrator(
         return new JudgeInput(
             run.Workflow.SourceType, run.RagOwnerTenant, brief, run.SourceText, run.OperatorsWords,
             brief.Citations.Select(c => c.Id).ToHashSet(StringComparer.Ordinal), run.ActiveCtaIds,
-            briefOnly ? null : outputs.Article, briefOnly ? null : outputs.Post, briefOnly ? null : outputs.Carousel, briefOnly ? null : outputs.Script);
+            briefOnly ? null : outputs.Article, briefOnly ? null : outputs.Post, briefOnly ? null : outputs.Carousel, briefOnly ? null : outputs.Script,
+            briefOnly ? null : outputs.Shorts, run.Transcript);
     }
 
     private static string LongForm(RepurposeRunContext run, RepurposeOutputs outputs) =>
@@ -331,6 +355,7 @@ public sealed class RepurposeOrchestrator(
     {
         var facts = new StringBuilder($"Source: {run.Workflow.SourceType}.");
         if (run.StartsFromPage) facts.Append(" The run starts from a published page; it is the long-form piece.");
+        else if (run.IsVideoRun) facts.Append(" The source is the transcript of the tenant's video; the run's Shorts are cut from the video itself.");
         else if (run.IsProjectRun) facts.Append(" The run writes a new long-form article from the project's indexed crawls.");
         if (!string.IsNullOrWhiteSpace(run.Workflow.RagAngle)) facts.Append($"\nThe tenant's angle: {run.Workflow.RagAngle}");
         if (!string.IsNullOrWhiteSpace(run.SourceTitle)) facts.Append($"\nTitle: {run.SourceTitle}");
@@ -342,6 +367,25 @@ public sealed class RepurposeOrchestrator(
 
     private static string BriefSummary(ContentBrief brief) =>
         ToolJson.Of(new { angle = brief.Angle, keyPoints = brief.KeyPoints.Count, citations = brief.Citations.Count, quotableMoments = brief.QuotableMoments.Count });
+
+    private static string ShortsSummary(ShortsOutput shorts, Transcript? transcript) =>
+        ToolJson.Of(new
+        {
+            shorts = shorts.Cuts.Select(c => new
+            {
+                title = c.Title,
+                seconds = transcript?.SpanOf(c.FirstSegment, c.LastSegment) is { } span ? Math.Round(span.Seconds, 1) : (double?)null,
+            }),
+        });
+
+    /// <summary>A video's brief with each quotable moment's times read off the transcript by code; a line not in it keeps no times, and the judge fails it.</summary>
+    internal static ContentBrief Timed(ContentBrief brief, Transcript transcript) =>
+        brief with
+        {
+            QuotableMoments = brief.QuotableMoments
+                .Select(m => transcript.SpanOf(m.Quote) is { } span ? m with { StartMs = span.StartMs, EndMs = span.EndMs } : m with { StartMs = null, EndMs = null })
+                .ToList(),
+        };
 
     private static string ArticleSummary(ArticleOutput article) =>
         ToolJson.Of(new { headings = article.Sections.Select(s => s.Heading), words = ContentDocumentText.CountWords(article.Document), ctaId = article.CtaId });
@@ -357,13 +401,14 @@ public sealed class RepurposeOrchestrator(
         return message.ToString();
     }
 
-    /// <summary>The tools every writer shares in one phase, built for this run alone.</summary>
-    private sealed record WriterTools(BriefTools Brief, CtaTools Ctas, ChannelTools Channel)
+    /// <summary>The tools every writer shares in one phase, built for this run alone; the transcript's only for a video run.</summary>
+    private sealed record WriterTools(BriefTools Brief, CtaTools Ctas, ChannelTools Channel, TranscriptTools? Transcript)
     {
         public static WriterTools For(RepurposeRunContext run, ContentBrief brief, ICarouselFitter fitter) => new(
             new BriefTools(brief, RepurposeEvidence.Of(run.SourceText, run.OperatorsWords, brief, brief.Citations.Select(c => c.Id).ToHashSet(StringComparer.Ordinal))),
             new CtaTools(run.ActiveCtas),
-            new ChannelTools(fitter));
+            new ChannelTools(fitter),
+            run.Transcript is { } transcript ? new TranscriptTools(transcript) : null);
     }
 
     /// <summary>

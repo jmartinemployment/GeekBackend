@@ -4,6 +4,7 @@ using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.Repurposing.Media;
 using GeekAPI.Services.Repurposing.Tools;
 using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Interfaces.ContentCreator;
@@ -157,12 +158,19 @@ public sealed class RepurposeWorkflowProcessor(
                 {
                     var run = await ContextAsync(workflow, lockId, outputs, ingestion: false, ct).ConfigureAwait(false);
                     await orchestrator.GenerateAsync(run, outputs, ct).ConfigureAwait(false);
-                    workflow = await AdvanceAsync(workflow, lockId, RepurposeWorkflowSteps.ChannelQaAgent, null, outputs.EditorialJson(), outputs.VideoJson(), null, ct).ConfigureAwait(false);
+                    // A video run's Shorts are cut before they are checked, so the check sees the clips the drafts will carry.
+                    var next = run.IsVideoRun ? RepurposeWorkflowSteps.VpsFfmpegSlicing : RepurposeWorkflowSteps.ChannelQaAgent;
+                    workflow = await AdvanceAsync(workflow, lockId, next, null, outputs.EditorialJson(), outputs.VideoJson(), null, ct).ConfigureAwait(false);
                     break;
                 }
+                case RepurposeWorkflowSteps.VpsFfmpegSlicing:
+                    // The media server has the workflow from here; its report queues it again at the QA step.
+                    await vps.SliceAsync(workflow, new WaitForVpsCommand(lockId, step), ClipCuts(outputs), ct).ConfigureAwait(false);
+                    return ProcessOutcome.Finished;
                 case RepurposeWorkflowSteps.ChannelQaAgent:
                 {
                     var run = await ContextAsync(workflow, lockId, outputs, ingestion: false, ct).ConfigureAwait(false);
+                    var cut = outputs.Shorts;
                     var outcome = await orchestrator.QaAsync(run, outputs, ct).ConfigureAwait(false);
                     if (!outcome.Passed)
                     {
@@ -178,11 +186,22 @@ public sealed class RepurposeWorkflowProcessor(
                         revisions = outcome.Instructions?.Revisions ?? [],
                         final = outcome.Final.Violations,
                     }, Web);
+                    if (run.IsVideoRun && CutsChanged(cut, outputs.Shorts))
+                    {
+                        // A revision moved a Short to other segments: the clips are cut again before the drafts are written. The revised
+                        // pieces and the report are written as the workflow is released; the server's report queues it at the planner.
+                        await vps.SliceAsync(workflow, new WaitForVpsCommand(lockId, step, outputs.EditorialJson(), outputs.VideoJson(), report), ClipCuts(outputs), ct)
+                            .ConfigureAwait(false);
+                        return ProcessOutcome.Finished;
+                    }
+
                     workflow = await AdvanceAsync(workflow, lockId, RepurposeWorkflowSteps.PlannerInsertion, null, outputs.EditorialJson(), outputs.VideoJson(), report, ct).ConfigureAwait(false);
                     break;
                 }
                 case RepurposeWorkflowSteps.PlannerInsertion:
                 {
+                    if (workflow.SourceType == RepurposeSourceTypes.Video)
+                        await vps.CheckClipsAsync(workflow, (outputs.Shorts ?? throw new RepurposeStepException("The run has no Shorts to hold.")).Cuts.Count, ct).ConfigureAwait(false);
                     var completed = await workflows.CompleteWithHeldPostsAsync(workflow.Id, new CompleteWorkflowCommand(lockId, PostsOf(workflow, outputs)), ct).ConfigureAwait(false);
                     if (!completed.IsSuccess) throw Unwritten("Its drafts", completed);
                     foreach (var post in completed.Value!)
@@ -191,7 +210,7 @@ public sealed class RepurposeWorkflowProcessor(
                     return ProcessOutcome.Finished;
                 }
                 default:
-                    throw new RepurposeStepException($"The worker has no phase for step {step}: cutting a video's clips is not built yet.");
+                    throw new RepurposeStepException($"The worker has no phase for step {step}.");
             }
 
             await NotifyAsync(workflow, ct).ConfigureAwait(false);
@@ -216,6 +235,7 @@ public sealed class RepurposeWorkflowProcessor(
         string sourceText;
         string? sourceTitle;
         ProjectCorpora? corpora = null;
+        Transcript? transcript = null;
         switch (workflow.SourceType)
         {
             case RepurposeSourceTypes.Text:
@@ -240,11 +260,18 @@ public sealed class RepurposeWorkflowProcessor(
                 sourceText = outputs.Page?.Text ?? "";
                 sourceTitle = outputs.Page?.Title;
                 break;
+            case RepurposeSourceTypes.Video:
+                // The transcript is read from its step's log once, at ingestion, and kept with the brief for every later phase.
+                if (ingestion) outputs.Transcript = await vps.TranscriptAsync(workflow, ct).ConfigureAwait(false);
+                transcript = outputs.Transcript ?? throw new RepurposeStepException("The video's transcript was not kept with its brief.");
+                sourceText = transcript.Text;
+                sourceTitle = workflow.SourceTitle;
+                break;
             default:
-                throw new RepurposeStepException($"A {workflow.SourceType} run's brief is not built yet: it is written from the transcript, which comes next.");
+                throw new RepurposeStepException($"A {workflow.SourceType} run has no source the worker can read.");
         }
 
-        return new RepurposeRunContext(workflow, lockId, ragOwner, sourceText, sourceTitle, corpora, active.Value!);
+        return new RepurposeRunContext(workflow, lockId, ragOwner, sourceText, sourceTitle, corpora, active.Value!, transcript);
     }
 
     /// <summary>The published page a run starts from, read as Content Creator's own Repurpose reads it. A read that fails raises; a page that cannot be read refuses the run.</summary>
@@ -261,7 +288,8 @@ public sealed class RepurposeWorkflowProcessor(
 
     /// <summary>
     /// The drafts a run leaves in the planner, all from code: the article (its CTA attached as a closing link, as it was frozen when the
-    /// run passed), the post with its hashtags, the carousel and its slides, and the script to record.
+    /// run passed), the post with its hashtags, the carousel and its slides, and the script to record, or a video run's Shorts, each
+    /// with its clip.
     /// </summary>
     internal static IReadOnlyList<NewHeldPost> PostsOf(RepurposeWorkflow workflow, RepurposeOutputs outputs)
     {
@@ -282,10 +310,39 @@ public sealed class RepurposeWorkflowProcessor(
         posts.Add(new NewHeldPost(HeldPostPlatforms.LinkedIn, HeldPostTypes.CarouselPdf, carousel.Title, carousel.Title, null,
             JsonSerializer.SerializeToElement(carousel.Slides, Web)));
 
+        if (workflow.SourceType == RepurposeSourceTypes.Video)
+        {
+            // One Short for each clip, in the manifest's order, which is the order the media server reported the clips in.
+            var shorts = outputs.Shorts ?? throw new RepurposeStepException("The run has no Shorts to hold.");
+            if (workflow.DerivedMediaIds.Count != shorts.Cuts.Count)
+                throw new RepurposeStepException($"The run has {workflow.DerivedMediaIds.Count} clips for {shorts.Cuts.Count} Shorts.");
+            for (var i = 0; i < shorts.Cuts.Count; i++)
+                posts.Add(new NewHeldPost(HeldPostPlatforms.YouTube, HeldPostTypes.ShortVideo, shorts.Cuts[i].Title, shorts.Cuts[i].Caption, workflow.DerivedMediaIds[i], null));
+            return posts;
+        }
+
         var script = outputs.Script ?? throw new RepurposeStepException("The run has no script to hold.");
         posts.Add(new NewHeldPost(HeldPostPlatforms.YouTube, HeldPostTypes.ShortScript, script.Hook.Length <= 255 ? script.Hook : null, ScriptText(script), null, null));
         return posts;
     }
+
+    /// <summary>Where each Short starts and ends in the video, in the manifest's order, read off the transcript.</summary>
+    internal static IReadOnlyList<ClipCut> ClipCuts(RepurposeOutputs outputs)
+    {
+        var shorts = outputs.Shorts ?? throw new RepurposeStepException("The run has no Shorts to cut.");
+        var transcript = outputs.Transcript ?? throw new RepurposeStepException("The video's transcript was not kept with its brief.");
+        return shorts.Cuts.Select((cut, i) => transcript.SpanOf(cut.FirstSegment, cut.LastSegment) is { } span
+                ? new ClipCut(span.StartMs, span.EndMs)
+                : throw new RepurposeStepException($"Short {i + 1} names segments {cut.FirstSegment} to {cut.LastSegment}, which the transcript does not have."))
+            .ToList();
+    }
+
+    /// <summary>Whether a revision moved any Short to other segments, so its clips must be cut again. A change of title or caption does not.</summary>
+    internal static bool CutsChanged(ShortsOutput? cut, ShortsOutput? revised) =>
+        cut is null || revised is null
+            ? cut is not null || revised is not null
+            : cut.Cuts.Count != revised.Cuts.Count
+              || cut.Cuts.Zip(revised.Cuts).Any(pair => pair.First.FirstSegment != pair.Second.FirstSegment || pair.First.LastSegment != pair.Second.LastSegment);
 
     /// <summary>A script as the author reads it to record: the hook, each beat with its B-roll, and the close. Plain text, laid out by code.</summary>
     internal static string ScriptText(ScriptOutput script)

@@ -42,6 +42,7 @@ internal sealed class RoutedModel : IContentGenerationProvider, IToolCallingProv
         var tools = request.Tools.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
         if (tools.Any(t => t.StartsWith("delegate-", StringComparison.Ordinal) || t.StartsWith("revise-", StringComparison.Ordinal))) return RepurposeSpecialists.Orchestrator;
         if (tools.Contains("rag-search_passages")) return RepurposeSpecialists.RagBrief;
+        if (tools.Contains("transcript-cut_seconds")) return RepurposeSpecialists.Shorts;
         if (tools.Contains("source-check_quote")) return RepurposeSpecialists.SourceBrief;
         if (tools.Contains("cta-list_ctas")) return RepurposeSpecialists.Article;
         if (tools.Contains("channel-measure_post")) return RepurposeSpecialists.Post;
