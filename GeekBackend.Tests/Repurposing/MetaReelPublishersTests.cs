@@ -1,6 +1,6 @@
 using System.Net;
 using GeekAPI.Services.Repurposing.Media;
-using GeekAPI.Services.Repurposing.Publishing;
+using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Social.Meta;
 using GeekApplication.Models.Repurposing;
 using Microsoft.Extensions.DependencyInjection;

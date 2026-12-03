@@ -1,4 +1,7 @@
 using GeekAPI.HttpClients;
+using GeekAPI.Services.Publishing;
+using GeekAPI.Services.Publishing.Accounts;
+using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Repurposing.Agents;
 using GeekAPI.Services.Repurposing.Media;
 using GeekAPI.Services.Scheduling;
@@ -31,11 +34,12 @@ public static class RepurposingServiceRegistration
         services.AddScoped<IHeldPostSendingStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
         services.AddScoped<ISocialAccountStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
         services.AddScoped<IConnectChoiceStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
-        Platforms.PlatformsServiceRegistration.AddRepurposingPlatforms(services, readEnvironment);
+        PublishingAccountsRegistration.AddPublishingAccounts(services, readEnvironment);
 
         services.AddSingleton(RepurposingRagAccess.From(readEnvironment));
         services.AddSingleton<RepurposeWorkQueue>();
         services.AddSingleton<IRepurposeProgressNotifier, RepurposeProgressNotifier>();
+        services.AddSingleton<IPublishingNotifier, PublishingNotifier>();
         services.AddScoped<RepurposeWorkflowStarter>();
 
         services.TryAddSingleton(TimeProvider.System);
@@ -53,7 +57,7 @@ public static class RepurposingServiceRegistration
         services.AddHostedService(sp => sp.GetRequiredService<RepurposeVpsWatchdog>());
         // GeekAPI's scheduler loads after the deploy overlap, as the worker's sweep does; the publishing schedule is its first client.
         services.AddScheduler(sp => new SchedulerSettings(sp.GetRequiredService<RepurposeWorkerSettings>().SweepDelay));
-        Publishing.PublishingServiceRegistration.AddRepurposingPublishers(services);
+        PublishingSendingRegistration.AddPublishingSenders(services);
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();

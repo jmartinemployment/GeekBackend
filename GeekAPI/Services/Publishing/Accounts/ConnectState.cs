@@ -7,14 +7,14 @@ using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>A started connect: the state the platform hands back, and the PKCE challenge to send when the platform takes one.</summary>
 public sealed record IssuedConnectState(string State, string? CodeChallenge);
 
 /// <summary>
 /// The connect state, copied from GeekSocial's <c>SocialConnectService</c> and changed where it could not serve: it is signed with
-/// HMAC-SHA256 under a key derived from <c>REPURPOSING_STATE_KEY</c>, not with Data Protection's default keys, so a connect started
+/// HMAC-SHA256 under a key derived from <c>PUBLISHING_STATE_KEY</c>, not with Data Protection's default keys, so a connect started
 /// before a restart, or on the other instance during a deploy, still completes. It carries the tenant, the platform, a nonce, when it
 /// was issued and when it expires (<see cref="Lifetime"/>), as <c>base64url(payload).base64url(mac)</c>.
 /// <para>
@@ -34,7 +34,7 @@ public sealed class ConnectStateSigner
     private readonly byte[]? _pkceKey;
     private readonly TimeProvider _clock;
 
-    public ConnectStateSigner(RepurposingPlatformSettings settings, TimeProvider clock)
+    public ConnectStateSigner(PublishingPlatformSettings settings, TimeProvider clock)
     {
         _clock = clock;
         if (settings.StateKey is { } key)
@@ -47,7 +47,7 @@ public sealed class ConnectStateSigner
     public Result<IssuedConnectState> Issue(Guid tenantId, string platform, bool pkce)
     {
         if (_macKey is null || _pkceKey is null)
-            return Result<IssuedConnectState>.Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<IssuedConnectState>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
         if (tenantId == Guid.Empty || string.IsNullOrWhiteSpace(platform))
             return Result<IssuedConnectState>.Failure("A tenant and a platform are required.", RepurposingFailureCodes.InvalidRequest);
 
@@ -67,7 +67,7 @@ public sealed class ConnectStateSigner
     public Result<string?> Open(string? state, Guid tenantId, string platform, bool pkce)
     {
         if (_macKey is null || _pkceKey is null)
-            return Result<string?>.Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<string?>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
 
         const string Altered = "This connection link is not one GeekAPI started, or it was altered. Start the connection again.";
         var dot = state?.IndexOf('.', StringComparison.Ordinal) ?? -1;
@@ -147,7 +147,7 @@ public sealed record SealedChoice(string Ticket, DateTimeOffset ExpiresAt);
 
 /// <summary>
 /// Seals a login's accounts for the time between "complete" and "choose": the offers, their tokens included, are sealed with
-/// AES-256-GCM under a key derived from <c>REPURPOSING_STATE_KEY</c>, bound to the tenant and the platform as associated data, and
+/// AES-256-GCM under a key derived from <c>PUBLISHING_STATE_KEY</c>, bound to the tenant and the platform as associated data, and
 /// expire after <see cref="Lifetime"/>. GeekRepository holds the ciphertext (geek_repurposing.connect_choices), which it cannot read,
 /// and the browser is given only the held choice's id. Held in the database rather than in GeekAPI's memory, a choice made after a
 /// restart, or on the other instance during a deploy, still finds its offer.
@@ -162,7 +162,7 @@ public sealed class ConnectChoiceSealer
     private readonly byte[]? _key;
     private readonly TimeProvider _clock;
 
-    public ConnectChoiceSealer(RepurposingPlatformSettings settings, TimeProvider clock)
+    public ConnectChoiceSealer(PublishingPlatformSettings settings, TimeProvider clock)
     {
         _clock = clock;
         if (settings.StateKey is { } key)
@@ -172,7 +172,7 @@ public sealed class ConnectChoiceSealer
     public Result<SealedChoice> Seal(Guid tenantId, string platform, IReadOnlyList<ConnectOffer> offers)
     {
         if (_key is null)
-            return Result<SealedChoice>.Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<SealedChoice>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
         if (tenantId == Guid.Empty || string.IsNullOrWhiteSpace(platform) || offers is null || offers.Count == 0)
             return Result<SealedChoice>.Failure("A tenant, a platform and the accounts offered are required.", RepurposingFailureCodes.InvalidRequest);
 
@@ -202,7 +202,7 @@ public sealed class ConnectChoiceSealer
     public Result<IReadOnlyList<ConnectOffer>> Open(string? ticket, Guid tenantId, string platform)
     {
         if (_key is null)
-            return Result<IReadOnlyList<ConnectOffer>>.Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<IReadOnlyList<ConnectOffer>>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
 
         const string NotOurs =
             "This choice of accounts is not one GeekAPI offered to your workspace for this platform, or it was altered. Connect again.";
@@ -308,7 +308,7 @@ public sealed class ConnectChoiceSealer
     }
 }
 
-/// <summary>The keys the connect derives from <c>REPURPOSING_STATE_KEY</c>, one per purpose, so no key does two jobs.</summary>
+/// <summary>The keys the connect derives from <c>PUBLISHING_STATE_KEY</c>, one per purpose, so no key does two jobs.</summary>
 internal static class ConnectKeys
 {
     public static byte[] Derive(byte[] stateKey, string purpose) =>

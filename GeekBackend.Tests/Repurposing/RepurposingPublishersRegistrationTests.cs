@@ -1,6 +1,6 @@
 using GeekAPI.Services.Repurposing.Media;
-using GeekAPI.Services.Repurposing.Platforms;
-using GeekAPI.Services.Repurposing.Publishing;
+using GeekAPI.Services.Publishing.Accounts;
+using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Scheduling;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
@@ -28,7 +28,7 @@ public sealed class RepurposingPublishersRegistrationTests
         services.AddHttpClient<YouTubeClient>(client => client.BaseAddress = new Uri("https://www.googleapis.com/"));
         services.AddScoped<ISocialAccountStore>(_ => new AccountStore(TimeProvider.System));
         services.AddScoped<IConnectChoiceStore>(_ => new ChoiceStore(TimeProvider.System));
-        PlatformsServiceRegistration.AddRepurposingPlatforms(services, Env(Everything()));
+        PublishingAccountsRegistration.AddPublishingAccounts(services, Env(Everything()));
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(PublisherTestKit.Media());
         services.AddSingleton<MediaUploadTokenSigner>();
@@ -36,7 +36,7 @@ public sealed class RepurposingPublishersRegistrationTests
         services.AddHttpClient<VpsMediaPushClient>();
         services.AddSingleton<IStopGeekApi, Stops>();
         services.AddScheduler(_ => new SchedulerSettings(TimeSpan.FromMinutes(4)));
-        PublishingServiceRegistration.AddRepurposingPublishers(services);
+        PublishingSendingRegistration.AddPublishingSenders(services);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
     }
 

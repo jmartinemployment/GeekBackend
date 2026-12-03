@@ -6,7 +6,7 @@ using GeekApplication.Models.Social;
 using GeekApplication.Results;
 using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>One lock per account, for this process: a renewal of an account waits for any other renewal of it to finish.</summary>
 public sealed class AccountRenewalLocks
@@ -39,7 +39,7 @@ public sealed record UsableAccount(SocialAccountTokens Account, SocialToken Acce
 /// </summary>
 public sealed class AccountTokenProvider(
     ISocialAccountStore accounts,
-    RepurposingTokenProtector protector,
+    PublishingTokenProtector protector,
     PlatformConnectors connectors,
     AccountRenewalLocks locks,
     TimeProvider clock,

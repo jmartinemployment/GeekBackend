@@ -1,6 +1,6 @@
 using GeekApplication.Models.Repurposing;
 
-namespace GeekAPI.Services.Repurposing.Publishing;
+namespace GeekAPI.Services.Publishing.Sending;
 
 /// <summary>
 /// The two ways a publisher answers a send that did not publish, so the person reads which one it was:

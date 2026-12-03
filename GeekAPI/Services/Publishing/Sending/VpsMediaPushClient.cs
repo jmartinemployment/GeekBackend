@@ -1,11 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using GeekAPI.Services.Repurposing.Media;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
-namespace GeekAPI.Services.Repurposing.Media;
+namespace GeekAPI.Services.Publishing.Sending;
 
 /// <summary>What the media server answered for a push: YouTube's id for the video, and the bytes it sent.</summary>
 public sealed record PushedVideo(string VideoId, long Bytes);

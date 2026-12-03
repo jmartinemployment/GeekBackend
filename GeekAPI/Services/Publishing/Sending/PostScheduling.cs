@@ -4,7 +4,7 @@ using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Results;
 
-namespace GeekAPI.Services.Repurposing.Publishing;
+namespace GeekAPI.Services.Publishing.Sending;
 
 /// <summary>What a publisher answers for one post: published with the network's id for it, or failed with why.</summary>
 public sealed record PublishOutcome(bool Published, string? PlatformPostId, string? Error)
@@ -146,7 +146,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, HeldPostPublishers
     {
         await using var scope = scopes.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<IHeldPostSendingStore>();
-        var notifier = scope.ServiceProvider.GetRequiredService<IRepurposeProgressNotifier>();
+        var notifier = scope.ServiceProvider.GetRequiredService<IPublishingNotifier>();
 
         var stale = await store.FailStaleAsync(new FailStaleHeldPostsCommand(StaleError), ct).ConfigureAwait(false);
         if (!stale.IsSuccess)
@@ -155,7 +155,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, HeldPostPublishers
         foreach (var post in stale.Value!)
         {
             logger.LogError("Held post {HeldPostId} was being sent when GeekAPI stopped; it was failed and will not be sent again.", post.Id);
-            await notifier.HeldPostUpdatedAsync(post.TenantId, post.Id, post.Status, ct).ConfigureAwait(false);
+            await notifier.PostUpdatedAsync(post.TenantId, post.Id, post.Status, ct).ConfigureAwait(false);
         }
 
         var posts = await store.ListForSenderAsync(ct).ConfigureAwait(false);
@@ -175,7 +175,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, HeldPostPublishers
         try
         {
             var store = scope.ServiceProvider.GetRequiredService<IHeldPostSendingStore>();
-            var notifier = scope.ServiceProvider.GetRequiredService<IRepurposeProgressNotifier>();
+            var notifier = scope.ServiceProvider.GetRequiredService<IPublishingNotifier>();
             var claimId = $"{_instance}-{Guid.NewGuid():N}";
 
             var claimed = await store.ClaimAsync(item.Id, new ClaimHeldPostCommand(claimId, item.At, PublishTimes.HoldSeconds), ct).ConfigureAwait(false);
@@ -187,7 +187,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, HeldPostPublishers
                     : ScheduledClaim.Failed(claimed.Error!);
             }
 
-            await notifier.HeldPostUpdatedAsync(claimed.Value!.Post.TenantId, item.Id, HeldPostStatuses.Publishing, ct).ConfigureAwait(false);
+            await notifier.PostUpdatedAsync(claimed.Value!.Post.TenantId, item.Id, HeldPostStatuses.Publishing, ct).ConfigureAwait(false);
             return ScheduledClaim.Taken(new ClaimedPost(scope, store, notifier, publishers, claimed.Value!, claimId, logger));
         }
         catch
@@ -201,7 +201,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, HeldPostPublishers
     private sealed class ClaimedPost(
         AsyncServiceScope scope,
         IHeldPostSendingStore store,
-        IRepurposeProgressNotifier notifier,
+        IPublishingNotifier notifier,
         HeldPostPublishers publishers,
         HeldPostForSending claimed,
         string claimId,
@@ -248,7 +248,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, HeldPostPublishers
 
             if (outcome.Done) logger.LogInformation("Held post {HeldPostId} was published as {PlatformPostId}.", post.Id, outcome.Result);
             else logger.LogWarning("Held post {HeldPostId} failed: {Error}", post.Id, outcome.Error);
-            await notifier.HeldPostUpdatedAsync(post.TenantId, post.Id, finished.Value!.Status, ct).ConfigureAwait(false);
+            await notifier.PostUpdatedAsync(post.TenantId, post.Id, finished.Value!.Status, ct).ConfigureAwait(false);
         }
 
         public ValueTask DisposeAsync() => scope.DisposeAsync();

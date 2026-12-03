@@ -3,15 +3,15 @@ using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>
 /// What Geek-Social-v2 needs to connect a tenant's own accounts, read once from the environment at start:
 /// <list type="bullet">
-/// <item><c>REPURPOSING_ENCRYPTION_KEY</c>: the keys the platforms' tokens are sealed with, as <c>id:base64</c> entries separated by
+/// <item><c>PUBLISHING_ENCRYPTION_KEY</c>: the keys the platforms' tokens are sealed with, as <c>id:base64</c> entries separated by
 /// commas, each key 32 bytes. The first seals every new token; every entry opens a token sealed with its id, so a key is rotated by
 /// putting the new one first and keeping the old one after it until every account has been connected or renewed again.</item>
-/// <item><c>REPURPOSING_STATE_KEY</c>: base64, at least 32 bytes. It signs the connect state, so a connect started before a restart
+/// <item><c>PUBLISHING_STATE_KEY</c>: base64, at least 32 bytes. It signs the connect state, so a connect started before a restart
 /// still completes, and seals the accounts a login offers while the person chooses.</item>
 /// <item><c>GEEK_SOCIAL_V2_APP_URL</c>: the web app's address (https, or http to a loopback address while developing). Each
 /// platform returns to <c>{address}/accounts/callback/{platform}</c>.</item>
@@ -20,17 +20,17 @@ namespace GeekAPI.Services.Repurposing.Platforms;
 /// one that cannot be read, stops the service from starting, because a typo would otherwise read as "not set up".
 /// <para>
 /// The platforms' apps are GeekSocial's, read from GeekSocial's own variables (plan, "Platform apps"); only Meta's login configuration
-/// is Geek-Social-v2's (<c>REPURPOSING_META_LOGIN_CONFIG_ID</c>), because GeekSocial's issues a business's system-user token and this
+/// is Geek-Social-v2's (<c>PUBLISHING_META_LOGIN_CONFIG_ID</c>), because GeekSocial's issues a business's system-user token and this
 /// connect needs the person's own. A platform whose app is not set answers not_configured on its routes alone. Once the three above
 /// are set, an app with its id and not its secret (or the reverse), or Meta's configuration without Meta's app, stops the start.
 /// </para>
 /// </summary>
-public sealed partial class RepurposingPlatformSettings
+public sealed partial class PublishingPlatformSettings
 {
-    public const string EncryptionKeyVariable = "REPURPOSING_ENCRYPTION_KEY";
-    public const string StateKeyVariable = "REPURPOSING_STATE_KEY";
+    public const string EncryptionKeyVariable = "PUBLISHING_ENCRYPTION_KEY";
+    public const string StateKeyVariable = "PUBLISHING_STATE_KEY";
     public const string AppUrlVariable = "GEEK_SOCIAL_V2_APP_URL";
-    public const string MetaLoginConfigVariable = "REPURPOSING_META_LOGIN_CONFIG_ID";
+    public const string MetaLoginConfigVariable = "PUBLISHING_META_LOGIN_CONFIG_ID";
 
     public const int EncryptionKeyBytes = 32;
     public const int MinimumStateKeyBytes = 32;
@@ -61,7 +61,7 @@ public sealed partial class RepurposingPlatformSettings
     public static string Unconfigured =>
         $"Connected accounts are not set up yet: GeekAPI needs {EncryptionKeyVariable}, {StateKeyVariable} and {AppUrlVariable}.";
 
-    private RepurposingPlatformSettings(
+    private PublishingPlatformSettings(
         Uri? appUrl, IReadOnlyList<SealingKey> encryptionKeys, byte[]? stateKey, MetaOptions meta, string? metaLoginConfigId,
         LinkedInPagesApp linkedInPages, LinkedInProfileApp linkedInProfile, YouTubeOptions youTube)
     {
@@ -95,7 +95,7 @@ public sealed partial class RepurposingPlatformSettings
             : $"Meta is not set up for connecting accounts: {string.Join(", ", names)} {(names.Count == 1 ? "is" : "are")} not set on GeekAPI.";
     }
 
-    public static RepurposingPlatformSettings From(Func<string, string?> readEnvironment)
+    public static PublishingPlatformSettings From(Func<string, string?> readEnvironment)
     {
         string? Read(string name)
         {
@@ -121,7 +121,7 @@ public sealed partial class RepurposingPlatformSettings
                     + "Set all three, or unset it.");
             }
 
-            return new RepurposingPlatformSettings(null, [], null, meta, null, linkedInPages, linkedInProfile, youTube);
+            return new PublishingPlatformSettings(null, [], null, meta, null, linkedInPages, linkedInProfile, youTube);
         }
 
         var missing = new[] { (EncryptionKeyVariable, encryption), (StateKeyVariable, state), (AppUrlVariable, url) }
@@ -150,7 +150,7 @@ public sealed partial class RepurposingPlatformSettings
                 + "Set Meta's app, or unset it.");
         }
 
-        return new RepurposingPlatformSettings(appUrl, keys, stateKey, meta, metaLoginConfig, linkedInPages, linkedInProfile, youTube);
+        return new PublishingPlatformSettings(appUrl, keys, stateKey, meta, metaLoginConfig, linkedInPages, linkedInProfile, youTube);
     }
 
     /// <summary>Stops the start when one of an app's two variables is set and the other is not.</summary>

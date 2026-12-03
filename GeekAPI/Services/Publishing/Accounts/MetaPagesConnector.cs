@@ -4,9 +4,9 @@ using GeekAPI.Services.Social.Meta;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
-using static GeekAPI.Services.Repurposing.Platforms.PlatformAnswers;
+using static GeekAPI.Services.Publishing.Accounts.PlatformAnswers;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>
 /// Connects Facebook Pages, or the Instagram professional accounts linked to them, copied from GeekSocial's <c>MetaAccountConnector</c>
@@ -14,7 +14,7 @@ namespace GeekAPI.Services.Repurposing.Platforms;
 /// <list type="bullet">
 /// <item><b>No business is required.</b> GeekSocial's login configuration issues a business's system-user token and refuses a login
 /// without <c>client_business_id</c>. Here the login is the person's own (Geek-Social-v2's configuration,
-/// <c>REPURPOSING_META_LOGIN_CONFIG_ID</c>, issues a user access token), traded for a long-lived one, and the Pages are read from
+/// <c>PUBLISHING_META_LOGIN_CONFIG_ID</c>, issues a user access token), traded for a long-lived one, and the Pages are read from
 /// <c>/me/accounts</c>. A Page token made from a long-lived user token does not expire, so nothing is renewed.</item>
 /// <item><b>Publishing permissions only.</b> No comment, engagement or webhook permission is asked for or checked.</item>
 /// <item>Every Page (or Instagram account) is offered, and the person picks which to connect. A Page on which the person cannot
@@ -37,10 +37,10 @@ public sealed class MetaPagesConnector : IPlatformConnector
     private const int PagesPerRead = 100;
     private const int MaxPageReads = 10;
 
-    private readonly RepurposingPlatformSettings _settings;
+    private readonly PublishingPlatformSettings _settings;
     private readonly MetaGraphClient _graph;
 
-    public MetaPagesConnector(string platform, RepurposingPlatformSettings settings, MetaGraphClient graph)
+    public MetaPagesConnector(string platform, PublishingPlatformSettings settings, MetaGraphClient graph)
     {
         if (platform is not (SocialAccountPlatforms.Facebook or SocialAccountPlatforms.Instagram))
             throw new ArgumentException($"Meta connects {SocialAccountPlatforms.Facebook} and {SocialAccountPlatforms.Instagram} accounts, not {platform}.", nameof(platform));

@@ -1,14 +1,14 @@
 using System.Globalization;
 using System.Text.Json;
 using GeekAPI.Services.Repurposing.Media;
-using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.Meta;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 using HeldPost = GeekApplication.Models.Repurposing.HeldPost;
 
-namespace GeekAPI.Services.Repurposing.Publishing;
+namespace GeekAPI.Services.Publishing.Sending;
 
 /// <summary>
 /// What a Reel's two steps share (plan, Step 6: "What can be published, and how"). <b>30 minutes before its time</b> Meta is asked to

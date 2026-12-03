@@ -3,7 +3,7 @@ using System.Text.Json;
 using GeekAPI.Controllers.Repurposing;
 using GeekAPI.Services.Repurposing;
 using GeekAPI.Services.Repurposing.Agents;
-using GeekAPI.Services.Repurposing.Publishing;
+using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
@@ -79,8 +79,15 @@ public class RepurposingOutputRoutesTests
                 ? Result<HeldPost>.Success(post)
                 : Result<HeldPost>.Failure("No post has that id.", RepurposingFailureCodes.NotFound));
         public Task<Result<IReadOnlyList<HeldPost>>> ListAsync(Guid tenantId, string? status, int limit, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<HeldPost>> UpdateDraftAsync(Guid tenantId, Guid heldPostId, UpdateHeldPostDraftCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<HeldPost>> UpdateDraftAsync(Guid tenantId, Guid heldPostId, UpdateHeldPostDraftCommand command, CancellationToken ct = default) =>
+            Task.FromResult(tenantId == post.TenantId && heldPostId == post.Id
+                ? Result<HeldPost>.Success(post with { BodyText = command.BodyText })
+                : Result<HeldPost>.Failure("No post has that id.", RepurposingFailureCodes.NotFound));
+
+        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default) =>
+            Task.FromResult(tenantId == post.TenantId && heldPostId == post.Id
+                ? Result<bool>.Success(true)
+                : Result<bool>.Failure("No post has that id.", RepurposingFailureCodes.NotFound));
         public Task<Result<HeldPost>> ScheduleAsync(Guid tenantId, Guid heldPostId, ScheduleHeldPostCommand command, CancellationToken ct = default)
         {
             Scheduled.Add(command);
@@ -95,11 +102,12 @@ public class RepurposingOutputRoutesTests
                 : Result<HeldPost>.Failure("No post has that id.", RepurposingFailureCodes.NotFound));
     }
 
-    private static RepurposingController Controller(RepurposeWorkflow? workflow = null, HeldPost? post = null, OnePost? posts = null, Publishing? publishing = null)
+    private static RepurposingController Controller(
+        RepurposeWorkflow? workflow = null, HeldPost? post = null, OnePost? posts = null, Publishing? publishing = null, RepurposingMediaTests.Heard? heard = null)
     {
         var controller = new RepurposingController(
             new OneTenant(), new OneWorkflow(workflow ?? Workflow(RepurposeOutputs())), null!, null!, posts ?? new OnePost(post ?? Carousel()), null!,
-            RepurposingRagAccess.From(_ => null), Options.Create(new CompanyProfileOptions()), publishing ?? new Publishing());
+            RepurposingRagAccess.From(_ => null), Options.Create(new CompanyProfileOptions()), publishing ?? new Publishing(), heard ?? new RepurposingMediaTests.Heard());
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", Owner.ToString())], "test")) },
@@ -206,6 +214,32 @@ public class RepurposingOutputRoutesTests
         Assert.Equal(404, StatusOf(await controller.UnscheduleHeldPost(Guid.NewGuid(), default)));
         Assert.Single(publishing.Watched);
         Assert.Single(publishing.Forgotten);
+    }
+
+    [Fact]
+    public async Task Every_change_a_person_makes_to_a_post_is_announced_to_the_workspace_and_a_refusal_announces_nothing()
+    {
+        var carousel = Carousel();
+        var heard = new RepurposingMediaTests.Heard();
+        var controller = Controller(posts: new OnePost(carousel), heard: heard);
+        var at = DateTimeOffset.UtcNow.AddHours(3);
+
+        Assert.IsType<OkObjectResult>(await controller.UpdateHeldPost(carousel.Id, new UpdateHeldPostDraftCommand(null, "Edited.", null, null), default));
+        Assert.IsType<OkObjectResult>(await controller.ScheduleHeldPost(carousel.Id, new(Guid.NewGuid(), at), default));
+        Assert.IsType<OkObjectResult>(await controller.UnscheduleHeldPost(carousel.Id, default));
+        Assert.IsType<OkObjectResult>(await controller.DeleteHeldPost(carousel.Id, default));
+        Assert.Equal(
+            [(carousel.Id, carousel.Status), (carousel.Id, HeldPostStatuses.Scheduled), (carousel.Id, HeldPostStatuses.Draft)],
+            heard.Posts);
+        Assert.Equal([carousel.Id], heard.Removed);
+
+        var other = Guid.NewGuid();
+        Assert.Equal(404, StatusOf(await controller.UpdateHeldPost(other, new UpdateHeldPostDraftCommand(null, "Edited.", null, null), default)));
+        Assert.Equal(404, StatusOf(await controller.ScheduleHeldPost(other, new(Guid.NewGuid(), at), default)));
+        Assert.Equal(404, StatusOf(await controller.UnscheduleHeldPost(other, default)));
+        Assert.Equal(404, StatusOf(await controller.DeleteHeldPost(other, default)));
+        Assert.Equal(3, heard.Posts.Count);
+        Assert.Single(heard.Removed);
     }
 
     private static HeldPost YouTubeShort() => new(

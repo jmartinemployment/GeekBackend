@@ -470,7 +470,11 @@ app.MapControllers();
 app.MapHub<GeekCrawlerRealtimeHub>("/hubs/geek-crawler-realtime");
 app.MapHub<WorkflowRealtimeHub>("/hubs/workflow-realtime");
 app.MapHub<GeekAPI.Controllers.Social.Hubs.SocialRealtimeHub>("/hubs/social-realtime");
-app.MapHub<GeekAPI.Controllers.Repurposing.Hubs.RepurposeHub>(GeekAPI.Controllers.Repurposing.Hubs.RepurposeHub.Path);
+// Geek-Social-v2's hubs close a connection when its token expires, so none outlives the sign-in it was opened with.
+app.MapHub<GeekAPI.Controllers.Repurposing.Hubs.RepurposeHub>(GeekAPI.Controllers.Repurposing.Hubs.RepurposeHub.Path,
+    options => options.CloseOnAuthenticationExpiration = true);
+app.MapHub<GeekAPI.Controllers.Publishing.Hubs.PublishingHub>(GeekAPI.Controllers.Publishing.Hubs.PublishingHub.Path,
+    options => options.CloseOnAuthenticationExpiration = true);
 
 // Workflow: loads persisted projects/clients from GeekRepository at startup.
 await app.HydrateWorkflowAsync();

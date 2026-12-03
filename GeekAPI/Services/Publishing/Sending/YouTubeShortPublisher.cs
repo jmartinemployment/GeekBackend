@@ -1,13 +1,13 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using GeekAPI.Services.Repurposing.Media;
-using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.YouTube;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
-namespace GeekAPI.Services.Repurposing.Publishing;
+namespace GeekAPI.Services.Publishing.Sending;
 
 /// <summary>
 /// A <c>short_video</c> through a YouTube channel (plan, Step 6: "What can be published, and how"). GeekAPI opens the upload, the media

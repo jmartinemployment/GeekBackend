@@ -1,5 +1,5 @@
 using System.Net;
-using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
@@ -445,7 +445,7 @@ public sealed class RepurposingConnectorsTests
         throw new InvalidOperationException($"Unexpected call to {path}.");
     });
 
-    private static MetaPagesConnector MetaFor(string platform, Recorder handler, RepurposingPlatformSettings? settings = null) =>
+    private static MetaPagesConnector MetaFor(string platform, Recorder handler, PublishingPlatformSettings? settings = null) =>
         new(platform, settings ?? Configured(), new MetaGraphClient(new HttpClient(handler) { BaseAddress = new Uri("https://graph.facebook.test/") }));
 
     [Fact]
@@ -463,12 +463,12 @@ public sealed class RepurposingConnectorsTests
     [Fact]
     public void Without_Geek_Social_v2s_login_configuration_Meta_is_not_set_up_and_it_is_named()
     {
-        var settings = RepurposingPlatformSettings.From(Env([.. Everything(), (RepurposingPlatformSettings.MetaLoginConfigVariable, null)]));
+        var settings = PublishingPlatformSettings.From(Env([.. Everything(), (PublishingPlatformSettings.MetaLoginConfigVariable, null)]));
 
         var url = MetaFor(SocialAccountPlatforms.Instagram, Recorder.Never(), settings).AuthorizationUrl("STATE1", FacebookRedirect, null);
 
         Assert.Equal(SocialFailureCodes.NotConfigured, url.ErrorCode);
-        Assert.Contains(RepurposingPlatformSettings.MetaLoginConfigVariable, url.Error, StringComparison.Ordinal);
+        Assert.Contains(PublishingPlatformSettings.MetaLoginConfigVariable, url.Error, StringComparison.Ordinal);
     }
 
     [Fact]

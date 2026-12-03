@@ -6,9 +6,9 @@ using GeekAPI.Services.Social.LinkedIn;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
-using static GeekAPI.Services.Repurposing.Platforms.PlatformAnswers;
+using static GeekAPI.Services.Publishing.Accounts.PlatformAnswers;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>
 /// Connects the LinkedIn company Pages a person administers, copied from GeekSocial's <c>LinkedInAccountConnector</c> (its exchange,

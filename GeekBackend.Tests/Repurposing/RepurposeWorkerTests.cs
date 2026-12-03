@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GeekAPI.HttpClients;
+using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Repurposing;
 using GeekAPI.Services.Repurposing.Agents;
 using GeekAPI.Services.Repurposing.Tools;
@@ -150,7 +151,7 @@ public class RepurposeWorkerTests
         public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<GeekAPI.Services.Repurposing.Media.ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private sealed class Notices : IRepurposeProgressNotifier
+    private sealed class Notices : IRepurposeProgressNotifier, IPublishingNotifier
     {
         public List<(string Status, string Step)> Progress { get; } = [];
         public List<Guid> Posts { get; } = [];
@@ -160,11 +161,13 @@ public class RepurposeWorkerTests
             return Task.CompletedTask;
         }
         public Task MediaStoredAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
-        public Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct)
+        public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct)
         {
-            lock (Posts) Posts.Add(heldPostId);
+            lock (Posts) Posts.Add(postId);
             return Task.CompletedTask;
         }
+
+        public Task PostRemovedAsync(Guid workspaceId, Guid postId, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private static RepurposeWorkflow TextWorkflow(string step, RepurposeOutputs? stored = null) => new(
@@ -180,7 +183,7 @@ public class RepurposeWorkerTests
         var processor = new RepurposeWorkflowProcessor(
             store, new Tenants(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
-            new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
+            new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices, notices,
             new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1), TimeProvider.System, NullLogger<RepurposeWorkflowProcessor>.Instance);
         return (processor, notices);
     }

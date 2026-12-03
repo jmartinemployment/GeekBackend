@@ -1,8 +1,8 @@
 using GeekAPI.Services.Scheduling;
 
-namespace GeekAPI.Services.Repurposing.Publishing;
+namespace GeekAPI.Services.Publishing.Sending;
 
-public static class PublishingServiceRegistration
+public static class PublishingSendingRegistration
 {
     /// <summary>
     /// The publishers a scheduled post is sent through, one per kind of post and account (plan, Step 6: "What can be published, and
@@ -15,7 +15,7 @@ public static class PublishingServiceRegistration
     /// a Reel's preparation, each a kind of scheduled work, and the schedule the routes watch and forget posts through.
     /// </para>
     /// </summary>
-    internal static IServiceCollection AddRepurposingPublishers(this IServiceCollection services)
+    internal static IServiceCollection AddPublishingSenders(this IServiceCollection services)
     {
         services.AddHttpClient<LinkedInDocumentUploader>(client => client.Timeout = LinkedInDocumentUploader.Timeout).RemoveAllLoggers();
         services.AddSingleton<IHeldPostPublisher, LinkedInPostPublisher>();

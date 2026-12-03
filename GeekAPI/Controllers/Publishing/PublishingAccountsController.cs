@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using GeekAPI.Auth;
-using GeekAPI.Services.Repurposing.Platforms;
-using GeekAPI.Services.Repurposing.Publishing;
+using GeekAPI.Controllers.Repurposing;
+using GeekAPI.Services.Publishing;
+using GeekAPI.Services.Publishing.Accounts;
+using GeekAPI.Services.Publishing.Sending;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
@@ -10,24 +12,25 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SocialAccount = GeekApplication.Models.Repurposing.SocialAccount;
 
-namespace GeekAPI.Controllers.Repurposing;
+namespace GeekAPI.Controllers.Publishing;
 
 /// <summary>
-/// The signed-in person's connected accounts (api/repurposing/accounts). The tenant is always the one the person owns, found from the
+/// The signed-in person's connected accounts (api/publishing/accounts). The tenant is always the one the person owns, found from the
 /// token's subject, so a route can never name another tenant's accounts. A connect is started here, the platform sends the person to
 /// the web app's callback page, and that page posts the code and the state to complete; a login that offers several accounts answers
 /// them to choose from, with the id of the offer GeekRepository holds meanwhile. No answer ever carries a token, sealed or not. Without
 /// Geek-Social-v2's account settings, or a platform's app, the routes that need them answer 503 not_configured.
 /// </summary>
 [ApiController]
-[Route("api/repurposing/accounts")]
+[Route("api/publishing/accounts")]
 [Authorize(Policy = RepurposingAuthConstants.ManagePolicy)]
-public sealed class RepurposingAccountsController(
+public sealed class PublishingAccountsController(
     IRepurposingTenantStore tenants,
     ISocialAccountStore accounts,
     AccountConnectService connect,
-    RepurposingPlatformSettings settings,
-    IPublishSchedule publishing) : ControllerBase
+    PublishingPlatformSettings settings,
+    IPublishSchedule publishing,
+    IPublishingNotifier posts) : ControllerBase
 {
     /// <summary>Whether a platform can be connected now, and why not when it cannot.</summary>
     public sealed record PlatformView(string Platform, bool Configured, string? Problem);
@@ -47,7 +50,7 @@ public sealed class RepurposingAccountsController(
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct)
     {
-        if (!settings.Configured) return Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
         var (tenantId, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
 
@@ -96,7 +99,7 @@ public sealed class RepurposingAccountsController(
     [HttpGet("choices/{choiceId:guid}")]
     public async Task<IActionResult> Choice(Guid choiceId, CancellationToken ct)
     {
-        if (!settings.Configured) return Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
         var (tenantId, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
 
@@ -116,19 +119,27 @@ public sealed class RepurposingAccountsController(
     }
 
     /// <summary>
-    /// Disconnects one of the workspace's accounts and answers the posts moved back to draft, whose timers are dropped here, and whether
-    /// the platform was told to withdraw access. 409 while one of its posts is being sent, and then nothing is changed anywhere.
+    /// Disconnects one of the workspace's accounts and answers the posts moved back to draft, whose timers are dropped here and each of
+    /// which is announced, and whether the platform was told to withdraw access. 409 while one of its posts is being sent, and then
+    /// nothing is changed anywhere.
     /// </summary>
     [HttpDelete("{accountId:guid}")]
     public async Task<IActionResult> Disconnect(Guid accountId, CancellationToken ct)
     {
-        if (!settings.Configured) return Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
         var (tenantId, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
 
         var disconnected = await connect.DisconnectAsync(tenantId, accountId, ct);
         if (disconnected.IsSuccess)
-            foreach (var postId in disconnected.Value!.UnscheduledPostIds) publishing.Forget(postId);
+        {
+            foreach (var postId in disconnected.Value!.UnscheduledPostIds)
+            {
+                publishing.Forget(postId);
+                await posts.PostUpdatedAsync(tenantId, postId, HeldPostStatuses.Draft, ct);
+            }
+        }
+
         return Answer(disconnected);
     }
 

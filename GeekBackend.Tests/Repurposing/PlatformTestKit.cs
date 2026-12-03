@@ -1,5 +1,5 @@
 using System.Net;
-using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
@@ -37,10 +37,10 @@ internal static class PlatformTestKit
     /// <summary>Every variable set: Geek-Social-v2's three, Meta's configuration, and GeekSocial's four apps.</summary>
     public static (string Name, string? Value)[] Everything(string encryptionKey = "") =>
     [
-        (RepurposingPlatformSettings.EncryptionKeyVariable, encryptionKey.Length > 0 ? encryptionKey : $"a:{Convert.ToBase64String(KeyA)}"),
-        (RepurposingPlatformSettings.StateKeyVariable, Convert.ToBase64String(StateKey)),
-        (RepurposingPlatformSettings.AppUrlVariable, AppUrl),
-        (RepurposingPlatformSettings.MetaLoginConfigVariable, MetaConfig),
+        (PublishingPlatformSettings.EncryptionKeyVariable, encryptionKey.Length > 0 ? encryptionKey : $"a:{Convert.ToBase64String(KeyA)}"),
+        (PublishingPlatformSettings.StateKeyVariable, Convert.ToBase64String(StateKey)),
+        (PublishingPlatformSettings.AppUrlVariable, AppUrl),
+        (PublishingPlatformSettings.MetaLoginConfigVariable, MetaConfig),
         (MetaOptions.AppIdVariable, MetaAppId),
         (MetaOptions.AppSecretVariable, MetaSecret),
         (LinkedInOptions.ClientIdVariable, LinkedInId),
@@ -51,9 +51,9 @@ internal static class PlatformTestKit
         (YouTubeOptions.ClientSecretVariable, GoogleSecret),
     ];
 
-    public static RepurposingPlatformSettings Configured(string encryptionKey = "") => RepurposingPlatformSettings.From(Env(Everything(encryptionKey)));
+    public static PublishingPlatformSettings Configured(string encryptionKey = "") => PublishingPlatformSettings.From(Env(Everything(encryptionKey)));
 
-    public static RepurposingPlatformSettings Unconfigured() => RepurposingPlatformSettings.From(_ => null);
+    public static PublishingPlatformSettings Unconfigured() => PublishingPlatformSettings.From(_ => null);
 
     public sealed class Clock(DateTimeOffset now) : TimeProvider
     {

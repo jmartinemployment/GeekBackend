@@ -1,7 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using GeekAPI.Services.Repurposing.Agents;
-using GeekAPI.Services.Repurposing.Publishing;
+using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Models.Repurposing;

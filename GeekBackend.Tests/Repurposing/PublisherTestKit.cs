@@ -2,7 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using GeekAPI.Services.Repurposing.Media;
-using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
@@ -111,7 +111,7 @@ internal static class PublisherTestKit
     public sealed class Rig
     {
         public Clock Clock { get; } = new(Now);
-        public RepurposingTokenProtector Protector { get; } = new(Configured());
+        public PublishingTokenProtector Protector { get; } = new(Configured());
         public AccountStore Store { get; }
         public Logs Logs { get; } = new();
 

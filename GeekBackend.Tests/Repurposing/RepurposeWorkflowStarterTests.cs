@@ -98,7 +98,6 @@ public class RepurposeWorkflowStarterTests
         public int Sent { get; private set; }
         public Task WorkflowProgressAsync(Guid tenantId, Guid workflowId, string status, string currentStep, long? stepLogSeq, CancellationToken ct) { Sent++; return Task.CompletedTask; }
         public Task MediaStoredAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
-        public Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct) => Task.CompletedTask;
     }
 
     /// <summary>Content Creator's project-artifact list, answered with the page given; a 500 when <paramref name="fail"/>.</summary>
@@ -402,6 +401,8 @@ public class RepurposeWorkflowStarterTests
     [InlineData(typeof(RepurposingController))]
     [InlineData(typeof(RepurposingRagProjectsController))]
     [InlineData(typeof(RepurposeHub))]
+    [InlineData(typeof(GeekAPI.Controllers.Publishing.Hubs.PublishingHub))]
+    [InlineData(typeof(GeekAPI.Controllers.Publishing.PublishingAccountsController))]
     public void Every_route_and_the_hub_need_the_geek_social_v2_scope(Type type)
     {
         var policy = Assert.Single(type.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true).Cast<AuthorizeAttribute>()).Policy;

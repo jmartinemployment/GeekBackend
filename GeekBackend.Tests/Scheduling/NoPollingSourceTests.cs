@@ -1,7 +1,7 @@
 namespace GeekBackend.Tests.Scheduling;
 
 /// <summary>
-/// GeekBackend/AGENTS.md, "Realtime progress (no polling)": the scheduler, the publishing schedule and the media watchdog keep no
+/// GeekBackend/AGENTS.md, "Realtime progress (no polling)": the scheduler, Publishing and the media watchdog keep no
 /// ticker, renew nothing, and retry nothing on a timer. The only delay is the scheduler's one wait past the deploy overlap at start.
 /// </summary>
 public sealed class NoPollingSourceTests
@@ -22,7 +22,7 @@ public sealed class NoPollingSourceTests
 
     private static IReadOnlyList<(string Path, string Text)> Sources()
     {
-        var folders = new[] { Path.Combine("GeekAPI", "Services", "Scheduling"), Path.Combine("GeekAPI", "Services", "Repurposing", "Publishing") };
+        var folders = new[] { Path.Combine("GeekAPI", "Services", "Scheduling"), Path.Combine("GeekAPI", "Services", "Publishing") };
         var files = folders
             .SelectMany(folder => Directory.EnumerateFiles(Path.Combine(Root, folder), "*.cs", SearchOption.AllDirectories))
             .Append(Path.Combine(Root, "GeekAPI", "Services", "Repurposing", "RepurposeVpsWatchdog.cs"))

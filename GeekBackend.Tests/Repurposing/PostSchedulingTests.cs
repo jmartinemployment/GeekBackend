@@ -1,6 +1,5 @@
-using GeekAPI.Services.Repurposing;
-using GeekAPI.Services.Repurposing.Media;
-using GeekAPI.Services.Repurposing.Publishing;
+using GeekAPI.Services.Publishing;
+using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Scheduling;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
@@ -202,7 +201,7 @@ public sealed class PostSchedulingTests
         var stops = new Stops();
         var services = new ServiceCollection()
             .AddSingleton<IHeldPostSendingStore>(store)
-            .AddSingleton<IRepurposeProgressNotifier>(heard)
+            .AddSingleton<IPublishingNotifier>(heard)
             .BuildServiceProvider();
         var scopes = services.GetRequiredService<IServiceScopeFactory>();
         var lookup = new HeldPostPublishers(publishers);

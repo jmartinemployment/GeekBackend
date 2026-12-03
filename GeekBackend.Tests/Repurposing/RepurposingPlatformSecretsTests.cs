@@ -1,6 +1,6 @@
 using System.Buffers.Text;
 using System.Text;
-using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
@@ -47,12 +47,12 @@ public sealed class RepurposingPlatformSecretsTests
     }
 
     [Theory]
-    [InlineData(RepurposingPlatformSettings.EncryptionKeyVariable)]
-    [InlineData(RepurposingPlatformSettings.StateKeyVariable)]
-    [InlineData(RepurposingPlatformSettings.AppUrlVariable)]
+    [InlineData(PublishingPlatformSettings.EncryptionKeyVariable)]
+    [InlineData(PublishingPlatformSettings.StateKeyVariable)]
+    [InlineData(PublishingPlatformSettings.AppUrlVariable)]
     public void Half_set_stops_the_start_and_names_what_is_missing(string unset)
     {
-        var ex = Assert.Throws<InvalidOperationException>(() => RepurposingPlatformSettings.From(Env([.. Everything(), (unset, null)])));
+        var ex = Assert.Throws<InvalidOperationException>(() => PublishingPlatformSettings.From(Env([.. Everything(), (unset, null)])));
 
         Assert.Contains(unset, ex.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(Convert.ToBase64String(KeyA), ex.Message, StringComparison.Ordinal);
@@ -66,14 +66,14 @@ public sealed class RepurposingPlatformSecretsTests
     public void An_app_address_that_is_not_the_web_apps_https_address_stops_the_start(string url)
     {
         var ex = Assert.Throws<InvalidOperationException>(() =>
-            RepurposingPlatformSettings.From(Env([.. Everything(), (RepurposingPlatformSettings.AppUrlVariable, url)])));
-        Assert.Contains(RepurposingPlatformSettings.AppUrlVariable, ex.Message, StringComparison.Ordinal);
+            PublishingPlatformSettings.From(Env([.. Everything(), (PublishingPlatformSettings.AppUrlVariable, url)])));
+        Assert.Contains(PublishingPlatformSettings.AppUrlVariable, ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Plain_http_is_allowed_only_to_a_loopback_address_while_developing()
     {
-        var settings = RepurposingPlatformSettings.From(Env([.. Everything(), (RepurposingPlatformSettings.AppUrlVariable, "http://localhost:3008")]));
+        var settings = PublishingPlatformSettings.From(Env([.. Everything(), (PublishingPlatformSettings.AppUrlVariable, "http://localhost:3008")]));
 
         Assert.Equal("http://localhost:3008/accounts/callback/facebook", settings.RedirectFor(SocialAccountPlatforms.Facebook).AbsoluteUri);
     }
@@ -88,17 +88,17 @@ public sealed class RepurposingPlatformSecretsTests
     {
         var ex = Assert.Throws<InvalidOperationException>(() => Configured(keys));
 
-        Assert.Contains(RepurposingPlatformSettings.EncryptionKeyVariable, ex.Message, StringComparison.Ordinal);
+        Assert.Contains(PublishingPlatformSettings.EncryptionKeyVariable, ex.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("AQIDBAUG", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void A_state_key_shorter_than_32_bytes_stops_the_start()
     {
-        var ex = Assert.Throws<InvalidOperationException>(() => RepurposingPlatformSettings.From(
-            Env([.. Everything(), (RepurposingPlatformSettings.StateKeyVariable, Convert.ToBase64String(new byte[16]))])));
+        var ex = Assert.Throws<InvalidOperationException>(() => PublishingPlatformSettings.From(
+            Env([.. Everything(), (PublishingPlatformSettings.StateKeyVariable, Convert.ToBase64String(new byte[16]))])));
 
-        Assert.Contains(RepurposingPlatformSettings.StateKeyVariable, ex.Message, StringComparison.Ordinal);
+        Assert.Contains(PublishingPlatformSettings.StateKeyVariable, ex.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -108,7 +108,7 @@ public sealed class RepurposingPlatformSecretsTests
     [InlineData(YouTubeOptions.ClientIdVariable)]
     public void A_platform_app_with_only_one_of_its_two_variables_stops_the_start(string unset)
     {
-        var ex = Assert.Throws<InvalidOperationException>(() => RepurposingPlatformSettings.From(Env([.. Everything(), (unset, null)])));
+        var ex = Assert.Throws<InvalidOperationException>(() => PublishingPlatformSettings.From(Env([.. Everything(), (unset, null)])));
 
         Assert.Contains(unset, ex.Message, StringComparison.Ordinal);
     }
@@ -116,7 +116,7 @@ public sealed class RepurposingPlatformSecretsTests
     [Fact]
     public void A_platform_with_neither_variable_is_only_not_set_up_and_its_variables_are_named()
     {
-        var settings = RepurposingPlatformSettings.From(Env([.. Everything(), (YouTubeOptions.ClientIdVariable, null), (YouTubeOptions.ClientSecretVariable, null)]));
+        var settings = PublishingPlatformSettings.From(Env([.. Everything(), (YouTubeOptions.ClientIdVariable, null), (YouTubeOptions.ClientSecretVariable, null)]));
 
         Assert.True(settings.Configured);
         Assert.Contains(YouTubeOptions.ClientIdVariable, settings.YouTube.Missing(), StringComparison.Ordinal);
@@ -125,18 +125,18 @@ public sealed class RepurposingPlatformSecretsTests
     [Fact]
     public void Metas_own_configuration_unset_leaves_Meta_not_set_up_and_set_without_Metas_app_stops_the_start()
     {
-        var withoutConfig = RepurposingPlatformSettings.From(Env([.. Everything(), (RepurposingPlatformSettings.MetaLoginConfigVariable, null)]));
-        Assert.Contains(RepurposingPlatformSettings.MetaLoginConfigVariable, withoutConfig.MetaMissing(), StringComparison.Ordinal);
+        var withoutConfig = PublishingPlatformSettings.From(Env([.. Everything(), (PublishingPlatformSettings.MetaLoginConfigVariable, null)]));
+        Assert.Contains(PublishingPlatformSettings.MetaLoginConfigVariable, withoutConfig.MetaMissing(), StringComparison.Ordinal);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => RepurposingPlatformSettings.From(
+        var ex = Assert.Throws<InvalidOperationException>(() => PublishingPlatformSettings.From(
             Env([.. Everything(), (MetaOptions.AppIdVariable, null), (MetaOptions.AppSecretVariable, null)])));
-        Assert.Contains(RepurposingPlatformSettings.MetaLoginConfigVariable, ex.Message, StringComparison.Ordinal);
+        Assert.Contains(PublishingPlatformSettings.MetaLoginConfigVariable, ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void GeekSocials_half_set_apps_do_not_stop_a_start_where_nothing_can_be_connected()
     {
-        var settings = RepurposingPlatformSettings.From(Env((LinkedInOptions.ClientIdVariable, LinkedInId)));
+        var settings = PublishingPlatformSettings.From(Env((LinkedInOptions.ClientIdVariable, LinkedInId)));
 
         Assert.False(settings.Configured);
     }
@@ -148,7 +148,7 @@ public sealed class RepurposingPlatformSecretsTests
     [Fact]
     public void A_token_round_trips_with_its_expiry_and_its_ciphertext_names_its_key_and_holds_no_token()
     {
-        var protector = new RepurposingTokenProtector(Configured());
+        var protector = new PublishingTokenProtector(Configured());
         var expires = Now.AddHours(1);
 
         var sealedText = protector.Seal(new SocialToken("PRIVATE-ACCESS"), Owner);
@@ -170,7 +170,7 @@ public sealed class RepurposingPlatformSecretsTests
     [InlineData("bbbbbbbb-0000-0000-0000-0000000000b1", "linkedin_member", "UC111")]
     public void A_token_moved_to_another_workspace_or_account_does_not_open(string tenant, string platform, string accountId)
     {
-        var protector = new RepurposingTokenProtector(Configured());
+        var protector = new PublishingTokenProtector(Configured());
         var sealedText = protector.Seal(new SocialToken("PRIVATE-ACCESS"), Owner).Value!;
 
         var opened = protector.Open(sealedText, new TokenOwner(Guid.Parse(tenant), platform, accountId), null);
@@ -184,7 +184,7 @@ public sealed class RepurposingPlatformSecretsTests
     [Fact]
     public void An_altered_ciphertext_does_not_open()
     {
-        var protector = new RepurposingTokenProtector(Configured());
+        var protector = new PublishingTokenProtector(Configured());
         var sealedText = protector.Seal(new SocialToken("PRIVATE-ACCESS"), Owner).Value!;
         var bytes = Base64Url.DecodeFromChars(sealedText.AsSpan(2));
         bytes[^1] ^= 0x01;
@@ -202,7 +202,7 @@ public sealed class RepurposingPlatformSecretsTests
     [InlineData("a.AAAA")]
     public void Text_that_is_not_a_sealed_token_does_not_open(string text)
     {
-        var opened = new RepurposingTokenProtector(Configured()).Open(text, Owner, null);
+        var opened = new PublishingTokenProtector(Configured()).Open(text, Owner, null);
 
         Assert.Equal(SocialFailureCodes.EncryptionUnavailable, opened.ErrorCode);
     }
@@ -210,23 +210,23 @@ public sealed class RepurposingPlatformSecretsTests
     [Fact]
     public void A_key_id_the_settings_do_not_hold_fails_naming_the_key_and_what_to_do()
     {
-        var sealedText = new RepurposingTokenProtector(Configured($"old:{Convert.ToBase64String(KeyB)}")).Seal(new SocialToken("PRIVATE-ACCESS"), Owner).Value!;
+        var sealedText = new PublishingTokenProtector(Configured($"old:{Convert.ToBase64String(KeyB)}")).Seal(new SocialToken("PRIVATE-ACCESS"), Owner).Value!;
 
-        var opened = new RepurposingTokenProtector(Configured()).Open(sealedText, Owner, null);
+        var opened = new PublishingTokenProtector(Configured()).Open(sealedText, Owner, null);
 
         Assert.Equal(SocialFailureCodes.EncryptionUnavailable, opened.ErrorCode);
         Assert.Contains("key old", opened.Error, StringComparison.Ordinal);
-        Assert.Contains(RepurposingPlatformSettings.EncryptionKeyVariable, opened.Error, StringComparison.Ordinal);
+        Assert.Contains(PublishingPlatformSettings.EncryptionKeyVariable, opened.Error, StringComparison.Ordinal);
         Assert.Contains("connect the account again", opened.Error, StringComparison.Ordinal);
     }
 
     [Fact]
     public void A_rotated_key_seals_new_tokens_while_the_old_one_still_opens_what_it_sealed()
     {
-        var before = new RepurposingTokenProtector(Configured($"old:{Convert.ToBase64String(KeyB)}"));
+        var before = new PublishingTokenProtector(Configured($"old:{Convert.ToBase64String(KeyB)}"));
         var oldSealed = before.Seal(new SocialToken("PRIVATE-OLD"), Owner).Value!;
 
-        var after = new RepurposingTokenProtector(Configured($"new:{Convert.ToBase64String(KeyA)},old:{Convert.ToBase64String(KeyB)}"));
+        var after = new PublishingTokenProtector(Configured($"new:{Convert.ToBase64String(KeyA)},old:{Convert.ToBase64String(KeyB)}"));
 
         Assert.Equal("PRIVATE-OLD", after.Open(oldSealed, Owner, null).Value!.Reveal());
         var newSealed = after.Seal(new SocialToken("PRIVATE-NEW"), Owner).Value!;
@@ -237,7 +237,7 @@ public sealed class RepurposingPlatformSecretsTests
     [Fact]
     public void Without_keys_nothing_is_sealed_or_opened_and_the_settings_are_named()
     {
-        var protector = new RepurposingTokenProtector(Unconfigured());
+        var protector = new PublishingTokenProtector(Unconfigured());
 
         Assert.Equal(RepurposingFailureCodes.NotConfigured, protector.Seal(new SocialToken("PRIVATE"), Owner).ErrorCode);
         Assert.Equal(RepurposingFailureCodes.NotConfigured, protector.Open("a.AAAA", Owner, null).ErrorCode);
@@ -245,7 +245,7 @@ public sealed class RepurposingPlatformSecretsTests
 
     // ----- The connect state -----
 
-    private static ConnectStateSigner Signer(Clock clock, RepurposingPlatformSettings? settings = null) => new(settings ?? Configured(), clock);
+    private static ConnectStateSigner Signer(Clock clock, PublishingPlatformSettings? settings = null) => new(settings ?? Configured(), clock);
 
     [Fact]
     public void A_state_opens_for_its_own_workspace_and_platform_and_gives_the_verifier_whose_challenge_was_sent()
@@ -280,7 +280,7 @@ public sealed class RepurposingPlatformSecretsTests
     {
         var clock = new Clock(Now);
         var issued = Signer(clock).Issue(Tenant, SocialAccountPlatforms.YouTube, pkce: true).Value!.State;
-        var otherKey = RepurposingPlatformSettings.From(Env([.. Everything(), (RepurposingPlatformSettings.StateKeyVariable, Convert.ToBase64String(KeyB))]));
+        var otherKey = PublishingPlatformSettings.From(Env([.. Everything(), (PublishingPlatformSettings.StateKeyVariable, Convert.ToBase64String(KeyB))]));
         var body = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(issued.Split('.')[0])).Replace(Tenant.ToString(), OtherTenant.ToString(), StringComparison.Ordinal);
         var forged = $"{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(body))}.{issued.Split('.')[1]}";
 

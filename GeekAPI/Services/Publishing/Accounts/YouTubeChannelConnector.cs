@@ -4,9 +4,9 @@ using GeekAPI.Services.Social.YouTube;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
-using static GeekAPI.Services.Repurposing.Platforms.PlatformAnswers;
+using static GeekAPI.Services.Publishing.Accounts.PlatformAnswers;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>
 /// Connects the YouTube channels a Google login owns, copied from GeekSocial's <c>YouTubeAccountConnector</c> (its exchange, its

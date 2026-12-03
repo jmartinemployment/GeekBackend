@@ -1,4 +1,4 @@
-using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
@@ -43,7 +43,7 @@ public sealed class AccountTokenProviderTests
     private sealed class Rig
     {
         public Clock Clock { get; } = new(Now);
-        public RepurposingTokenProtector Protector { get; } = new(Configured());
+        public PublishingTokenProtector Protector { get; } = new(Configured());
         public AccountStore Store { get; }
         public Renewer YouTube { get; } = new(SocialAccountPlatforms.YouTube);
         public Renewer LinkedIn { get; } = new(SocialAccountPlatforms.LinkedInOrganization);
@@ -289,7 +289,7 @@ public sealed class AccountTokenProviderTests
     {
         var rig = new Rig();
         var account = rig.Seed(SocialAccountPlatforms.YouTube, Now.AddMinutes(-1));
-        var unknownKey = new RepurposingTokenProtector(Configured($"old:{Convert.ToBase64String(KeyB)}"));
+        var unknownKey = new PublishingTokenProtector(Configured($"old:{Convert.ToBase64String(KeyB)}"));
         rig.Store.Rows[0] = account with { AccessToken = unknownKey.Seal(new SocialToken("PRIVATE-ACCESS"), TokenOwner.Of(account)).Value! };
 
         var usable = await rig.Provider().GetAsync(account.Id, default);

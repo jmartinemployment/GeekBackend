@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Repurposing;
+using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Repurposing;
 using GeekAPI.Services.Repurposing.Media;
 using GeekApplication.Interfaces.Repurposing;
@@ -431,7 +432,7 @@ public sealed class RepurposingMediaTests
 
     // ----- The internal routes -----
 
-    internal sealed class Heard : IRepurposeProgressNotifier
+    internal sealed class Heard : IRepurposeProgressNotifier, IPublishingNotifier
     {
         public List<(Guid Tenant, Guid Media)> Stored { get; } = [];
 
@@ -449,12 +450,21 @@ public sealed class RepurposingMediaTests
             return Task.CompletedTask;
         }
 
-        /// <summary>Each held post change the screen was told of, in order; told from timer threads, so kept under a lock.</summary>
+        /// <summary>Each post change the screen was told of, in order; told from timer threads, so kept under a lock.</summary>
         public List<(Guid Post, string Status)> Posts { get; } = [];
 
-        public Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct)
+        public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct)
         {
-            lock (Posts) Posts.Add((heldPostId, status));
+            lock (Posts) Posts.Add((postId, status));
+            return Task.CompletedTask;
+        }
+
+        /// <summary>Each post deletion the screen was told of, in order.</summary>
+        public List<Guid> Removed { get; } = [];
+
+        public Task PostRemovedAsync(Guid workspaceId, Guid postId, CancellationToken ct)
+        {
+            lock (Removed) Removed.Add(postId);
             return Task.CompletedTask;
         }
     }

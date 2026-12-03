@@ -2,6 +2,7 @@ using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Repurposing;
 using GeekAPI.HttpClients;
+using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Repurposing;
 using GeekAPI.Services.Repurposing.Agents;
 using GeekAPI.Services.Repurposing.Media;
@@ -206,7 +207,7 @@ public sealed class RepurposingVideoRunTests
         public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private sealed class Notices : IRepurposeProgressNotifier
+    private sealed class Notices : IRepurposeProgressNotifier, IPublishingNotifier
     {
         public List<(string Status, string Step)> Progress { get; } = [];
         public Task WorkflowProgressAsync(Guid tenantId, Guid workflowId, string status, string currentStep, long? stepLogSeq, CancellationToken ct)
@@ -215,7 +216,9 @@ public sealed class RepurposingVideoRunTests
             return Task.CompletedTask;
         }
         public Task MediaStoredAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
-        public Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct) => Task.CompletedTask;
+        public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct) => Task.CompletedTask;
+
+        public Task PostRemovedAsync(Guid workspaceId, Guid postId, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private sealed class Tenants : IRepurposingTenantStore
@@ -260,7 +263,7 @@ public sealed class RepurposingVideoRunTests
         var processor = new RepurposeWorkflowProcessor(
             store, new Tenants(), new Ctas(), RepurposingRagAccess.From(_ => null), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
-            new RepurposeVpsHandoff(store, logs, media, notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
+            new RepurposeVpsHandoff(store, logs, media, notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices, notices,
             new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1), TimeProvider.System, NullLogger<RepurposeWorkflowProcessor>.Instance);
 
         var context = new DefaultHttpContext();

@@ -1,0 +1,43 @@
+using GeekAPI.Controllers.Publishing.Hubs;
+using Microsoft.AspNetCore.SignalR;
+
+namespace GeekAPI.Services.Publishing;
+
+/// <summary>What the app hears on <see cref="PublishingHub"/>: ids and a state only; the app reads the rest through GeekAPI's routes.</summary>
+public interface IPublishingNotifier
+{
+    /// <summary>A post was written or changed: made by a run, edited, scheduled, unscheduled, sent, failed, or returned to draft.</summary>
+    Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct);
+
+    /// <summary>A post was deleted.</summary>
+    Task PostRemovedAsync(Guid workspaceId, Guid postId, CancellationToken ct);
+}
+
+/// <summary>
+/// Sends to the workspace's group alone, so one workspace never hears of another's posts. A send that fails is logged as an error and
+/// not thrown: the post's row in GeekRepository is the truth, a page that missed an event reads it when it next loads, and a send or a
+/// route must not fail because a screen was not listening.
+/// </summary>
+public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<PublishingNotifier> logger) : IPublishingNotifier
+{
+    public const string PostUpdated = "PostUpdated";
+    public const string PostRemoved = "PostRemoved";
+
+    public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct) =>
+        SendAsync(workspaceId, PostUpdated, new { postId, status }, ct);
+
+    public Task PostRemovedAsync(Guid workspaceId, Guid postId, CancellationToken ct) =>
+        SendAsync(workspaceId, PostRemoved, new { postId }, ct);
+
+    private async Task SendAsync(Guid workspaceId, string method, object message, CancellationToken ct)
+    {
+        try
+        {
+            await hub.Clients.Group(PublishingHub.WorkspaceGroup(workspaceId)).SendAsync(method, message, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogError(ex, "{Method} could not be sent to workspace {WorkspaceId}; the row stays the truth.", method, workspaceId);
+        }
+    }
+}

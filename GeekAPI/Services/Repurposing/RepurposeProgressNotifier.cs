@@ -11,9 +11,6 @@ public interface IRepurposeProgressNotifier
 
     /// <summary>The media server stored an upload for the tenant.</summary>
     Task MediaStoredAsync(Guid tenantId, Guid mediaId, CancellationToken ct);
-
-    /// <summary>A held post was written or changed.</summary>
-    Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct);
 }
 
 /// <summary>
@@ -25,16 +22,12 @@ public sealed class RepurposeProgressNotifier(IHubContext<RepurposeHub> hub, ILo
 {
     public const string WorkflowProgressUpdated = "WorkflowProgressUpdated";
     public const string MediaStored = "MediaStored";
-    public const string HeldPostUpdated = "HeldPostUpdated";
 
     public Task WorkflowProgressAsync(Guid tenantId, Guid workflowId, string status, string currentStep, long? stepLogSeq, CancellationToken ct) =>
         SendAsync(tenantId, WorkflowProgressUpdated, new { workflowId, status, currentStep, stepLogSeq }, ct);
 
     public Task MediaStoredAsync(Guid tenantId, Guid mediaId, CancellationToken ct) =>
         SendAsync(tenantId, MediaStored, new { mediaId }, ct);
-
-    public Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct) =>
-        SendAsync(tenantId, HeldPostUpdated, new { heldPostId, status }, ct);
 
     private async Task SendAsync(Guid tenantId, string method, object message, CancellationToken ct)
     {

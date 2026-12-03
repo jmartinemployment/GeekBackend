@@ -6,7 +6,7 @@ using SocialAccount = GeekApplication.Models.Repurposing.SocialAccount;
 using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
 using ConnectSocialAccountCommand = GeekApplication.Models.Repurposing.ConnectSocialAccountCommand;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>An account a login offered, as the person sees it while choosing: never its tokens.</summary>
 public sealed record ConnectChoiceView(string PlatformAccountId, string DisplayName);
@@ -38,16 +38,16 @@ public sealed record DisconnectOutcome(
 /// Connecting a tenant's own accounts (plan, Step 6 "Connecting"), copied from GeekSocial's <c>SocialConnectService</c> and wired to
 /// Geek-Social-v2's store: start (the platform's sign-in address, with a state only this tenant can finish), complete (the code traded
 /// for the accounts the login reaches; one is connected at once, several are offered to choose from), choose, and disconnect. A token
-/// leaves this class only sealed: to the accounts store by <see cref="RepurposingTokenProtector"/>, or, while the person chooses, to
+/// leaves this class only sealed: to the accounts store by <see cref="PublishingTokenProtector"/>, or, while the person chooses, to
 /// the choices store inside the <see cref="ConnectChoiceSealer"/>'s ciphertext. The browser is given a choice's id, never the offer.
 /// Nothing here logs a token, a code, a state or a sign-in address.
 /// </summary>
 public sealed class AccountConnectService(
-    RepurposingPlatformSettings settings,
+    PublishingPlatformSettings settings,
     PlatformConnectors connectors,
     ConnectStateSigner states,
     ConnectChoiceSealer choices,
-    RepurposingTokenProtector protector,
+    PublishingTokenProtector protector,
     ISocialAccountStore accounts,
     IConnectChoiceStore heldChoices,
     ILogger<AccountConnectService> logger)
@@ -56,7 +56,7 @@ public sealed class AccountConnectService(
     public (string Error, string Code)? Unavailable(string? platform)
     {
         if (!settings.Configured)
-            return (RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return (PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
         if (connectors.For(platform) is not { } connector)
             return ($"Geek-Social-v2 connects {string.Join(", ", SocialAccountPlatforms.All)} accounts.", RepurposingFailureCodes.InvalidRequest);
         return connector.Missing() is { } missing ? (missing, RepurposingFailureCodes.NotConfigured) : null;
@@ -146,7 +146,7 @@ public sealed class AccountConnectService(
     public async Task<Result<ConnectChoiceOffer>> ChoiceAsync(Guid tenantId, Guid choiceId, CancellationToken ct)
     {
         if (!settings.Configured)
-            return Result<ConnectChoiceOffer>.Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<ConnectChoiceOffer>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
 
         var opened = await OpenHeldAsync(tenantId, choiceId, null, ct).ConfigureAwait(false);
         return opened.IsSuccess
@@ -234,7 +234,7 @@ public sealed class AccountConnectService(
     public async Task<Result<DisconnectOutcome>> DisconnectAsync(Guid tenantId, Guid accountId, CancellationToken ct)
     {
         if (!settings.Configured)
-            return Result<DisconnectOutcome>.Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<DisconnectOutcome>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
 
         var tokens = await accounts.GetTokensAsync(tenantId, accountId, ct).ConfigureAwait(false);
         if (!tokens.IsSuccess)

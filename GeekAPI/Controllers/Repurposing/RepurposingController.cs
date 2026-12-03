@@ -3,9 +3,10 @@ using GeekAPI.Auth;
 using GeekAPI.Controllers.Social;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator;
+using GeekAPI.Services.Publishing;
+using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Repurposing;
 using GeekAPI.Services.Repurposing.Agents;
-using GeekAPI.Services.Repurposing.Publishing;
 using GeekAPI.Services.Workflow.Services;
 using GeekAPI.Services.Workflow.Services.Export;
 using GeekApplication.Interfaces.ContentCreator;
@@ -36,7 +37,8 @@ public sealed class RepurposingController(
     RepurposeWorkflowStarter starter,
     RepurposingRagAccess rag,
     IOptions<CompanyProfileOptions> company,
-    IPublishSchedule publishing) : ControllerBase
+    IPublishSchedule publishing,
+    IPublishingNotifier posts) : ControllerBase
 {
     // ----- Tenant -----
 
@@ -186,9 +188,10 @@ public sealed class RepurposingController(
     {
         var (tenantId, _, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
-        return command is null
-            ? Failure("A draft is required.", RepurposingFailureCodes.InvalidRequest)
-            : Answer(await heldPosts.UpdateDraftAsync(tenantId, heldPostId, command, ct));
+        if (command is null) return Failure("A draft is required.", RepurposingFailureCodes.InvalidRequest);
+        var updated = await heldPosts.UpdateDraftAsync(tenantId, heldPostId, command, ct);
+        if (updated.IsSuccess) await posts.PostUpdatedAsync(tenantId, heldPostId, updated.Value!.Status, ct);
+        return Answer(updated);
     }
 
     /// <summary>
@@ -257,7 +260,12 @@ public sealed class RepurposingController(
         }
 
         var scheduled = await heldPosts.ScheduleAsync(tenantId, heldPostId, new ScheduleHeldPostCommand(accountId, scheduledFor, youTube), ct);
-        if (scheduled.IsSuccess) publishing.Watch(PublishSchedule.SenderOf(scheduled.Value!));
+        if (scheduled.IsSuccess)
+        {
+            publishing.Watch(PublishSchedule.SenderOf(scheduled.Value!));
+            await posts.PostUpdatedAsync(tenantId, heldPostId, scheduled.Value!.Status, ct);
+        }
+
         return Answer(scheduled);
     }
 
@@ -268,7 +276,12 @@ public sealed class RepurposingController(
         var (tenantId, _, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
         var draft = await heldPosts.UnscheduleAsync(tenantId, heldPostId, ct);
-        if (draft.IsSuccess) publishing.Forget(heldPostId);
+        if (draft.IsSuccess)
+        {
+            publishing.Forget(heldPostId);
+            await posts.PostUpdatedAsync(tenantId, heldPostId, draft.Value!.Status, ct);
+        }
+
         return Answer(draft);
     }
 
@@ -277,7 +290,9 @@ public sealed class RepurposingController(
     {
         var (tenantId, _, refusal) = await TenantAsync(ct);
         if (refusal is not null) return refusal;
-        return Answer(await heldPosts.DeleteAsync(tenantId, heldPostId, ct));
+        var deleted = await heldPosts.DeleteAsync(tenantId, heldPostId, ct);
+        if (deleted.IsSuccess) await posts.PostRemovedAsync(tenantId, heldPostId, ct);
+        return Answer(deleted);
     }
 
     // ----- Shared -----

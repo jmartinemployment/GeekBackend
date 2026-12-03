@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.Repurposing.Agents;
-using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.Connector;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Workflow.Services;
@@ -16,7 +16,7 @@ using GeekApplication.Results;
 using Microsoft.Extensions.Options;
 using HeldPost = GeekApplication.Models.Repurposing.HeldPost;
 
-namespace GeekAPI.Services.Repurposing.Publishing;
+namespace GeekAPI.Services.Publishing.Sending;
 
 /// <summary>
 /// What a LinkedIn post is made of, copied from GeekSocial's <c>LinkedInPublisher</c> (its author, its escaping of LinkedIn's little

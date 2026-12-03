@@ -4,9 +4,9 @@ using GeekAPI.Services.Social.YouTube;
 using GeekApplication.Models.Repurposing;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
-public static class PlatformsServiceRegistration
+public static class PublishingAccountsRegistration
 {
     /// <summary>
     /// Connecting a tenant's own accounts: the settings (read once here, so a half-set or malformed one stops the start; unset, the
@@ -15,12 +15,12 @@ public static class PlatformsServiceRegistration
     /// <see cref="LinkedInClient"/>, <see cref="YouTubeClient"/>) are GeekSocial's, re-used in place with their own registrations, which
     /// keep every address and token out of the request log.
     /// </summary>
-    internal static IServiceCollection AddRepurposingPlatforms(this IServiceCollection services, Func<string, string?> readEnvironment)
+    internal static IServiceCollection AddPublishingAccounts(this IServiceCollection services, Func<string, string?> readEnvironment)
     {
-        var settings = RepurposingPlatformSettings.From(readEnvironment);
+        var settings = PublishingPlatformSettings.From(readEnvironment);
         services.AddSingleton(settings);
         services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton<RepurposingTokenProtector>();
+        services.AddSingleton<PublishingTokenProtector>();
         services.AddSingleton<ConnectStateSigner>();
         services.AddSingleton<ConnectChoiceSealer>();
         services.AddSingleton<AccountRenewalLocks>();

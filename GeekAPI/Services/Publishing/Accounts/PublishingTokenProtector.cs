@@ -5,7 +5,7 @@ using GeekApplication.Models.Repurposing;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>
 /// Whose a sealed token is: the tenant, the platform and the platform's id for the account. That is what identifies an account's row
@@ -21,13 +21,13 @@ public sealed record TokenOwner(Guid TenantId, string Platform, string PlatformA
 
 /// <summary>
 /// AES-256-GCM for the platform tokens Geek-Social-v2 keeps, copied from GeekSocial's <c>SocialCredentialProtector</c> and changed
-/// where GeekSocial's could not serve: its own keys (<c>REPURPOSING_ENCRYPTION_KEY</c>, read once at start); each ciphertext bound to
+/// where GeekSocial's could not serve: its own keys (<c>PUBLISHING_ENCRYPTION_KEY</c>, read once at start); each ciphertext bound to
 /// its tenant and its platform account as associated data, so a token moved to another row, another workspace or another account no
 /// longer opens; and the key's id written in front of the ciphertext (<c>{keyId}.{base64url(nonce, ciphertext, tag)}</c>), so a new key
 /// seals while the old one still opens what it sealed. GeekAPI seals before a token goes to repo/repurposing/* and opens after one
 /// comes back, so GeekRepository holds ciphertext only. No message here carries a token, a key or any part of either.
 /// </summary>
-public sealed class RepurposingTokenProtector(RepurposingPlatformSettings settings)
+public sealed class PublishingTokenProtector(PublishingPlatformSettings settings)
 {
     private const int NonceBytes = 12;
     private const int TagBytes = 16;
@@ -38,7 +38,7 @@ public sealed class RepurposingTokenProtector(RepurposingPlatformSettings settin
         if (token is null || owner is null)
             return Result<string>.Failure("A token and its owner are required.", RepurposingFailureCodes.InvalidRequest);
         if (settings.EncryptionKeys.Count == 0)
-            return Result<string>.Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<string>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
 
         var key = settings.EncryptionKeys[0];
         var plain = Encoding.UTF8.GetBytes(token.Reveal());
@@ -68,21 +68,21 @@ public sealed class RepurposingTokenProtector(RepurposingPlatformSettings settin
         if (owner is null)
             return Result<SocialToken>.Failure("A token's owner is required.", RepurposingFailureCodes.InvalidRequest);
         if (settings.EncryptionKeys.Count == 0)
-            return Result<SocialToken>.Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<SocialToken>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
 
         var dot = sealedText?.IndexOf('.', StringComparison.Ordinal) ?? -1;
         if (dot <= 0)
             return Result<SocialToken>.Failure("The stored token is not one Geek-Social-v2 sealed.", SocialFailureCodes.EncryptionUnavailable);
 
         var keyId = sealedText![..dot];
-        if (!RepurposingPlatformSettings.KeyId().IsMatch(keyId))
+        if (!PublishingPlatformSettings.KeyId().IsMatch(keyId))
             return Result<SocialToken>.Failure("The stored token is not one Geek-Social-v2 sealed.", SocialFailureCodes.EncryptionUnavailable);
 
         var key = settings.EncryptionKeys.FirstOrDefault(k => k.Id == keyId);
         if (key is null)
         {
             return Result<SocialToken>.Failure(
-                $"The stored token was sealed with key {keyId}, which {RepurposingPlatformSettings.EncryptionKeyVariable} does not hold. "
+                $"The stored token was sealed with key {keyId}, which {PublishingPlatformSettings.EncryptionKeyVariable} does not hold. "
                 + "Put that key back after the one that seals, or connect the account again.",
                 SocialFailureCodes.EncryptionUnavailable);
         }

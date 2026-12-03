@@ -1,11 +1,11 @@
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
-namespace GeekAPI.Services.Repurposing.Platforms;
+namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>
 /// One account a login offers: the platform's id for it, its name, and the tokens that reach it. A token never leaves GeekAPI except
-/// sealed: to GeekRepository by <see cref="RepurposingTokenProtector"/> for a connected account, or by <see cref="ConnectChoiceSealer"/>
+/// sealed: to GeekRepository by <see cref="PublishingTokenProtector"/> for a connected account, or by <see cref="ConnectChoiceSealer"/>
 /// for an offer held while the person chooses. It never reaches the browser.
 /// </summary>
 public sealed record ConnectOffer(string Platform, string PlatformAccountId, string DisplayName, SocialToken AccessToken, SocialToken? RefreshToken);

@@ -3,6 +3,7 @@ using System.Text.Json;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.GeekCrawler;
+using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Repurposing.Agents;
 using GeekAPI.Services.Repurposing.Media;
 using GeekAPI.Services.Repurposing.Tools;
@@ -76,6 +77,7 @@ public sealed class RepurposeWorkflowProcessor(
     RepurposeOrchestrator orchestrator,
     RepurposeVpsHandoff vps,
     IRepurposeProgressNotifier notifier,
+    IPublishingNotifier posts,
     RepurposeWorkerSettings settings,
     TimeProvider clock,
     ILogger<RepurposeWorkflowProcessor> logger)
@@ -214,7 +216,7 @@ public sealed class RepurposeWorkflowProcessor(
                     var completed = await workflows.CompleteWithHeldPostsAsync(workflow.Id, new CompleteWorkflowCommand(lockId, PostsOf(workflow, outputs)), ct).ConfigureAwait(false);
                     if (!completed.IsSuccess) throw Unwritten("Its drafts", completed);
                     foreach (var post in completed.Value!)
-                        await notifier.HeldPostUpdatedAsync(workflow.TenantId, post.Id, post.Status, ct).ConfigureAwait(false);
+                        await posts.PostUpdatedAsync(workflow.TenantId, post.Id, post.Status, ct).ConfigureAwait(false);
                     await notifier.WorkflowProgressAsync(workflow.TenantId, workflow.Id, RepurposeWorkflowStatuses.Completed, RepurposeWorkflowSteps.Done, null, ct).ConfigureAwait(false);
                     return ProcessOutcome.Finished;
                 }

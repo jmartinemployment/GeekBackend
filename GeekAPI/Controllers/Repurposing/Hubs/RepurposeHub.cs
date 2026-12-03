@@ -8,8 +8,8 @@ using Microsoft.AspNetCore.SignalR;
 namespace GeekAPI.Controllers.Repurposing.Hubs;
 
 /// <summary>
-/// Geek-Social-v2's live updates at <c>/hubs/repurpose</c>. The server only sends: WorkflowProgressUpdated, MediaStored and
-/// HeldPostUpdated, each one object of ids and states, never text. The app reads what changed through api/repurposing/*. A
+/// Geek-Social-v2's live updates at <c>/hubs/repurpose</c>. The server only sends: WorkflowProgressUpdated and MediaStored, each one
+/// object of ids and states, never text; a post's changes are Publishing's, on its own hub. The app reads what changed through api/repurposing/*. A
 /// connection joins the group of the tenant its signed-in person owns, and a message goes to that group alone, so one tenant never
 /// hears about another's work. A person with no tenant yet is refused, so the screen shows the failure instead of sitting quiet.
 /// </summary>

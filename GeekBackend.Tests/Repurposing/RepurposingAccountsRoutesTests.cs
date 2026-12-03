@@ -1,8 +1,9 @@
+using GeekAPI.Controllers.Publishing;
 using System.Security.Claims;
 using System.Text.Json;
 using GeekAPI;
 using GeekAPI.Controllers.Repurposing;
-using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
@@ -20,7 +21,7 @@ using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountSt
 namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
-/// The account routes (api/repurposing/accounts): not_configured until the settings and the platform's app are there; a sign-in
+/// The account routes (api/publishing/accounts): not_configured until the settings and the platform's app are there; a sign-in
 /// address whose state only this workspace can finish; a login with one account connected at once, sealed and bound to its owner;
 /// a login with several held sealed in GeekRepository, answered by id, and connected once as chosen; a platform's refusal passed through with its words and
 /// code; a disconnect that reads the tokens first, deletes, then revokes, and says when the platform was not told; and no token in any
@@ -87,7 +88,7 @@ public sealed class RepurposingAccountsRoutesTests
     private sealed class Rig
     {
         public Clock Clock { get; } = new(Now);
-        public RepurposingPlatformSettings Settings { get; init; } = Configured();
+        public PublishingPlatformSettings Settings { get; init; } = Configured();
         public AccountStore Store { get; }
         public ChoiceStore Choices { get; }
         public Platform YouTube { get; } = new(SocialAccountPlatforms.YouTube, pkce: true);
@@ -102,7 +103,7 @@ public sealed class RepurposingAccountsRoutesTests
             Choices = new ChoiceStore(Clock);
         }
 
-        public RepurposingTokenProtector Protector => new(Settings);
+        public PublishingTokenProtector Protector => new(Settings);
 
         public AccountConnectService Service() => new(
             Settings,
@@ -117,7 +118,7 @@ public sealed class RepurposingAccountsRoutesTests
         /// <summary>The posts whose timers the routes dropped.</summary>
         public List<Guid> Forgotten { get; } = [];
 
-        private sealed class Timers(List<Guid> forgotten) : GeekAPI.Services.Repurposing.Publishing.IPublishSchedule
+        private sealed class Timers(List<Guid> forgotten) : GeekAPI.Services.Publishing.Sending.IPublishSchedule
         {
             public bool Sends(string network, string postType) => true;
 
@@ -126,7 +127,9 @@ public sealed class RepurposingAccountsRoutesTests
             public void Forget(Guid heldPostId) => forgotten.Add(heldPostId);
         }
 
-        public RepurposingAccountsController Routes() => new(new OneTenant(TenantExists), Store, Service(), Settings, new Timers(Forgotten))
+        public RepurposingMediaTests.Heard Heard { get; } = new();
+
+        public PublishingAccountsController Routes() => new(new OneTenant(TenantExists), Store, Service(), Settings, new Timers(Forgotten), Heard)
         {
             ControllerContext = new ControllerContext
             {
@@ -154,7 +157,7 @@ public sealed class RepurposingAccountsRoutesTests
         /// <summary>Starts a connect and answers the state the platform would hand back.</summary>
         public async Task<string> StartAsync(string platform)
         {
-            var (_, view) = await Ok<RepurposingAccountsController.StartView>(Routes().Start(platform, default));
+            var (_, view) = await Ok<PublishingAccountsController.StartView>(Routes().Start(platform, default));
             var query = new Uri(view.AuthorizationUrl).Query.TrimStart('?').Split('&').Select(p => p.Split('=')).ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]));
             return query["state"];
         }
@@ -184,7 +187,7 @@ public sealed class RepurposingAccountsRoutesTests
             var (status, error, code) = await rig.Refused(call());
             Assert.Equal(503, status);
             Assert.Equal(RepurposingFailureCodes.NotConfigured, code);
-            Assert.Contains(RepurposingPlatformSettings.StateKeyVariable, error, StringComparison.Ordinal);
+            Assert.Contains(PublishingPlatformSettings.StateKeyVariable, error, StringComparison.Ordinal);
         }
 
         Assert.Empty(rig.Store.Calls);
@@ -201,7 +204,7 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Equal((503, RepurposingFailureCodes.NotConfigured), (status, code));
         Assert.Contains("GEEK_SOCIAL_LINKEDIN_CLIENT_ID", error, StringComparison.Ordinal);
 
-        var (_, listed) = await rig.Ok<RepurposingAccountsController.AccountsView>(rig.Routes().List(default));
+        var (_, listed) = await rig.Ok<PublishingAccountsController.AccountsView>(rig.Routes().List(default));
         var linkedIn = Assert.Single(listed.Platforms, p => p.Platform == SocialAccountPlatforms.LinkedInOrganization);
         Assert.False(linkedIn.Configured);
         Assert.Contains("GEEK_SOCIAL_LINKEDIN_CLIENT_ID", linkedIn.Problem, StringComparison.Ordinal);
@@ -228,7 +231,7 @@ public sealed class RepurposingAccountsRoutesTests
     {
         var rig = new Rig();
 
-        var (_, view) = await rig.Ok<RepurposingAccountsController.StartView>(rig.Routes().Start(SocialAccountPlatforms.YouTube, default));
+        var (_, view) = await rig.Ok<PublishingAccountsController.StartView>(rig.Routes().Start(SocialAccountPlatforms.YouTube, default));
 
         Assert.StartsWith("https://platform.test/auth?state=", view.AuthorizationUrl, StringComparison.Ordinal);
         Assert.Contains(Uri.EscapeDataString($"{AppUrl}/accounts/callback/youtube"), view.AuthorizationUrl, StringComparison.Ordinal);
@@ -355,7 +358,7 @@ public sealed class RepurposingAccountsRoutesTests
         var state = await rig.StartAsync(SocialAccountPlatforms.Facebook);
         var (_, offered) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", state), default));
 
-        foreach (var (platform, request) in new (string, RepurposingAccountsController.ChooseRequest)[]
+        foreach (var (platform, request) in new (string, PublishingAccountsController.ChooseRequest)[]
         {
             (SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE1", "PAGE7"])),
             (SocialAccountPlatforms.Facebook, new(offered.ChoiceId, [])),
@@ -475,7 +478,7 @@ public sealed class RepurposingAccountsRoutesTests
         await rig.Ok<ConnectChoiceOffer>(rig.Routes().Choice(offered.ChoiceId!.Value, default));
         await rig.Ok<ConnectOutcome>(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE1", "PAGE2"]), default));
         await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.YouTube, new("CODE2", await rig.StartAsync(SocialAccountPlatforms.YouTube)), default));
-        await rig.Ok<RepurposingAccountsController.AccountsView>(rig.Routes().List(default));
+        await rig.Ok<PublishingAccountsController.AccountsView>(rig.Routes().List(default));
         await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(rig.Store.Rows.Single(r => r.Platform == SocialAccountPlatforms.YouTube).Id, default));
 
         var json = JsonSerializer.Serialize(rig.Answers, GeekApiJsonOptions.ForBinding());
@@ -497,7 +500,7 @@ public sealed class RepurposingAccountsRoutesTests
     }
 
     [Fact]
-    public async Task A_disconnect_reads_the_tokens_then_deletes_then_revokes_at_Google_and_answers_the_posts_moved_back_to_draft()
+    public async Task A_disconnect_reads_the_tokens_then_deletes_then_revokes_at_Google_and_answers_and_announces_the_posts_moved_back_to_draft()
     {
         var rig = new Rig();
         var account = await ConnectedAsync(rig, SocialAccountPlatforms.YouTube, "UC111");
@@ -509,6 +512,7 @@ public sealed class RepurposingAccountsRoutesTests
 
         Assert.Equal(new[] { post }, outcome.UnscheduledPostIds);
         Assert.Equal(new[] { post }, rig.Forgotten);
+        Assert.Equal([(post, HeldPostStatuses.Draft)], rig.Heard.Posts);
         Assert.True(outcome.AccessRevoked);
         Assert.Null(outcome.AccessNote);
         Assert.Equal(new[] { $"tokens {account.Id}", $"disconnect {account.Id}", "list" }, rig.Store.Calls);
@@ -528,6 +532,7 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Equal((409, RepurposingFailureCodes.Conflict), (status, code));
         Assert.Contains("being sent", error, StringComparison.Ordinal);
         Assert.Empty(rig.YouTube.Revoked);
+        Assert.Empty(rig.Heard.Posts);
         Assert.Single(rig.Store.Rows);
     }
 
@@ -596,7 +601,7 @@ public sealed class RepurposingAccountsRoutesTests
         await ConnectedAsync(rig, SocialAccountPlatforms.LinkedInOrganization, "111");
         await rig.Store.ConnectAsync(OtherTenant, new(SocialAccountPlatforms.YouTube, "UC999", "Theirs", "sealed", null, null, null));
 
-        var (_, listed) = await rig.Ok<RepurposingAccountsController.AccountsView>(rig.Routes().List(default));
+        var (_, listed) = await rig.Ok<PublishingAccountsController.AccountsView>(rig.Routes().List(default));
 
         var account = Assert.Single(listed.Accounts);
         Assert.Equal(("111", true, Now.AddHours(1)), (account.PlatformAccountId, account.CanRenew, account.AccessExpiresAt));
@@ -607,12 +612,12 @@ public sealed class RepurposingAccountsRoutesTests
     [Fact]
     public void Every_account_route_needs_the_manage_policy()
     {
-        var authorize = typeof(RepurposingAccountsController).GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), false)
+        var authorize = typeof(PublishingAccountsController).GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), false)
             .Cast<Microsoft.AspNetCore.Authorization.AuthorizeAttribute>()
             .Single();
 
         Assert.Equal(GeekAPI.Auth.RepurposingAuthConstants.ManagePolicy, authorize.Policy);
-        Assert.DoesNotContain(typeof(RepurposingAccountsController).GetMethods(),
+        Assert.DoesNotContain(typeof(PublishingAccountsController).GetMethods(),
             m => m.GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AllowAnonymousAttribute), false).Length > 0);
     }
 
@@ -627,7 +632,7 @@ public sealed class RepurposingAccountsRoutesTests
         services.AddHttpClient<YouTubeClient>(client => client.BaseAddress = new Uri("https://www.googleapis.com/"));
         services.AddScoped<ISocialAccountStore>(_ => new AccountStore(TimeProvider.System));
         services.AddScoped<IConnectChoiceStore>(_ => new ChoiceStore(TimeProvider.System));
-        PlatformsServiceRegistration.AddRepurposingPlatforms(services, environment);
+        PublishingAccountsRegistration.AddPublishingAccounts(services, environment);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
     }
 
@@ -662,16 +667,16 @@ public sealed class RepurposingAccountsRoutesTests
     [Fact]
     public void Half_set_the_registration_stops_the_start()
     {
-        Assert.Throws<InvalidOperationException>(() => Registered(Env([.. Everything(), (RepurposingPlatformSettings.StateKeyVariable, null)])));
+        Assert.Throws<InvalidOperationException>(() => Registered(Env([.. Everything(), (PublishingPlatformSettings.StateKeyVariable, null)])));
     }
 
     [Fact]
     public void Only_the_platforms_own_codes_and_GeekAPIs_map_to_statuses_and_a_code_nobody_named_is_503()
     {
-        Assert.Equal(502, RepurposingAccountsController.StatusFor(SocialFailureCodes.OutcomeUnknown));
-        Assert.Equal(503, RepurposingAccountsController.StatusFor(SocialFailureCodes.EncryptionUnavailable));
-        Assert.Equal(503, RepurposingAccountsController.StatusFor("something_new"));
-        Assert.Equal(409, RepurposingAccountsController.StatusFor(RepurposingFailureCodes.Conflict));
+        Assert.Equal(502, PublishingAccountsController.StatusFor(SocialFailureCodes.OutcomeUnknown));
+        Assert.Equal(503, PublishingAccountsController.StatusFor(SocialFailureCodes.EncryptionUnavailable));
+        Assert.Equal(503, PublishingAccountsController.StatusFor("something_new"));
+        Assert.Equal(409, PublishingAccountsController.StatusFor(RepurposingFailureCodes.Conflict));
     }
 
     [Fact]
