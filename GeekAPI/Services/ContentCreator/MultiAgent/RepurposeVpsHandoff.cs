@@ -26,6 +26,7 @@ public sealed class RepurposeVpsHandoff(
     IVpsMediaClient media,
     IAgentRunNotifier notifier,
     IVpsWaitWatch watchdog,
+    IMediaStaging staging,
     ILogger<RepurposeVpsHandoff> logger)
 {
     /// <summary>The step log's agent for a step the media server runs.</summary>
@@ -97,6 +98,7 @@ public sealed class RepurposeVpsHandoff(
         if (failed.IsSuccess)
         {
             await notifier.RunProgressAsync(workflow.WorkspaceId, workflow.Id, AgentRunStatuses.Failed, step, null, failing.Token).ConfigureAwait(false);
+            await staging.ClearRunAsync(failed.Value!, CancellationToken.None).ConfigureAwait(false);
             return;
         }
 

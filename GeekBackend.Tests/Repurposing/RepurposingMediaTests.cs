@@ -235,7 +235,7 @@ public sealed class RepurposingMediaTests
         {
             Asked.Add((workspaceId, mediaId));
             return Task.FromResult(failure is null
-                ? Result<MediaReference>.Success(new MediaReference(mediaId, referenced))
+                ? Result<MediaReference>.Success(new MediaReference(mediaId, referenced, Used: true))
                 : Result<MediaReference>.Failure("The store is down.", failure));
         }
     }
@@ -269,10 +269,13 @@ public sealed class RepurposingMediaTests
             throw new NotSupportedException();
     }
 
-    private static MultiAgentMediaController Routes(Server server, References references, RepurposingMediaSettings? settings = null, long quota = Quota)
+    private static MultiAgentMediaController Routes(
+        Server server, References references, RepurposingMediaSettings? settings = null, long quota = Quota, StagedFiles? staged = null,
+        StagingCalls? staging = null)
     {
         settings ??= Configured();
-        return new MultiAgentMediaController(new OneWorkspace(quota), references, server, new MediaUploadTokenSigner(settings, TimeProvider.System), settings)
+        return new MultiAgentMediaController(new OneWorkspace(quota), references, staged ?? new StagedFiles(), staging ?? new StagingCalls(), server,
+            new MediaUploadTokenSigner(settings, TimeProvider.System), settings)
         {
             ControllerContext = new ControllerContext
             {
@@ -294,12 +297,15 @@ public sealed class RepurposingMediaTests
     public async Task Without_a_media_server_every_route_says_so()
     {
         var server = new Server();
-        var routes = Routes(server, new References(false), Unconfigured());
+        var staged = new StagedFiles();
+        var routes = Routes(server, new References(false), Unconfigured(), staged: staged);
 
         foreach (var answer in new[]
                  {
                      await routes.CreateUploadToken(Talk, CancellationToken.None),
                      await routes.List(CancellationToken.None),
+                     await routes.Unsaved(CancellationToken.None),
+                     await routes.Saved(Guid.NewGuid(), new("video/talk.mp4"), CancellationToken.None),
                      await routes.Delete(Guid.NewGuid(), CancellationToken.None),
                  })
         {
@@ -308,6 +314,7 @@ public sealed class RepurposingMediaTests
 
         Assert.Empty(server.Listed);
         Assert.Empty(server.Deleted);
+        Assert.Empty(staged.Calls);
     }
 
     [Fact]
@@ -373,41 +380,52 @@ public sealed class RepurposingMediaTests
         Assert.Single(view.Media);
     }
 
+    /// <summary>A file of the workspace's in the library and on the media server, as a delete needs it.</summary>
+    private static (StagedFiles Staged, Guid Media) SavedFile()
+    {
+        var staged = new StagedFiles();
+        var media = staged.Put(StagedFiles.File(Workspace, savedAs: "video/talk.mp4")).Id;
+        return (staged, media);
+    }
+
     [Fact]
     public async Task A_file_a_run_or_a_post_still_uses_is_not_deleted()
     {
         var server = new Server();
-        var media = Guid.NewGuid();
+        var (staged, media) = SavedFile();
 
-        var answer = await Routes(server, new References(referenced: true)).Delete(media, CancellationToken.None);
+        var answer = await Routes(server, new References(referenced: true), staged: staged).Delete(media, CancellationToken.None);
 
         Assert.Equal((StatusCodes.Status409Conflict, StoreFailureCodes.Conflict), Refusal(answer));
         Assert.Empty(server.Deleted);
+        Assert.Null(staged.Row(media)!.StagingDeletedAt);
     }
 
     [Fact]
     public async Task A_file_whose_use_cannot_be_read_is_not_deleted()
     {
         var server = new Server();
+        var (staged, media) = SavedFile();
 
-        var answer = await Routes(server, new References(false, StoreFailureCodes.StoreUnavailable)).Delete(Guid.NewGuid(), CancellationToken.None);
+        var answer = await Routes(server, new References(false, StoreFailureCodes.StoreUnavailable), staged: staged).Delete(media, CancellationToken.None);
 
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, Refusal(answer).Status);
         Assert.Empty(server.Deleted);
     }
 
     [Fact]
-    public async Task A_file_nothing_uses_is_deleted_from_the_persons_own_workspace()
+    public async Task A_file_in_the_library_that_nothing_uses_is_deleted_from_the_persons_own_workspace_and_recorded_so()
     {
         var server = new Server();
         var references = new References(false);
-        var media = Guid.NewGuid();
+        var (staged, media) = SavedFile();
 
-        var answer = await Routes(server, references).Delete(media, CancellationToken.None);
+        var answer = await Routes(server, references, staged: staged).Delete(media, CancellationToken.None);
 
         Assert.IsType<NoContentResult>(answer);
         Assert.Equal([(Workspace, media)], references.Asked);
         Assert.Equal([(Workspace, media)], server.Deleted);
+        Assert.NotNull(staged.Row(media)!.StagingDeletedAt);
     }
 
     [Theory]
@@ -428,6 +446,15 @@ public sealed class RepurposingMediaTests
         public Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct)
         {
             Stored.Add((workspaceId, mediaId));
+            return Task.CompletedTask;
+        }
+
+        /// <summary>Each AI-made file announced, in order.</summary>
+        public List<(Guid Workspace, Guid Media, string Kind, string Origin)> Made { get; } = [];
+
+        public Task MediaMadeAsync(Guid workspaceId, Guid mediaId, string kind, string origin, CancellationToken ct)
+        {
+            lock (Made) Made.Add((workspaceId, mediaId, kind, origin));
             return Task.CompletedTask;
         }
 
@@ -473,12 +500,12 @@ public sealed class RepurposingMediaTests
         }
     }
 
-    private static MediaServerInternalController Internal(string? caller, Heard heard, bool workspaceExists = true)
+    private static MediaServerInternalController Internal(string? caller, Heard heard, StagedFiles? staged = null)
     {
         var context = new DefaultHttpContext();
         if (caller is not null) context.Items[ApiCallerKeys.CallerItem] = caller;
         return new MediaServerInternalController(
-            new OneWorkspace { Exists = workspaceExists }, null!, heard, new RepurposeWorkQueue(),
+            staged ?? new StagedFiles(), null!, heard, new RepurposeWorkQueue(), new Server(), new StagingCalls(),
             NullLogger<MediaServerInternalController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = context },
@@ -501,26 +528,52 @@ public sealed class RepurposingMediaTests
     }
 
     [Fact]
-    public async Task A_stored_upload_is_told_to_its_workspace()
+    public async Task A_stored_upload_is_recorded_as_stored_and_told_to_its_workspace()
     {
         var heard = new Heard();
-        var media = Guid.NewGuid();
+        var staged = new StagedFiles();
+        var media = staged.Put(StagedFiles.File(Workspace, stored: false)).Id;
+        var routes = Internal(RepurposingMediaSettings.Caller, heard, staged);
 
-        var answer = await Internal(RepurposingMediaSettings.Caller, heard).MediaEvents(new(MediaServerInternalController.MediaStoredEvent, Workspace, media), CancellationToken.None);
+        var answer = await routes.MediaEvents(new(MediaServerInternalController.MediaStoredEvent, Workspace, media), CancellationToken.None);
 
         Assert.IsType<AcceptedResult>(answer);
+        Assert.Equal(StagedFiles.Noon, staged.Row(media)!.StoredAt);
         Assert.Equal([(Workspace, media)], heard.Stored);
+
+        // The same report again, a resend, changes nothing and is taken.
+        Assert.IsType<AcceptedResult>(await routes.MediaEvents(new(MediaServerInternalController.MediaStoredEvent, Workspace, media), CancellationToken.None));
     }
 
     [Fact]
-    public async Task A_report_for_a_workspace_that_does_not_exist_is_not_found_and_tells_no_one()
+    public async Task A_stored_report_for_a_file_with_no_record_is_not_found_and_tells_no_one()
     {
         var heard = new Heard();
+        var staged = new StagedFiles();
+        var elsewhere = staged.Put(StagedFiles.File(Guid.NewGuid(), stored: false)).Id;
 
-        var answer = await Internal(RepurposingMediaSettings.Caller, heard, workspaceExists: false)
+        foreach (var media in new[] { Guid.NewGuid(), elsewhere })
+        {
+            var answer = await Internal(RepurposingMediaSettings.Caller, heard, staged)
+                .MediaEvents(new(MediaServerInternalController.MediaStoredEvent, Workspace, media), CancellationToken.None);
+
+            Assert.Equal((StatusCodes.Status404NotFound, StoreFailureCodes.NotFound), Refusal(answer));
+        }
+
+        Assert.Null(staged.Row(elsewhere)!.StoredAt);
+        Assert.Empty(heard.Stored);
+    }
+
+    [Fact]
+    public async Task A_stored_report_the_store_cannot_write_is_503_so_the_server_sends_it_again()
+    {
+        var heard = new Heard();
+        var staged = new StagedFiles { WriteRefusal = StoreFailureCodes.StoreUnavailable };
+
+        var answer = await Internal(RepurposingMediaSettings.Caller, heard, staged)
             .MediaEvents(new(MediaServerInternalController.MediaStoredEvent, Workspace, Guid.NewGuid()), CancellationToken.None);
 
-        Assert.Equal(StatusCodes.Status404NotFound, Refusal(answer).Status);
+        Assert.Equal((StatusCodes.Status503ServiceUnavailable, StoreFailureCodes.StoreUnavailable), Refusal(answer));
         Assert.Empty(heard.Stored);
     }
 

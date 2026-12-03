@@ -125,7 +125,7 @@ public sealed class PublishSchedule(IScheduler scheduler, PostPublishers publish
 /// A post's send at its time. Taken by one atomic claim on its state and its time (a reschedule moves the time, so an old timer takes
 /// nothing), held for <see cref="PublishTimes.Hold"/>, and finished by this sender alone: published, or failed with the reason. A post
 /// more than <see cref="PublishTimes.LateLimit"/> late is failed as having missed its time. Nothing is retried: a failed post says why,
-/// and a person schedules it again. Every change is told to the screen.
+/// and a person schedules it again. Every change is told to the screen, and a published post's file is put to the staging rule.
 /// </summary>
 public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers publishers, ILogger<PostSendWork> logger) : IScheduledWork
 {
@@ -251,6 +251,10 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             if (outcome.Done) logger.LogInformation("Post {PostId} was published as {PlatformPostId}.", post.Id, outcome.Result);
             else logger.LogWarning("Post {PostId} failed: {Error}", post.Id, outcome.Error);
             await notifier.PostUpdatedAsync(post.WorkspaceId, post.Id, finished.Value!.Status, ct).ConfigureAwait(false);
+
+            // A published post no longer needs its file: the staging rule clears it once it is in the library and nothing else needs it.
+            if (outcome.Done && post.MediaId is { } mediaId)
+                await scope.ServiceProvider.GetRequiredService<IMediaStaging>().ClearIfDoneAsync(post.WorkspaceId, mediaId, ct).ConfigureAwait(false);
         }
 
         public ValueTask DisposeAsync() => scope.DisposeAsync();

@@ -184,7 +184,8 @@ public sealed class PostSchedulingTests
         }
     }
 
-    private sealed record Built(PublishSchedule Schedule, Scheduler Scheduler, Posts Store, RepurposingMediaTests.Heard Heard, FakeTimeProvider Clock, Stops Stops);
+    private sealed record Built(
+        PublishSchedule Schedule, Scheduler Scheduler, Posts Store, RepurposingMediaTests.Heard Heard, FakeTimeProvider Clock, Stops Stops, StagingCalls Staging);
 
     private static PostForSending Row(string network, string postType, string accountPlatform, DateTimeOffset at, string accountStatus = SocialAccountStatuses.Connected, DateTimeOffset? preparedAt = null)
     {
@@ -203,9 +204,11 @@ public sealed class PostSchedulingTests
         var heard = new RepurposingMediaTests.Heard();
         var clock = new FakeTimeProvider(Noon);
         var stops = new Stops();
+        var staging = new StagingCalls();
         var services = new ServiceCollection()
             .AddSingleton<IPostSendingStore>(store)
             .AddSingleton<IPublishingNotifier>(heard)
+            .AddSingleton<GeekAPI.Services.ContentCreator.MultiAgent.Media.IMediaStaging>(staging)
             .BuildServiceProvider();
         var scopes = services.GetRequiredService<IServiceScopeFactory>();
         var lookup = new PostPublishers(publishers);
@@ -217,7 +220,7 @@ public sealed class PostSchedulingTests
         // No start delay: from .NET 10 a hosted service's ExecuteAsync begins on a pool thread, so a test could not know when the delay
         // was set. That the delay is the worker's sweep delay is the registration's to show.
         var scheduler = new Scheduler(works, new SchedulerSettings(TimeSpan.Zero), clock, stops, NullLogger<Scheduler>.Instance);
-        return new Built(new PublishSchedule(scheduler, lookup), scheduler, store, heard, clock, stops);
+        return new Built(new PublishSchedule(scheduler, lookup), scheduler, store, heard, clock, stops, staging);
     }
 
     private static List<(Guid Post, string Status)> Told(RepurposingMediaTests.Heard heard)
@@ -361,6 +364,33 @@ public sealed class PostSchedulingTests
     }
 
     [Fact]
+    public async Task A_published_post_puts_its_file_to_the_staging_rule_and_a_failed_one_or_one_with_no_file_does_not()
+    {
+        var shorts = new Publisher(SocialAccountPlatforms.YouTube, PostTypes.ShortVideo);
+        var linkedIn = new Publisher(SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost);
+        var built = Build(shorts, linkedIn);
+        var published = Row(PostPlatforms.YouTube, PostTypes.ShortVideo, SocialAccountPlatforms.YouTube, Time);
+        var failed = Row(PostPlatforms.YouTube, PostTypes.ShortVideo, SocialAccountPlatforms.YouTube, Time);
+        var noFile = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
+        shorts.Publish = post => Task.FromResult(post.Post.Id == failed.Post.Id
+            ? PublishOutcome.Failed("YouTube refused the upload.")
+            : PublishOutcome.Done("yt-1"));
+        foreach (var row in new[] { published, failed, noFile })
+        {
+            built.Store.Put(row);
+            built.Schedule.Watch(PublishSchedule.SenderOf(row.Post));
+        }
+
+        built.Clock.Advance(Time - Noon);
+        await built.Scheduler.IdleAsync();
+
+        Assert.Equal(
+            [(published.Post.Id, PostStatuses.Published), (failed.Post.Id, PostStatuses.Failed), (noFile.Post.Id, PostStatuses.Published)],
+            new[] { published, failed, noFile }.Select(row => (row.Post.Id, built.Store.Row(row.Post.Id).Status)));
+        Assert.Equal([(Workspace, published.Post.MediaId!.Value)], built.Staging.Asked);
+    }
+
+    [Fact]
     public async Task An_account_to_connect_again_a_kind_no_one_sends_and_a_send_that_throws_each_fail_saying_why()
     {
         var linkedIn = new Publisher(SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost)
@@ -392,17 +422,19 @@ public sealed class PostSchedulingTests
     {
         var linkedIn = new Publisher(SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost);
         var built = Build(linkedIn);
-        var moved = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Noon);
+        // Armed for a time still ahead, so the move lands before the timer fires: a timer due at once fires as it is armed, on a pool
+        // thread that would race the move.
+        var moved = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
         built.Store.Put(moved);
         built.Schedule.Watch(PublishSchedule.SenderOf(moved.Post));
-        built.Store.Move(moved.Post.Id, Noon.AddDays(1));
+        built.Store.Move(moved.Post.Id, Time.AddDays(1));
 
-        built.Clock.Advance(TimeSpan.Zero);
+        built.Clock.Advance(Time - Noon);
         await built.Scheduler.IdleAsync();
         Assert.Equal((1, 0), (built.Store.CallCount("claim"), built.Scheduler.Armed));
         Assert.Empty(built.Store.Finished);
 
-        var unanswered = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Noon.AddMinutes(5));
+        var unanswered = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time.AddMinutes(5));
         built.Store.Put(unanswered);
         built.Store.ClaimRefusal = StoreFailureCodes.StoreUnavailable;
         built.Schedule.Watch(PublishSchedule.SenderOf(unanswered.Post));

@@ -34,9 +34,11 @@ public sealed record ConnectChoiceOffer(Guid ChoiceId, string Platform, DateTime
 /// A disconnected account: its scheduled posts deleted with it (their drafts stay), and whether the platform was told to withdraw Geek-Social-v2's
 /// access. <see cref="AccessRevoked"/> is null where the platform has nothing to withdraw, false with <see cref="AccessNote"/> saying
 /// why when the account is gone here but the platform was not told, and true when the platform confirmed it.
+/// <see cref="RemovedMediaIds"/> are the staged files the deleted posts named, for the staging rule.
 /// </summary>
 public sealed record DisconnectOutcome(
-    Guid AccountId, string Platform, string DisplayName, IReadOnlyList<Guid> RemovedPostIds, bool? AccessRevoked, string? AccessNote);
+    Guid AccountId, string Platform, string DisplayName, IReadOnlyList<Guid> RemovedPostIds, bool? AccessRevoked, string? AccessNote,
+    IReadOnlyList<Guid> RemovedMediaIds);
 
 /// <summary>
 /// Connecting a workspace's own accounts (plan, Step 6 "Connecting"), copied from GeekSocial's <c>SocialConnectService</c> and wired to
@@ -254,7 +256,7 @@ public sealed class AccountConnectService(
             "Account {AccountId} ({Platform}) was disconnected; {Count} scheduled post(s) were deleted with it, their drafts kept; access withdrawn at the platform: {Revoked}.",
             accountId, account.Platform, disconnected.Value!.RemovedPostIds.Count, revoked?.ToString() ?? "nothing to withdraw");
         return Result<DisconnectOutcome>.Success(new DisconnectOutcome(
-            accountId, account.Platform, account.DisplayName, disconnected.Value.RemovedPostIds, revoked, note));
+            accountId, account.Platform, account.DisplayName, disconnected.Value.RemovedPostIds, revoked, note, disconnected.Value.RemovedMediaIds));
     }
 
     /// <summary>

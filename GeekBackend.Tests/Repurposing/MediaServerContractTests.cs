@@ -9,7 +9,6 @@ using GeekAPI.Controllers.ContentCreator.MultiAgent;
 using GeekAPI.Middleware;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
-using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using Microsoft.AspNetCore.Builder;
@@ -51,18 +50,6 @@ public sealed class MediaServerContractTests
 
     // ----- The routes the media server calls -----
 
-    private sealed class OneWorkspace : IWorkspaceStore
-    {
-        public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
-
-        public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) =>
-            Task.FromResult(workspaceId == Workspace
-                ? Result<Workspace>.Success(new Workspace(Workspace, Guid.NewGuid(), "Geek", 1_000_000, DateTimeOffset.UtcNow))
-                : Result<Workspace>.Failure("No workspace has that id.", StoreFailureCodes.NotFound));
-
-        public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-    }
-
     /// <summary>Only the controller under test is mapped, so a route this test finds is that controller's and nothing else's.</summary>
     private sealed class OnlyTheMediaServerRoutes : IApplicationFeatureProvider<ControllerFeature>
     {
@@ -77,12 +64,13 @@ public sealed class MediaServerContractTests
     /// A host with the real routing and JSON binding of <see cref="MediaServerInternalController"/>. ApiKeyMiddleware is stood in for by
     /// marking every request as the media server's own key, which is what it records for that key.
     /// </summary>
-    private static async Task<WebApplication> StartAsync(RepurposingMediaTests.Heard heard)
+    private static async Task<WebApplication> StartAsync(RepurposingMediaTests.Heard heard, StagedFiles? staged = null)
     {
+        staged ??= new StagedFiles();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Services.AddTransient(_ => new MediaServerInternalController(
-            new OneWorkspace(), null!, heard, new RepurposeWorkQueue(), NullLogger<MediaServerInternalController>.Instance));
+            staged, null!, heard, new RepurposeWorkQueue(), new StagingServer(), new StagingCalls(), NullLogger<MediaServerInternalController>.Instance));
         builder.Services.AddControllers()
             .ConfigureApplicationPartManager(manager =>
             {
@@ -112,13 +100,15 @@ public sealed class MediaServerContractTests
     public async Task A_stored_file_is_reported_at_content_creators_internal_route_naming_its_workspace()
     {
         var heard = new RepurposingMediaTests.Heard();
-        await using var app = await StartAsync(heard);
-        var media = Guid.NewGuid();
+        var staged = new StagedFiles();
+        var media = staged.Put(StagedFiles.File(Workspace, stored: false)).Id;
+        await using var app = await StartAsync(heard, staged);
 
         var (status, _) = await PostAsync(app, "/api/geek-content-creator/internal/media-events", new { type = "media_stored", workspaceId = Workspace, mediaId = media });
 
         Assert.Equal(HttpStatusCode.Accepted, status);
         Assert.Equal([(Workspace, media)], heard.Stored);
+        Assert.NotNull(staged.Row(media)!.StoredAt);
     }
 
     [Fact]
@@ -170,6 +160,20 @@ public sealed class MediaServerContractTests
     {
         var isInternal = typeof(ApiKeyMiddleware).GetMethod("IsInternalApiPath", BindingFlags.NonPublic | BindingFlags.Static)!;
         Assert.True((bool)isInternal.Invoke(null, [path])!);
+    }
+
+    /// <summary>
+    /// The content types staging takes. The media server's <c>geek-social-vps/media/token.js</c> <c>CONTENT_TYPES</c> is the same nine,
+    /// held there by <c>test/token.test.js</c>; a type added on one side and not the other is refused by the other.
+    /// </summary>
+    [Fact]
+    public void Staging_takes_the_nine_content_types_the_media_server_takes()
+    {
+        Assert.Equal(
+            ["application/pdf", "image/avif", "image/gif", "image/jpeg", "image/png", "image/webp", "video/mp4", "video/quicktime", "video/webm"],
+            MediaUploadToken.ContentTypes.Order(StringComparer.Ordinal));
+        Assert.Equal(MediaUploadToken.ContentTypes.Order(StringComparer.Ordinal), MediaUploadToken.KindByContentType.Keys.Order(StringComparer.Ordinal));
+        Assert.All(MediaUploadToken.KindByContentType, pair => Assert.Contains(pair.Value, MediaFileKinds.All));
     }
 
     // ----- What GeekAPI sends the media server -----

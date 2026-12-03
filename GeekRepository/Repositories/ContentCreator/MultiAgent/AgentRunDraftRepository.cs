@@ -109,16 +109,16 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         }
     }
 
-    public async Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default)
+    public async Task<Result<AgentRunDraft>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default)
     {
-        if (workspaceId == Guid.Empty || draftId == Guid.Empty) return Invalid<bool>("A workspace and a draft are required.");
+        if (workspaceId == Guid.Empty || draftId == Guid.Empty) return Invalid<AgentRunDraft>("A workspace and a draft are required.");
 
         await using var conn = await OpenAsync(db, ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         // Locked first: a post being scheduled from this draft holds a key-share lock on it until it commits, so this waits for it and
         // then sees it below; one scheduled after this commits finds the draft gone.
         var draft = await ReadAsync(conn, tx, workspaceId, draftId, lockRow: true, ct);
-        if (draft is null) return NotFound<bool>("No draft has that id.");
+        if (draft is null) return NotFound<AgentRunDraft>("No draft has that id.");
 
         var underWay = await conn.ExecuteScalarAsync<int>(new CommandDefinition("""
             SELECT count(*)::int
@@ -127,7 +127,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                AND status IN ('scheduled', 'publishing');
             """, new { draftId }, tx, cancellationToken: ct));
         if (underWay > 0)
-            return Conflict<bool>(underWay == 1
+            return Conflict<AgentRunDraft>(underWay == 1
                 ? "A post from this draft is scheduled or being sent. Unschedule it before deleting the draft."
                 : $"{underWay} posts from this draft are scheduled or being sent. Unschedule them before deleting the draft.");
 
@@ -135,7 +135,8 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             "DELETE FROM content_creator.agent_run_drafts WHERE id = @draftId AND workspace_id = @workspaceId;",
             new { workspaceId, draftId }, tx, cancellationToken: ct));
         await tx.CommitAsync(ct);
-        return Result<bool>.Success(true);
+        // The draft as it was, so GeekAPI can run the staging rule for the file it named.
+        return Result<AgentRunDraft>.Success(draft.ToModel());
     }
 
     private static Task<DraftRow?> ReadAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, Guid workspaceId, Guid draftId, bool lockRow, CancellationToken ct) =>

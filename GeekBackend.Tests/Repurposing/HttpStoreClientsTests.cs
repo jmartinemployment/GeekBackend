@@ -227,19 +227,76 @@ public class HttpStoreClientsTests
         var owner = Guid.NewGuid();
         var media = Guid.NewGuid();
         var rig = Build(request => request.RequestUri!.AbsolutePath.EndsWith("/referenced", StringComparison.Ordinal)
-            ? Json(new MediaReference(media, true))
+            ? Json(new MediaReference(media, true, true))
             : Json(new Workspace(Workspace, owner, "Geek", 1, DateTimeOffset.UtcNow)));
 
         var found = await rig.Workspaces.GetByOwnerAsync(owner);
         var referenced = await rig.Workspaces.IsMediaReferencedAsync(Workspace, media);
 
-        Assert.Equal((Workspace, true), (found.Value!.Id, referenced.Value!.Referenced));
+        Assert.Equal((Workspace, true, true), (found.Value!.Id, referenced.Value!.Referenced, referenced.Value.Used));
         Assert.Equal(
             [
                 (HttpMethod.Get, $"/repo/workspaces/by-owner/{owner}", (string?)null),
                 (HttpMethod.Get, $"/repo/media/{media}/referenced", (string?)Workspace.ToString()),
             ],
             rig.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task The_media_librarys_calls_carry_the_workspace_and_the_start_pass_reads_every_workspaces_files_without_one()
+    {
+        var media = Guid.NewGuid();
+        var run = Guid.NewGuid();
+        var file = new StagedMedia(media, Workspace, MediaFileKinds.Video, MediaOrigins.Ai, run, "Talk.mp4 (clip 1)", "video/mp4",
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, null, null);
+        var rig = Build(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/repo/media/library" => Json(new MediaLibrary(Workspace, "/Volumes/Seagate/library", "vol", DateTimeOffset.UtcNow)),
+            "/repo/media/made" or "/repo/media/unsaved" or "/repo/media/worker/saved-on-staging" => Json(new[] { file }),
+            _ => Json(file),
+        });
+        var libraries = (IMediaLibraryStore)rig.Workspaces;
+        var staged = (IStagedMediaStore)rig.Workspaces;
+
+        Assert.Equal("/Volumes/Seagate/library", (await libraries.GetAsync(Workspace)).Value!.Location);
+        Assert.True((await libraries.SetAsync(Workspace, new SetMediaLibraryCommand("/Volumes/Seagate/library", "vol"))).IsSuccess);
+        Assert.Equal(media, (await staged.GetAsync(Workspace, media)).Value!.Id);
+        Assert.True((await staged.RecordUploadAsync(Workspace, new RecordUploadCommand(media, MediaFileKinds.Video, "talk.mp4", "video/mp4", null))).IsSuccess);
+        Assert.Equal(run, Assert.Single((await staged.RecordMadeAsync(Workspace, new RecordMadeMediaCommand(run, [new MadeMedia(media, MediaFileKinds.Video, "Talk.mp4 (clip 1)", "video/mp4")]))).Value!).RunId);
+        Assert.True((await staged.MarkStoredAsync(Workspace, media)).IsSuccess);
+        Assert.True((await staged.MarkSavedAsync(Workspace, media, new MarkSavedCommand("video/shorts/Talk.mp4 (clip 1)"))).IsSuccess);
+        Assert.True((await staged.MarkStagingDeletedAsync(Workspace, media)).IsSuccess);
+        Assert.Single((await staged.ListUnsavedAsync(Workspace)).Value!);
+        Assert.Single((await staged.ListSavedOnStagingAsync()).Value!);
+
+        var workspace = (string?)Workspace.ToString();
+        Assert.Equal(
+            [
+                (HttpMethod.Get, "/repo/media/library", workspace),
+                (HttpMethod.Put, "/repo/media/library", workspace),
+                (HttpMethod.Get, $"/repo/media/{media}", workspace),
+                (HttpMethod.Post, "/repo/media/uploads", workspace),
+                (HttpMethod.Post, "/repo/media/made", workspace),
+                (HttpMethod.Post, $"/repo/media/{media}/stored", workspace),
+                (HttpMethod.Post, $"/repo/media/{media}/saved", workspace),
+                (HttpMethod.Post, $"/repo/media/{media}/staging-deleted", workspace),
+                (HttpMethod.Get, "/repo/media/unsaved", workspace),
+                (HttpMethod.Get, "/repo/media/worker/saved-on-staging", (string?)null),
+            ],
+            rig.Handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, "not_found")]
+    [InlineData(HttpStatusCode.Conflict, "conflict")]
+    public async Task A_media_librarys_refusal_keeps_its_code(HttpStatusCode status, string code)
+    {
+        var rig = Build(_ => Refusal(status, code, "Refused."));
+
+        var saved = await ((IStagedMediaStore)rig.Workspaces).MarkSavedAsync(Workspace, Guid.NewGuid(), new MarkSavedCommand("video/talk.mp4"));
+        var library = await ((IMediaLibraryStore)rig.Workspaces).GetAsync(Workspace);
+
+        Assert.Equal((code, code), (saved.ErrorCode, library.ErrorCode));
     }
 
     [Fact]

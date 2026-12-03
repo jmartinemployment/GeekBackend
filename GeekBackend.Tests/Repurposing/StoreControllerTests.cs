@@ -123,4 +123,85 @@ public sealed class StoreControllerTests
         Assert.IsType<BadRequestObjectResult>(answer);
         Assert.Equal(0, store.Calls);
     }
+
+    // ----- repo/media: the Media Library -----
+
+    private static MediaLibraryStoreController MediaRoutes(Libraries libraries, StagedFiles files, string? workspaceHeader)
+    {
+        var context = new DefaultHttpContext();
+        if (workspaceHeader is not null) context.Request.Headers["X-Workspace-Id"] = workspaceHeader;
+        return new MediaLibraryStoreController(libraries, files) { ControllerContext = new ControllerContext { HttpContext = context } };
+    }
+
+    private static IEnumerable<Func<MediaLibraryStoreController, Task<IActionResult>>> EveryWorkspaceMediaCall()
+    {
+        var media = Guid.NewGuid();
+        yield return c => c.Library(CancellationToken.None);
+        yield return c => c.SetLibrary(new SetMediaLibraryCommand("/Volumes/Seagate/library", "vol"), CancellationToken.None);
+        yield return c => c.RecordUpload(new RecordUploadCommand(media, MediaFileKinds.Video, "talk.mp4", "video/mp4", null), CancellationToken.None);
+        yield return c => c.RecordMade(new RecordMadeMediaCommand(Run, [new MadeMedia(media, MediaFileKinds.Video, "clip.mp4", "video/mp4")]), CancellationToken.None);
+        yield return c => c.Unsaved(CancellationToken.None);
+        yield return c => c.Get(media, CancellationToken.None);
+        yield return c => c.Stored(media, CancellationToken.None);
+        yield return c => c.Saved(media, new MarkSavedCommand("video/talk.mp4"), CancellationToken.None);
+        yield return c => c.StagingDeleted(media, CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not-a-workspace")]
+    [InlineData("00000000-0000-0000-0000-000000000000")]
+    public async Task Every_media_library_call_but_the_start_pass_names_its_workspace_before_a_store_is_asked(string? header)
+    {
+        var libraries = new Libraries();
+        var files = new StagedFiles();
+
+        foreach (var call in EveryWorkspaceMediaCall())
+        {
+            var refused = Assert.IsType<BadRequestObjectResult>(await call(MediaRoutes(libraries, files, header)));
+            Assert.Equal(StoreFailureCodes.InvalidRequest, Assert.IsType<StoreRefusal>(refused.Value).Code);
+        }
+
+        Assert.Equal((0, 0), (libraries.Gets, libraries.Sets));
+        Assert.Empty(files.Calls);
+    }
+
+    [Fact]
+    public async Task A_media_library_write_without_a_body_is_refused_before_the_store_is_asked()
+    {
+        var libraries = new Libraries();
+        var files = new StagedFiles();
+        var routes = MediaRoutes(libraries, files, Workspace.ToString());
+
+        Assert.IsType<BadRequestObjectResult>(await routes.SetLibrary(null, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await routes.RecordUpload(null, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await routes.RecordMade(null, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await routes.Saved(Guid.NewGuid(), null, CancellationToken.None));
+
+        Assert.Equal(0, libraries.Sets);
+        Assert.Empty(files.Calls);
+    }
+
+    [Fact]
+    public async Task The_start_pass_reads_every_workspaces_saved_files_on_staging_with_no_workspace_named()
+    {
+        var files = new StagedFiles();
+        var saved = files.Put(StagedFiles.File(Workspace, savedAs: "video/talk.mp4"));
+
+        var answer = await MediaRoutes(new Libraries(), files, null).SavedOnStaging(CancellationToken.None);
+
+        Assert.Equal(saved, Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<StagedMedia>>(Assert.IsType<OkObjectResult>(answer).Value)));
+    }
+
+    [Fact]
+    public async Task A_file_with_no_record_is_404_and_a_second_name_409()
+    {
+        var files = new StagedFiles();
+        var saved = files.Put(StagedFiles.File(Workspace, savedAs: "video/talk.mp4")).Id;
+        var routes = MediaRoutes(new Libraries(), files, Workspace.ToString());
+
+        Assert.Equal(StatusCodes.Status404NotFound, Assert.IsAssignableFrom<ObjectResult>(await routes.Stored(Guid.NewGuid(), CancellationToken.None)).StatusCode);
+        Assert.Equal(StatusCodes.Status409Conflict,
+            Assert.IsAssignableFrom<ObjectResult>(await routes.Saved(saved, new MarkSavedCommand("video/other.mp4"), CancellationToken.None)).StatusCode);
+    }
 }

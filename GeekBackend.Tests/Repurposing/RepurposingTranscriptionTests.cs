@@ -114,7 +114,7 @@ public sealed class RepurposingTranscriptionTests
         var watched = new WatchedWaits();
         var run = VideoRun();
 
-        await new RepurposeVpsHandoff(store, logs, server, heard, watched, NullLogger<RepurposeVpsHandoff>.Instance).TranscribeAsync(run, "lock-1", CancellationToken.None);
+        await new RepurposeVpsHandoff(store, logs, server, heard, watched, new StagingCalls(), NullLogger<RepurposeVpsHandoff>.Instance).TranscribeAsync(run, "lock-1", CancellationToken.None);
 
         var started = Assert.Single(logs.Started);
         Assert.Equal(RepurposeVpsHandoff.AgentName, started.AgentName);
@@ -136,15 +136,18 @@ public sealed class RepurposingTranscriptionTests
     {
         var store = new VpsStore();
         var heard = new RepurposingMediaTests.Heard();
+        var staging = new StagingCalls();
         var run = VideoRun();
 
-        await new RepurposeVpsHandoff(store, new RecordedStepLogs(), new Server(StoreFailureCodes.MediaUnavailable), heard, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance)
+        await new RepurposeVpsHandoff(store, new RecordedStepLogs(), new Server(StoreFailureCodes.MediaUnavailable), heard, new WatchedWaits(), staging, NullLogger<RepurposeVpsHandoff>.Instance)
             .TranscribeAsync(run, "lock-1", CancellationToken.None);
 
         var failure = Assert.Single(store.Failures);
         Assert.Equal(AgentRunSteps.VpsTranscription, failure.Step);
         Assert.StartsWith("The media server did not take the transcription", failure.Error);
         Assert.Contains((run.Id, AgentRunStatuses.Failed, AgentRunSteps.VpsTranscription), heard.Progress);
+        // The failed run puts its source to the staging rule.
+        Assert.Equal([(Workspace, Media)], staging.Asked);
     }
 
     [Fact]
@@ -152,7 +155,7 @@ public sealed class RepurposingTranscriptionTests
     {
         var server = new Server();
         var handoff = new RepurposeVpsHandoff(new VpsStore { WaitRefusal = StoreFailureCodes.LockLost }, new RecordedStepLogs(), server,
-            new RepurposingMediaTests.Heard(), new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance);
+            new RepurposingMediaTests.Heard(), new WatchedWaits(), new StagingCalls(), NullLogger<RepurposeVpsHandoff>.Instance);
 
         var ex = await Assert.ThrowsAsync<RepurposeStepException>(() => handoff.TranscribeAsync(VideoRun(), "lock-1", CancellationToken.None));
 
@@ -216,21 +219,15 @@ public sealed class RepurposingTranscriptionTests
 
     // ----- The report -----
 
-    private static MediaServerInternalController Reports(VpsStore store, RepurposingMediaTests.Heard heard, RepurposeWorkQueue queue, string caller = RepurposingMediaSettings.Caller)
+    private static MediaServerInternalController Reports(
+        VpsStore store, RepurposingMediaTests.Heard heard, RepurposeWorkQueue queue, string caller = RepurposingMediaSettings.Caller, StagingCalls? staging = null)
     {
         var context = new DefaultHttpContext();
         context.Items[ApiCallerKeys.CallerItem] = caller;
-        return new MediaServerInternalController(new NoWorkspaces(), store, heard, queue, NullLogger<MediaServerInternalController>.Instance)
+        return new MediaServerInternalController(new StagedFiles(), store, heard, queue, new Server(), staging ?? new StagingCalls(), NullLogger<MediaServerInternalController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = context },
         };
-    }
-
-    private sealed class NoWorkspaces : IWorkspaceStore
-    {
-        public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private static JsonElement Segments(string json) => JsonDocument.Parse(json).RootElement;
@@ -272,14 +269,17 @@ public sealed class RepurposingTranscriptionTests
     {
         var store = new VpsStore();
         var stepLog = Guid.NewGuid();
+        var staging = new StagingCalls();
 
-        var answer = await Reports(store, new RepurposingMediaTests.Heard(), new RepurposeWorkQueue())
+        var answer = await Reports(store, new RepurposingMediaTests.Heard(), new RepurposeWorkQueue(), staging: staging)
             .MediaEvents(Report("failed", Guid.NewGuid(), stepLog, error: "words could not transcribe the file (422): No audio track."), CancellationToken.None);
 
         Assert.Equal(202, StatusOf(answer));
         var failure = Assert.Single(store.Failures);
         Assert.Equal(stepLog, failure.StepLogId);
         Assert.Equal("The media server could not transcribe the upload: words could not transcribe the file (422): No audio track.", failure.Error);
+        // The failed run puts its upload to the staging rule.
+        Assert.Equal([(Workspace, Media)], staging.Asked);
     }
 
     [Theory]

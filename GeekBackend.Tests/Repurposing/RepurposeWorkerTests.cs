@@ -173,6 +173,7 @@ public class RepurposeWorkerTests
             return Task.CompletedTask;
         }
         public Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
+        public Task MediaMadeAsync(Guid workspaceId, Guid mediaId, string kind, string origin, CancellationToken ct) => throw new NotSupportedException();
         public Task DraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
         public Task DraftRemovedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -193,8 +194,8 @@ public class RepurposeWorkerTests
         var processor = new RepurposeWorkflowProcessor(
             store, new Workspaces(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
-            new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
-            Settings, clock ?? TimeProvider.System, stops ?? new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
+            new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), new StagingCalls(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
+            new StagingCalls(), Settings, clock ?? TimeProvider.System, stops ?? new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
         return (processor, notices);
     }
 

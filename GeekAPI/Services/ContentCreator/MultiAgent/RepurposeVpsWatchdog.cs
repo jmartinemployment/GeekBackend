@@ -1,3 +1,4 @@
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Scheduling;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Publishing;
@@ -105,6 +106,7 @@ public sealed class RepurposeVpsWatchdog(
                     "Workflow {RunId} waited for the media server at {Step} since {Since} with no report, and was failed.", wait.Id, wait.Step, wait.Since);
                 await scope.ServiceProvider.GetRequiredService<IAgentRunNotifier>()
                     .RunProgressAsync(wait.WorkspaceId, wait.Id, AgentRunStatuses.Failed, wait.Step, null, ct).ConfigureAwait(false);
+                await scope.ServiceProvider.GetRequiredService<IMediaStaging>().ClearRunAsync(expired.Value!, ct).ConfigureAwait(false);
                 return;
             }
 

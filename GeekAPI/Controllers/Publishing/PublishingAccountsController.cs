@@ -2,6 +2,7 @@ using System.Security.Claims;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Workspaces;
 using GeekAPI.Controllers.ContentCreator.MultiAgent;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Publishing.Sending;
@@ -35,7 +36,8 @@ public sealed class PublishingAccountsController(
     AccountConnectService connect,
     PublishingPlatformSettings settings,
     IPublishSchedule publishing,
-    IPublishingNotifier posts) : ControllerBase
+    IPublishingNotifier posts,
+    IMediaStaging staging) : ControllerBase
 {
     /// <summary>Whether a platform can be connected now, and why not when it cannot.</summary>
     public sealed record PlatformView(string Platform, bool Configured, string? Problem);
@@ -126,7 +128,7 @@ public sealed class PublishingAccountsController(
     /// <summary>
     /// Disconnects one of the workspace's accounts and answers the scheduled posts deleted with it (their drafts stay), whose timers are dropped here and each of
     /// which is announced, and whether the platform was told to withdraw access. 409 while one of its posts is being sent, and then
-    /// nothing is changed anywhere.
+    /// nothing is changed anywhere. The staging rule then runs for the files the deleted posts named; its outcome never changes this answer.
     /// </summary>
     [HttpDelete("{accountId:guid}")]
     public async Task<IActionResult> Disconnect(Guid accountId, CancellationToken ct)
@@ -143,6 +145,8 @@ public sealed class PublishingAccountsController(
                 publishing.Forget(postId);
                 await posts.PostRemovedAsync(workspaceId, postId, ct);
             }
+
+            await staging.ClearIfDoneAsync(workspaceId, disconnected.Value.RemovedMediaIds.Select(id => (Guid?)id), ct);
         }
 
         return Answer(disconnected);

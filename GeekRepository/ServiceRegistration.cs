@@ -137,6 +137,9 @@ public static class ServiceRegistration
         // Dapper. Geek-Social-v2/plans/geekapi-methods-and-scheduler.md.
         services.AddScoped<IWorkspaceStore, GeekWorkspaceRepository>();
         services.AddScoped<IMediaReferenceStore, MediaReferenceRepository>();
+        // The Media Library's location and the record of each staged file. Geek-Social-v2/plans/media-library.md, 1a.
+        services.AddScoped<IMediaLibraryStore, MediaLibraryRepository>();
+        services.AddScoped<IStagedMediaStore, StagedMediaRepository>();
         services.AddScoped<IAgentRunStore, AgentRunRepository>();
         services.AddScoped<IAgentRunStepStore, AgentRunStepRepository>();
         services.AddScoped<IAgentRunDraftStore, AgentRunDraftRepository>();

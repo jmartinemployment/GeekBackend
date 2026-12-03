@@ -5,6 +5,7 @@ using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Workflow.Services;
 using GeekAPI.Services.Workflow.Services.Export;
 using GeekApplication.Interfaces.ContentCreator;
@@ -38,7 +39,8 @@ public sealed class MultiAgentRunsController(
     ICtaStore ctas,
     RepurposeWorkflowStarter starter,
     IOptions<CompanyProfileOptions> company,
-    IAgentRunNotifier notifier) : ControllerBase
+    IAgentRunNotifier notifier,
+    IMediaStaging staging) : ControllerBase
 {
     // ----- Runs -----
 
@@ -133,14 +135,22 @@ public sealed class MultiAgentRunsController(
         return Answer(this, updated);
     }
 
-    /// <summary>Deletes a draft. 409 while a post from it is scheduled or being sent; its sent and failed posts stay.</summary>
+    /// <summary>
+    /// Deletes a draft and answers it as it was. 409 while a post from it is scheduled or being sent; its sent and failed posts stay.
+    /// Then the staging rule runs for the draft's file; its outcome never changes this answer.
+    /// </summary>
     [HttpDelete("drafts/{draftId:guid}")]
     public async Task<IActionResult> DeleteDraft(Guid draftId, CancellationToken ct)
     {
         var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
         if (refusal is not null) return refusal;
         var deleted = await drafts.DeleteAsync(workspace!.Id, draftId, ct);
-        if (deleted.IsSuccess) await notifier.DraftRemovedAsync(workspace.Id, draftId, ct);
+        if (deleted.IsSuccess)
+        {
+            await notifier.DraftRemovedAsync(workspace.Id, draftId, ct);
+            if (deleted.Value!.MediaId is { } mediaId) await staging.ClearIfDoneAsync(workspace.Id, mediaId, ct);
+        }
+
         return Answer(this, deleted);
     }
 

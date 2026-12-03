@@ -143,6 +143,7 @@ public sealed class AgentRunsHubTests
 
         await notifier.RunProgressAsync(WorkspaceA, run, "in_progress", "ingestion_agent", 7, default);
         await notifier.MediaStoredAsync(WorkspaceA, media, default);
+        await notifier.MediaMadeAsync(WorkspaceA, media, "video", "ai", default);
         await notifier.DraftUpdatedAsync(WorkspaceA, draft, default);
         await notifier.DraftRemovedAsync(WorkspaceA, draft, default);
 
@@ -151,6 +152,7 @@ public sealed class AgentRunsHubTests
             [
                 (group, AgentRunNotifier.AgentRunUpdated, $"{{ runId = {run}, status = in_progress, currentStep = ingestion_agent, stepSeq = 7 }}"),
                 (group, AgentRunNotifier.MediaStored, $"{{ mediaId = {media} }}"),
+                (group, AgentRunNotifier.MediaMade, $"{{ mediaId = {media}, kind = video, origin = ai }}"),
                 (group, AgentRunNotifier.DraftUpdated, $"{{ draftId = {draft} }}"),
                 (group, AgentRunNotifier.DraftRemoved, $"{{ draftId = {draft} }}"),
             ],

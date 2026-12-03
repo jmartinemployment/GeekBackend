@@ -11,10 +11,12 @@ public sealed record Workspace(Guid Id, Guid OwnerUserId, string Name, long Stor
 public sealed record CreateWorkspaceCommand(Guid OwnerUserId, string Name);
 
 /// <summary>
-/// Whether a media file is still needed: by a run that has not finished, by a draft none of whose posts has been published, or by a
-/// post that has not been published.
+/// Whether a media file is still needed (<see cref="Referenced"/>): by a run that has not finished, by a draft none of whose posts has
+/// been published, or by a post that has not been published. And whether it has ever been used (<see cref="Used"/>): named by a run as
+/// its source or among its clips, or by a draft or a post, whatever their state. A file staged and never used is not cleared from
+/// staging.
 /// </summary>
-public sealed record MediaReference(Guid MediaId, bool Referenced);
+public sealed record MediaReference(Guid MediaId, bool Referenced, bool Used);
 
 /// <summary>
 /// The machine-readable reasons a workspace's store call is refused, for Content Creator's runs and Publishing's posts alike.

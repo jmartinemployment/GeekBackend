@@ -108,6 +108,7 @@ public sealed class RepurposeWorkflowProcessor(
     RepurposeOrchestrator orchestrator,
     RepurposeVpsHandoff vps,
     IAgentRunNotifier notifier,
+    IMediaStaging staging,
     RepurposeWorkerSettings settings,
     TimeProvider clock,
     IStopGeekApi stop,
@@ -255,6 +256,8 @@ public sealed class RepurposeWorkflowProcessor(
                 var completed = await workflows.CompleteWithDraftsAsync(workflow.Id, new CompleteAgentRunCommand(lockId, DraftsOf(workflow, outputs)), ct).ConfigureAwait(false);
                 if (!completed.IsSuccess) throw Unwritten("Its drafts", completed);
                 await notifier.RunProgressAsync(workflow.WorkspaceId, workflow.Id, AgentRunStatuses.Completed, AgentRunSteps.Done, null, ct).ConfigureAwait(false);
+                // The run has finished: its source, and any clip no draft holds, may go from staging. The rule never fails the run.
+                await staging.ClearRunAsync(workflow, CancellationToken.None).ConfigureAwait(false);
                 return null;
             }
             default:
@@ -424,6 +427,7 @@ public sealed class RepurposeWorkflowProcessor(
         if (failed.IsSuccess)
         {
             await notifier.RunProgressAsync(workflow.WorkspaceId, workflow.Id, AgentRunStatuses.Failed, step, null, write.Token).ConfigureAwait(false);
+            await staging.ClearRunAsync(failed.Value!, CancellationToken.None).ConfigureAwait(false);
             return ProcessOutcome.Finished;
         }
 

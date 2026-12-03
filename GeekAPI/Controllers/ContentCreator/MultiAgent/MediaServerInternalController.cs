@@ -19,15 +19,18 @@ namespace GeekAPI.Controllers.ContentCreator.MultiAgent;
 /// internal path, and a caller's key opens every such route, so each route here checks that the caller is the media server's own
 /// (<see cref="RepurposingMediaSettings.Caller"/>) and refuses any other with 403: the RAG library's key, on the same VPS, does not open
 /// them. A report the server should send again (503) is told apart from one it should not (400, 404, 409), which it sets aside. The
-/// server never deletes media by itself, so it asks GeekAPI nothing about a file's use; only a person's delete removes one.
+/// server never deletes media by itself, so it asks GeekAPI nothing about a file's use; GeekAPI deletes a staged file by the staging
+/// rule (<see cref="IMediaStaging"/>), run here when a run fails, or by a person's delete.
 /// </summary>
 [ApiController]
 [Route("api/geek-content-creator/internal")]
 public sealed class MediaServerInternalController(
-    IWorkspaceStore workspaces,
+    IStagedMediaStore staged,
     IAgentRunStore runs,
     IAgentRunNotifier notifier,
     RepurposeWorkQueue queue,
+    IVpsMediaClient media,
+    IMediaStaging staging,
     ILogger<MediaServerInternalController> logger) : ControllerBase
 {
     /// <summary>
@@ -49,7 +52,7 @@ public sealed class MediaServerInternalController(
         string? Error = null,
         IReadOnlyList<Guid>? DerivedMediaIds = null);
 
-    /// <summary>An upload finished and is on disk under its workspace.</summary>
+    /// <summary>An upload finished and is on disk under its workspace. Its record, written as its token was issued, is marked stored.</summary>
     public const string MediaStoredEvent = "media_stored";
 
     /// <summary>A transcription the worker handed to the server: waiting for the work-mode lock, started, completed or failed.</summary>
@@ -84,8 +87,14 @@ public sealed class MediaServerInternalController(
             {
                 if (report.MediaId is not { } mediaId || mediaId == Guid.Empty) return Invalid("A stored file names its id.");
 
-                var workspace = await workspaces.GetAsync(workspaceId, ct);
-                if (!workspace.IsSuccess) return Refuse(StoreAnswers.StatusFor(workspace.ErrorCode), workspace.Error ?? "The workspace could not be read.", workspace.ErrorCode);
+                // A file with no record (no token GeekAPI issued for it in this workspace) is 404, and the server sets the report aside.
+                var stored = await staged.MarkStoredAsync(workspaceId, mediaId, ct);
+                if (!stored.IsSuccess)
+                {
+                    logger.LogError("A media_stored report for file {MediaId} of workspace {WorkspaceId} was not written ({Code}): {Error}",
+                        mediaId, workspaceId, stored.ErrorCode, stored.Error);
+                    return Refuse(StoreAnswers.StatusFor(stored.ErrorCode), stored.Error ?? "The file's record could not be written.", stored.ErrorCode);
+                }
 
                 await notifier.MediaStoredAsync(workspaceId, mediaId, ct);
                 return Accepted();
@@ -143,6 +152,7 @@ public sealed class MediaServerInternalController(
                 if (!failed.IsSuccess) return Unwritten(runId, failed.Error, failed.ErrorCode);
 
                 await notifier.RunProgressAsync(workspaceId, runId, AgentRunStatuses.Failed, step, null, ct);
+                await staging.ClearRunAsync(failed.Value!, ct);
                 return Accepted();
             }
 
@@ -155,6 +165,9 @@ public sealed class MediaServerInternalController(
     /// How the cutting of a run's Shorts is going. The run is read first, because where it waits says what comes next: cut after
     /// generation (<c>vps_ffmpeg_slicing</c>), it goes on to QA; cut again after a QA revision (<c>channel_qa_agent</c>), to the planner.
     /// A report of fewer or more clips than the run has Shorts fails the run, since its drafts could not be matched to their files.
+    /// A completed cut records each clip as an AI-made video of the run, named as the media server lists it, before the run moves: a
+    /// list that fails answers 503 with nothing written, so the server sends the report again. Each clip is then announced
+    /// (<c>MediaMade</c>), so the open app saves it into the library.
     /// </summary>
     private async Task<IActionResult> SliceAsync(Guid workspaceId, MediaEvent report, CancellationToken ct)
     {
@@ -198,6 +211,24 @@ public sealed class MediaServerInternalController(
                 if (clips.Count != shorts)
                     return await FailSliceAsync(workspaceId, runId, step, stepLogId, $"The media server cut {clips.Count} clips for {shorts} Shorts.", ct);
 
+                var listed = await media.ListAsync(workspaceId, ct);
+                if (!listed.IsSuccess) return Unwritten(runId, listed.Error, listed.ErrorCode);
+                var onServer = listed.Value!.Media.Where(m => m.Kind == MediaKinds.Derived).ToDictionary(m => m.MediaId);
+                var made = new List<MadeMedia>(clips.Count);
+                foreach (var clip in clips)
+                {
+                    if (!onServer.TryGetValue(clip, out var item))
+                        return await FailSliceAsync(workspaceId, runId, step, stepLogId, $"The media server reported clip {clip}, which it does not list as a clip.", ct);
+                    if (MediaUploadToken.KindOf(item.ContentType) != MediaFileKinds.Video)
+                        return await FailSliceAsync(workspaceId, runId, step, stepLogId, $"The media server lists clip {clip} as {item.ContentType}, not a video.", ct);
+                    made.Add(new MadeMedia(clip, MediaFileKinds.Video, item.Name, item.ContentType));
+                }
+
+                var recorded = await staged.RecordMadeAsync(workspaceId, new RecordMadeMediaCommand(runId, made), ct);
+                if (!recorded.IsSuccess) return Unwritten(runId, recorded.Error, recorded.ErrorCode);
+                foreach (var clip in recorded.Value!)
+                    await notifier.MediaMadeAsync(workspaceId, clip.Id, clip.Kind, clip.Origin, ct);
+
                 var next = step == AgentRunSteps.VpsFfmpegSlicing ? AgentRunSteps.ChannelQaAgent : AgentRunSteps.PlannerInsertion;
                 var resumed = await runs.ResumeAfterVpsAsync(workspaceId, runId,
                     new ResumeAfterVpsCommand(step, next, stepLogId, JsonSerializer.SerializeToElement(new { derivedMediaIds = clips }), report.DurationMs, clips), ct);
@@ -224,6 +255,7 @@ public sealed class MediaServerInternalController(
         var failed = await runs.FailAfterVpsAsync(workspaceId, runId, new FailAfterVpsCommand(step, stepLogId, reason), ct);
         if (!failed.IsSuccess) return Unwritten(runId, failed.Error, failed.ErrorCode);
         await notifier.RunProgressAsync(workspaceId, runId, AgentRunStatuses.Failed, step, null, ct);
+        await staging.ClearRunAsync(failed.Value!, ct);
         return Accepted();
     }
 

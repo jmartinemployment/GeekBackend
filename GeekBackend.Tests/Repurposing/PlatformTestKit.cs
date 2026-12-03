@@ -99,6 +99,9 @@ internal static class PlatformTestKit
         public string? ListFailure { get; set; }
         public Dictionary<Guid, IReadOnlyList<Guid>> Unscheduled { get; } = [];
 
+        /// <summary>The files the deleted scheduled posts named, by account.</summary>
+        public Dictionary<Guid, IReadOnlyList<Guid>> UnscheduledMedia { get; } = [];
+
         /// <summary>Runs inside RenewAsync before the comparison, so a test can change the row as another writer would.</summary>
         public Action<Guid>? BeforeRenew { get; set; }
 
@@ -136,7 +139,8 @@ internal static class PlatformTestKit
             var removed = Rows.RemoveAll(r => r.Id == accountId && r.WorkspaceId == workspaceId);
             return Task.FromResult(removed == 0
                 ? Result<DisconnectedSocialAccount>.Failure("No connected account has that id.", StoreFailureCodes.NotFound)
-                : Result<DisconnectedSocialAccount>.Success(new DisconnectedSocialAccount(accountId, Unscheduled.GetValueOrDefault(accountId, []))));
+                : Result<DisconnectedSocialAccount>.Success(new DisconnectedSocialAccount(
+                    accountId, Unscheduled.GetValueOrDefault(accountId, []), UnscheduledMedia.GetValueOrDefault(accountId, []))));
         }
 
         public Task<Result<SocialAccountTokens>> GetTokensAsync(Guid workspaceId, Guid accountId, CancellationToken ct = default)

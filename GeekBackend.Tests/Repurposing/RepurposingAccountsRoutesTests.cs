@@ -133,7 +133,10 @@ public sealed class RepurposingAccountsRoutesTests
 
         public RepurposingMediaTests.Heard Heard { get; } = new();
 
-        public PublishingAccountsController Routes() => new(new OneWorkspace(WorkspaceExists), Store, Service(), Settings, new Timers(Forgotten), Heard)
+        /// <summary>The files the routes put to the staging rule.</summary>
+        public StagingCalls Staging { get; } = new();
+
+        public PublishingAccountsController Routes() => new(new OneWorkspace(WorkspaceExists), Store, Service(), Settings, new Timers(Forgotten), Heard, Staging)
         {
             ControllerContext = new ControllerContext
             {
@@ -509,12 +512,17 @@ public sealed class RepurposingAccountsRoutesTests
         var rig = new Rig();
         var account = await ConnectedAsync(rig, SocialAccountPlatforms.YouTube, "UC111");
         var post = Guid.NewGuid();
+        var clip = Guid.NewGuid();
         rig.Store.Unscheduled[account.Id] = [post];
+        rig.Store.UnscheduledMedia[account.Id] = [clip];
         rig.Store.Calls.Clear();
 
         var (_, outcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(account.Id, default));
 
         Assert.Equal(new[] { post }, outcome.RemovedPostIds);
+        // The deleted post's file is put to the staging rule.
+        Assert.Equal(new[] { clip }, outcome.RemovedMediaIds);
+        Assert.Equal([(Workspace, clip)], rig.Staging.Asked);
         Assert.Equal(new[] { post }, rig.Forgotten);
         Assert.Equal([post], rig.Heard.Removed);
         Assert.Empty(rig.Heard.Posts);
@@ -537,6 +545,7 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Equal((409, StoreFailureCodes.Conflict), (status, code));
         Assert.Contains("being sent", error, StringComparison.Ordinal);
         Assert.Empty(rig.YouTube.Revoked);
+        Assert.Empty(rig.Staging.Asked);
         Assert.Empty(rig.Heard.Posts);
         Assert.Single(rig.Store.Rows);
     }

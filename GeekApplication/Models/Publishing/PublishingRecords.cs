@@ -162,8 +162,11 @@ public sealed record RenewSocialAccountCommand(
 /// <summary>Why an account must be connected again: a renewal the platform refused, or a token it no longer takes.</summary>
 public sealed record SocialAccountProblemCommand(string Reason);
 
-/// <summary>A disconnected account, and its scheduled posts deleted with it (their drafts stay).</summary>
-public sealed record DisconnectedSocialAccount(Guid AccountId, IReadOnlyList<Guid> RemovedPostIds);
+/// <summary>
+/// A disconnected account, its scheduled posts deleted with it (their drafts stay), and the staged files those posts named, for the
+/// staging rule.
+/// </summary>
+public sealed record DisconnectedSocialAccount(Guid AccountId, IReadOnlyList<Guid> RemovedPostIds, IReadOnlyList<Guid> RemovedMediaIds);
 
 /// <summary>
 /// The accounts a sign-in offered, held while the person chooses which to connect: GeekAPI's sealed offer (ciphertext only GeekAPI

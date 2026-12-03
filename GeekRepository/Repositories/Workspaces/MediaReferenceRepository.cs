@@ -11,7 +11,9 @@ namespace GeekRepository.Repositories.Workspaces;
 /// <summary>
 /// Whether a file on the media server is still needed, asked before its clean-up deletes it. A file is needed while an unfinished run
 /// has it as its source or made it; while a draft names it and none of that draft's posts has been published; and while a post names
-/// it that is scheduled, being sent or failed (and so may be scheduled again). A published post's file is not kept for it.
+/// it that is scheduled, being sent or failed (and so may be scheduled again). A published post's file is not kept for it. The same
+/// query answers whether the file has been used at all: named by any run as its source or among its cuts, or by any draft or post,
+/// whatever their state; the staging rule clears only a file that has been.
 /// </summary>
 public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaReferenceStore
 {
@@ -20,7 +22,7 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
         if (workspaceId == Guid.Empty || mediaId == Guid.Empty) return Invalid<MediaReference>("A workspace and a media id are required.");
 
         await using var conn = await OpenAsync(db, ct);
-        var referenced = await conn.QuerySingleAsync<bool>(new CommandDefinition("""
+        var answer = await conn.QuerySingleAsync<ReferenceRow>(new CommandDefinition("""
             SELECT EXISTS (
                        SELECT 1
                          FROM content_creator.agent_runs
@@ -42,8 +44,29 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
                          FROM geek_publishing.posts
                         WHERE workspace_id = @workspaceId
                           AND media_id = @mediaId
-                          AND status IN ('scheduled', 'publishing', 'failed'));
+                          AND status IN ('scheduled', 'publishing', 'failed')) AS Referenced,
+                   EXISTS (
+                       SELECT 1
+                         FROM content_creator.agent_runs
+                        WHERE workspace_id = @workspaceId
+                          AND (source_media_id = @mediaId OR @mediaId = ANY (derived_media_ids)))
+                OR EXISTS (
+                       SELECT 1
+                         FROM content_creator.agent_run_drafts
+                        WHERE workspace_id = @workspaceId
+                          AND media_id = @mediaId)
+                OR EXISTS (
+                       SELECT 1
+                         FROM geek_publishing.posts
+                        WHERE workspace_id = @workspaceId
+                          AND media_id = @mediaId) AS Used;
             """, new { workspaceId, mediaId }, cancellationToken: ct));
-        return Result<MediaReference>.Success(new MediaReference(mediaId, referenced));
+        return Result<MediaReference>.Success(new MediaReference(mediaId, answer.Referenced, answer.Used));
+    }
+
+    internal sealed class ReferenceRow
+    {
+        public bool Referenced { get; init; }
+        public bool Used { get; init; }
     }
 }

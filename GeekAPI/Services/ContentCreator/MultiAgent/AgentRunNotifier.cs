@@ -15,6 +15,12 @@ public interface IAgentRunNotifier
     /// <summary>The media server stored an upload for the workspace.</summary>
     Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct);
 
+    /// <summary>
+    /// AI made a file and the media server holds it: the open app saves it into the library at once. Sent for every AI-made file, of
+    /// any kind, as it is recorded.
+    /// </summary>
+    Task MediaMadeAsync(Guid workspaceId, Guid mediaId, string kind, string origin, CancellationToken ct);
+
     /// <summary>A draft was edited.</summary>
     Task DraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct);
 
@@ -31,6 +37,7 @@ public sealed class AgentRunNotifier(IHubContext<WorkflowRealtimeHub> hub, ILogg
 {
     public const string AgentRunUpdated = "AgentRunUpdated";
     public const string MediaStored = "MediaStored";
+    public const string MediaMade = "MediaMade";
     public const string DraftUpdated = "DraftUpdated";
     public const string DraftRemoved = "DraftRemoved";
 
@@ -39,6 +46,9 @@ public sealed class AgentRunNotifier(IHubContext<WorkflowRealtimeHub> hub, ILogg
 
     public Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) =>
         SendAsync(workspaceId, MediaStored, new { mediaId }, ct);
+
+    public Task MediaMadeAsync(Guid workspaceId, Guid mediaId, string kind, string origin, CancellationToken ct) =>
+        SendAsync(workspaceId, MediaMade, new { mediaId, kind, origin }, ct);
 
     public Task DraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
         SendAsync(workspaceId, DraftUpdated, new { draftId }, ct);

@@ -17,12 +17,16 @@ public interface IWorkspaceStore
     Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default);
 }
 
-/// <summary>Whether a workspace's media file is still needed, across Content Creator's runs and drafts and Publishing's posts.</summary>
+/// <summary>
+/// Whether a workspace's media file is still needed, and whether it has been used at all, across Content Creator's runs and drafts and
+/// Publishing's posts.
+/// </summary>
 public interface IMediaReferenceStore
 {
     /// <summary>
     /// Referenced when a run that has not finished names it as its source or among its cuts, a draft holds it and none of that draft's
-    /// posts has been published, or a post that has not been published holds it.
+    /// posts has been published, or a post that has not been published holds it. Used when any run names it as its source or among its
+    /// cuts, or any draft or post holds it, whatever their state. Both are answered by one query.
     /// </summary>
     Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default);
 }

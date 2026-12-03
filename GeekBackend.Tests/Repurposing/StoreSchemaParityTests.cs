@@ -598,4 +598,114 @@ public sealed class StoreSchemaParityTests
             PostStatuses.All.Contains(state) || SocialAccountStatuses.All.Contains(state),
             $"'{state}' is neither a post's state nor an account's."));
     }
+
+    // ----- 0114: the Media Library -----
+
+    private const string MediaLibraryName = "0114_media_library.sql";
+
+    private static string MediaLibraryScript => Stripped(File.ReadAllText(ScriptPath(MediaLibraryName)));
+
+    /// <summary>Each column of a table 0114 creates, with its type as written.</summary>
+    private static Dictionary<string, string> MediaColumns(string qualifiedTable) =>
+        Regex.Matches(CreateBlock(MediaLibraryScript, qualifiedTable, ifNotExists: false), @"^\s{4}(\w+)\s+(uuid|varchar\(\d+\)|timestamptz)", RegexOptions.Multiline)
+            .ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value, StringComparer.Ordinal);
+
+    [Fact]
+    public void Media_library_creates_its_two_tables_empty_and_touches_nothing_else()
+    {
+        var script = MediaLibraryScript;
+
+        Assert.Equal(
+            ["content_creator.media", "geek_workspaces.media_libraries"],
+            Sorted(Regex.Matches(script, @"CREATE TABLE (\w+\.\w+)").Select(m => m.Groups[1].Value)));
+        Assert.DoesNotMatch(@"(?m)^\s*(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE)\b", script);
+        Assert.DoesNotMatch(@"geek_repurposing", script);
+    }
+
+    public static TheoryData<string, string, string, Type> MediaLibrarySelectLists => new()
+    {
+        { "geek_workspaces.media_libraries", ConstantOf(typeof(MediaLibraryRepository), "Columns"), "LibraryRow", typeof(MediaLibraryRepository) },
+        { "content_creator.media", ConstantOf(typeof(StagedMediaRepository), "Columns"), "MediaRow", typeof(StagedMediaRepository) },
+    };
+
+    [Theory]
+    [MemberData(nameof(MediaLibrarySelectLists))]
+    public void Each_media_library_select_reads_every_column_into_a_row_property_of_the_same_name(string table, string columns, string row, Type owner)
+    {
+        var pairs = SelectList(columns);
+        Assert.Equal(Sorted(MediaColumns(table).Keys), Sorted(pairs.Select(p => p.Column)));
+        Assert.Equal(Properties(NestedRow(owner, row)), Sorted(pairs.Select(p => p.Alias)));
+    }
+
+    [Theory]
+    [InlineData(typeof(MediaLibraryRepository), "LibraryRow", typeof(MediaLibrary))]
+    [InlineData(typeof(StagedMediaRepository), "MediaRow", typeof(StagedMedia))]
+    public void Each_media_library_row_becomes_a_model_with_the_same_fields(Type owner, string row, Type model) =>
+        Assert.Equal(Properties(model), Properties(NestedRow(owner, row)));
+
+    [Fact]
+    public void A_staged_files_kind_and_origin_are_the_codes_vocabularies_and_its_widths_are_the_codes_limits()
+    {
+        var kind = Regex.Match(MediaLibraryScript, @"CONSTRAINT ck_media_kind CHECK \(kind IN \(([^)]*)\)\)");
+        var origin = Regex.Match(MediaLibraryScript, @"CONSTRAINT ck_media_origin CHECK \(origin IN \(([^)]*)\)\)");
+        Assert.True(kind.Success && origin.Success, "ck_media_kind or ck_media_origin is not a CHECK ... IN (...).");
+        Assert.Equal(Sorted(MediaFileKinds.All), Quoted(kind.Groups[1].Value));
+        Assert.Equal(Sorted(MediaOrigins.All), Quoted(origin.Groups[1].Value));
+
+        var media = MediaColumns("content_creator.media");
+        var libraries = MediaColumns("geek_workspaces.media_libraries");
+        Assert.Equal($"varchar({MediaLibraryLimits.MaxNameCharacters})", media["name"]);
+        Assert.Equal($"varchar({MediaLibraryLimits.MaxContentTypeCharacters})", media["content_type"]);
+        Assert.Equal($"varchar({MediaLibraryLimits.MaxLibraryNameCharacters})", media["library_name"]);
+        Assert.Equal($"varchar({MediaLibraryLimits.MaxLocationCharacters})", libraries["location"]);
+        Assert.Equal($"varchar({MediaLibraryLimits.MaxVolumeIdCharacters})", libraries["volume_id"]);
+        // A name the upload token keeps, and every content type staging takes, fit their columns; so do the kind and origin words.
+        Assert.Equal(GeekAPI.Services.ContentCreator.MultiAgent.Media.MediaUploadToken.MaxNameCharacters, MediaLibraryLimits.MaxNameCharacters);
+        Assert.All(GeekAPI.Services.ContentCreator.MultiAgent.Media.MediaUploadToken.ContentTypes,
+            type => Assert.InRange(type.Length, 1, MediaLibraryLimits.MaxContentTypeCharacters));
+        static int Width(string type) => int.Parse(Regex.Match(type, @"\d+").Value, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.All(MediaFileKinds.All, word => Assert.InRange(word.Length, 1, Width(media["kind"])));
+        Assert.All(MediaOrigins.All, word => Assert.InRange(word.Length, 1, Width(media["origin"])));
+    }
+
+    [Fact]
+    public void A_staged_file_is_saved_by_both_name_and_time_and_deleted_from_staging_only_once_stored_and_saved()
+    {
+        var script = OneLine(MediaLibraryScript);
+
+        Assert.Contains("CONSTRAINT ck_media_saved CHECK ((library_name IS NULL) = (saved_to_library_at IS NULL))", script, StringComparison.Ordinal);
+        Assert.Contains(
+            "CONSTRAINT ck_media_staging_deleted CHECK ( staging_deleted_at IS NULL OR (stored_at IS NOT NULL AND saved_to_library_at IS NOT NULL))",
+            script, StringComparison.Ordinal);
+        Assert.Contains("CONSTRAINT ck_media_person_has_no_run CHECK (origin = 'ai' OR run_id IS NULL)", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_staged_file_belongs_to_one_workspace_and_can_name_only_that_workspaces_run()
+    {
+        var script = OneLine(MediaLibraryScript);
+
+        Assert.Contains(
+            "CONSTRAINT fk_media_run FOREIGN KEY (workspace_id, run_id) REFERENCES content_creator.agent_runs (workspace_id, id) ON DELETE SET NULL (run_id)",
+            script, StringComparison.Ordinal);
+        Assert.Contains(
+            "CONSTRAINT fk_media_workspace FOREIGN KEY (workspace_id) REFERENCES geek_workspaces.workspaces (id) ON DELETE CASCADE", script, StringComparison.Ordinal);
+        Assert.Contains(
+            "CONSTRAINT fk_media_libraries_workspace FOREIGN KEY (workspace_id) REFERENCES geek_workspaces.workspaces (id) ON DELETE CASCADE",
+            script, StringComparison.Ordinal);
+        Assert.Matches(@"workspace_id uuid\s+PRIMARY KEY", CreateBlock(MediaLibraryScript, "geek_workspaces.media_libraries", ifNotExists: false));
+    }
+
+    [Fact]
+    public void The_unsaved_list_and_the_start_pass_each_read_by_an_index_of_their_own()
+    {
+        var script = OneLine(MediaLibraryScript);
+
+        Assert.Contains(
+            "CREATE INDEX ix_media_unsaved ON content_creator.media (workspace_id, stored_at) WHERE stored_at IS NOT NULL AND saved_to_library_at IS NULL;",
+            script, StringComparison.Ordinal);
+        Assert.Contains(
+            "CREATE INDEX ix_media_saved_on_staging ON content_creator.media (saved_to_library_at) WHERE saved_to_library_at IS NOT NULL AND staging_deleted_at IS NULL;",
+            script, StringComparison.Ordinal);
+    }
 }

@@ -132,8 +132,12 @@ public sealed class RepurposingVideoRunTests
             return Task.FromResult(Result<AgentRun>.Success(Workflow));
         }
 
+        /// <summary>When set, a resume is refused with this code, as a store that cannot be reached would.</summary>
+        public string? ResumeRefusal { get; set; }
+
         public Task<Result<AgentRun>> ResumeAfterVpsAsync(Guid workspaceId, Guid runId, ResumeAfterVpsCommand command, CancellationToken ct = default)
         {
+            if (ResumeRefusal is { } refusal) return Task.FromResult(Result<AgentRun>.Failure("The store could not be reached.", refusal));
             if (Workflow.Status != AgentRunStatuses.WaitingForVps || Workflow.CurrentStep != command.FromStep)
                 return Task.FromResult(Result<AgentRun>.Failure("Not waiting.", StoreFailureCodes.Conflict));
             Moves.Add((command.FromStep, command.ToStep));
@@ -204,8 +208,13 @@ public sealed class RepurposingVideoRunTests
             return ids;
         }
 
+        /// <summary>When set, the list fails with this code.</summary>
+        public string? ListFailure { get; set; }
+
         public Task<Result<WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) =>
-            Task.FromResult(Result<WorkspaceMedia>.Success(new WorkspaceMedia(Files, Files.Sum(f => f.Bytes))));
+            Task.FromResult(ListFailure is null
+                ? Result<WorkspaceMedia>.Success(new WorkspaceMedia(Files, Files.Sum(f => f.Bytes)))
+                : Result<WorkspaceMedia>.Failure("The media server could not be reached just now.", ListFailure));
 
         public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -219,6 +228,16 @@ public sealed class RepurposingVideoRunTests
             return Task.CompletedTask;
         }
         public Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
+
+        /// <summary>Each AI-made file announced, in order.</summary>
+        public List<(Guid Media, string Kind, string Origin)> Made { get; } = [];
+
+        public Task MediaMadeAsync(Guid workspaceId, Guid mediaId, string kind, string origin, CancellationToken ct)
+        {
+            lock (Made) Made.Add((mediaId, kind, origin));
+            return Task.CompletedTask;
+        }
+
         public Task DraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
         public Task DraftRemovedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -248,7 +267,9 @@ public sealed class RepurposingVideoRunTests
         public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private sealed record Harness(RepurposeWorkflowProcessor Processor, MediaServerInternalController Reports, Store Store, MediaServer Media, RepurposeWorkQueue Queue);
+    private sealed record Harness(
+        RepurposeWorkflowProcessor Processor, MediaServerInternalController Reports, Store Store, MediaServer Media, RepurposeWorkQueue Queue,
+        StagedFiles Records, StagingCalls Staging, Notices Notices);
 
     private static Harness Build(RoutedModel model)
     {
@@ -261,20 +282,22 @@ public sealed class RepurposingVideoRunTests
         var media = new MediaServer();
         var notices = new Notices();
         var queue = new RepurposeWorkQueue();
+        var records = new StagedFiles();
+        var staging = new StagingCalls();
         var (orchestrator, _) = RepurposeOrchestratorTests.Build(model);
         var processor = new RepurposeWorkflowProcessor(
             store, new Workspaces(), new Ctas(), RepurposingRagAccess.From(_ => null), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
-            new RepurposeVpsHandoff(store, logs, media, notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
+            new RepurposeVpsHandoff(store, logs, media, notices, new WatchedWaits(), staging, NullLogger<RepurposeVpsHandoff>.Instance), notices, staging,
             new RepurposeWorkerSettings(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1), TimeProvider.System, new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
 
         var context = new DefaultHttpContext();
         context.Items[ApiCallerKeys.CallerItem] = RepurposingMediaSettings.Caller;
-        var reports = new MediaServerInternalController(new Workspaces(), store, notices, queue, NullLogger<MediaServerInternalController>.Instance)
+        var reports = new MediaServerInternalController(records, store, notices, queue, media, staging, NullLogger<MediaServerInternalController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = context },
         };
-        return new Harness(processor, reports, store, media, queue);
+        return new Harness(processor, reports, store, media, queue, records, staging, notices);
     }
 
     private static async Task ReportAsync(Harness h, string type, Guid stepLog, string? segments = null, IReadOnlyList<Guid>? clips = null)
@@ -348,6 +371,20 @@ public sealed class RepurposingVideoRunTests
         Assert.Equal(["From 9 days to 4", "Reconcile every day", "One account at a time"], shorts.Select(p => p.Title));
         Assert.All(shorts, p => Assert.Equal(PostPlatforms.YouTube, p.Platform));
         Assert.DoesNotContain(posts, p => p.PostType == PostTypes.ShortScript);
+
+        // Each clip was recorded as the run's AI-made video, named as the media server lists it, and announced so the app saves it.
+        Assert.Equal(clips, clips.Select(id => h.Records.Row(id)!.Id));
+        Assert.All(clips.Select((id, i) => (Row: h.Records.Row(id)!, Index: i)), clip =>
+        {
+            Assert.Equal((MediaFileKinds.Video, MediaOrigins.Ai, (Guid?)h.Store.Workflow.Id), (clip.Row.Kind, clip.Row.Origin, clip.Row.RunId));
+            Assert.Equal(($"Talk.mp4 (clip {clip.Index + 1})", "video/mp4"), (clip.Row.Name, clip.Row.ContentType));
+            Assert.NotNull(clip.Row.StoredAt);
+            Assert.Null(clip.Row.SavedToLibraryAt);
+        });
+        Assert.Equal(clips.Select(id => (id, MediaFileKinds.Video, MediaOrigins.Ai)), h.Notices.Made);
+
+        // The finished run puts its source and its clips to the staging rule.
+        Assert.Equal(clips.Prepend(Upload).Select(id => (RepurposeOrchestratorTests.WorkspaceId, id)), h.Staging.Asked);
     }
 
     [Fact]
@@ -403,6 +440,8 @@ public sealed class RepurposingVideoRunTests
 
         Assert.Null(h.Store.Completed);
         Assert.Contains("not on the media server", Assert.Single(h.Store.Failures), StringComparison.Ordinal);
+        // The failed run puts its source and its clips to the staging rule.
+        Assert.Equal(clips.Prepend(Upload).Select(id => (RepurposeOrchestratorTests.WorkspaceId, id)), h.Staging.Asked);
     }
 
     [Fact]
@@ -421,6 +460,88 @@ public sealed class RepurposingVideoRunTests
         Assert.IsType<AcceptedResult>(answer);
         Assert.Equal("The media server cut 2 clips for 3 Shorts.", Assert.Single(h.Store.Failures));
         Assert.Equal(AgentRunStatuses.Failed, h.Store.Workflow.Status);
+        Assert.Empty(h.Records.Rows);
+        // The failed run puts its upload to the staging rule.
+        Assert.Contains((RepurposeOrchestratorTests.WorkspaceId, Upload), h.Staging.Asked);
+    }
+
+    /// <summary>A run cut and waiting for its clips' report, with the clips the media server stored.</summary>
+    private static async Task<(Harness H, IReadOnlyList<Guid> Clips)> CutAsync()
+    {
+        var model = Writers(new RoutedModel().On(RepurposeSpecialists.Orchestrator, [.. Ingestion, .. Generation]), ShortsJson);
+        var h = Build(model);
+        await h.Processor.ProcessAsync(h.Store.Workflow.Id, default);
+        await ReportAsync(h, "transcription", h.Media.Transcriptions[^1].StepLog, Segments);
+        await h.Processor.ProcessAsync(h.Store.Workflow.Id, default);
+        return (h, h.Media.Cut());
+    }
+
+    private static Task<IActionResult> SliceReportAsync(Harness h, IReadOnlyList<Guid> clips) =>
+        h.Reports.MediaEvents(new MediaServerInternalController.MediaEvent(
+            "slice", RepurposeOrchestratorTests.WorkspaceId, RunId: h.Store.Workflow.Id, StepLogId: h.Media.Slices[^1].StepLog, State: "completed",
+            DerivedMediaIds: clips), default);
+
+    [Fact]
+    public async Task A_cut_report_whose_clips_the_media_server_cannot_list_is_503_and_nothing_is_written()
+    {
+        var (h, clips) = await CutAsync();
+        h.Media.ListFailure = StoreFailureCodes.MediaUnavailable;
+        var moves = h.Store.Moves.Count;
+
+        var answer = await SliceReportAsync(h, clips);
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, Assert.IsAssignableFrom<ObjectResult>(answer).StatusCode);
+        Assert.Empty(h.Records.Rows);
+        Assert.Empty(h.Notices.Made);
+        Assert.Equal(moves, h.Store.Moves.Count);
+        Assert.Empty(h.Store.Failures);
+        Assert.False(h.Queue.Reader.TryRead(out _));
+    }
+
+    [Fact]
+    public async Task A_cut_report_whose_clips_cannot_be_recorded_is_503_and_the_run_does_not_move()
+    {
+        var (h, clips) = await CutAsync();
+        h.Records.WriteRefusal = StoreFailureCodes.StoreUnavailable;
+        var moves = h.Store.Moves.Count;
+
+        var answer = await SliceReportAsync(h, clips);
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, Assert.IsAssignableFrom<ObjectResult>(answer).StatusCode);
+        Assert.Empty(h.Notices.Made);
+        Assert.Equal(moves, h.Store.Moves.Count);
+        Assert.Empty(h.Store.Failures);
+    }
+
+    [Fact]
+    public async Task A_cut_report_naming_a_file_the_server_does_not_list_as_a_clip_fails_the_run_and_records_nothing()
+    {
+        var (h, clips) = await CutAsync();
+
+        var answer = await SliceReportAsync(h, [clips[0], Upload, clips[2]]);
+
+        Assert.IsType<AcceptedResult>(answer);
+        Assert.Equal($"The media server reported clip {Upload}, which it does not list as a clip.", Assert.Single(h.Store.Failures));
+        Assert.Empty(h.Records.Rows);
+        Assert.Empty(h.Notices.Made);
+    }
+
+    [Fact]
+    public async Task A_cut_report_sent_again_after_the_run_could_not_move_records_each_clip_once()
+    {
+        var (h, clips) = await CutAsync();
+        h.Store.ResumeRefusal = StoreFailureCodes.StoreUnavailable;
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, Assert.IsAssignableFrom<ObjectResult>(await SliceReportAsync(h, clips)).StatusCode);
+        Assert.Equal(clips.Order(), h.Records.Rows.Select(r => r.Id).Order());
+
+        h.Store.ResumeRefusal = null;
+        Assert.IsType<AcceptedResult>(await SliceReportAsync(h, clips));
+
+        Assert.True(h.Queue.Reader.TryRead(out _));
+        Assert.Equal(clips.Order(), h.Records.Rows.Select(r => r.Id).Order());
+        Assert.All(h.Records.Rows, r => Assert.Equal(h.Store.Workflow.Id, r.RunId));
+        // Each report announces its clips; the app's save of a clip already saved under the same name is 204, so a second notice is harmless.
+        Assert.Equal([.. clips, .. clips], h.Notices.Made.Select(m => m.Media));
     }
 
     [Fact]

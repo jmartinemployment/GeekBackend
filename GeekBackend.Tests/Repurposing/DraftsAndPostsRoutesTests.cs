@@ -63,7 +63,7 @@ public class DraftsAndPostsRoutesTests
     private sealed class OneDraft(AgentRunDraft draft) : IAgentRunDraftStore
     {
         public AgentRunDraft Current { get; private set; } = draft;
-        public Result<bool>? DeleteAnswer { get; set; }
+        public Result<AgentRunDraft>? DeleteAnswer { get; set; }
 
         private bool Mine(Guid workspaceId, Guid draftId) => workspaceId == Current.WorkspaceId && draftId == Current.Id;
 
@@ -79,10 +79,10 @@ public class DraftsAndPostsRoutesTests
             return Task.FromResult(Result<AgentRunDraft>.Success(Current));
         }
 
-        public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default) =>
+        public Task<Result<AgentRunDraft>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default) =>
             Task.FromResult(DeleteAnswer ?? (Mine(workspaceId, draftId)
-                ? Result<bool>.Success(true)
-                : Result<bool>.Failure("No draft has that id.", StoreFailureCodes.NotFound)));
+                ? Result<AgentRunDraft>.Success(Current)
+                : Result<AgentRunDraft>.Failure("No draft has that id.", StoreFailureCodes.NotFound)));
 
         public Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
     }
@@ -138,15 +138,17 @@ public class DraftsAndPostsRoutesTests
         HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", Owner.ToString())], "test")) },
     };
 
-    private static MultiAgentRunsController Runs(AgentRun? run = null, OneDraft? drafts = null, RepurposingMediaTests.Heard? heard = null) =>
+    private static MultiAgentRunsController Runs(
+        AgentRun? run = null, OneDraft? drafts = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null) =>
         new(new OneWorkspace(), new OneRun(run ?? Run(RepurposeOutputs())), null!, drafts ?? new OneDraft(Carousel()), null!, null!,
-            Options.Create(new CompanyProfileOptions()), heard ?? new RepurposingMediaTests.Heard())
+            Options.Create(new CompanyProfileOptions()), heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls())
         {
             ControllerContext = SignedIn(),
         };
 
-    private static PostsController PostRoutes(OneDraft drafts, Posts? posts = null, Publishing? publishing = null, RepurposingMediaTests.Heard? heard = null) =>
-        new(new OneWorkspace(), drafts, posts ?? new Posts(), publishing ?? new Publishing(), heard ?? new RepurposingMediaTests.Heard())
+    private static PostsController PostRoutes(
+        OneDraft drafts, Posts? posts = null, Publishing? publishing = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null) =>
+        new(new OneWorkspace(), drafts, posts ?? new Posts(), publishing ?? new Publishing(), heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls())
         {
             ControllerContext = SignedIn(),
         };
@@ -249,9 +251,50 @@ public class DraftsAndPostsRoutesTests
         Assert.Equal([(carousel.Id, false), (carousel.Id, true)], heard.Drafts);
 
         Assert.Equal(404, StatusOf(await routes.UpdateDraft(Guid.NewGuid(), new UpdateDraftCommand(null, "Edited.", null), default)));
-        drafts.DeleteAnswer = Result<bool>.Failure("A post from this draft is scheduled or being sent.", StoreFailureCodes.Conflict);
+        drafts.DeleteAnswer = Result<AgentRunDraft>.Failure("A post from this draft is scheduled or being sent.", StoreFailureCodes.Conflict);
         Assert.Equal(409, StatusOf(await routes.DeleteDraft(carousel.Id, default)));
         Assert.Equal(2, heard.Drafts.Count);
+    }
+
+    [Fact]
+    public async Task A_deleted_draft_puts_its_file_to_the_staging_rule_and_a_refused_delete_does_not()
+    {
+        var shortVideo = YouTubeShort();
+        var drafts = new OneDraft(shortVideo);
+        var staging = new StagingCalls();
+        var routes = Runs(drafts: drafts, staging: staging);
+
+        drafts.DeleteAnswer = Result<AgentRunDraft>.Failure("A post from this draft is scheduled or being sent.", StoreFailureCodes.Conflict);
+        Assert.Equal(409, StatusOf(await routes.DeleteDraft(shortVideo.Id, default)));
+        Assert.Empty(staging.Asked);
+
+        drafts.DeleteAnswer = null;
+        var deleted = Assert.IsType<AgentRunDraft>(Assert.IsType<OkObjectResult>(await routes.DeleteDraft(shortVideo.Id, default)).Value);
+
+        Assert.Equal(shortVideo.Id, deleted.Id);
+        Assert.Equal([(WorkspaceId, shortVideo.MediaId!.Value)], staging.Asked);
+    }
+
+    [Fact]
+    public async Task A_deleted_draft_with_no_file_asks_the_staging_rule_nothing()
+    {
+        var carousel = Carousel();
+        var staging = new StagingCalls();
+
+        Assert.IsType<OkObjectResult>(await Runs(drafts: new OneDraft(carousel), staging: staging).DeleteDraft(carousel.Id, default));
+
+        Assert.Empty(staging.Asked);
+    }
+
+    [Fact]
+    public async Task A_rule_that_fails_never_changes_the_deletes_answer()
+    {
+        var shortVideo = YouTubeShort();
+        var staging = new StagingCalls { Answer = GeekAPI.Services.ContentCreator.MultiAgent.Media.MediaStagingOutcome.Failed };
+
+        Assert.IsType<OkObjectResult>(await Runs(drafts: new OneDraft(shortVideo), staging: staging).DeleteDraft(shortVideo.Id, default));
+
+        Assert.Single(staging.Asked);
     }
 
     // ----- Scheduling: a draft copied into a post -----
@@ -277,6 +320,23 @@ public class DraftsAndPostsRoutesTests
 
         Assert.IsType<OkObjectResult>(await routes.Delete(post.Id, default));
         Assert.Equal([post.Id], publishing.Forgotten);
+    }
+
+    [Fact]
+    public async Task An_unscheduled_post_puts_its_file_to_the_staging_rule_and_a_refused_delete_does_not()
+    {
+        var shortVideo = YouTubeShort();
+        var staging = new StagingCalls();
+        var routes = PostRoutes(new OneDraft(shortVideo), staging: staging);
+        var post = Assert.IsType<Post>(Assert.IsType<OkObjectResult>(await routes.Schedule(
+            Request(shortVideo.Id, Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3), new(YouTubePrivacies.Public, false, false)), default)).Value);
+        Assert.Empty(staging.Asked);
+
+        Assert.Equal(404, StatusOf(await routes.Delete(Guid.NewGuid(), default)));
+        Assert.Empty(staging.Asked);
+
+        Assert.IsType<OkObjectResult>(await routes.Delete(post.Id, default));
+        Assert.Equal([(WorkspaceId, shortVideo.MediaId!.Value)], staging.Asked);
     }
 
     [Fact]

@@ -33,8 +33,9 @@ public sealed record StartRepurposeRequest(
 /// <list type="bullet">
 /// <item>the source type is one whose whole run is built and tested from end to end, by the house practice that a new type gets a
 /// whole-run test before its gate opens;</item>
-/// <item>a video is one of the workspace's own uploads on the media server, an upload and not a clip cut from one; with no title given,
-/// the run is called by the file's name;</item>
+/// <item>a video is one of the workspace's own uploads on the media server, an upload and not a clip cut from one, and its record in
+/// the Media Library says it is a video (staging holds images and PDFs too); with no title given, the run is called by the file's
+/// name;</item>
 /// <item>an indexed project is RAG, which only the RAG owner's workspace may use (<see cref="RepurposingRagAccess"/>);</item>
 /// <item>the project is the person's own (<see cref="IGccOwnProjectRepository"/>; another person's answers not found, as one that
 /// does not exist does);</item>
@@ -51,6 +52,7 @@ public sealed class RepurposeWorkflowStarter(
     HttpGccRepository projects,
     IContentPageAddress addresses,
     IVpsMediaClient media,
+    IStagedMediaStore staged,
     RepurposeWorkQueue queue,
     IAgentRunNotifier notifier,
     ILogger<RepurposeWorkflowStarter> logger)
@@ -85,6 +87,15 @@ public sealed class RepurposeWorkflowStarter(
             var upload = listed.Value!.Media.FirstOrDefault(m => m.MediaId == mediaId && m.Kind == MediaKinds.Source);
             if (upload is null)
                 return Result<AgentRun>.Failure("That video is not one of this workspace's uploads.", StoreFailureCodes.NotFound);
+
+            // Staging holds images and PDFs as well as videos: only a file recorded as a video is transcribed and cut.
+            var file = await staged.GetAsync(workspaceId, mediaId, ct).ConfigureAwait(false);
+            if (!file.IsSuccess && file.ErrorCode != StoreFailureCodes.NotFound)
+                return Result<AgentRun>.Failure(file.Error ?? "The file's record could not be read.", file.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
+            if (!file.IsSuccess)
+                return Invalid("That file is not a video: GeekAPI has no record of it as one, so a video run cannot start from it.");
+            if (file.Value!.Kind != MediaFileKinds.Video)
+                return Invalid($"That file is not a video: it is recorded as {(file.Value.Kind == MediaFileKinds.Image ? "an image" : "a PDF")}, so a video run cannot start from it.");
             if (string.IsNullOrWhiteSpace(title)) title = upload.Name;
         }
 

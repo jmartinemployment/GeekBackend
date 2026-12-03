@@ -80,8 +80,8 @@ public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStor
     Task<Result<AgentRunDraft>> IAgentRunDraftStore.UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct) =>
         SendAsync<AgentRunDraft>(workspaceId, HttpMethod.Patch, $"repo/content-creator/drafts/{draftId}", command, ct);
 
-    Task<Result<bool>> IAgentRunDraftStore.DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
-        SendAsync<bool>(workspaceId, HttpMethod.Delete, $"repo/content-creator/drafts/{draftId}", null, ct);
+    Task<Result<AgentRunDraft>> IAgentRunDraftStore.DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
+        SendAsync<AgentRunDraft>(workspaceId, HttpMethod.Delete, $"repo/content-creator/drafts/{draftId}", null, ct);
 
     // ----- CTA library -----
 

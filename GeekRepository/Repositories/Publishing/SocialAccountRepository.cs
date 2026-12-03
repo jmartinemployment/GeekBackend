@@ -123,19 +123,20 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
             if (sending) return Conflict<DisconnectedSocialAccount>(Sending);
 
             // A scheduled post cannot be sent without its account, so it goes with it; its draft stays.
-            var removed = (await conn.QueryAsync<Guid>(new CommandDefinition("""
+            var removed = (await conn.QueryAsync<(Guid Id, Guid? MediaId)>(new CommandDefinition("""
                 DELETE FROM geek_publishing.posts
                  WHERE workspace_id = @workspaceId
                    AND account_id = @accountId
                    AND status = 'scheduled'
-                RETURNING id;
+                RETURNING id, media_id;
                 """, new { workspaceId, accountId }, tx, cancellationToken: ct))).ToList();
 
             await conn.ExecuteAsync(new CommandDefinition(
                 "DELETE FROM geek_publishing.social_accounts WHERE id = @accountId AND workspace_id = @workspaceId;",
                 new { workspaceId, accountId }, tx, cancellationToken: ct));
             await tx.CommitAsync(ct);
-            return Result<DisconnectedSocialAccount>.Success(new DisconnectedSocialAccount(accountId, removed));
+            return Result<DisconnectedSocialAccount>.Success(new DisconnectedSocialAccount(
+                accountId, removed.Select(r => r.Id).ToList(), removed.Select(r => r.MediaId).OfType<Guid>().Distinct().ToList()));
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation && ex.ConstraintName == "ck_posts_under_way_account")
         {

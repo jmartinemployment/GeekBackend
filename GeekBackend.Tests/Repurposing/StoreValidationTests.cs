@@ -621,4 +621,112 @@ public sealed class StoreValidationTests
         Assert.DoesNotContain(PostTypes.Article, PostTypes.Publishable);
         Assert.DoesNotContain(PostTypes.ShortScript, PostTypes.Publishable);
     }
+
+    // ----- The Media Library -----
+
+    private static MediaLibraryRepository Libraries() => new(new NoDatabase(), NullLogger<MediaLibraryRepository>.Instance);
+    private static StagedMediaRepository Staged() => new(new NoDatabase(), NullLogger<StagedMediaRepository>.Instance);
+
+    public static TheoryData<SetMediaLibraryCommand> BadLocations => new()
+    {
+        new SetMediaLibraryCommand(null, "vol"),
+        new SetMediaLibraryCommand(" ", "vol"),
+        new SetMediaLibraryCommand(new string('a', MediaLibraryLimits.MaxLocationCharacters + 1), "vol"),
+        new SetMediaLibraryCommand("/Volumes/Seagate\nlibrary", "vol"),
+        new SetMediaLibraryCommand("/Volumes/Seagate/library", null),
+        new SetMediaLibraryCommand("/Volumes/Seagate/library", " "),
+        new SetMediaLibraryCommand("/Volumes/Seagate/library", new string('v', MediaLibraryLimits.MaxVolumeIdCharacters + 1)),
+    };
+
+    [Theory]
+    [MemberData(nameof(BadLocations))]
+    public Task A_library_location_is_a_folders_path_and_its_drives_identity_within_their_widths(SetMediaLibraryCommand command) =>
+        AssertInvalid(Libraries().SetAsync(Workspace, command));
+
+    [Fact]
+    public async Task A_library_location_is_read_and_set_for_a_named_workspace_only()
+    {
+        await AssertInvalid(Libraries().GetAsync(Guid.Empty));
+        await AssertInvalid(Libraries().SetAsync(Guid.Empty, new SetMediaLibraryCommand("/Volumes/Seagate/library", "vol")));
+        await AssertInvalid(Libraries().SetAsync(Workspace, null!));
+    }
+
+    public static TheoryData<RecordUploadCommand> BadUploads => new()
+    {
+        new RecordUploadCommand(Guid.Empty, MediaFileKinds.Video, "talk.mp4", "video/mp4", null),
+        new RecordUploadCommand(Media, "audio", "talk.mp3", "audio/mpeg", null),
+        new RecordUploadCommand(Media, MediaFileKinds.Video, " ", "video/mp4", null),
+        new RecordUploadCommand(Media, MediaFileKinds.Video, new string('a', MediaLibraryLimits.MaxNameCharacters + 1), "video/mp4", null),
+        new RecordUploadCommand(Media, MediaFileKinds.Video, "talk\u0001.mp4", "video/mp4", null),
+        new RecordUploadCommand(Media, MediaFileKinds.Video, "talk.mp4", " ", null),
+        new RecordUploadCommand(Media, MediaFileKinds.Video, "talk.mp4", new string('a', MediaLibraryLimits.MaxContentTypeCharacters + 1), null),
+        new RecordUploadCommand(Media, MediaFileKinds.Video, "talk.mp4", "video/mp4", " "),
+        new RecordUploadCommand(Media, MediaFileKinds.Video, "talk.mp4", "video/mp4", "/Volumes/Seagate/library/video/talk.mp4"),
+        new RecordUploadCommand(Media, MediaFileKinds.Video, "talk.mp4", "video/mp4", "E:\\library\\talk.mp4"),
+        new RecordUploadCommand(Media, MediaFileKinds.Video, "talk.mp4", "video/mp4", "video/../../talk.mp4"),
+    };
+
+    [Theory]
+    [MemberData(nameof(BadUploads))]
+    public Task A_persons_file_is_recorded_only_with_its_id_kind_plain_name_and_type_and_a_library_name_inside_the_library(RecordUploadCommand command) =>
+        AssertInvalid(Staged().RecordUploadAsync(Workspace, command));
+
+    private static MadeMedia Clip(Guid? id = null, string kind = MediaFileKinds.Video) => new(id ?? Guid.NewGuid(), kind, "Talk.mp4 (clip 1)", "video/mp4");
+
+    public static TheoryData<RecordMadeMediaCommand> BadMade => new()
+    {
+        new RecordMadeMediaCommand(Workflow, []),
+        new RecordMadeMediaCommand(Workflow, Enumerable.Range(0, StagedMediaRepository.MaxMadeFiles + 1).Select(_ => Clip()).ToList()),
+        new RecordMadeMediaCommand(Guid.Empty, [Clip()]),
+        new RecordMadeMediaCommand(Workflow, [Clip(Guid.Empty)]),
+        new RecordMadeMediaCommand(Workflow, [Clip(Media), Clip(Media)]),
+        new RecordMadeMediaCommand(Workflow, [Clip(kind: "audio")]),
+        new RecordMadeMediaCommand(Workflow, [new MadeMedia(Media, MediaFileKinds.Video, "", "video/mp4")]),
+    };
+
+    [Theory]
+    [MemberData(nameof(BadMade))]
+    public Task Files_ai_made_are_recorded_one_to_fifty_at_a_time_each_named_once_and_plainly(RecordMadeMediaCommand command) =>
+        AssertInvalid(Staged().RecordMadeAsync(Workspace, command));
+
+    [Fact]
+    public async Task Each_call_on_one_staged_file_names_its_workspace_and_the_file()
+    {
+        foreach (var (workspace, media) in new[] { (Guid.Empty, Media), (Workspace, Guid.Empty) })
+        {
+            await AssertInvalid(Staged().GetAsync(workspace, media));
+            await AssertInvalid(Staged().MarkStoredAsync(workspace, media));
+            await AssertInvalid(Staged().MarkSavedAsync(workspace, media, new MarkSavedCommand("video/talk.mp4")));
+            await AssertInvalid(Staged().MarkStagingDeletedAsync(workspace, media));
+        }
+
+        await AssertInvalid(Staged().RecordUploadAsync(Guid.Empty, new RecordUploadCommand(Media, MediaFileKinds.Video, "talk.mp4", "video/mp4", null)));
+        await AssertInvalid(Staged().RecordMadeAsync(Guid.Empty, new RecordMadeMediaCommand(Workflow, [Clip()])));
+        await AssertInvalid(Staged().ListUnsavedAsync(Guid.Empty));
+        await AssertInvalid(Staged().RecordUploadAsync(Workspace, null!));
+        await AssertInvalid(Staged().RecordMadeAsync(Workspace, null!));
+        await AssertInvalid(Staged().MarkSavedAsync(Workspace, Media, null!));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    [InlineData("/video/talk.mp4")]
+    [InlineData("\\video\\talk.mp4")]
+    [InlineData("C:talk.mp4")]
+    [InlineData("..")]
+    [InlineData("video/.../talk.mp4")]
+    [InlineData("video/talk\t.mp4")]
+    [InlineData("video/")]
+    public Task A_saved_name_is_a_file_inside_the_library(string? libraryName) =>
+        AssertInvalid(Staged().MarkSavedAsync(Workspace, Media, new MarkSavedCommand(libraryName)));
+
+    [Theory]
+    [InlineData("video/talk.mp4")]
+    [InlineData("video\\2026\\talk.mp4")]
+    [InlineData("Images/..hidden.png")]
+    [InlineData("video/talk..mp4")]
+    [InlineData("Documents/carousel 1.pdf")]
+    public void A_name_inside_the_library_is_taken_however_its_separators_are_written(string libraryName) =>
+        Assert.Null(MediaLibraryLimits.LibraryNameProblem(libraryName));
 }

@@ -1,3 +1,4 @@
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Security;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -26,18 +27,52 @@ public static class MediaUploadToken
     public const string QuotaClaim = "quota_bytes";
     public const string NameClaim = "name";
 
-    /// <summary>The largest file one upload may be: 10 GB, the limit Caddy puts on a request body in front of the server.</summary>
+    /// <summary>
+    /// The largest file one upload may be: 10 GB, the limit Caddy puts on a request body in front of the server, and the most a video
+    /// may be.
+    /// </summary>
     public const long MaxUploadBytes = 10_000_000_000;
+
+    /// <summary>The most an image (an ad among them) may be.</summary>
+    public const long MaxImageBytes = 50_000_000;
+
+    /// <summary>The most a PDF may be.</summary>
+    public const long MaxPdfBytes = 100_000_000;
 
     /// <summary>The longest file name kept with an upload, after any folder in it is dropped.</summary>
     public const int MaxNameCharacters = 255;
 
-    /// <summary>The kinds of file a video source may be. The server refuses any other.</summary>
-    public static readonly IReadOnlySet<string> ContentTypes = new HashSet<string>(StringComparer.Ordinal)
+    /// <summary>
+    /// Every kind of file staging takes, each with its kind: videos, images (an ad is a PNG or JPEG) and PDFs. The media server's
+    /// <c>geek-social-vps/media/token.js</c> <c>CONTENT_TYPES</c> is this same list, and a test on each side holds it to these nine.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> KindByContentType = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        "video/mp4",
-        "video/quicktime",
-        "video/webm",
+        ["video/mp4"] = MediaFileKinds.Video,
+        ["video/quicktime"] = MediaFileKinds.Video,
+        ["video/webm"] = MediaFileKinds.Video,
+        ["image/png"] = MediaFileKinds.Image,
+        ["image/jpeg"] = MediaFileKinds.Image,
+        ["image/webp"] = MediaFileKinds.Image,
+        ["image/avif"] = MediaFileKinds.Image,
+        ["image/gif"] = MediaFileKinds.Image,
+        ["application/pdf"] = MediaFileKinds.Pdf,
+    };
+
+    /// <summary>The content types the server takes. It refuses any other.</summary>
+    public static readonly IReadOnlySet<string> ContentTypes = new HashSet<string>(KindByContentType.Keys, StringComparer.Ordinal);
+
+    /// <summary>The kind of a content type staging takes, or null for one it does not.</summary>
+    public static string? KindOf(string? contentType) =>
+        contentType is not null && KindByContentType.TryGetValue(contentType, out var kind) ? kind : null;
+
+    /// <summary>The most one upload of <paramref name="kind"/> may be.</summary>
+    public static long MaxBytesFor(string kind) => kind switch
+    {
+        MediaFileKinds.Video => MaxUploadBytes,
+        MediaFileKinds.Image => MaxImageBytes,
+        MediaFileKinds.Pdf => MaxPdfBytes,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a kind of staged file."),
     };
 }
 
@@ -117,8 +152,8 @@ public sealed class MediaUploadTokenSigner
     {
         var credentials = _credentials ?? throw new InvalidOperationException(RepurposingMediaSettings.Unconfigured);
         if (workspaceId == Guid.Empty || mediaId == Guid.Empty) throw new ArgumentException("An upload token names a workspace and a file.");
-        if (!MediaUploadToken.ContentTypes.Contains(contentType)) throw new ArgumentException($"{contentType} is not a content type the media server takes.", nameof(contentType));
-        if (maxBytes is <= 0 or > MediaUploadToken.MaxUploadBytes) throw new ArgumentOutOfRangeException(nameof(maxBytes), maxBytes, "Not a size one upload may be.");
+        if (MediaUploadToken.KindOf(contentType) is not { } kind) throw new ArgumentException($"{contentType} is not a content type the media server takes.", nameof(contentType));
+        if (maxBytes <= 0 || maxBytes > MediaUploadToken.MaxBytesFor(kind)) throw new ArgumentOutOfRangeException(nameof(maxBytes), maxBytes, "Not a size one upload of its kind may be.");
         if (quotaBytes <= 0) throw new ArgumentOutOfRangeException(nameof(quotaBytes), quotaBytes, "A quota is more than nothing.");
 
         var now = _time.GetUtcNow();

@@ -99,6 +99,7 @@ public class RepurposeWorkflowStarterTests
         public int Sent { get; private set; }
         public Task RunProgressAsync(Guid workspaceId, Guid runId, string status, string currentStep, long? stepLogSeq, CancellationToken ct) { Sent++; return Task.CompletedTask; }
         public Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
+        public Task MediaMadeAsync(Guid workspaceId, Guid mediaId, string kind, string origin, CancellationToken ct) => throw new NotSupportedException();
         public Task DraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
         public Task DraftRemovedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -134,20 +135,38 @@ public class RepurposeWorkflowStarterTests
 
     private static readonly Guid Upload = Guid.Parse("dddddddd-0000-0000-0000-00000000000d");
     private static readonly Guid Clip = Guid.Parse("dddddddd-0000-0000-0000-0000000000c1");
+    private static readonly Guid AnAd = Guid.Parse("dddddddd-0000-0000-0000-0000000000a1");
+    private static readonly Guid ADeck = Guid.Parse("dddddddd-0000-0000-0000-0000000000a2");
+    private static readonly Guid Unrecorded = Guid.Parse("dddddddd-0000-0000-0000-0000000000a3");
 
     private static IReadOnlyList<MediaItem> TheUploads() =>
     [
         new(Upload, MediaKinds.Source, "video/mp4", 1_000, "Close faster talk.mp4", DateTimeOffset.UtcNow),
         new(Clip, MediaKinds.Derived, "video/mp4", 100, "Close faster talk.mp4 (clip 1)", DateTimeOffset.UtcNow),
+        new(AnAd, MediaKinds.Source, "image/png", 100, "Spring ad.png", DateTimeOffset.UtcNow),
+        new(ADeck, MediaKinds.Source, "application/pdf", 100, "Close faster.pdf", DateTimeOffset.UtcNow),
+        new(Unrecorded, MediaKinds.Source, "video/mp4", 100, "Old talk.mp4", DateTimeOffset.UtcNow),
     ];
 
+    /// <summary>The Media Library's records of the uploads: the talk a video, the ad an image, the deck a PDF; the old talk has none.</summary>
+    private static StagedFiles TheRecords()
+    {
+        var files = new StagedFiles();
+        files.Put(StagedFiles.File(Workspace, Upload, name: "Close faster talk.mp4"));
+        files.Put(StagedFiles.File(Workspace, AnAd, MediaFileKinds.Image, name: "Spring ad.png", contentType: "image/png"));
+        files.Put(StagedFiles.File(Workspace, ADeck, MediaFileKinds.Pdf, name: "Close faster.pdf", contentType: "application/pdf"));
+        return files;
+    }
+
     private sealed record Harness(
-        RepurposeWorkflowStarter Starter, RecordingWorkflows Workflows, OwnProjects Projects, Addresses Addresses, RepurposeWorkQueue Queue, RecordingNotifier Notifier);
+        RepurposeWorkflowStarter Starter, RecordingWorkflows Workflows, OwnProjects Projects, Addresses Addresses, RepurposeWorkQueue Queue, RecordingNotifier Notifier,
+        StagedFiles Records);
 
     private static Harness Build(
         Guid? ragOwner = null, GccArtifactDto? page = null, string? address = "https://www.geekatyourspot.com/cloud-costs", bool storeFails = false,
         string? agentProvider = "OpenAi", string? mediaFailure = null)
     {
+        var records = TheRecords();
         var workflows = new RecordingWorkflows();
         var projects = new OwnProjects();
         var addresses = new Addresses(address);
@@ -158,8 +177,8 @@ public class RepurposeWorkflowStarterTests
             NullLogger<HttpGccRepository>.Instance);
         var agents = GeekAPI.Services.ContentCreator.MultiAgent.Agents.RepurposingAgentSettings.From(_ => agentProvider);
         var starter = new RepurposeWorkflowStarter(
-            workflows, rag, agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance);
-        return new Harness(starter, workflows, projects, addresses, queue, notifier);
+            workflows, rag, agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), records, queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance);
+        return new Harness(starter, workflows, projects, addresses, queue, notifier, records);
     }
 
     private static StartRepurposeRequest Rag(Guid? page = null) => new(AgentRunSourceTypes.RagProject, Project, "For accountants", page, null, null, null);
@@ -236,6 +255,33 @@ public class RepurposeWorkflowStarterTests
             Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
             AssertNothingStarted(h);
         }
+    }
+
+    [Theory]
+    [InlineData("dddddddd-0000-0000-0000-0000000000a1", "That file is not a video: it is recorded as an image, so a video run cannot start from it.")]
+    [InlineData("dddddddd-0000-0000-0000-0000000000a2", "That file is not a video: it is recorded as a PDF, so a video run cannot start from it.")]
+    [InlineData("dddddddd-0000-0000-0000-0000000000a3", "That file is not a video: GeekAPI has no record of it as one, so a video run cannot start from it.")]
+    public async Task A_video_run_from_a_staged_file_that_is_not_recorded_as_a_video_is_refused_as_invalid(string media, string refusal)
+    {
+        var h = Build();
+
+        var result = await h.Starter.StartAsync(Workspace, Other, Video(Guid.Parse(media)), default);
+
+        Assert.Equal((StoreFailureCodes.InvalidRequest, refusal), (result.ErrorCode, result.Error));
+        Assert.Equal(StatusCodes.Status400BadRequest, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(result.ErrorCode));
+        AssertNothingStarted(h);
+    }
+
+    [Fact]
+    public async Task A_video_whose_record_cannot_be_read_is_refused_with_the_stores_failure()
+    {
+        var h = Build();
+        h.Records.ReadRefusal = StoreFailureCodes.StoreUnavailable;
+
+        var result = await h.Starter.StartAsync(Workspace, Other, Video(Upload), default);
+
+        Assert.Equal(StoreFailureCodes.StoreUnavailable, result.ErrorCode);
+        AssertNothingStarted(h);
     }
 
     [Fact]

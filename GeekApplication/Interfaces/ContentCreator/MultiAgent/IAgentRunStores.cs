@@ -79,8 +79,11 @@ public interface IAgentRunDraftStore
     /// <summary>Edits the draft. A post already scheduled from it keeps the copy it was scheduled with.</summary>
     Task<Result<AgentRunDraft>> UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default);
 
-    /// <summary>Deletes the draft; a conflict while one of its posts is scheduled or being sent. Its other posts keep their copy.</summary>
-    Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default);
+    /// <summary>
+    /// Deletes the draft and answers it as it was; a conflict while one of its posts is scheduled or being sent. Its other posts keep
+    /// their copy.
+    /// </summary>
+    Task<Result<AgentRunDraft>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default);
 }
 
 /// <summary>content_creator.ctas: one workspace's CTA library, the addresses a long-form article may link to.</summary>

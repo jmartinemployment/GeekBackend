@@ -82,7 +82,8 @@ public sealed class RepurposeVpsWatchdogTests
         public Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private static (RepurposeVpsWatchdog Watchdog, Waits Store, RepurposingMediaTests.Heard Heard, FakeTimeProvider Clock, Stops Stops) Build(Waits? store = null)
+    private static (RepurposeVpsWatchdog Watchdog, Waits Store, RepurposingMediaTests.Heard Heard, FakeTimeProvider Clock, Stops Stops) Build(
+        Waits? store = null, StagingCalls? staging = null)
     {
         store ??= new Waits();
         var heard = new RepurposingMediaTests.Heard();
@@ -91,6 +92,7 @@ public sealed class RepurposeVpsWatchdogTests
         var services = new ServiceCollection()
             .AddSingleton<IAgentRunStore>(store)
             .AddSingleton<IAgentRunNotifier>(heard)
+            .AddSingleton<GeekAPI.Services.ContentCreator.MultiAgent.Media.IMediaStaging>(staging ?? new StagingCalls())
             .BuildServiceProvider();
         var settings = new RepurposeWorkerSettings(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1);
         var watchdog = new RepurposeVpsWatchdog(services.GetRequiredService<IServiceScopeFactory>(), settings, clock, stops, NullLogger<RepurposeVpsWatchdog>.Instance);
@@ -102,7 +104,8 @@ public sealed class RepurposeVpsWatchdogTests
     [Fact]
     public async Task A_wait_past_the_limit_fails_the_run_saying_why_and_tells_the_screen()
     {
-        var (watchdog, store, heard, clock, _) = Build();
+        var staging = new StagingCalls();
+        var (watchdog, store, heard, clock, _) = Build(staging: staging);
         var wait = Wait(Noon);
 
         watchdog.Watch(wait);
@@ -121,6 +124,8 @@ public sealed class RepurposeVpsWatchdogTests
             command.Error);
         Assert.Equal((wait.Id, AgentRunStatuses.Failed, AgentRunSteps.VpsTranscription), Assert.Single(heard.Progress));
         Assert.Equal(0, watchdog.Armed);
+        // The failed run puts its upload to the staging rule.
+        Assert.Equal(Workspace, Assert.Single(staging.Asked).Workspace);
     }
 
     [Fact]

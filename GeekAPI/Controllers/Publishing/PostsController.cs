@@ -1,4 +1,5 @@
 using GeekAPI.Auth;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Publishing.Sending;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
@@ -27,7 +28,8 @@ public sealed class PostsController(
     IAgentRunDraftStore drafts,
     IPostStore posts,
     IPublishSchedule publishing,
-    IPublishingNotifier notifier) : ControllerBase
+    IPublishingNotifier notifier,
+    IMediaStaging staging) : ControllerBase
 {
     /// <summary>
     /// A YouTube Short's three answers as the form sends them. Each is nullable so a missing answer is refused with its question, never
@@ -109,7 +111,7 @@ public sealed class PostsController(
 
     /// <summary>
     /// Deletes a post: a scheduled one (unscheduling it, its timers dropped) or a failed one. The draft stays. 409 for a post being sent
-    /// or sent.
+    /// or sent. Then the staging rule runs for the post's file; its outcome never changes this answer.
     /// </summary>
     [HttpDelete("{postId:guid}")]
     public async Task<IActionResult> Delete(Guid postId, CancellationToken ct)
@@ -121,6 +123,7 @@ public sealed class PostsController(
         {
             publishing.Forget(postId);
             await notifier.PostRemovedAsync(workspace.Id, postId, ct);
+            if (deleted.Value!.MediaId is { } mediaId) await staging.ClearIfDoneAsync(workspace.Id, mediaId, ct);
         }
 
         return Answer(this, deleted);

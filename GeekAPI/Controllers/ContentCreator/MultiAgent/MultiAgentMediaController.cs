@@ -16,10 +16,12 @@ using Microsoft.AspNetCore.Mvc;
 namespace GeekAPI.Controllers.ContentCreator.MultiAgent;
 
 /// <summary>
-/// The signed-in person's files on the media server (api/geek-content-creator/media), Content Creator's scope or Geek-Social-v2's. The workspace is always the one the person owns, found from
-/// the token's subject, so a route can never name another workspace's files. The media server is the record of what is stored; GeekAPI
-/// signs the token an upload needs and refuses a delete while a run or a post still uses the file. Without a media server set up,
-/// every route answers 503 not_configured.
+/// The signed-in person's files on the media server (api/geek-content-creator/media), Content Creator's scope or Geek-Social-v2's. The
+/// workspace is always the one the person owns, found from the token's subject, so a route can never name another workspace's files.
+/// The media server is staging, of every kind of file: GeekAPI signs the token an upload needs and records the file as it does; lists
+/// the files not yet in the Media Library, with where the app puts each and the address to fetch it from; records a file saved there;
+/// and deletes a file only once it is in the library and nothing still uses it. Without a media server set up, every route answers 503
+/// not_configured.
 /// </summary>
 [ApiController]
 [Route("api/geek-content-creator/media")]
@@ -27,12 +29,17 @@ namespace GeekAPI.Controllers.ContentCreator.MultiAgent;
 public sealed class MultiAgentMediaController(
     IWorkspaceStore workspaces,
     IMediaReferenceStore references,
+    IStagedMediaStore staged,
+    IMediaStaging staging,
     IVpsMediaClient media,
     MediaUploadTokenSigner signer,
     RepurposingMediaSettings settings) : ControllerBase
 {
-    /// <summary>What the uploader sends before an upload: the file's name, its type and its exact size.</summary>
-    public sealed record UploadTokenRequest(string? FileName, string? ContentType, long? Bytes);
+    /// <summary>
+    /// What the uploader sends before an upload: the file's name, its type and its exact size, and, when the app staged it from the
+    /// library, its path there (relative to the library's location), so it is recorded as saved at once.
+    /// </summary>
+    public sealed record UploadTokenRequest(string? FileName, string? ContentType, long? Bytes, string? LibraryName = null);
 
     /// <summary>Where and with what to send the file. The token is good for one file, this one, until <see cref="ExpiresAt"/>.</summary>
     public sealed record UploadTokenView(Guid MediaId, string UploadUrl, string Token, DateTimeOffset ExpiresAt, long MaxBytes);
@@ -41,22 +48,38 @@ public sealed class MultiAgentMediaController(
     public sealed record MediaView(IReadOnlyList<MediaItem> Media, long UsedBytes, long QuotaBytes);
 
     /// <summary>
-    /// A token for one upload. Refused when the type is not a video the server takes, the size is not one an upload may be, or the file
-    /// would take the workspace past its quota as the server counts it now; the server checks the quota again as the file arrives.
+    /// One file the media server has that is not yet in the library: who made it, the library folder the app puts it in, and the signed,
+    /// one-hour address to fetch it from.
+    /// </summary>
+    public sealed record UnsavedMedia(
+        Guid MediaId, string Kind, string Origin, string Name, string ContentType, string Folder, string FetchUrl, DateTimeOffset FetchExpiresAt);
+
+    public sealed record UnsavedView(IReadOnlyList<UnsavedMedia> Media);
+
+    /// <summary>The file's path inside the library, relative to its location.</summary>
+    public sealed record SavedRequest(string? LibraryName);
+
+    /// <summary>
+    /// A token for one upload, of any kind staging takes, and the file's record, written before the token is answered. Refused when the
+    /// type is not one the server takes, the size is not one an upload of its kind may be, the library name is not a path inside the
+    /// library, or the file would take the workspace past its quota as the server counts it now; the server checks the quota again as
+    /// the file arrives.
     /// </summary>
     [HttpPost("upload-tokens")]
     public async Task<IActionResult> CreateUploadToken([FromBody] UploadTokenRequest? request, CancellationToken ct)
     {
         if (!settings.Configured) return Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
         if (request is null) return Failure("Say which file is being uploaded.", StoreFailureCodes.InvalidRequest);
-        if (request.ContentType is not { } contentType || !MediaUploadToken.ContentTypes.Contains(contentType))
+        if (MediaUploadToken.KindOf(request.ContentType) is not { } kind)
             return Failure($"The file is one of {string.Join(", ", MediaUploadToken.ContentTypes.Order())}.", StoreFailureCodes.InvalidRequest);
         if (request.Bytes is not { } bytes || bytes <= 0)
             return Failure("The file's size is a number of bytes above nothing.", StoreFailureCodes.InvalidRequest);
-        if (bytes > MediaUploadToken.MaxUploadBytes)
-            return Failure($"One upload is at most {Gigabytes(MediaUploadToken.MaxUploadBytes)}.", StoreFailureCodes.InvalidRequest);
+        if (bytes > MediaUploadToken.MaxBytesFor(kind))
+            return Failure($"One upload of a {kind} is at most {Size(MediaUploadToken.MaxBytesFor(kind))}.", StoreFailureCodes.InvalidRequest);
         if (NameOf(request.FileName) is not { } name)
             return Failure($"The file's name is 1 to {MediaUploadToken.MaxNameCharacters} characters with no control characters.", StoreFailureCodes.InvalidRequest);
+        if (request.LibraryName is not null && MediaLibraryLimits.LibraryNameProblem(request.LibraryName) is { } named)
+            return Failure(named, StoreFailureCodes.InvalidRequest);
 
         var (workspace, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
@@ -66,12 +89,16 @@ public sealed class MultiAgentMediaController(
         if (stored.Value!.UsedBytes + bytes > workspace.StorageQuotaBytes)
         {
             return Failure(
-                $"That file would take your workspace past its {Gigabytes(workspace.StorageQuotaBytes)}: {Gigabytes(stored.Value.UsedBytes)} is in use. "
-                + "Delete files you no longer need on Uploads, then try again.",
+                $"That file would take your workspace past its {Size(workspace.StorageQuotaBytes)}: {Size(stored.Value.UsedBytes)} is in use. "
+                + "Delete files you no longer need on the Media Server page, then try again.",
                 StoreFailureCodes.Conflict);
         }
 
         var mediaId = Guid.NewGuid();
+        var contentType = request.ContentType!;
+        var recorded = await staged.RecordUploadAsync(workspace.Id, new RecordUploadCommand(mediaId, kind, name, contentType, request.LibraryName), ct);
+        if (!recorded.IsSuccess) return Failure(recorded.Error, recorded.ErrorCode);
+
         var signed = signer.Create(workspace.Id, mediaId, contentType, bytes, workspace.StorageQuotaBytes, name);
         return Ok(new UploadTokenView(mediaId, new Uri(settings.BaseUrl!, "upload").AbsoluteUri, signed.Token, signed.ExpiresAt, bytes));
     }
@@ -89,7 +116,55 @@ public sealed class MultiAgentMediaController(
             : Failure(stored.Error, stored.ErrorCode);
     }
 
-    /// <summary>Deletes one of the person's files. 409 while a run that has not finished or a post that has not been published uses it.</summary>
+    /// <summary>
+    /// Every file the media server has whole that is not yet in the Media Library, a person's included (one sent from outside the
+    /// library is saved too, so nothing exists only in staging), oldest first. Each says the library folder the app puts it in and
+    /// carries the signed, one-hour address to fetch it from.
+    /// </summary>
+    [HttpGet("unsaved")]
+    public async Task<IActionResult> Unsaved(CancellationToken ct)
+    {
+        if (!settings.Configured) return Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        var (workspace, refusal) = await WorkspaceAsync(ct);
+        if (refusal is not null) return refusal;
+
+        var unsaved = await staged.ListUnsavedAsync(workspace!.Id, ct);
+        if (!unsaved.IsSuccess) return Failure(unsaved.Error, unsaved.ErrorCode);
+
+        var files = unsaved.Value!.Select(file =>
+        {
+            var fetch = signer.CreateFetchAddress(workspace.Id, file.Id);
+            return new UnsavedMedia(file.Id, file.Kind, file.Origin, file.Name, file.ContentType, MediaLibraryFolders.For(file.Kind, file.Origin),
+                fetch.Address.AbsoluteUri, fetch.ExpiresAt);
+        }).ToList();
+        return Ok(new UnsavedView(files));
+    }
+
+    /// <summary>
+    /// The app saved the file into the library under <see cref="SavedRequest.LibraryName"/>. 204; the same name again is 204; another
+    /// name is 409. Then the staging rule runs for the file; its outcome never changes this answer.
+    /// </summary>
+    [HttpPost("{mediaId:guid}/saved")]
+    public async Task<IActionResult> Saved(Guid mediaId, [FromBody] SavedRequest? request, CancellationToken ct)
+    {
+        if (!settings.Configured) return Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        if (MediaLibraryLimits.LibraryNameProblem(request?.LibraryName) is { } problem) return Failure(problem, StoreFailureCodes.InvalidRequest);
+
+        var (workspace, refusal) = await WorkspaceAsync(ct);
+        if (refusal is not null) return refusal;
+
+        var saved = await staged.MarkSavedAsync(workspace!.Id, mediaId, new MarkSavedCommand(request!.LibraryName), ct);
+        if (!saved.IsSuccess) return Failure(saved.Error, saved.ErrorCode);
+
+        await staging.ClearIfDoneAsync(workspace.Id, mediaId, ct);
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Deletes one of the person's files from the media server. 409 while the file is not yet in the Media Library, has not finished
+    /// arriving, or is still used by a run that has not finished or a post that has not been published; 404 for a file GeekAPI has no
+    /// record of, or one already gone from staging. The record says when it was deleted.
+    /// </summary>
     [HttpDelete("{mediaId:guid}")]
     public async Task<IActionResult> Delete(Guid mediaId, CancellationToken ct)
     {
@@ -97,13 +172,35 @@ public sealed class MultiAgentMediaController(
         var (workspace, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
 
-        var reference = await references.IsMediaReferencedAsync(workspace!.Id, mediaId, ct);
+        var read = await staged.GetAsync(workspace!.Id, mediaId, ct);
+        if (!read.IsSuccess)
+        {
+            return read.ErrorCode == StoreFailureCodes.NotFound
+                ? Failure("GeekAPI has no record of that file, so it cannot know the file is in your Media Library.", StoreFailureCodes.NotFound)
+                : Failure(read.Error, read.ErrorCode);
+        }
+
+        var file = read.Value!;
+        if (file.StagingDeletedAt is not null)
+            return Failure("That file is no longer on the media server; it is in your Media Library.", StoreFailureCodes.NotFound);
+        if (file.StoredAt is null)
+            return Failure("That file has not finished arriving on the media server.", StoreFailureCodes.Conflict);
+        if (file.SavedToLibraryAt is null)
+            return Failure("That file is not in your Media Library yet, so the media server keeps it. Open the app to save it, then delete it.", StoreFailureCodes.Conflict);
+
+        var reference = await references.IsMediaReferencedAsync(workspace.Id, mediaId, ct);
         if (!reference.IsSuccess) return Failure(reference.Error, reference.ErrorCode);
         if (reference.Value!.Referenced)
             return Failure("A run that has not finished, or a post that has not been published, still uses that file.", StoreFailureCodes.Conflict);
 
+        // A file the media server no longer has is gone from staging either way: an earlier delete reached it but was not recorded.
         var deleted = await media.DeleteAsync(workspace.Id, mediaId, ct);
-        return deleted.IsSuccess ? NoContent() : Failure(deleted.Error, deleted.ErrorCode);
+        if (!deleted.IsSuccess && deleted.ErrorCode != StoreFailureCodes.NotFound) return Failure(deleted.Error, deleted.ErrorCode);
+
+        var marked = await staged.MarkStagingDeletedAsync(workspace.Id, mediaId, ct);
+        return marked.IsSuccess
+            ? NoContent()
+            : Failure($"The file was deleted from the media server, but that could not be recorded: {marked.Error}", marked.ErrorCode);
     }
 
     /// <summary>The file's own name, without any folder the browser or the uploader left on it; null when nothing usable is left.</summary>
@@ -115,7 +212,8 @@ public sealed class MultiAgentMediaController(
         return name.Length is > 0 and <= MediaUploadToken.MaxNameCharacters && !name.Any(char.IsControl) ? name : null;
     }
 
-    private static string Gigabytes(long bytes) => $"{bytes / 1_000_000_000d:0.##} GB";
+    private static string Size(long bytes) =>
+        bytes >= 1_000_000_000 ? $"{bytes / 1_000_000_000d:0.##} GB" : $"{bytes / 1_000_000d:0.##} MB";
 
     private async Task<(Workspace? Workspace, IActionResult? Refusal)> WorkspaceAsync(CancellationToken ct)
     {

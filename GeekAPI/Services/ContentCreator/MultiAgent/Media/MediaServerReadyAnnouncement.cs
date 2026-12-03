@@ -50,7 +50,7 @@ public sealed class MediaServerReadyAnnouncement(
     }
 
     /// <summary>Completes when the host says it has started; raises when GeekAPI stops first.</summary>
-    private static async Task WhenStartedAsync(CancellationToken started, CancellationToken stopping)
+    internal static async Task WhenStartedAsync(CancellationToken started, CancellationToken stopping)
     {
         var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var onStarted = started.Register(() => heard.TrySetResult());

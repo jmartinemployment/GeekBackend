@@ -10,15 +10,21 @@ using static GeekAPI.Controllers.Workspaces.StoreAnswers;
 namespace GeekAPI.Controllers.Workspaces;
 
 /// <summary>
-/// api/workspace: the signed-in person's workspace, which Content Creator's runs and Publishing's posts both belong to. Content Creator's
-/// scope or Geek-Social-v2's. A workspace is made only by the explicit sign-up, never on the way past a read.
+/// api/workspace: the signed-in person's workspace, which Content Creator's runs and Publishing's posts both belong to, and where its
+/// Media Library is (<c>library</c>). Content Creator's scope or Geek-Social-v2's. A workspace is made only by the explicit sign-up,
+/// never on the way past a read.
 /// </summary>
 [ApiController]
 [Route("api/workspace")]
 [Authorize(Policy = MultiAgentAuthConstants.ManagePolicy)]
-public sealed class WorkspaceController(IWorkspaceStore workspaces, RepurposingRagAccess rag) : ControllerBase
+public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibraryStore libraries, RepurposingRagAccess rag) : ControllerBase
 {
     public sealed record CreateWorkspaceRequest(string? Name);
+
+    /// <summary>The library's location as the app chose it: the folder's path, and the identity of the drive it is on.</summary>
+    public sealed record MediaLibraryRequest(string? Location, string? VolumeId);
+
+    public sealed record MediaLibraryView(string Location, string VolumeId, DateTimeOffset SetAt);
 
     /// <summary>The person's workspace and whether it may use the RAG library; 404 not_found before the sign-up.</summary>
     [HttpGet]
@@ -28,6 +34,36 @@ public sealed class WorkspaceController(IWorkspaceStore workspaces, RepurposingR
         var workspace = await workspaces.GetByOwnerAsync(owner, ct);
         return workspace.IsSuccess ? Ok(new { workspace = workspace.Value, ragAccess = rag.Allows(owner) }) : Failure(this, workspace.Error, workspace.ErrorCode);
     }
+
+    /// <summary>Where the workspace's Media Library is; 404 not_found when no location is set.</summary>
+    [HttpGet("library")]
+    public async Task<IActionResult> Library(CancellationToken ct)
+    {
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+        var library = await libraries.GetAsync(workspace!.Id, ct);
+        return library.IsSuccess ? Ok(ViewOf(library.Value!)) : Failure(this, library.Error, library.ErrorCode);
+    }
+
+    /// <summary>
+    /// Sets where the workspace's Media Library is, replacing any location it had: the folder's path (1 to
+    /// <see cref="MediaLibraryLimits.MaxLocationCharacters"/> characters) and the drive's identity (1 to
+    /// <see cref="MediaLibraryLimits.MaxVolumeIdCharacters"/>). 400 for either missing or out of bounds.
+    /// </summary>
+    [HttpPut("library")]
+    public async Task<IActionResult> SetLibrary([FromBody] MediaLibraryRequest? request, CancellationToken ct)
+    {
+        if (request is null) return Failure(this, "The library's location and the drive's identity are required.", StoreFailureCodes.InvalidRequest);
+        if ((MediaLibraryLimits.LocationProblem(request.Location) ?? MediaLibraryLimits.VolumeIdProblem(request.VolumeId)) is { } problem)
+            return Failure(this, problem, StoreFailureCodes.InvalidRequest);
+
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+        var library = await libraries.SetAsync(workspace!.Id, new SetMediaLibraryCommand(request.Location, request.VolumeId), ct);
+        return library.IsSuccess ? Ok(ViewOf(library.Value!)) : Failure(this, library.Error, library.ErrorCode);
+    }
+
+    private static MediaLibraryView ViewOf(MediaLibrary library) => new(library.Location, library.VolumeId, library.SetAt);
 
     /// <summary>The sign-up: makes the person's one workspace. 409 conflict when they already have one.</summary>
     [HttpPost]
