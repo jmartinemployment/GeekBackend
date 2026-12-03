@@ -11,6 +11,7 @@ using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.ContentCreator;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Results;
+using GeekBackend.Tests.Scheduling;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -93,8 +94,6 @@ public sealed class RepurposingVideoRunTests
             return Task.FromResult(Result<WorkflowClaim>.Success(new WorkflowClaim(WorkflowClaimOutcomes.Claimed, Workflow, DateTimeOffset.UtcNow.AddSeconds(90), Workflow.Status)));
         }
 
-        public Task<Result<WorkflowLease>> RenewLockAsync(Guid workflowId, RenewWorkflowLockCommand command, CancellationToken ct = default) =>
-            Task.FromResult(Result<WorkflowLease>.Success(new WorkflowLease(DateTimeOffset.UtcNow.AddSeconds(90))));
 
         private bool Holds(string lockId, string step) =>
             Workflow.Status == RepurposeWorkflowStatuses.InProgress && Workflow.WorkerLockId == lockId && Workflow.CurrentStep == step;
@@ -264,7 +263,7 @@ public sealed class RepurposingVideoRunTests
             store, new Tenants(), new Ctas(), RepurposingRagAccess.From(_ => null), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, logs, media, notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices, notices,
-            new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1), TimeProvider.System, NullLogger<RepurposeWorkflowProcessor>.Instance);
+            new RepurposeWorkerSettings(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1), TimeProvider.System, new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
 
         var context = new DefaultHttpContext();
         context.Items[ApiCallerKeys.CallerItem] = RepurposingMediaSettings.Caller;

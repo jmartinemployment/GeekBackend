@@ -82,11 +82,6 @@ public sealed record ClaimWorkflowCommand(string LockId, int LeaseSeconds);
 /// </summary>
 public sealed record WorkflowClaim(string Outcome, RepurposeWorkflow? Workflow, DateTimeOffset? LockedUntil, string Status);
 
-/// <summary>A worker extends its hold. Refused with lock_lost when the hold is no longer its own.</summary>
-public sealed record RenewWorkflowLockCommand(string LockId, int LeaseSeconds);
-
-/// <summary>When the worker's hold now lapses.</summary>
-public sealed record WorkflowLease(DateTimeOffset LockedUntil);
 
 /// <summary>
 /// The end of one step, written once: the workflow moves from <see cref="FromStep"/> to the later <see cref="ToStep"/> and keeps

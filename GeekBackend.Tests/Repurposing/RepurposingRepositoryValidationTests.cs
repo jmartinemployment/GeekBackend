@@ -124,9 +124,11 @@ public sealed class RepurposingRepositoryValidationTests
     public Task A_lock_id_is_at_most_64_characters() =>
         AssertInvalid(Workflows().ClaimAsync(Workflow, new ClaimWorkflowCommand(new string('w', 65), 90)));
 
-    [Fact]
-    public Task A_renewal_needs_a_lease_in_range() =>
-        AssertInvalid(Workflows().RenewLockAsync(Workflow, new RenewWorkflowLockCommand(Lock, 0)));
+    [Theory]
+    [InlineData(RepurposingLimits.MinLeaseSeconds - 1)]
+    [InlineData(RepurposingLimits.MaxLeaseSeconds + 1)]
+    public Task A_claim_needs_a_lease_in_range(int leaseSeconds) =>
+        AssertInvalid(Workflows().ClaimAsync(Workflow, new ClaimWorkflowCommand(Lock, leaseSeconds)));
 
     // ----- Moving a workflow -----
 

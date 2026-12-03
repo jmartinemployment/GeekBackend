@@ -69,7 +69,6 @@ public sealed class RepurposeVpsWatchdogTests
                 ? Result<IReadOnlyList<RecoverableWorkflow>>.Failure("GeekRepository did not answer.", code)
                 : Result<IReadOnlyList<RecoverableWorkflow>>.Success([]));
         public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<WorkflowLease>> RenewLockAsync(Guid workflowId, RenewWorkflowLockCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RepurposeWorkflow>> WaitForVpsAsync(Guid workflowId, WaitForVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RepurposeWorkflow>> ReleaseAsync(Guid workflowId, ReleaseWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
@@ -90,7 +89,7 @@ public sealed class RepurposeVpsWatchdogTests
             .AddSingleton<IRepurposeWorkflowStore>(store)
             .AddSingleton<IRepurposeProgressNotifier>(heard)
             .BuildServiceProvider();
-        var settings = new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1);
+        var settings = new RepurposeWorkerSettings(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1);
         var watchdog = new RepurposeVpsWatchdog(services.GetRequiredService<IServiceScopeFactory>(), settings, clock, stops, NullLogger<RepurposeVpsWatchdog>.Instance);
         return (watchdog, store, heard, clock, stops);
     }
@@ -228,13 +227,38 @@ public sealed class RepurposeVpsWatchdogTests
         using var timers = new RepurposeLeaseTimers(queue, clock);
         var stops = new Stops();
         var worker = new RepurposeOrchestratorWorker(
-            services.GetRequiredService<IServiceScopeFactory>(), queue, timers, new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1),
+            services.GetRequiredService<IServiceScopeFactory>(), queue, timers, new RepurposeWorkerSettings(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1),
             clock, stops, NullLogger<RepurposeOrchestratorWorker>.Instance);
 
         await worker.StartAsync(CancellationToken.None);
         var stopped = await stops.First.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(("The workflows left by an earlier start could not be read at GeekAPI's start", "GeekRepository did not answer."), stopped);
+        queue.Complete();
+        await worker.StopAsync(CancellationToken.None);
+        worker.Dispose();
+    }
+
+    [Fact]
+    public async Task A_run_that_fails_where_nothing_can_record_why_stops_geekapi_and_sets_no_timer()
+    {
+        // No processor is registered, so the run fails before anything could write its failure.
+        var services = new ServiceCollection().AddSingleton<IRepurposeWorkflowStore>(new Waits()).BuildServiceProvider();
+        var clock = new FakeTimeProvider(Noon);
+        var queue = new RepurposeWorkQueue();
+        using var timers = new RepurposeLeaseTimers(queue, clock);
+        var stops = new Stops();
+        var worker = new RepurposeOrchestratorWorker(
+            services.GetRequiredService<IServiceScopeFactory>(), queue, timers, new RepurposeWorkerSettings(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.FromDays(1), 1),
+            clock, stops, NullLogger<RepurposeOrchestratorWorker>.Instance);
+        var workflowId = Guid.NewGuid();
+
+        await worker.StartAsync(CancellationToken.None);
+        Assert.True(queue.Wake(workflowId));
+        var (what, _) = await stops.First.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal($"Workflow {workflowId} could not be processed, and nothing recorded why; GeekAPI's next start takes it back", what);
+        Assert.Equal(0, timers.Armed);
         queue.Complete();
         await worker.StopAsync(CancellationToken.None);
         worker.Dispose();

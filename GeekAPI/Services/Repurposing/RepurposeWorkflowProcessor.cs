@@ -7,6 +7,7 @@ using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Repurposing.Agents;
 using GeekAPI.Services.Repurposing.Media;
 using GeekAPI.Services.Repurposing.Tools;
+using GeekAPI.Services.Scheduling;
 using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.Repurposing;
@@ -21,11 +22,35 @@ public sealed record ProcessOutcome(DateTimeOffset? LookAgainAt)
     public static readonly ProcessOutcome Finished = new((DateTimeOffset?)null);
 }
 
-/// <summary>The worker's lease: how long a claim lasts, how often it is renewed, and when the one sweep after a start runs.</summary>
-public sealed record RepurposeWorkerSettings(int LeaseSeconds, TimeSpan RenewEvery, TimeSpan SweepDelay, int MaxConcurrentRuns)
+/// <summary>
+/// The worker's limits: how long one phase may run, how long a claim lasts, and when the one sweep after a start runs. Nothing renews a
+/// lease on a timer: each claim and each phase's write sets it to <see cref="LeaseSeconds"/>, which is the phase's limit plus
+/// <see cref="LeaseMargin"/>, so a lease never lapses while a phase runs. A phase that reaches its limit is stopped and the run fails
+/// saying so.
+/// </summary>
+public sealed record RepurposeWorkerSettings(TimeSpan PhaseLimit, TimeSpan SweepDelay, int MaxConcurrentRuns)
 {
-    public const int DefaultLeaseSeconds = 90;
-    public static readonly TimeSpan DefaultRenewEvery = TimeSpan.FromSeconds(30);
+    /// <summary>
+    /// The longest one phase runs. The orchestrator takes at most <see cref="Agents.RepurposeOrchestrator.MaxOrchestratorRounds"/>
+    /// rounds and each writer at most <see cref="Agents.RepurposeSpecialists.WritingRounds"/>, each model call held to its provider's
+    /// own time limit; a phase that is still going after this long has stopped making progress.
+    /// </summary>
+    public static readonly TimeSpan DefaultPhaseLimit = TimeSpan.FromMinutes(45);
+
+    /// <summary>What a lease covers past its phase: the failure written when the limit stops the phase, and the clocks of two services.</summary>
+    public static readonly TimeSpan LeaseMargin = TimeSpan.FromMinutes(2);
+
+    /// <summary>The lease each claim and each phase's write sets; GeekRepository holds a lease to at most an hour.</summary>
+    public int LeaseSeconds { get; } = LeaseFor(PhaseLimit);
+
+    private static int LeaseFor(TimeSpan phaseLimit)
+    {
+        var seconds = (int)Math.Ceiling((phaseLimit + LeaseMargin).TotalSeconds);
+        return phaseLimit > TimeSpan.Zero && seconds <= RepurposingLimits.MaxLeaseSeconds
+            ? seconds
+            : throw new InvalidOperationException(
+                $"A phase limit of {phaseLimit} needs a lease of {seconds} seconds; GeekRepository holds a lease to between 1 and {RepurposingLimits.MaxLeaseSeconds} seconds.");
+    }
 
     /// <summary>
     /// The longest a run waits for the media server before <see cref="RepurposeVpsWatchdog"/> fails it. The server runs one job at a
@@ -38,10 +63,11 @@ public sealed record RepurposeWorkerSettings(int LeaseSeconds, TimeSpan RenewEve
 
     /// <summary>
     /// Past the time an outgoing instance can still run after this one starts: Railway's overlap and draining (its own service
-    /// variables, RAILWAY_DEPLOYMENT_OVERLAP_SECONDS and RAILWAY_DEPLOYMENT_DRAINING_SECONDS; unset counts as none), plus two leases, so a
-    /// lock the outgoing instance held has lapsed too.
+    /// variables, RAILWAY_DEPLOYMENT_OVERLAP_SECONDS and RAILWAY_DEPLOYMENT_DRAINING_SECONDS; unset counts as none), plus this margin, so
+    /// the outgoing instance has released what it held at its shutdown. A lease it could not release is waited for with a timer at
+    /// its lapse.
     /// </summary>
-    public static readonly TimeSpan SweepMargin = TimeSpan.FromSeconds(2 * DefaultLeaseSeconds);
+    public static readonly TimeSpan SweepMargin = TimeSpan.FromSeconds(180);
 
     public static RepurposeWorkerSettings From(Func<string, string?> readEnvironment)
     {
@@ -55,16 +81,18 @@ public sealed record RepurposeWorkerSettings(int LeaseSeconds, TimeSpan RenewEve
         }
 
         var outgoing = TimeSpan.FromSeconds(Seconds(readEnvironment, "RAILWAY_DEPLOYMENT_OVERLAP_SECONDS") + Seconds(readEnvironment, "RAILWAY_DEPLOYMENT_DRAINING_SECONDS"));
-        return new RepurposeWorkerSettings(DefaultLeaseSeconds, DefaultRenewEvery, outgoing + SweepMargin, MaxConcurrentRuns: 3);
+        return new RepurposeWorkerSettings(DefaultPhaseLimit, outgoing + SweepMargin, MaxConcurrentRuns: 3);
     }
 }
 
 /// <summary>
 /// One workflow, claimed and taken through its phases by the durable half of the run (plan, Step 2). It owns the state, the lease and
 /// the step boundaries; each agent phase is handed to <see cref="RepurposeOrchestrator"/>. A phase's outputs are written once, when it
-/// ends. A step that cannot go on fails the workflow with its reason. A lost lease stops the run without writing anything: another
-/// worker holds it. A shutdown stops the phase and releases the workflow, which closes its open step logs, so the next start runs the
-/// phase again from its beginning.
+/// ends, and that write extends the lease for the next phase. A phase runs under <see cref="RepurposeWorkerSettings.PhaseLimit"/>, and a
+/// step that cannot go on fails the workflow with its reason. A lost lock, found at a write, stops the run without writing anything:
+/// another worker holds it. A shutdown stops the phase and releases the workflow, which closes its open step logs, so the next start
+/// runs the phase again from its beginning. When GeekRepository answers a claim or a failure with an error, GeekAPI stops
+/// (<see cref="IStopGeekApi"/>) and the next start's sweep takes the workflow back.
 /// </summary>
 public sealed class RepurposeWorkflowProcessor(
     IRepurposeWorkflowStore workflows,
@@ -80,6 +108,7 @@ public sealed class RepurposeWorkflowProcessor(
     IPublishingNotifier posts,
     RepurposeWorkerSettings settings,
     TimeProvider clock,
+    IStopGeekApi stop,
     ILogger<RepurposeWorkflowProcessor> logger)
 {
     /// <summary>The workflow as last written, so a failure is recorded at the step it happened in.</summary>
@@ -95,8 +124,8 @@ public sealed class RepurposeWorkflowProcessor(
         if (!claim.IsSuccess)
         {
             if (claim.ErrorCode == RepurposingFailureCodes.NotFound) return ProcessOutcome.Finished;
-            logger.LogError("Workflow {WorkflowId} could not be claimed: {Error}. Looking again when a lease would have lapsed.", workflowId, claim.Error);
-            return new ProcessOutcome(clock.GetUtcNow().AddSeconds(settings.LeaseSeconds));
+            stop.Stop($"Workflow {workflowId} could not be claimed, so it did not run; GeekAPI's next start takes it back", claim.Error!);
+            return ProcessOutcome.Finished;
         }
 
         switch (claim.Value!.Outcome)
@@ -108,18 +137,9 @@ public sealed class RepurposeWorkflowProcessor(
         }
 
         var workflow = claim.Value.Workflow ?? throw new InvalidOperationException("A claimed workflow comes back with its row.");
-        using var leaseLost = new CancellationTokenSource();
-        using var phase = CancellationTokenSource.CreateLinkedTokenSource(stopping, leaseLost.Token);
-        using var renewing = new CancellationTokenSource();
-        var renewal = RenewAsync(workflowId, lockId, leaseLost, renewing.Token);
         try
         {
-            return await RunAsync(workflow, lockId, phase.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (leaseLost.IsCancellationRequested)
-        {
-            logger.LogWarning("Workflow {WorkflowId}'s lease was lost; another worker holds it, so nothing more is written here.", workflowId);
-            return ProcessOutcome.Finished;
+            return await RunAsync(workflow, lockId, stopping).ConfigureAwait(false);
         }
         catch (RepurposeStepException ex) when (ex.LockLost)
         {
@@ -133,98 +153,112 @@ public sealed class RepurposeWorkflowProcessor(
         }
         catch (Exception ex)
         {
-            // Everything else, a cancellation that is neither the lease nor the shutdown (a call's own time limit) among it, is a fault.
+            // Everything else, a cancellation that is not the shutdown (a call's own time limit) among it, is a fault.
             return await FailAsync(_current ?? workflow, lockId, ex).ConfigureAwait(false);
-        }
-        finally
-        {
-            await renewing.CancelAsync().ConfigureAwait(false);
-            await renewal.ConfigureAwait(false);
         }
     }
 
-    /// <summary>The phases from wherever the workflow stands, each written when it ends.</summary>
+    /// <summary>The phases from wherever the workflow stands, each run under its limit and written when it ends.</summary>
     private async Task<ProcessOutcome> RunAsync(RepurposeWorkflow workflow, string lockId, CancellationToken ct)
     {
         await NotifyAsync(workflow, ct).ConfigureAwait(false);
-        while (true)
+        for (RepurposeWorkflow? next = workflow; next is not null;)
         {
+            workflow = next;
             _current = workflow;
-            var step = workflow.CurrentStep;
-            var outputs = RepurposeOutputs.From(workflow);
-            switch (step)
+            using var limit = new CancellationTokenSource(settings.PhaseLimit, clock);
+            using var phase = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+            try
             {
-                case RepurposeWorkflowSteps.VpsTranscription:
-                    // The media server has the workflow from here; its report queues it again at the brief.
-                    await vps.TranscribeAsync(workflow, lockId, ct).ConfigureAwait(false);
-                    return ProcessOutcome.Finished;
-                case RepurposeWorkflowSteps.IngestionAgent:
-                {
-                    var run = await ContextAsync(workflow, lockId, outputs, ingestion: true, ct).ConfigureAwait(false);
-                    await orchestrator.IngestAsync(run, outputs, ct).ConfigureAwait(false);
-                    workflow = await AdvanceAsync(workflow, lockId, RepurposeWorkflowSteps.ParallelGeneration, outputs.BriefJson(), null, null, null, ct).ConfigureAwait(false);
-                    break;
-                }
-                case RepurposeWorkflowSteps.ParallelGeneration:
-                {
-                    var run = await ContextAsync(workflow, lockId, outputs, ingestion: false, ct).ConfigureAwait(false);
-                    await orchestrator.GenerateAsync(run, outputs, ct).ConfigureAwait(false);
-                    // A video run's Shorts are cut before they are checked, so the check sees the clips the drafts will carry.
-                    var next = run.IsVideoRun ? RepurposeWorkflowSteps.VpsFfmpegSlicing : RepurposeWorkflowSteps.ChannelQaAgent;
-                    workflow = await AdvanceAsync(workflow, lockId, next, null, outputs.EditorialJson(), outputs.VideoJson(), null, ct).ConfigureAwait(false);
-                    break;
-                }
-                case RepurposeWorkflowSteps.VpsFfmpegSlicing:
-                    // The media server has the workflow from here; its report queues it again at the QA step.
-                    await vps.SliceAsync(workflow, new WaitForVpsCommand(lockId, step), ClipCuts(outputs), ct).ConfigureAwait(false);
-                    return ProcessOutcome.Finished;
-                case RepurposeWorkflowSteps.ChannelQaAgent:
-                {
-                    var run = await ContextAsync(workflow, lockId, outputs, ingestion: false, ct).ConfigureAwait(false);
-                    var cut = outputs.Shorts;
-                    var outcome = await orchestrator.QaAsync(run, outputs, ct).ConfigureAwait(false);
-                    if (!outcome.Passed)
-                    {
-                        throw new RepurposeStepException("The pieces still break the rules"
-                            + (outcome.Instructions is null ? "" : " after their one revision")
-                            + ": " + string.Join("; ", outcome.Final.Violations.Select(v => $"{v.Agent} {v.Rule}" + (v.Text is null ? "" : $" (\"{v.Text}\")"))));
-                    }
-
-                    var report = JsonSerializer.SerializeToElement(new
-                    {
-                        passed = true,
-                        first = outcome.First.Violations,
-                        revisions = outcome.Instructions?.Revisions ?? [],
-                        final = outcome.Final.Violations,
-                    }, Web);
-                    if (run.IsVideoRun && CutsChanged(cut, outputs.Shorts))
-                    {
-                        // A revision moved a Short to other segments: the clips are cut again before the drafts are written. The revised
-                        // pieces and the report are written as the workflow is released; the server's report queues it at the planner.
-                        await vps.SliceAsync(workflow, new WaitForVpsCommand(lockId, step, outputs.EditorialJson(), outputs.VideoJson(), report), ClipCuts(outputs), ct)
-                            .ConfigureAwait(false);
-                        return ProcessOutcome.Finished;
-                    }
-
-                    workflow = await AdvanceAsync(workflow, lockId, RepurposeWorkflowSteps.PlannerInsertion, null, outputs.EditorialJson(), outputs.VideoJson(), report, ct).ConfigureAwait(false);
-                    break;
-                }
-                case RepurposeWorkflowSteps.PlannerInsertion:
-                {
-                    if (workflow.SourceType == RepurposeSourceTypes.Video)
-                        await vps.CheckClipsAsync(workflow, (outputs.Shorts ?? throw new RepurposeStepException("The run has no Shorts to hold.")).Cuts.Count, ct).ConfigureAwait(false);
-                    var completed = await workflows.CompleteWithHeldPostsAsync(workflow.Id, new CompleteWorkflowCommand(lockId, PostsOf(workflow, outputs)), ct).ConfigureAwait(false);
-                    if (!completed.IsSuccess) throw Unwritten("Its drafts", completed);
-                    foreach (var post in completed.Value!)
-                        await posts.PostUpdatedAsync(workflow.TenantId, post.Id, post.Status, ct).ConfigureAwait(false);
-                    await notifier.WorkflowProgressAsync(workflow.TenantId, workflow.Id, RepurposeWorkflowStatuses.Completed, RepurposeWorkflowSteps.Done, null, ct).ConfigureAwait(false);
-                    return ProcessOutcome.Finished;
-                }
-                default:
-                    throw new RepurposeStepException($"The worker has no phase for step {step}.");
+                next = await PhaseAsync(workflow, lockId, phase.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new RepurposeStepException(
+                    $"The {workflow.CurrentStep} phase was still running after {settings.PhaseLimit.TotalMinutes:0} minutes, its limit, so it was stopped.");
             }
 
-            await NotifyAsync(workflow, ct).ConfigureAwait(false);
+            if (next is not null) await NotifyAsync(next, ct).ConfigureAwait(false);
+        }
+
+        return ProcessOutcome.Finished;
+    }
+
+    /// <summary>
+    /// The phase the workflow stands at: the workflow as its outputs were written, extending the lease, or null when the workflow has
+    /// left this worker (handed to the media server, or completed).
+    /// </summary>
+    private async Task<RepurposeWorkflow?> PhaseAsync(RepurposeWorkflow workflow, string lockId, CancellationToken ct)
+    {
+        var step = workflow.CurrentStep;
+        var outputs = RepurposeOutputs.From(workflow);
+        switch (step)
+        {
+            case RepurposeWorkflowSteps.VpsTranscription:
+                // The media server has the workflow from here; its report queues it again at the brief.
+                await vps.TranscribeAsync(workflow, lockId, ct).ConfigureAwait(false);
+                return null;
+            case RepurposeWorkflowSteps.IngestionAgent:
+            {
+                var run = await ContextAsync(workflow, lockId, outputs, ingestion: true, ct).ConfigureAwait(false);
+                await orchestrator.IngestAsync(run, outputs, ct).ConfigureAwait(false);
+                return await AdvanceAsync(workflow, lockId, RepurposeWorkflowSteps.ParallelGeneration, outputs.BriefJson(), null, null, null, ct).ConfigureAwait(false);
+            }
+            case RepurposeWorkflowSteps.ParallelGeneration:
+            {
+                var run = await ContextAsync(workflow, lockId, outputs, ingestion: false, ct).ConfigureAwait(false);
+                await orchestrator.GenerateAsync(run, outputs, ct).ConfigureAwait(false);
+                // A video run's Shorts are cut before they are checked, so the check sees the clips the drafts will carry.
+                var next = run.IsVideoRun ? RepurposeWorkflowSteps.VpsFfmpegSlicing : RepurposeWorkflowSteps.ChannelQaAgent;
+                return await AdvanceAsync(workflow, lockId, next, null, outputs.EditorialJson(), outputs.VideoJson(), null, ct).ConfigureAwait(false);
+            }
+            case RepurposeWorkflowSteps.VpsFfmpegSlicing:
+                // The media server has the workflow from here; its report queues it again at the QA step.
+                await vps.SliceAsync(workflow, new WaitForVpsCommand(lockId, step), ClipCuts(outputs), ct).ConfigureAwait(false);
+                return null;
+            case RepurposeWorkflowSteps.ChannelQaAgent:
+            {
+                var run = await ContextAsync(workflow, lockId, outputs, ingestion: false, ct).ConfigureAwait(false);
+                var cut = outputs.Shorts;
+                var outcome = await orchestrator.QaAsync(run, outputs, ct).ConfigureAwait(false);
+                if (!outcome.Passed)
+                {
+                    throw new RepurposeStepException("The pieces still break the rules"
+                        + (outcome.Instructions is null ? "" : " after their one revision")
+                        + ": " + string.Join("; ", outcome.Final.Violations.Select(v => $"{v.Agent} {v.Rule}" + (v.Text is null ? "" : $" (\"{v.Text}\")"))));
+                }
+
+                var report = JsonSerializer.SerializeToElement(new
+                {
+                    passed = true,
+                    first = outcome.First.Violations,
+                    revisions = outcome.Instructions?.Revisions ?? [],
+                    final = outcome.Final.Violations,
+                }, Web);
+                if (run.IsVideoRun && CutsChanged(cut, outputs.Shorts))
+                {
+                    // A revision moved a Short to other segments: the clips are cut again before the drafts are written. The revised
+                    // pieces and the report are written as the workflow is released; the server's report queues it at the planner.
+                    await vps.SliceAsync(workflow, new WaitForVpsCommand(lockId, step, outputs.EditorialJson(), outputs.VideoJson(), report), ClipCuts(outputs), ct)
+                        .ConfigureAwait(false);
+                    return null;
+                }
+
+                return await AdvanceAsync(workflow, lockId, RepurposeWorkflowSteps.PlannerInsertion, null, outputs.EditorialJson(), outputs.VideoJson(), report, ct).ConfigureAwait(false);
+            }
+            case RepurposeWorkflowSteps.PlannerInsertion:
+            {
+                if (workflow.SourceType == RepurposeSourceTypes.Video)
+                    await vps.CheckClipsAsync(workflow, (outputs.Shorts ?? throw new RepurposeStepException("The run has no Shorts to hold.")).Cuts.Count, ct).ConfigureAwait(false);
+                var completed = await workflows.CompleteWithHeldPostsAsync(workflow.Id, new CompleteWorkflowCommand(lockId, PostsOf(workflow, outputs)), ct).ConfigureAwait(false);
+                if (!completed.IsSuccess) throw Unwritten("Its drafts", completed);
+                foreach (var post in completed.Value!)
+                    await posts.PostUpdatedAsync(workflow.TenantId, post.Id, post.Status, ct).ConfigureAwait(false);
+                await notifier.WorkflowProgressAsync(workflow.TenantId, workflow.Id, RepurposeWorkflowStatuses.Completed, RepurposeWorkflowSteps.Done, null, ct).ConfigureAwait(false);
+                return null;
+            }
+            default:
+                throw new RepurposeStepException($"The worker has no phase for step {step}.");
         }
     }
 
@@ -375,7 +409,10 @@ public sealed class RepurposeWorkflowProcessor(
     private static RepurposeStepException Unwritten<T>(string what, Result<T> result) =>
         new($"{what} could not be stored: {result.Error}", result.ErrorCode == RepurposingFailureCodes.LockLost);
 
-    /// <summary>Fails the workflow with the reason. When the failure itself cannot be written, the lease is left to lapse and the worker looks again then.</summary>
+    /// <summary>
+    /// Fails the workflow with the reason. When GeekRepository answers the failure with an error, GeekAPI stops, and the next start's
+    /// sweep takes the workflow back once its lease has lapsed.
+    /// </summary>
     private async Task<ProcessOutcome> FailAsync(RepurposeWorkflow workflow, string lockId, Exception ex)
     {
         var reason = ex is RepurposeStepException ? ex.Message : $"{ex.GetType().Name}: {ex.Message}";
@@ -391,9 +428,8 @@ public sealed class RepurposeWorkflowProcessor(
         }
 
         if (failed.ErrorCode == RepurposingFailureCodes.LockLost) return ProcessOutcome.Finished;
-        logger.LogError("Workflow {WorkflowId} failed at {Step} ({Reason}) and the failure could not be written: {Error}. Its lease will lapse and it is looked at again.",
-            workflow.Id, step, reason, failed.Error);
-        return new ProcessOutcome(clock.GetUtcNow().AddSeconds(settings.LeaseSeconds));
+        stop.Stop($"Workflow {workflow.Id} failed at {step} ({reason}) and the failure could not be written; GeekAPI's next start takes it back", failed.Error!);
+        return ProcessOutcome.Finished;
     }
 
     private async Task ReleaseAsync(Guid workflowId, string lockId)
@@ -408,39 +444,6 @@ public sealed class RepurposeWorkflowProcessor(
         catch (OperationCanceledException ex)
         {
             logger.LogError(ex, "Workflow {WorkflowId} could not be released in time at shutdown. Its lease lapses and the next start takes it.", workflowId);
-        }
-    }
-
-    /// <summary>The lease, renewed while the run goes on. A renewal that is refused (the lock is gone) or fails past the lease stops the run.</summary>
-    private async Task RenewAsync(Guid workflowId, string lockId, CancellationTokenSource leaseLost, CancellationToken until)
-    {
-        using var timer = new PeriodicTimer(settings.RenewEvery, clock);
-        var lastRenewed = clock.GetUtcNow();
-        try
-        {
-            while (await timer.WaitForNextTickAsync(until).ConfigureAwait(false))
-            {
-                var renewed = await workflows.RenewLockAsync(workflowId, new RenewWorkflowLockCommand(lockId, settings.LeaseSeconds), until).ConfigureAwait(false);
-
-                if (renewed.IsSuccess)
-                {
-                    lastRenewed = clock.GetUtcNow();
-                    continue;
-                }
-
-                if (renewed.ErrorCode == RepurposingFailureCodes.LockLost
-                    || clock.GetUtcNow() - lastRenewed >= TimeSpan.FromSeconds(settings.LeaseSeconds) - settings.RenewEvery)
-                {
-                    logger.LogWarning("Workflow {WorkflowId}'s lease could not be renewed ({Error}); the run stops.", workflowId, renewed.Error);
-                    await leaseLost.CancelAsync().ConfigureAwait(false);
-                    return;
-                }
-
-                logger.LogWarning("Workflow {WorkflowId}'s lease renewal failed ({Error}); the next one is due in {Seconds}s.", workflowId, renewed.Error, settings.RenewEvery.TotalSeconds);
-            }
-        }
-        catch (OperationCanceledException) when (until.IsCancellationRequested)
-        {
         }
     }
 

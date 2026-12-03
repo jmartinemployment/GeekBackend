@@ -59,9 +59,6 @@ public sealed class HttpRepurposingRepository(HttpClient http, ILogger<HttpRepur
     public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default) =>
         SendAsync<WorkflowClaim>(null, HttpMethod.Post, $"repo/repurposing/worker/workflows/{workflowId}/claim", command, ct);
 
-    public Task<Result<WorkflowLease>> RenewLockAsync(Guid workflowId, RenewWorkflowLockCommand command, CancellationToken ct = default) =>
-        SendAsync<WorkflowLease>(null, HttpMethod.Post, $"repo/repurposing/worker/workflows/{workflowId}/renew", command, ct);
-
     public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default) =>
         SendAsync<RepurposeWorkflow>(null, HttpMethod.Post, $"repo/repurposing/worker/workflows/{workflowId}/advance", command, ct);
 

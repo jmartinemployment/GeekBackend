@@ -7,8 +7,8 @@ namespace GeekAPI.Services.Repurposing;
 
 /// <summary>
 /// One-shot timers at the time another worker's lease lapses, so a workflow whose holder died is taken then, without polling. A timer
-/// set again for the same workflow replaces the one before; when it fires it wakes the worker, which claims or finds the lease renewed
-/// and sets a timer at the new time.
+/// set again for the same workflow replaces the one before; when it fires it wakes the worker, which claims, or finds the lease
+/// extended by the holder's next phase and sets a timer at the new time.
 /// </summary>
 public sealed class RepurposeLeaseTimers(RepurposeWorkQueue queue, TimeProvider clock) : IDisposable
 {
@@ -63,9 +63,10 @@ public sealed class RepurposeLeaseTimers(RepurposeWorkQueue queue, TimeProvider 
 /// The durable worker (plan, Step 2). It is woken through <see cref="RepurposeWorkQueue"/> when a run is started, by a lease timer, or
 /// by the one sweep after a start, and runs at most <see cref="RepurposeWorkerSettings.MaxConcurrentRuns"/> workflows at a time, each
 /// in a scope of its own. The sweep runs once, after an outgoing instance can no longer be running (Railway's overlap and draining,
-/// then two leases), and takes every workflow left queued or with a lapsed lease, setting a timer at each lease still held. A sweep
-/// that cannot read the workflows stops GeekAPI (<see cref="IStopGeekApi"/>), and the next start sweeps again. A second wake for a
-/// workflow already running here is dropped: the run in hand finishes it.
+/// then <see cref="RepurposeWorkerSettings.SweepMargin"/>), and takes every workflow left queued or with a lapsed lease, setting a
+/// timer at each lease still held. A sweep that cannot read the workflows, or a run that fails where nothing can record it, stops
+/// GeekAPI (<see cref="IStopGeekApi"/>), and the next start sweeps again. A second wake for a workflow already running here is
+/// dropped: the run in hand finishes it.
 /// </summary>
 public sealed class RepurposeOrchestratorWorker(
     IServiceScopeFactory scopes,
@@ -139,8 +140,8 @@ public sealed class RepurposeOrchestratorWorker(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Workflow {WorkflowId} could not be processed; it is looked at again when a lease would have lapsed.", workflowId);
-            timers.LookAgainAt(workflowId, clock.GetUtcNow().AddSeconds(settings.LeaseSeconds));
+            // Raised outside the processor's own handling: a claim or a failure GeekRepository did not answer.
+            stop.Stop($"Workflow {workflowId} could not be processed, and nothing recorded why; GeekAPI's next start takes it back", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 

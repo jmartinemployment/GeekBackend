@@ -12,6 +12,7 @@ using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.ContentCreator;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Results;
+using GeekBackend.Tests.Scheduling;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.SemanticKernel;
@@ -20,9 +21,10 @@ using static GeekBackend.Tests.Repurposing.RepurposeOrchestratorTests;
 namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
-/// The durable half: a claimed workflow goes through its phases and leaves its drafts; a phase's outputs are written when it ends; a
-/// step that cannot go on fails the workflow with its reason; a lost lock stops it without writing; a shutdown releases it; a held
-/// lock is looked at again when it lapses. Also the tools' arguments as the model sends them, and the article's schema as offered.
+/// The durable half: a claimed workflow goes through its phases and leaves its drafts; a phase's outputs are written when it ends,
+/// extending the lease; a phase still running at its limit is stopped and fails the workflow; a step that cannot go on fails the
+/// workflow with its reason; a lost lock stops it without writing; a shutdown releases it; a held lock is looked at again when it
+/// lapses; a claim or a failure GeekRepository answers with an error stops GeekAPI. Also the tools' arguments as the model sends them, and the article's schema as offered.
 /// </summary>
 public class RepurposeWorkerTests
 {
@@ -34,18 +36,22 @@ public class RepurposeWorkerTests
         public string ClaimOutcome { get; init; } = WorkflowClaimOutcomes.Claimed;
         public DateTimeOffset? HeldUntil { get; init; }
         public string? AdvanceRefusal { get; init; }
+        public string? ClaimRefusal { get; init; }
+        public string? FailRefusal { get; init; }
+        public List<ClaimWorkflowCommand> Claims { get; } = [];
         public List<AdvanceWorkflowCommand> Advances { get; } = [];
         public List<FailWorkflowCommand> Fails { get; } = [];
         public List<ReleaseWorkflowCommand> Releases { get; } = [];
         public CompleteWorkflowCommand? Completed { get; private set; }
 
-        public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default) =>
-            Task.FromResult(Result<WorkflowClaim>.Success(ClaimOutcome == WorkflowClaimOutcomes.Claimed
+        public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default)
+        {
+            Claims.Add(command);
+            if (ClaimRefusal is { } code) return Task.FromResult(Result<WorkflowClaim>.Failure("GeekRepository did not answer.", code));
+            return Task.FromResult(Result<WorkflowClaim>.Success(ClaimOutcome == WorkflowClaimOutcomes.Claimed
                 ? new WorkflowClaim(ClaimOutcome, Workflow with { WorkerLockId = command.LockId }, DateTimeOffset.UtcNow.AddSeconds(command.LeaseSeconds), RepurposeWorkflowStatuses.InProgress)
                 : new WorkflowClaim(ClaimOutcome, null, HeldUntil, Workflow.Status)));
-
-        public Task<Result<WorkflowLease>> RenewLockAsync(Guid workflowId, RenewWorkflowLockCommand command, CancellationToken ct = default) =>
-            Task.FromResult(Result<WorkflowLease>.Success(new WorkflowLease(DateTimeOffset.UtcNow.AddSeconds(command.LeaseSeconds))));
+        }
 
         public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default)
         {
@@ -65,7 +71,9 @@ public class RepurposeWorkerTests
         public Task<Result<RepurposeWorkflow>> FailAsync(Guid workflowId, FailWorkflowCommand command, CancellationToken ct = default)
         {
             Fails.Add(command);
-            return Task.FromResult(Result<RepurposeWorkflow>.Success(Workflow with { Status = RepurposeWorkflowStatuses.Failed }));
+            return Task.FromResult(FailRefusal is { } code
+                ? Result<RepurposeWorkflow>.Failure("GeekRepository did not answer.", code)
+                : Result<RepurposeWorkflow>.Success(Workflow with { Status = RepurposeWorkflowStatuses.Failed }));
         }
 
         public Task<Result<RepurposeWorkflow>> ReleaseAsync(Guid workflowId, ReleaseWorkflowCommand command, CancellationToken ct = default)
@@ -176,7 +184,10 @@ public class RepurposeWorkerTests
         stored?.Brief is null ? null : stored.BriefJson(), stored?.Post is null ? null : stored.EditorialJson(), stored?.Script is null ? null : stored.VideoJson(),
         null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
 
-    private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(Store store, RoutedModel model, GeekAPI.Services.Repurposing.Media.IVpsMediaClient? media = null)
+    private static readonly RepurposeWorkerSettings Settings = new(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1);
+
+    private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(
+        Store store, RoutedModel model, GeekAPI.Services.Repurposing.Media.IVpsMediaClient? media = null, TimeProvider? clock = null, Stops? stops = null)
     {
         var (orchestrator, _) = Build(model);
         var notices = new Notices();
@@ -184,7 +195,7 @@ public class RepurposeWorkerTests
             store, new Tenants(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices, notices,
-            new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1), TimeProvider.System, NullLogger<RepurposeWorkflowProcessor>.Instance);
+            Settings, clock ?? TimeProvider.System, stops ?? new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
         return (processor, notices);
     }
 
@@ -368,7 +379,117 @@ public class RepurposeWorkerTests
     }
 
     [Fact]
-    public void The_sweep_waits_out_railways_overlap_and_draining_and_two_leases()
+    public async Task Each_claim_and_each_phases_write_sets_the_lease_past_the_phases_limit()
+    {
+        var generating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = new RoutedModel()
+            .On(RepurposeSpecialists.Orchestrator, RoutedModel.Turn(Delegate(RepurposeSpecialists.SourceBrief)), RoutedModel.Submit(Done))
+            .On(RepurposeSpecialists.SourceBrief, RoutedModel.Submit(TextBrief))
+            .OnCancellable(RepurposeSpecialists.Orchestrator, async (_, ct) =>
+            {
+                // The second phase's first turn: the first phase has been written by now.
+                generating.SetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+                throw new InvalidOperationException("Unreachable.");
+            });
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent));
+        var (processor, _) = Processor(store, model);
+        using var stopping = new CancellationTokenSource();
+
+        var run = processor.ProcessAsync(store.Workflow.Id, stopping.Token);
+        await generating.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await stopping.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(Settings.LeaseSeconds, Assert.Single(store.Claims).LeaseSeconds);
+        Assert.Equal(Settings.LeaseSeconds, Assert.Single(store.Advances).LeaseSeconds);
+        Assert.Equal((int)(Settings.PhaseLimit + RepurposeWorkerSettings.LeaseMargin).TotalSeconds, Settings.LeaseSeconds);
+    }
+
+    [Fact]
+    public async Task A_phase_still_running_at_its_limit_is_stopped_and_fails_the_workflow_saying_so()
+    {
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = new RoutedModel()
+            .On(RepurposeSpecialists.Orchestrator, RoutedModel.Turn(Delegate(RepurposeSpecialists.SourceBrief)))
+            .OnCancellable(RepurposeSpecialists.SourceBrief, async (_, ct) =>
+            {
+                asked.SetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+                throw new InvalidOperationException("Unreachable.");
+            });
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent));
+        var (processor, notices) = Processor(store, model, clock: clock);
+
+        var run = processor.ProcessAsync(store.Workflow.Id, default);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(Settings.PhaseLimit - TimeSpan.FromSeconds(1));
+        Assert.False(run.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var fail = Assert.Single(store.Fails);
+        Assert.Equal(
+            (RepurposeWorkflowSteps.IngestionAgent, "The ingestion_agent phase was still running after 45 minutes, its limit, so it was stopped."),
+            (fail.FailureStep, fail.Error));
+        Assert.Empty(store.Advances);
+        Assert.Empty(store.Releases);
+        Assert.Equal(RepurposeWorkflowStatuses.Failed, notices.Progress[^1].Status);
+    }
+
+    [Fact]
+    public async Task A_claim_geekrepository_answers_with_an_error_stops_geekapi_and_runs_nothing()
+    {
+        var model = new RoutedModel();
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent)) { ClaimRefusal = RepurposingFailureCodes.StoreUnavailable };
+        var stops = new Stops();
+        var (processor, _) = Processor(store, model, stops: stops);
+
+        var outcome = await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Null(outcome.LookAgainAt);
+        Assert.Equal(
+            ($"Workflow {store.Workflow.Id} could not be claimed, so it did not run; GeekAPI's next start takes it back", "GeekRepository did not answer."),
+            Assert.Single(stops.Stopped));
+        Assert.Empty(model.Requests);
+    }
+
+    [Fact]
+    public async Task A_failure_geekrepository_cannot_write_stops_geekapi_and_sets_no_timer()
+    {
+        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent) with { CurrentStep = "no_such_step" })
+        {
+            FailRefusal = RepurposingFailureCodes.StoreUnavailable,
+        };
+        var stops = new Stops();
+        var (processor, _) = Processor(store, new RoutedModel(), stops: stops);
+
+        var outcome = await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Null(outcome.LookAgainAt);
+        Assert.Single(store.Fails);
+        var (what, error) = Assert.Single(stops.Stopped);
+        Assert.Equal(
+            $"Workflow {store.Workflow.Id} failed at no_such_step (The worker has no phase for step no_such_step.) and the failure could not be written; GeekAPI's next start takes it back",
+            what);
+        Assert.Equal("GeekRepository did not answer.", error);
+    }
+
+    [Fact]
+    public void A_lease_covers_its_phase_and_stays_within_the_hour_geekrepository_holds()
+    {
+        var settings = RepurposeWorkerSettings.From(_ => null);
+
+        Assert.Equal(TimeSpan.FromMinutes(45), settings.PhaseLimit);
+        Assert.Equal(47 * 60, settings.LeaseSeconds);
+        Assert.InRange(settings.LeaseSeconds, RepurposingLimits.MinLeaseSeconds, RepurposingLimits.MaxLeaseSeconds);
+        Assert.Throws<InvalidOperationException>(() => new RepurposeWorkerSettings(TimeSpan.FromMinutes(59), TimeSpan.Zero, 1));
+        Assert.Throws<InvalidOperationException>(() => new RepurposeWorkerSettings(TimeSpan.Zero, TimeSpan.Zero, 1));
+    }
+
+    [Fact]
+    public void The_sweep_waits_out_railways_overlap_and_draining_and_three_minutes()
     {
         var settings = RepurposeWorkerSettings.From(name => name switch
         {

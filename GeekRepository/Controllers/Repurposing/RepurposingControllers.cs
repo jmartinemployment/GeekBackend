@@ -110,10 +110,6 @@ public sealed class RepurposeWorkerController(IRepurposeWorkflowStore workflows,
     public async Task<IActionResult> Claim(Guid workflowId, [FromBody] ClaimWorkflowCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "A claim") : ToAction(this, await workflows.ClaimAsync(workflowId, command, ct));
 
-    [HttpPost("workflows/{workflowId:guid}/renew")]
-    public async Task<IActionResult> Renew(Guid workflowId, [FromBody] RenewWorkflowLockCommand? command, CancellationToken ct) =>
-        command is null ? Missing(this, "A renewal") : ToAction(this, await workflows.RenewLockAsync(workflowId, command, ct));
-
     [HttpPost("workflows/{workflowId:guid}/advance")]
     public async Task<IActionResult> Advance(Guid workflowId, [FromBody] AdvanceWorkflowCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "An advance") : ToAction(this, await workflows.AdvanceAsync(workflowId, command, ct));

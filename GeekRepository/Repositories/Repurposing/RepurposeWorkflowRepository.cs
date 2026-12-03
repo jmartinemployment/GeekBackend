@@ -200,28 +200,6 @@ public sealed class RepurposeWorkflowRepository(IDbConnectionFactory db, ILogger
         return Result<WorkflowClaim>.Success(new WorkflowClaim(WorkflowClaimOutcomes.Claimed, row.ToModel(), null, RepurposeWorkflowStatuses.InProgress));
     }
 
-    public async Task<Result<WorkflowLease>> RenewLockAsync(Guid workflowId, RenewWorkflowLockCommand command, CancellationToken ct = default)
-    {
-        if (workflowId == Guid.Empty) return Invalid<WorkflowLease>("A workflow is required.");
-        if (command is null) return Invalid<WorkflowLease>("A renewal is required.");
-        if (LockProblem(command.LockId) is { } lockProblem) return Invalid<WorkflowLease>(lockProblem);
-        if (LeaseProblem(command.LeaseSeconds) is { } leaseProblem) return Invalid<WorkflowLease>(leaseProblem);
-
-        await using var conn = await OpenAsync(db, ct);
-        var lockedUntil = await conn.QuerySingleOrDefaultAsync<DateTime?>(new CommandDefinition("""
-            UPDATE geek_repurposing.repurpose_workflows
-               SET locked_until = now() + @LeaseSeconds * interval '1 second'
-             WHERE id = @workflowId
-               AND status = 'in_progress'
-               AND worker_lock_id = @LockId
-            RETURNING locked_until;
-            """, new { workflowId, command.LockId, command.LeaseSeconds }, cancellationToken: ct));
-        if (lockedUntil is { } until) return Result<WorkflowLease>.Success(new WorkflowLease(Utc(until)));
-
-        var state = await ReadStateAsync(conn, null, workflowId, null, ct);
-        return state is null ? NotFound<WorkflowLease>("No workflow has that id.") : LockLost<WorkflowLease>();
-    }
-
     public async Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default)
     {
         if (workflowId == Guid.Empty) return Invalid<RepurposeWorkflow>("A workflow is required.");

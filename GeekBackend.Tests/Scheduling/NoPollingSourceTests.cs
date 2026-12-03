@@ -1,8 +1,9 @@
 namespace GeekBackend.Tests.Scheduling;
 
 /// <summary>
-/// GeekBackend/AGENTS.md, "Realtime progress (no polling)": the scheduler, Publishing and the media watchdog keep no
-/// ticker, renew nothing, and retry nothing on a timer. The only delay is the scheduler's one wait past the deploy overlap at start.
+/// GeekBackend/AGENTS.md, "Realtime progress (no polling)": the scheduler, Publishing and the multi-agent run keep no ticker, renew
+/// nothing, and retry nothing on a timer. The only delays are the scheduler's and the run worker's one wait past the deploy overlap at
+/// start.
 /// </summary>
 public sealed class NoPollingSourceTests
 {
@@ -22,10 +23,14 @@ public sealed class NoPollingSourceTests
 
     private static IReadOnlyList<(string Path, string Text)> Sources()
     {
-        var folders = new[] { Path.Combine("GeekAPI", "Services", "Scheduling"), Path.Combine("GeekAPI", "Services", "Publishing") };
+        var folders = new[]
+        {
+            Path.Combine("GeekAPI", "Services", "Scheduling"),
+            Path.Combine("GeekAPI", "Services", "Publishing"),
+            Path.Combine("GeekAPI", "Services", "Repurposing"),
+        };
         var files = folders
             .SelectMany(folder => Directory.EnumerateFiles(Path.Combine(Root, folder), "*.cs", SearchOption.AllDirectories))
-            .Append(Path.Combine(Root, "GeekAPI", "Services", "Repurposing", "RepurposeVpsWatchdog.cs"))
             .ToList();
         Assert.NotEmpty(files);
         return files.Select(path => (Path.GetRelativePath(Root, path), File.ReadAllText(path))).ToList();
@@ -36,6 +41,7 @@ public sealed class NoPollingSourceTests
     [InlineData("RetryAfter")]
     [InlineData("RenewClaim")]
     [InlineData("RenewWhile")]
+    [InlineData("RenewLock")]
     [InlineData("while (true)")]
     public void Nothing_ticks_renews_or_retries(string banned)
     {
@@ -43,12 +49,15 @@ public sealed class NoPollingSourceTests
     }
 
     [Fact]
-    public void The_only_delay_is_the_schedulers_wait_past_the_deploy_overlap()
+    public void The_only_delays_are_the_waits_past_the_deploy_overlap()
     {
         var delays = Sources()
             .SelectMany(source => Enumerable.Repeat(source.Path, source.Text.Split("Task.Delay(").Length - 1))
+            .Order(StringComparer.Ordinal)
             .ToList();
 
-        Assert.Equal([Path.Combine("GeekAPI", "Services", "Scheduling", "Scheduler.cs")], delays);
+        Assert.Equal(
+            [Path.Combine("GeekAPI", "Services", "Repurposing", "RepurposeOrchestratorWorker.cs"), Path.Combine("GeekAPI", "Services", "Scheduling", "Scheduler.cs")],
+            delays);
     }
 }
