@@ -15,7 +15,7 @@ public sealed record PushedVideo(string VideoId, long Bytes);
 
 /// <summary>
 /// <c>POST /internal/push</c> on the media server (<c>geek-social-vps/media/publish.js</c>), with <c>X-API-Key</c>: the server sends one
-/// of the tenant's files to a YouTube upload GeekAPI opened, in one PUT, and answers YouTube's id for the video. The upload address is
+/// of the workspace's files to a YouTube upload GeekAPI opened, in one PUT, and answers YouTube's id for the video. The upload address is
 /// sent to the media server on this signed call only and is never logged here or written into a failure: whoever holds it can fill the
 /// upload. The client's own loggers are removed at its registration for the same reason.
 /// <para>
@@ -60,12 +60,12 @@ public sealed class VpsMediaPushClient(HttpClient http, RepurposingMediaSettings
     public static TimeSpan PushLimit(long bytes) =>
         AnswerAllowance + TimeSpan.FromSeconds(Math.Ceiling(Math.Max(0, bytes) / (double)SlowestBytesPerSecond));
 
-    private sealed record PushBody(Guid TenantId, Guid MediaId, string UploadUrl);
+    private sealed record PushBody(Guid WorkspaceId, Guid MediaId, string UploadUrl);
 
     private sealed record Answer(string? VideoId, long? Bytes, string? Error, string? Code);
 
-    /// <summary>Has the media server send one of the tenant's files (<paramref name="bytes"/> long) to the YouTube upload at <paramref name="uploadUrl"/>.</summary>
-    public async Task<Result<PushedVideo>> PushAsync(Guid tenantId, Guid mediaId, Uri uploadUrl, long bytes, CancellationToken ct)
+    /// <summary>Has the media server send one of the workspace's files (<paramref name="bytes"/> long) to the YouTube upload at <paramref name="uploadUrl"/>.</summary>
+    public async Task<Result<PushedVideo>> PushAsync(Guid workspaceId, Guid mediaId, Uri uploadUrl, long bytes, CancellationToken ct)
     {
         if (!settings.Configured)
             return Result<PushedVideo>.Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
@@ -77,7 +77,7 @@ public sealed class VpsMediaPushClient(HttpClient http, RepurposingMediaSettings
         HttpResponseMessage response;
         try
         {
-            response = await http.PostAsJsonAsync(Route, new PushBody(tenantId, mediaId, uploadUrl.AbsoluteUri), Json, timed.Token).ConfigureAwait(false);
+            response = await http.PostAsJsonAsync(Route, new PushBody(workspaceId, mediaId, uploadUrl.AbsoluteUri), Json, timed.Token).ConfigureAwait(false);
         }
         catch (HttpRequestException ex) when (NeverLeft(ex))
         {

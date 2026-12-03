@@ -141,6 +141,7 @@ public class RepurposeWorkerTests
     /// <summary>A media server these runs never reach: a text run has no step on it.</summary>
     private sealed class NoMediaServer : GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient
     {
+        public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<GeekAPI.Services.ContentCreator.MultiAgent.Media.WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
@@ -150,6 +151,7 @@ public class RepurposeWorkerTests
     /// <summary>A media server that takes every transcription; the uploads it was asked for are kept.</summary>
     private sealed class TakingMediaServer : GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient
     {
+        public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
         public List<Guid> Queued { get; } = [];
         public Task<Result<GeekAPI.Services.ContentCreator.MultiAgent.Media.WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();

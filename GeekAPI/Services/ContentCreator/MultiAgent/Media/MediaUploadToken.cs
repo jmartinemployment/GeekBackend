@@ -6,7 +6,7 @@ namespace GeekAPI.Services.ContentCreator.MultiAgent.Media;
 
 /// <summary>
 /// The upload token's contract with the media server (<c>geek-social-vps/media/token.js</c> reads the same names): ES256, issuer
-/// <c>geek-api</c>, audience <c>geek-social-media</c>, valid for 15 minutes, for one file of one tenant. The server checks the signature
+/// <c>geek-api</c>, audience <c>geek-social-media</c>, valid for 15 minutes, for one file of one workspace. The server checks the signature
 /// with the public half of <see cref="RepurposingMediaSettings.SigningKeyVariable"/>, and holds the upload to the content type, the
 /// size and the quota written here.
 /// </summary>
@@ -18,8 +18,8 @@ public static class MediaUploadToken
 
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
 
-    /// <summary>The claim naming the workspace. Its name stays <c>tenant_id</c> until the media server is updated (plan Step 6).</summary>
-    public const string WorkspaceClaim = "tenant_id";
+    /// <summary>The claim naming the workspace whose folder the file goes in.</summary>
+    public const string WorkspaceClaim = "workspace_id";
     public const string MediaClaim = "media_id";
     public const string ContentTypeClaim = "content_type";
     public const string MaxBytesClaim = "max_bytes";
@@ -46,7 +46,7 @@ public sealed record SignedUploadToken(string Token, DateTimeOffset ExpiresAt);
 
 /// <summary>
 /// The fetch token's contract with the media server (<c>geek-social-vps/media/token.js</c>, <c>verifyFetchToken</c>): ES256, issuer
-/// <c>geek-api</c>, audience <c>geek-social-media-fetch</c>, valid for an hour, for reading one file of one tenant at
+/// <c>geek-api</c>, audience <c>geek-social-media-fetch</c>, valid for an hour, for reading one file of one workspace at
 /// <c>{media server}/m/{token}</c>. Meta fetches a Reel from that address while it prepares it. The audience is not the upload token's,
 /// so neither token can be used as the other.
 /// </summary>
@@ -79,12 +79,12 @@ public sealed class MediaUploadTokenSigner
         _mediaServer = settings.BaseUrl;
     }
 
-    /// <summary>The address one file of one tenant can be read at for an hour: <c>{media server}/m/{fetch token}</c>.</summary>
-    public MediaFetchAddress CreateFetchAddress(Guid tenantId, Guid mediaId)
+    /// <summary>The address one file of one workspace can be read at for an hour: <c>{media server}/m/{fetch token}</c>.</summary>
+    public MediaFetchAddress CreateFetchAddress(Guid workspaceId, Guid mediaId)
     {
         var credentials = _credentials ?? throw new InvalidOperationException(RepurposingMediaSettings.Unconfigured);
         var mediaServer = _mediaServer ?? throw new InvalidOperationException(RepurposingMediaSettings.Unconfigured);
-        if (tenantId == Guid.Empty || mediaId == Guid.Empty) throw new ArgumentException("A fetch token names a tenant and a file.");
+        if (workspaceId == Guid.Empty || mediaId == Guid.Empty) throw new ArgumentException("A fetch token names a workspace and a file.");
 
         var now = _time.GetUtcNow();
         var expires = now + MediaFetchToken.Lifetime;
@@ -98,7 +98,7 @@ public sealed class MediaUploadTokenSigner
             Claims = new Dictionary<string, object>
             {
                 [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString("N"),
-                [MediaUploadToken.WorkspaceClaim] = tenantId.ToString("D"),
+                [MediaUploadToken.WorkspaceClaim] = workspaceId.ToString("D"),
                 [MediaUploadToken.MediaClaim] = mediaId.ToString("D"),
             },
             SigningCredentials = credentials,
@@ -113,10 +113,10 @@ public sealed class MediaUploadTokenSigner
         return new MediaFetchAddress(new Uri(mediaServer, $"m/{token}"), DateTimeOffset.FromUnixTimeSeconds(expires.ToUnixTimeSeconds()));
     }
 
-    public SignedUploadToken Create(Guid tenantId, Guid mediaId, string contentType, long maxBytes, long quotaBytes, string name)
+    public SignedUploadToken Create(Guid workspaceId, Guid mediaId, string contentType, long maxBytes, long quotaBytes, string name)
     {
         var credentials = _credentials ?? throw new InvalidOperationException(RepurposingMediaSettings.Unconfigured);
-        if (tenantId == Guid.Empty || mediaId == Guid.Empty) throw new ArgumentException("An upload token names a tenant and a file.");
+        if (workspaceId == Guid.Empty || mediaId == Guid.Empty) throw new ArgumentException("An upload token names a workspace and a file.");
         if (!MediaUploadToken.ContentTypes.Contains(contentType)) throw new ArgumentException($"{contentType} is not a content type the media server takes.", nameof(contentType));
         if (maxBytes is <= 0 or > MediaUploadToken.MaxUploadBytes) throw new ArgumentOutOfRangeException(nameof(maxBytes), maxBytes, "Not a size one upload may be.");
         if (quotaBytes <= 0) throw new ArgumentOutOfRangeException(nameof(quotaBytes), quotaBytes, "A quota is more than nothing.");
@@ -133,7 +133,7 @@ public sealed class MediaUploadTokenSigner
             Claims = new Dictionary<string, object>
             {
                 [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString("N"),
-                [MediaUploadToken.WorkspaceClaim] = tenantId.ToString("D"),
+                [MediaUploadToken.WorkspaceClaim] = workspaceId.ToString("D"),
                 [MediaUploadToken.MediaClaim] = mediaId.ToString("D"),
                 [MediaUploadToken.ContentTypeClaim] = contentType,
                 [MediaUploadToken.MaxBytesClaim] = maxBytes,

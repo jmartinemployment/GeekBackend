@@ -15,21 +15,20 @@ using Microsoft.AspNetCore.Mvc;
 namespace GeekAPI.Controllers.ContentCreator.MultiAgent;
 
 /// <summary>
-/// The media server's calls into GeekAPI (api/repurposing/internal/*; the route and its payload keep their names until the media server is updated, plan Step 6). ApiKeyMiddleware authenticates every X-API-Key on an internal
-/// path, and a caller's key opens every such route, so each route here checks that the caller is the media server's own
+/// The media server's calls into GeekAPI (api/geek-content-creator/internal/*). ApiKeyMiddleware authenticates every X-API-Key on an
+/// internal path, and a caller's key opens every such route, so each route here checks that the caller is the media server's own
 /// (<see cref="RepurposingMediaSettings.Caller"/>) and refuses any other with 403: the RAG library's key, on the same VPS, does not open
-/// them. A store that cannot answer is said (503), never read as "not referenced", so the server's sweep deletes nothing then, and a
-/// report the server should send again (503) is told apart from one it should not (400, 404, 409), which it sets aside.
+/// them. A report the server should send again (503) is told apart from one it should not (400, 404, 409), which it sets aside. The
+/// server never deletes media by itself, so it asks GeekAPI nothing about a file's use; only a person's delete removes one.
 /// </summary>
 [ApiController]
-[Route("api/repurposing/internal")]
-public sealed class RepurposingMediaInternalController(
-    IWorkspaceStore tenants,
-    IAgentRunStore workflows,
-    IMediaReferenceStore media,
+[Route("api/geek-content-creator/internal")]
+public sealed class MediaServerInternalController(
+    IWorkspaceStore workspaces,
+    IAgentRunStore runs,
     IAgentRunNotifier notifier,
     RepurposeWorkQueue queue,
-    ILogger<RepurposingMediaInternalController> logger) : ControllerBase
+    ILogger<MediaServerInternalController> logger) : ControllerBase
 {
     /// <summary>
     /// What the media server reports: a stored upload (<see cref="MediaStoredEvent"/>), or how a job it was given is going: a
@@ -38,9 +37,9 @@ public sealed class RepurposingMediaInternalController(
     /// </summary>
     public sealed record MediaEvent(
         string? Type,
-        Guid? TenantId,
+        Guid? WorkspaceId,
         Guid? MediaId = null,
-        Guid? WorkflowId = null,
+        Guid? RunId = null,
         Guid? StepLogId = null,
         string? State = null,
         JsonElement? Segments = null,
@@ -50,7 +49,7 @@ public sealed class RepurposingMediaInternalController(
         string? Error = null,
         IReadOnlyList<Guid>? DerivedMediaIds = null);
 
-    /// <summary>An upload finished and is on disk under its tenant.</summary>
+    /// <summary>An upload finished and is on disk under its workspace.</summary>
     public const string MediaStoredEvent = "media_stored";
 
     /// <summary>A transcription the worker handed to the server: waiting for the work-mode lock, started, completed or failed.</summary>
@@ -77,7 +76,7 @@ public sealed class RepurposingMediaInternalController(
     {
         if (NotTheMediaServer() is { } refusal) return refusal;
         if (report is null) return Invalid("A report is required.");
-        if (report.TenantId is not { } tenantId || tenantId == Guid.Empty) return Invalid("A report names its tenant.");
+        if (report.WorkspaceId is not { } workspaceId || workspaceId == Guid.Empty) return Invalid("A report names its workspace.");
 
         switch (report.Type)
         {
@@ -85,33 +84,33 @@ public sealed class RepurposingMediaInternalController(
             {
                 if (report.MediaId is not { } mediaId || mediaId == Guid.Empty) return Invalid("A stored file names its id.");
 
-                var tenant = await tenants.GetAsync(tenantId, ct);
-                if (!tenant.IsSuccess) return Refuse(StoreAnswers.StatusFor(tenant.ErrorCode), tenant.Error ?? "The tenant could not be read.", tenant.ErrorCode);
+                var workspace = await workspaces.GetAsync(workspaceId, ct);
+                if (!workspace.IsSuccess) return Refuse(StoreAnswers.StatusFor(workspace.ErrorCode), workspace.Error ?? "The workspace could not be read.", workspace.ErrorCode);
 
-                await notifier.MediaStoredAsync(tenantId, mediaId, ct);
+                await notifier.MediaStoredAsync(workspaceId, mediaId, ct);
                 return Accepted();
             }
             case TranscriptionEvent:
-                return await TranscriptionAsync(tenantId, report, ct);
+                return await TranscriptionAsync(workspaceId, report, ct);
             case SliceEvent:
-                return await SliceAsync(tenantId, report, ct);
+                return await SliceAsync(workspaceId, report, ct);
             default:
                 return Invalid($"\"{report.Type}\" is not a report GeekAPI takes.");
         }
     }
 
-    private async Task<IActionResult> TranscriptionAsync(Guid tenantId, MediaEvent report, CancellationToken ct)
+    private async Task<IActionResult> TranscriptionAsync(Guid workspaceId, MediaEvent report, CancellationToken ct)
     {
         const string step = AgentRunSteps.VpsTranscription;
-        if (report.WorkflowId is not { } workflowId || workflowId == Guid.Empty) return Invalid("A transcription report names its run.");
+        if (report.RunId is not { } runId || runId == Guid.Empty) return Invalid("A transcription report names its run.");
         if (report.StepLogId is not { } stepLogId || stepLogId == Guid.Empty) return Invalid("A transcription report names its step's log.");
 
         switch (report.State)
         {
             case TranscriptionStates.Waiting:
             case TranscriptionStates.Started:
-                // Nothing is written: the workflow stays waiting. The screen hears the run moved, and reads its state.
-                await notifier.RunProgressAsync(tenantId, workflowId, AgentRunStatuses.WaitingForVps, step, null, ct);
+                // Nothing is written: the run stays waiting. The screen hears the run moved, and reads its state.
+                await notifier.RunProgressAsync(workspaceId, runId, AgentRunStatuses.WaitingForVps, step, null, ct);
                 return Accepted();
 
             case TranscriptionStates.Completed:
@@ -124,13 +123,13 @@ public sealed class RepurposingMediaInternalController(
                     language = report.Language,
                     mediaDurationMs = report.MediaDurationMs,
                 });
-                var resumed = await workflows.ResumeAfterVpsAsync(tenantId, workflowId,
+                var resumed = await runs.ResumeAfterVpsAsync(workspaceId, runId,
                     new ResumeAfterVpsCommand(step, AgentRunSteps.IngestionAgent, stepLogId, output, report.DurationMs, null), ct);
-                if (!resumed.IsSuccess) return Unwritten(workflowId, resumed.Error, resumed.ErrorCode);
+                if (!resumed.IsSuccess) return Unwritten(runId, resumed.Error, resumed.ErrorCode);
 
-                if (!queue.Wake(workflowId))
-                    logger.LogError("Workflow {WorkflowId} was queued after its transcription but the worker could not be woken (shutting down); the next start claims it.", workflowId);
-                await notifier.RunProgressAsync(tenantId, workflowId, resumed.Value!.Status, resumed.Value.CurrentStep, null, ct);
+                if (!queue.Wake(runId))
+                    logger.LogError("Run {RunId} was queued after its transcription but the worker could not be woken (shutting down); the next start claims it.", runId);
+                await notifier.RunProgressAsync(workspaceId, runId, resumed.Value!.Status, resumed.Value.CurrentStep, null, ct);
                 return Accepted();
             }
 
@@ -139,11 +138,11 @@ public sealed class RepurposingMediaInternalController(
                 if (string.IsNullOrWhiteSpace(report.Error)) return Invalid("A failure says what failed.");
                 var reason = report.Error.Trim();
                 if (reason.Length > MaxErrorCharacters) reason = reason[..MaxErrorCharacters];
-                var failed = await workflows.FailAfterVpsAsync(tenantId, workflowId,
+                var failed = await runs.FailAfterVpsAsync(workspaceId, runId,
                     new FailAfterVpsCommand(step, stepLogId, $"The media server could not transcribe the upload: {reason}"), ct);
-                if (!failed.IsSuccess) return Unwritten(workflowId, failed.Error, failed.ErrorCode);
+                if (!failed.IsSuccess) return Unwritten(runId, failed.Error, failed.ErrorCode);
 
-                await notifier.RunProgressAsync(tenantId, workflowId, AgentRunStatuses.Failed, step, null, ct);
+                await notifier.RunProgressAsync(workspaceId, runId, AgentRunStatuses.Failed, step, null, ct);
                 return Accepted();
             }
 
@@ -153,30 +152,30 @@ public sealed class RepurposingMediaInternalController(
     }
 
     /// <summary>
-    /// How the cutting of a run's Shorts is going. The workflow is read first, because where it waits says what comes next: cut after
+    /// How the cutting of a run's Shorts is going. The run is read first, because where it waits says what comes next: cut after
     /// generation (<c>vps_ffmpeg_slicing</c>), it goes on to QA; cut again after a QA revision (<c>channel_qa_agent</c>), to the planner.
     /// A report of fewer or more clips than the run has Shorts fails the run, since its drafts could not be matched to their files.
     /// </summary>
-    private async Task<IActionResult> SliceAsync(Guid tenantId, MediaEvent report, CancellationToken ct)
+    private async Task<IActionResult> SliceAsync(Guid workspaceId, MediaEvent report, CancellationToken ct)
     {
-        if (report.WorkflowId is not { } workflowId || workflowId == Guid.Empty) return Invalid("A slicing report names its run.");
+        if (report.RunId is not { } runId || runId == Guid.Empty) return Invalid("A slicing report names its run.");
         if (report.StepLogId is not { } stepLogId || stepLogId == Guid.Empty) return Invalid("A slicing report names its step's log.");
         if (report.State is not (TranscriptionStates.Waiting or TranscriptionStates.Started or TranscriptionStates.Completed or TranscriptionStates.Failed))
             return Invalid($"\"{report.State}\" is not a slicing state.");
 
-        var read = await workflows.GetAsync(tenantId, workflowId, ct);
-        if (!read.IsSuccess) return Unwritten(workflowId, read.Error, read.ErrorCode);
-        var workflow = read.Value!;
-        var step = workflow.CurrentStep;
-        if (workflow.Status != AgentRunStatuses.WaitingForVps
+        var read = await runs.GetAsync(workspaceId, runId, ct);
+        if (!read.IsSuccess) return Unwritten(runId, read.Error, read.ErrorCode);
+        var run = read.Value!;
+        var step = run.CurrentStep;
+        if (run.Status != AgentRunStatuses.WaitingForVps
             || step is not (AgentRunSteps.VpsFfmpegSlicing or AgentRunSteps.ChannelQaAgent))
-            return Unwritten(workflowId, $"The workflow is {workflow.Status} at {step}, not waiting for its Shorts to be cut.", StoreFailureCodes.Conflict);
+            return Unwritten(runId, $"The run is {run.Status} at {step}, not waiting for its Shorts to be cut.", StoreFailureCodes.Conflict);
 
         switch (report.State)
         {
             case TranscriptionStates.Waiting:
             case TranscriptionStates.Started:
-                await notifier.RunProgressAsync(tenantId, workflowId, AgentRunStatuses.WaitingForVps, step, null, ct);
+                await notifier.RunProgressAsync(workspaceId, runId, AgentRunStatuses.WaitingForVps, step, null, ct);
                 return Accepted();
 
             case TranscriptionStates.Completed:
@@ -189,24 +188,24 @@ public sealed class RepurposingMediaInternalController(
                 int shorts;
                 try
                 {
-                    shorts = RepurposeOutputs.From(workflow).Shorts?.Cuts.Count ?? 0;
+                    shorts = RepurposeOutputs.From(run).Shorts?.Cuts.Count ?? 0;
                 }
                 catch (RepurposeStepException ex)
                 {
-                    return await FailSliceAsync(tenantId, workflowId, step, stepLogId, ex.Message, ct);
+                    return await FailSliceAsync(workspaceId, runId, step, stepLogId, ex.Message, ct);
                 }
 
                 if (clips.Count != shorts)
-                    return await FailSliceAsync(tenantId, workflowId, step, stepLogId, $"The media server cut {clips.Count} clips for {shorts} Shorts.", ct);
+                    return await FailSliceAsync(workspaceId, runId, step, stepLogId, $"The media server cut {clips.Count} clips for {shorts} Shorts.", ct);
 
                 var next = step == AgentRunSteps.VpsFfmpegSlicing ? AgentRunSteps.ChannelQaAgent : AgentRunSteps.PlannerInsertion;
-                var resumed = await workflows.ResumeAfterVpsAsync(tenantId, workflowId,
+                var resumed = await runs.ResumeAfterVpsAsync(workspaceId, runId,
                     new ResumeAfterVpsCommand(step, next, stepLogId, JsonSerializer.SerializeToElement(new { derivedMediaIds = clips }), report.DurationMs, clips), ct);
-                if (!resumed.IsSuccess) return Unwritten(workflowId, resumed.Error, resumed.ErrorCode);
+                if (!resumed.IsSuccess) return Unwritten(runId, resumed.Error, resumed.ErrorCode);
 
-                if (!queue.Wake(workflowId))
-                    logger.LogError("Workflow {WorkflowId} was queued after its Shorts were cut but the worker could not be woken (shutting down); the next start claims it.", workflowId);
-                await notifier.RunProgressAsync(tenantId, workflowId, resumed.Value!.Status, resumed.Value.CurrentStep, null, ct);
+                if (!queue.Wake(runId))
+                    logger.LogError("Run {RunId} was queued after its Shorts were cut but the worker could not be woken (shutting down); the next start claims it.", runId);
+                await notifier.RunProgressAsync(workspaceId, runId, resumed.Value!.Status, resumed.Value.CurrentStep, null, ct);
                 return Accepted();
             }
 
@@ -215,16 +214,16 @@ public sealed class RepurposingMediaInternalController(
                 if (string.IsNullOrWhiteSpace(report.Error)) return Invalid("A failure says what failed.");
                 var reason = report.Error.Trim();
                 if (reason.Length > MaxErrorCharacters) reason = reason[..MaxErrorCharacters];
-                return await FailSliceAsync(tenantId, workflowId, step, stepLogId, $"The media server could not cut the Shorts: {reason}", ct);
+                return await FailSliceAsync(workspaceId, runId, step, stepLogId, $"The media server could not cut the Shorts: {reason}", ct);
             }
         }
     }
 
-    private async Task<IActionResult> FailSliceAsync(Guid tenantId, Guid workflowId, string step, Guid stepLogId, string reason, CancellationToken ct)
+    private async Task<IActionResult> FailSliceAsync(Guid workspaceId, Guid runId, string step, Guid stepLogId, string reason, CancellationToken ct)
     {
-        var failed = await workflows.FailAfterVpsAsync(tenantId, workflowId, new FailAfterVpsCommand(step, stepLogId, reason), ct);
-        if (!failed.IsSuccess) return Unwritten(workflowId, failed.Error, failed.ErrorCode);
-        await notifier.RunProgressAsync(tenantId, workflowId, AgentRunStatuses.Failed, step, null, ct);
+        var failed = await runs.FailAfterVpsAsync(workspaceId, runId, new FailAfterVpsCommand(step, stepLogId, reason), ct);
+        if (!failed.IsSuccess) return Unwritten(runId, failed.Error, failed.ErrorCode);
+        await notifier.RunProgressAsync(workspaceId, runId, AgentRunStatuses.Failed, step, null, ct);
         return Accepted();
     }
 
@@ -254,20 +253,10 @@ public sealed class RepurposingMediaInternalController(
         return characters > MaxTranscriptCharacters ? $"A transcript carries at most {MaxTranscriptCharacters} characters." : null;
     }
 
-    [HttpGet("media/{tenantId:guid}/{mediaId:guid}/referenced")]
-    public async Task<IActionResult> Referenced(Guid tenantId, Guid mediaId, CancellationToken ct)
-    {
-        if (NotTheMediaServer() is { } refusal) return refusal;
-        var reference = await media.IsMediaReferencedAsync(tenantId, mediaId, ct);
-        return reference.IsSuccess
-            ? Ok(new { referenced = reference.Value!.Referenced })
-            : Refuse(StoreAnswers.StatusFor(reference.ErrorCode), reference.Error ?? "Whether the file is used could not be read.", reference.ErrorCode);
-    }
-
     /// <summary>A report that could not be written: one the store refused is said with its code; the server sets it aside unless it is 503.</summary>
-    private ObjectResult Unwritten(Guid workflowId, string? error, string? code)
+    private ObjectResult Unwritten(Guid runId, string? error, string? code)
     {
-        logger.LogError("A media server report for workflow {WorkflowId} was not written ({Code}): {Error}", workflowId, code, error);
+        logger.LogError("A media server report for run {RunId} was not written ({Code}): {Error}", runId, code, error);
         return Refuse(StoreAnswers.StatusFor(code), error ?? "The report could not be written.", code);
     }
 

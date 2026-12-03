@@ -57,7 +57,7 @@ public sealed class YouTubeShortPublisherTests
                 {
                     return Answer(HttpStatusCode.OK, new
                     {
-                        media = new[] { new { mediaId = Clip, kind = "derived", contentType = "video/mp4", bytes = clipBytes, name = "short-1.mp4", createdAt = Now, deletesAt = (DateTimeOffset?)null } },
+                        media = new[] { new { mediaId = Clip, kind = "derived", contentType = "video/mp4", bytes = clipBytes, name = "short-1.mp4", createdAt = Now } },
                         usedBytes = clipBytes,
                     });
                 }
@@ -133,7 +133,7 @@ public sealed class YouTubeShortPublisherTests
 
         Assert.Equal([HttpMethod.Get, HttpMethod.Post], setup.Media.Calls.Select(c => c.Method));
         var push = setup.Media.Calls[1].Json();
-        Assert.Equal((WorkspaceId, Clip, UploadUrl), (push.GetProperty("tenantId").GetGuid(), push.GetProperty("mediaId").GetGuid(), push.GetProperty("uploadUrl").GetString()));
+        Assert.Equal((WorkspaceId, Clip, UploadUrl), (push.GetProperty("workspaceId").GetGuid(), push.GetProperty("mediaId").GetGuid(), push.GetProperty("uploadUrl").GetString()));
         Assert.Equal("PRIVATE-MEDIA-KEY", setup.Media.Calls[1].Header(VpsMediaClient.ApiKeyHeader));
         setup.Rig.AssertNothingCarries([], UploadUrl, UploadId);
     }

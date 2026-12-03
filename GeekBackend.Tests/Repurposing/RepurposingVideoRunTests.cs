@@ -179,9 +179,10 @@ public sealed class RepurposingVideoRunTests
     /// <summary>The media server: it takes every job, and holds the upload and the clips the test says it cut.</summary>
     private sealed class MediaServer : IVpsMediaClient
     {
+        public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
         public List<(Guid StepLog, Guid Media)> Transcriptions { get; } = [];
         public List<(Guid StepLog, IReadOnlyList<ClipCut> Cuts)> Slices { get; } = [];
-        public List<MediaItem> Files { get; } = [new(Upload, MediaKinds.Source, "video/mp4", 1_000, "Talk.mp4", DateTimeOffset.UtcNow, null)];
+        public List<MediaItem> Files { get; } = [new(Upload, MediaKinds.Source, "video/mp4", 1_000, "Talk.mp4", DateTimeOffset.UtcNow)];
 
         public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct)
         {
@@ -199,7 +200,7 @@ public sealed class RepurposingVideoRunTests
         public IReadOnlyList<Guid> Cut()
         {
             var ids = Slices[^1].Cuts.Select(_ => Guid.NewGuid()).ToList();
-            Files.AddRange(ids.Select((id, i) => new MediaItem(id, MediaKinds.Derived, "video/mp4", 100, $"Talk.mp4 (clip {i + 1})", DateTimeOffset.UtcNow, null)));
+            Files.AddRange(ids.Select((id, i) => new MediaItem(id, MediaKinds.Derived, "video/mp4", 100, $"Talk.mp4 (clip {i + 1})", DateTimeOffset.UtcNow)));
             return ids;
         }
 
@@ -247,7 +248,7 @@ public sealed class RepurposingVideoRunTests
         public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private sealed record Harness(RepurposeWorkflowProcessor Processor, RepurposingMediaInternalController Reports, Store Store, MediaServer Media, RepurposeWorkQueue Queue);
+    private sealed record Harness(RepurposeWorkflowProcessor Processor, MediaServerInternalController Reports, Store Store, MediaServer Media, RepurposeWorkQueue Queue);
 
     private static Harness Build(RoutedModel model)
     {
@@ -269,7 +270,7 @@ public sealed class RepurposingVideoRunTests
 
         var context = new DefaultHttpContext();
         context.Items[ApiCallerKeys.CallerItem] = RepurposingMediaSettings.Caller;
-        var reports = new RepurposingMediaInternalController(new Workspaces(), store, null!, notices, queue, NullLogger<RepurposingMediaInternalController>.Instance)
+        var reports = new MediaServerInternalController(new Workspaces(), store, notices, queue, NullLogger<MediaServerInternalController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = context },
         };
@@ -278,8 +279,8 @@ public sealed class RepurposingVideoRunTests
 
     private static async Task ReportAsync(Harness h, string type, Guid stepLog, string? segments = null, IReadOnlyList<Guid>? clips = null)
     {
-        var answer = await h.Reports.MediaEvents(new RepurposingMediaInternalController.MediaEvent(
-            type, RepurposeOrchestratorTests.WorkspaceId, WorkflowId: h.Store.Workflow.Id, StepLogId: stepLog, State: "completed",
+        var answer = await h.Reports.MediaEvents(new MediaServerInternalController.MediaEvent(
+            type, RepurposeOrchestratorTests.WorkspaceId, RunId: h.Store.Workflow.Id, StepLogId: stepLog, State: "completed",
             Segments: segments is null ? null : JsonDocument.Parse(segments).RootElement, Language: "en", MediaDurationMs: 95_000, DurationMs: 1_000,
             DerivedMediaIds: clips), default);
         Assert.IsType<AcceptedResult>(answer);
@@ -413,8 +414,8 @@ public sealed class RepurposingVideoRunTests
         await ReportAsync(h, "transcription", h.Media.Transcriptions[^1].StepLog, Segments);
         await h.Processor.ProcessAsync(h.Store.Workflow.Id, default);
 
-        var answer = await h.Reports.MediaEvents(new RepurposingMediaInternalController.MediaEvent(
-            "slice", RepurposeOrchestratorTests.WorkspaceId, WorkflowId: h.Store.Workflow.Id, StepLogId: h.Media.Slices[^1].StepLog, State: "completed",
+        var answer = await h.Reports.MediaEvents(new MediaServerInternalController.MediaEvent(
+            "slice", RepurposeOrchestratorTests.WorkspaceId, RunId: h.Store.Workflow.Id, StepLogId: h.Media.Slices[^1].StepLog, State: "completed",
             DerivedMediaIds: [Guid.NewGuid(), Guid.NewGuid()]), default);
 
         Assert.IsType<AcceptedResult>(answer);
@@ -427,8 +428,8 @@ public sealed class RepurposingVideoRunTests
     {
         var h = Build(new RoutedModel());
 
-        var answer = await h.Reports.MediaEvents(new RepurposingMediaInternalController.MediaEvent(
-            "slice", RepurposeOrchestratorTests.WorkspaceId, WorkflowId: h.Store.Workflow.Id, StepLogId: Guid.NewGuid(), State: "completed",
+        var answer = await h.Reports.MediaEvents(new MediaServerInternalController.MediaEvent(
+            "slice", RepurposeOrchestratorTests.WorkspaceId, RunId: h.Store.Workflow.Id, StepLogId: Guid.NewGuid(), State: "completed",
             DerivedMediaIds: [Guid.NewGuid()]), default);
 
         Assert.Equal(StatusCodes.Status409Conflict, Assert.IsAssignableFrom<ObjectResult>(answer).StatusCode);

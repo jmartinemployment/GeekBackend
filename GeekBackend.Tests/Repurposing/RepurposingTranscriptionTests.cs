@@ -83,6 +83,7 @@ public sealed class RepurposingTranscriptionTests
     /// <summary>The media server: takes a transcription, or answers the failure given; every one asked for is kept.</summary>
     private sealed class Server(string? failure = null) : IVpsMediaClient
     {
+        public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
         public List<(Guid Workspace, Guid Workflow, Guid StepLog, Guid Media)> Queued { get; } = [];
 
         public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct)
@@ -198,28 +199,28 @@ public sealed class RepurposingTranscriptionTests
     public async Task A_transcription_is_queued_only_on_the_servers_accepted(HttpStatusCode status, string? code)
     {
         var handler = new Answering(status);
-        var workflow = Guid.NewGuid();
+        var run = Guid.NewGuid();
         var stepLog = Guid.NewGuid();
 
-        var queued = await Client(handler).QueueTranscriptionAsync(Workspace, workflow, stepLog, Media, CancellationToken.None);
+        var queued = await Client(handler).QueueTranscriptionAsync(Workspace, run, stepLog, Media, CancellationToken.None);
 
         Assert.Equal(code is null, queued.IsSuccess);
         Assert.Equal(code, queued.ErrorCode);
         Assert.Equal("https://media.site.test/internal/transcriptions", handler.Uri!.AbsoluteUri);
         var body = JsonDocument.Parse(handler.Body!).RootElement;
-        Assert.Equal(Workspace, body.GetProperty("tenantId").GetGuid());
-        Assert.Equal(workflow, body.GetProperty("workflowId").GetGuid());
+        Assert.Equal(Workspace, body.GetProperty("workspaceId").GetGuid());
+        Assert.Equal(run, body.GetProperty("runId").GetGuid());
         Assert.Equal(stepLog, body.GetProperty("stepLogId").GetGuid());
         Assert.Equal(Media, body.GetProperty("mediaId").GetGuid());
     }
 
     // ----- The report -----
 
-    private static RepurposingMediaInternalController Reports(VpsStore store, RepurposingMediaTests.Heard heard, RepurposeWorkQueue queue, string caller = RepurposingMediaSettings.Caller)
+    private static MediaServerInternalController Reports(VpsStore store, RepurposingMediaTests.Heard heard, RepurposeWorkQueue queue, string caller = RepurposingMediaSettings.Caller)
     {
         var context = new DefaultHttpContext();
         context.Items[ApiCallerKeys.CallerItem] = caller;
-        return new RepurposingMediaInternalController(new NoWorkspaces(), store, null!, heard, queue, NullLogger<RepurposingMediaInternalController>.Instance)
+        return new MediaServerInternalController(new NoWorkspaces(), store, heard, queue, NullLogger<MediaServerInternalController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = context },
         };
@@ -234,8 +235,8 @@ public sealed class RepurposingTranscriptionTests
 
     private static JsonElement Segments(string json) => JsonDocument.Parse(json).RootElement;
 
-    private static RepurposingMediaInternalController.MediaEvent Report(string state, Guid workflow, Guid stepLog, JsonElement? segments = null, string? error = null) =>
-        new(RepurposingMediaInternalController.TranscriptionEvent, Workspace, WorkflowId: workflow, StepLogId: stepLog, State: state, Segments: segments,
+    private static MediaServerInternalController.MediaEvent Report(string state, Guid workflow, Guid stepLog, JsonElement? segments = null, string? error = null) =>
+        new(MediaServerInternalController.TranscriptionEvent, Workspace, RunId: workflow, StepLogId: stepLog, State: state, Segments: segments,
             Language: "en", MediaDurationMs: 61_000, DurationMs: 9_000, Error: error);
 
     private static int StatusOf(IActionResult result) => result is AcceptedResult ? 202 : Assert.IsAssignableFrom<ObjectResult>(result).StatusCode ?? 200;

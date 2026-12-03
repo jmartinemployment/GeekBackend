@@ -243,6 +243,7 @@ public sealed class RepurposingMediaTests
     /// <summary>The media server as GeekAPI sees it: a list it answers or a failure, and every delete it was asked for.</summary>
     private sealed class Server(long used = 0, string? failure = null) : IVpsMediaClient
     {
+        public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
         public List<(Guid Workspace, Guid Media)> Deleted { get; } = [];
         public List<Guid> Listed { get; } = [];
 
@@ -251,7 +252,7 @@ public sealed class RepurposingMediaTests
             Listed.Add(workspaceId);
             return Task.FromResult(failure is null
                 ? Result<WorkspaceMedia>.Success(new WorkspaceMedia(
-                    [new MediaItem(Guid.NewGuid(), MediaKinds.Source, "video/mp4", used, "talk.mp4", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(14))], used))
+                    [new MediaItem(Guid.NewGuid(), MediaKinds.Source, "video/mp4", used, "talk.mp4", DateTimeOffset.UnixEpoch)], used))
                 : Result<WorkspaceMedia>.Failure("The media server could not be reached just now.", failure));
         }
 
@@ -472,13 +473,13 @@ public sealed class RepurposingMediaTests
         }
     }
 
-    private static RepurposingMediaInternalController Internal(string? caller, Heard heard, References? references = null, bool workspaceExists = true)
+    private static MediaServerInternalController Internal(string? caller, Heard heard, bool workspaceExists = true)
     {
         var context = new DefaultHttpContext();
         if (caller is not null) context.Items[ApiCallerKeys.CallerItem] = caller;
-        return new RepurposingMediaInternalController(
-            new OneWorkspace { Exists = workspaceExists }, null!, references ?? new References(false), heard, new RepurposeWorkQueue(),
-            NullLogger<RepurposingMediaInternalController>.Instance)
+        return new MediaServerInternalController(
+            new OneWorkspace { Exists = workspaceExists }, null!, heard, new RepurposeWorkQueue(),
+            NullLogger<MediaServerInternalController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = context },
         };
@@ -491,16 +492,12 @@ public sealed class RepurposingMediaTests
     public async Task Only_the_media_servers_own_key_opens_the_internal_routes(string? caller)
     {
         var heard = new Heard();
-        var references = new References(false);
-        var routes = Internal(caller, heard, references);
+        var routes = Internal(caller, heard);
 
-        var report = await routes.MediaEvents(new(RepurposingMediaInternalController.MediaStoredEvent, Workspace, Guid.NewGuid()), CancellationToken.None);
-        var referenced = await routes.Referenced(Workspace, Guid.NewGuid(), CancellationToken.None);
+        var report = await routes.MediaEvents(new(MediaServerInternalController.MediaStoredEvent, Workspace, Guid.NewGuid()), CancellationToken.None);
 
         Assert.Equal(StatusCodes.Status403Forbidden, Refusal(report).Status);
-        Assert.Equal(StatusCodes.Status403Forbidden, Refusal(referenced).Status);
         Assert.Empty(heard.Stored);
-        Assert.Empty(references.Asked);
     }
 
     [Fact]
@@ -509,7 +506,7 @@ public sealed class RepurposingMediaTests
         var heard = new Heard();
         var media = Guid.NewGuid();
 
-        var answer = await Internal(RepurposingMediaSettings.Caller, heard).MediaEvents(new(RepurposingMediaInternalController.MediaStoredEvent, Workspace, media), CancellationToken.None);
+        var answer = await Internal(RepurposingMediaSettings.Caller, heard).MediaEvents(new(MediaServerInternalController.MediaStoredEvent, Workspace, media), CancellationToken.None);
 
         Assert.IsType<AcceptedResult>(answer);
         Assert.Equal([(Workspace, media)], heard.Stored);
@@ -521,7 +518,7 @@ public sealed class RepurposingMediaTests
         var heard = new Heard();
 
         var answer = await Internal(RepurposingMediaSettings.Caller, heard, workspaceExists: false)
-            .MediaEvents(new(RepurposingMediaInternalController.MediaStoredEvent, Workspace, Guid.NewGuid()), CancellationToken.None);
+            .MediaEvents(new(MediaServerInternalController.MediaStoredEvent, Workspace, Guid.NewGuid()), CancellationToken.None);
 
         Assert.Equal(StatusCodes.Status404NotFound, Refusal(answer).Status);
         Assert.Empty(heard.Stored);
@@ -530,8 +527,8 @@ public sealed class RepurposingMediaTests
     [Theory]
     [InlineData("media_deleted", true, true)]
     [InlineData(null, true, true)]
-    [InlineData(RepurposingMediaInternalController.MediaStoredEvent, false, true)]
-    [InlineData(RepurposingMediaInternalController.MediaStoredEvent, true, false)]
+    [InlineData(MediaServerInternalController.MediaStoredEvent, false, true)]
+    [InlineData(MediaServerInternalController.MediaStoredEvent, true, false)]
     public async Task A_report_that_is_not_one_GeekAPI_takes_is_refused(string? type, bool withWorkspace, bool withMedia)
     {
         var heard = new Heard();
@@ -541,18 +538,6 @@ public sealed class RepurposingMediaTests
 
         Assert.Equal((StatusCodes.Status400BadRequest, StoreFailureCodes.InvalidRequest), Refusal(answer));
         Assert.Empty(heard.Stored);
-    }
-
-    [Fact]
-    public async Task The_sweep_hears_whether_a_file_is_used_and_a_store_fault_is_never_read_as_no()
-    {
-        var used = await Internal(RepurposingMediaSettings.Caller, new Heard(), new References(true)).Referenced(Workspace, Guid.NewGuid(), CancellationToken.None);
-        var ok = Assert.IsType<OkObjectResult>(used);
-        Assert.True((bool)ok.Value!.GetType().GetProperty("referenced")!.GetValue(ok.Value)!);
-
-        var down = await Internal(RepurposingMediaSettings.Caller, new Heard(), new References(false, StoreFailureCodes.StoreUnavailable))
-            .Referenced(Workspace, Guid.NewGuid(), CancellationToken.None);
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, Refusal(down).Status);
     }
 
     // ----- The client -----
@@ -586,8 +571,8 @@ public sealed class RepurposingMediaTests
         var newer = Guid.NewGuid();
         var handler = new Answering(HttpStatusCode.OK, $$"""
             {"usedBytes": 30, "media": [
-              {"mediaId": "{{older}}", "kind": "source", "contentType": "video/mp4", "bytes": 10, "name": "a.mp4", "createdAt": "2026-12-01T00:00:00Z", "deletesAt": "2026-12-15T00:00:00Z"},
-              {"mediaId": "{{newer}}", "kind": "derived", "contentType": "video/mp4", "bytes": 20, "name": "clip.mp4", "createdAt": "2026-12-02T00:00:00Z", "deletesAt": null}
+              {"mediaId": "{{older}}", "kind": "source", "contentType": "video/mp4", "bytes": 10, "name": "a.mp4", "createdAt": "2026-12-01T00:00:00Z"},
+              {"mediaId": "{{newer}}", "kind": "derived", "contentType": "video/mp4", "bytes": 20, "name": "clip.mp4", "createdAt": "2026-12-02T00:00:00Z"}
             ]}
             """);
 
@@ -606,6 +591,7 @@ public sealed class RepurposingMediaTests
     [InlineData(HttpStatusCode.OK, "{\"media\": []}")]
     [InlineData(HttpStatusCode.OK, "{\"usedBytes\": 1, \"media\": [{\"mediaId\": \"00000000-0000-0000-0000-000000000000\", \"kind\": \"source\", \"contentType\": \"video/mp4\", \"bytes\": 1, \"name\": \"a\", \"createdAt\": \"2026-12-01T00:00:00Z\"}]}")]
     [InlineData(HttpStatusCode.OK, "{\"usedBytes\": 1, \"media\": [{\"mediaId\": \"11111111-1111-1111-1111-111111111111\", \"kind\": \"other\", \"contentType\": \"video/mp4\", \"bytes\": 1, \"name\": \"a\", \"createdAt\": \"2026-12-01T00:00:00Z\"}]}")]
+    [InlineData(HttpStatusCode.OK, "{\"usedBytes\": 1, \"media\": [{\"mediaId\": \"11111111-1111-1111-1111-111111111111\", \"kind\": \"source\", \"contentType\": \"video/mp4\", \"bytes\": 1, \"name\": \"a\"}]}")]
     public async Task A_list_the_client_cannot_read_is_media_unavailable_never_an_empty_list(HttpStatusCode status, string body)
     {
         var listed = await Client(new Answering(status, body)).ListAsync(Workspace, CancellationToken.None);

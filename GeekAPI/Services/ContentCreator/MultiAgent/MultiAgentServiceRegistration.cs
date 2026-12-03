@@ -15,7 +15,7 @@ public static class MultiAgentServiceRegistration
     /// Content Creator's multi-agent runs and the Publishing they hand drafts to, on GeekAPI's side: the store clients over
     /// GeekRepository (<see cref="StoreClientsRegistration"/>), account connecting, the RAG-owner gate (read once here, so a malformed
     /// owner stops the start), the worker's wake queue, the hub notifiers, the run starter, the agents, their judge and the worker that
-    /// runs them, the Scheduler and Publishing's senders, and the media server's settings, upload-token signer and clients.
+    /// runs them, the Scheduler and Publishing's senders, and the media server's settings, upload-token signer and clients, and the announcement that GeekAPI started.
     /// </summary>
     public static IServiceCollection AddMultiAgentRuns(this IServiceCollection services) =>
         services.AddMultiAgentRuns(Environment.GetEnvironmentVariable);
@@ -62,6 +62,8 @@ public static class MultiAgentServiceRegistration
             client.BaseAddress = media.BaseUrl;
             client.DefaultRequestHeaders.Add(VpsMediaClient.ApiKeyHeader, media.ApiKey);
         });
+        // Once GeekAPI has started, the media server is told so, once: it then sends the reports it held for GeekAPI.
+        services.AddHostedService<MediaServerReadyAnnouncement>();
 
         // The push to YouTube lasts as long as the upload, so it has a client of its own with no HttpClient timeout; each push is held
         // to its own limit (VpsMediaPushClient.PushLimit). Its body carries the YouTube upload address, so it logs nothing itself.

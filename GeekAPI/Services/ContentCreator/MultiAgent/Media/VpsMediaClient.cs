@@ -18,42 +18,48 @@ public static class MediaKinds
 }
 
 /// <summary>
-/// One of a tenant's files on the media server, as its sidecar records it. <see cref="DeletesAt"/> is the day the server's sweep deletes
-/// an upload nothing uses; a clip has none, because it lives as long as something references it.
+/// One of a workspace's files on the media server, as its sidecar records it. The server keeps it until the person deletes it; nothing
+/// deletes media by itself.
 /// </summary>
-public sealed record MediaItem(Guid MediaId, string Kind, string ContentType, long Bytes, string Name, DateTimeOffset CreatedAt, DateTimeOffset? DeletesAt);
+public sealed record MediaItem(Guid MediaId, string Kind, string ContentType, long Bytes, string Name, DateTimeOffset CreatedAt);
 
 /// <summary>One clip to cut from an upload: where it starts and ends in the video, read off the transcript by code.</summary>
 public sealed record ClipCut(int StartMs, int EndMs);
 
-/// <summary>A tenant's files and the bytes they take, the figure its quota is held to.</summary>
+/// <summary>A workspace's files and the bytes they take, the figure its quota is held to.</summary>
 public sealed record WorkspaceMedia(IReadOnlyList<MediaItem> Media, long UsedBytes);
 
 /// <summary>The media server's internal routes, as GeekAPI calls them.</summary>
 public interface IVpsMediaClient
 {
-    /// <summary>The tenant's files, newest first, with the bytes they take. A tenant with no files answers an empty list.</summary>
-    Task<Result<WorkspaceMedia>> ListAsync(Guid tenantId, CancellationToken ct);
+    /// <summary>The workspace's files, newest first, with the bytes they take. A workspace with no files answers an empty list.</summary>
+    Task<Result<WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct);
 
-    /// <summary>Deletes one of the tenant's files and its sidecar. not_found when the tenant has no such file.</summary>
-    Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct);
-
-    /// <summary>
-    /// Queues a transcription of one of the tenant's uploads for one run's step. The server answers at once and reports the result
-    /// later, naming the step's log. not_found when the tenant has no such upload; the same step queued twice is one job.
-    /// </summary>
-    Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct);
+    /// <summary>Deletes one of the workspace's files and its sidecar. not_found when the workspace has no such file.</summary>
+    Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct);
 
     /// <summary>
-    /// Queues the cutting of a run's Shorts from one of the tenant's uploads, each clip vertical, in the order given. The server answers
-    /// at once and reports the clips' ids later, in the same order. not_found when the tenant has no such upload.
+    /// Queues a transcription of one of the workspace's uploads for one run's step. The server answers at once and reports the result
+    /// later, naming the step's log. not_found when the workspace has no such upload; the same step queued twice is one job.
     /// </summary>
-    Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct);
+    Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct);
+
+    /// <summary>
+    /// Queues the cutting of a run's Shorts from one of the workspace's uploads, each clip vertical, in the order given. The server
+    /// answers at once and reports the clips' ids later, in the same order. not_found when the workspace has no such upload.
+    /// </summary>
+    Task<Result<bool>> QueueSliceAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct);
+
+    /// <summary>
+    /// Tells the media server GeekAPI is up (<c>POST /internal/geekapi-ready</c>): the server then sends the reports its outbox holds.
+    /// True once the server has taken it (202).
+    /// </summary>
+    Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct);
 }
 
 /// <summary>
-/// <c>GET</c> and <c>DELETE /internal/media/{tenantId}[/{mediaId}]</c>, and <c>POST /internal/transcriptions</c> and <c>/internal/slices</c>,
-/// on the media server, with <c>X-API-Key</c>. A server that cannot
+/// <c>GET</c> and <c>DELETE /internal/media/{workspaceId}[/{mediaId}]</c>, and <c>POST /internal/transcriptions</c>, <c>/internal/slices</c>
+/// and <c>/internal/geekapi-ready</c>, on the media server, with <c>X-API-Key</c>. A server that cannot
 /// be reached, answers late, answers a status it should not, or answers a body that does not read is media_unavailable and logged with
 /// the status and the route, never the body. Nothing here turns a failure into an empty list.
 /// </summary>
@@ -68,10 +74,10 @@ public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings set
 
     private sealed record ListBody(List<MediaItem>? Media, long? UsedBytes);
 
-    public async Task<Result<WorkspaceMedia>> ListAsync(Guid tenantId, CancellationToken ct)
+    public async Task<Result<WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct)
     {
         if (!settings.Configured) return NotConfigured<WorkspaceMedia>();
-        var route = $"internal/media/{tenantId:D}";
+        var route = $"internal/media/{workspaceId:D}";
         try
         {
             using var response = await http.GetAsync(route, ct).ConfigureAwait(false);
@@ -91,10 +97,10 @@ public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings set
         }
     }
 
-    public async Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct)
+    public async Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct)
     {
         if (!settings.Configured) return NotConfigured<bool>();
-        var route = $"internal/media/{tenantId:D}/{mediaId:D}";
+        var route = $"internal/media/{workspaceId:D}/{mediaId:D}";
         try
         {
             using var response = await http.DeleteAsync(route, ct).ConfigureAwait(false);
@@ -111,13 +117,31 @@ public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings set
         }
     }
 
-    public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) =>
-        QueueAsync("internal/transcriptions", new { tenantId, workflowId, stepLogId, mediaId }, ct);
+    public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct) =>
+        QueueAsync("internal/transcriptions", new { workspaceId, runId, stepLogId, mediaId }, ct);
 
-    public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) =>
-        QueueAsync("internal/slices", new { tenantId, workflowId, stepLogId, mediaId, cuts }, ct);
+    public Task<Result<bool>> QueueSliceAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) =>
+        QueueAsync("internal/slices", new { workspaceId, runId, stepLogId, mediaId, cuts }, ct);
 
-    /// <summary>A job for the server's queue: 202 is taken, 404 is an upload the tenant no longer has, anything else is media_unavailable.</summary>
+    public const string ReadyRoute = "internal/geekapi-ready";
+
+    public async Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct)
+    {
+        if (!settings.Configured) return NotConfigured<bool>();
+        try
+        {
+            using var response = await http.PostAsync(ReadyRoute, content: null, ct).ConfigureAwait(false);
+            return response.StatusCode == HttpStatusCode.Accepted
+                ? Result<bool>.Success(true)
+                : Unavailable<bool>(ReadyRoute, $"answered {(int)response.StatusCode}");
+        }
+        catch (Exception ex) when (IsTransportFailure(ex, ct))
+        {
+            return Unavailable<bool>(ReadyRoute, ex.GetType().Name);
+        }
+    }
+
+    /// <summary>A job for the server's queue: 202 is taken, 404 is an upload the workspace no longer has, anything else is media_unavailable.</summary>
     private async Task<Result<bool>> QueueAsync(string route, object job, CancellationToken ct)
     {
         if (!settings.Configured) return NotConfigured<bool>();
@@ -143,7 +167,8 @@ public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings set
         && item.Kind is not null && MediaKinds.All.Contains(item.Kind)
         && !string.IsNullOrWhiteSpace(item.ContentType)
         && item.Bytes >= 0
-        && item.Name is not null;
+        && item.Name is not null
+        && item.CreatedAt != default;
 
     /// <summary>The failures that mean the server's answer is unknown. The caller's own cancellation is not one of them and is raised.</summary>
     private static bool IsTransportFailure(Exception ex, CancellationToken ct) =>

@@ -121,6 +121,7 @@ public class RepurposeWorkflowStarterTests
     /// <summary>The media server's list of the workspace's files, or the failure given.</summary>
     private sealed class Uploads(IReadOnlyList<MediaItem> media, string? failure = null) : IVpsMediaClient
     {
+        public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) =>
             Task.FromResult(failure is null
                 ? Result<WorkspaceMedia>.Success(new WorkspaceMedia(media, media.Sum(m => m.Bytes)))
@@ -136,8 +137,8 @@ public class RepurposeWorkflowStarterTests
 
     private static IReadOnlyList<MediaItem> TheUploads() =>
     [
-        new(Upload, MediaKinds.Source, "video/mp4", 1_000, "Close faster talk.mp4", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(14)),
-        new(Clip, MediaKinds.Derived, "video/mp4", 100, "Close faster talk.mp4 (clip 1)", DateTimeOffset.UtcNow, null),
+        new(Upload, MediaKinds.Source, "video/mp4", 1_000, "Close faster talk.mp4", DateTimeOffset.UtcNow),
+        new(Clip, MediaKinds.Derived, "video/mp4", 100, "Close faster talk.mp4 (clip 1)", DateTimeOffset.UtcNow),
     ];
 
     private sealed record Harness(
