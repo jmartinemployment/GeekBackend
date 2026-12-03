@@ -1,10 +1,14 @@
 using System.ComponentModel;
 using System.Text.Json;
-using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.Workflow.Domain.Enums;
 using GeekAPI.Services.Workflow.Providers;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using Microsoft.SemanticKernel;
 
@@ -43,29 +47,29 @@ public class RepurposeAgentRunnerTests
         public IContentGenerationProvider GetDefault() => model;
     }
 
-    private sealed class RecordingLogs : IWorkflowStepLogStore
+    private sealed class RecordingLogs : IAgentRunStepStore
     {
-        public List<StartStepLogCommand> Started { get; } = new();
-        public List<FinishStepLogCommand> Finished { get; } = new();
+        public List<StartAgentRunStepCommand> Started { get; } = new();
+        public List<FinishAgentRunStepCommand> Finished { get; } = new();
         public string? StartRefusal { get; init; }
 
-        public Task<Result<WorkflowStepLog>> StartAsync(Guid workflowId, StartStepLogCommand command, CancellationToken ct = default)
+        public Task<Result<AgentRunStep>> StartAsync(Guid runId, StartAgentRunStepCommand command, CancellationToken ct = default)
         {
-            if (StartRefusal is { } code) return Task.FromResult(Result<WorkflowStepLog>.Failure("The lock is gone.", code));
+            if (StartRefusal is { } code) return Task.FromResult(Result<AgentRunStep>.Failure("The lock is gone.", code));
             Started.Add(command);
-            return Task.FromResult(Result<WorkflowStepLog>.Success(new WorkflowStepLog(
-                Guid.NewGuid(), 7, workflowId, Guid.NewGuid(), command.Step, command.AgentName, command.AttemptNumber, WorkflowStepLogStatuses.Started,
+            return Task.FromResult(Result<AgentRunStep>.Success(new AgentRunStep(
+                Guid.NewGuid(), 7, runId, Guid.NewGuid(), command.Step, command.AgentName, command.AttemptNumber, AgentRunStepStatuses.Started,
                 command.InputPayload, null, command.QaCritique, JsonDocument.Parse("[]").RootElement, null, null, null, null, null,
                 DateTimeOffset.UtcNow, null)));
         }
 
-        public Task<Result<WorkflowStepLog>> FinishAsync(Guid workflowId, Guid stepLogId, FinishStepLogCommand command, CancellationToken ct = default)
+        public Task<Result<AgentRunStep>> FinishAsync(Guid runId, Guid stepLogId, FinishAgentRunStepCommand command, CancellationToken ct = default)
         {
             Finished.Add(command);
-            return Task.FromResult(Result<WorkflowStepLog>.Success(null!));
+            return Task.FromResult(Result<AgentRunStep>.Success(null!));
         }
 
-        public Task<Result<IReadOnlyList<WorkflowStepLog>>> ListAsync(Guid tenantId, Guid workflowId, long? afterSeq, int limit, CancellationToken ct = default) =>
+        public Task<Result<IReadOnlyList<AgentRunStep>>> ListAsync(Guid workspaceId, Guid runId, long? afterSeq, int limit, CancellationToken ct = default) =>
             throw new NotSupportedException();
     }
 
@@ -74,8 +78,8 @@ public class RepurposeAgentRunnerTests
         [KernelFunction("measure_post"), Description("Counts a post's characters.")]
         public int MeasurePost(string text) => text.Length;
 
-        [KernelFunction("read_other_tenant"), Description("Reads something this workflow may not.")]
-        public string ReadOtherTenant(string id) => throw new ToolRefusedException("That is not this workflow's.");
+        [KernelFunction("read_other_workspace"), Description("Reads something this workflow may not.")]
+        public string ReadOtherWorkspace(string id) => throw new ToolRefusedException("That is not this workflow's.");
 
         [KernelFunction("broken"), Description("Fails.")]
         public string Broken(string id) => throw new InvalidOperationException("The library is down.");
@@ -91,7 +95,7 @@ public class RepurposeAgentRunnerTests
         "linkedin_post_agent", "You write LinkedIn posts.", [KernelPluginFactory.CreateFromObject(new ChannelTools(), "channel")],
         "The post.", PostSchema, rounds);
 
-    private static AgentRunInput Input() => new(Workflow, Lock, RepurposeWorkflowSteps.ParallelGeneration, 1,
+    private static AgentRunInput Input() => new(Workflow, Lock, AgentRunSteps.ParallelGeneration, 1,
         JsonDocument.Parse("""{"brief":"x"}""").RootElement, "Write the post from the article.", null);
 
     private static RepurposeAgentRunner Runner(ScriptedModel model, RecordingLogs logs, LlmProviderType? provider = LlmProviderType.OpenAi) =>
@@ -120,7 +124,7 @@ public class RepurposeAgentRunnerTests
         var start = Assert.Single(logs.Started);
         Assert.Equal((Lock, "linkedin_post_agent", (short)1), (start.LockId, start.AgentName, start.AttemptNumber));
         var finish = Assert.Single(logs.Finished);
-        Assert.Equal(WorkflowStepLogStatuses.Succeeded, finish.Status);
+        Assert.Equal(AgentRunStepStatuses.Succeeded, finish.Status);
         Assert.Equal(2, finish.ToolCalls.GetArrayLength());
     }
 
@@ -133,7 +137,7 @@ public class RepurposeAgentRunnerTests
 
         var request = Assert.Single(model.Requests);
         Assert.True(request.RequireTool);
-        Assert.Equal(["channel-broken", "channel-measure_post", "channel-read_other_tenant", "result-submit"], request.Tools.Select(t => t.Name).Order());
+        Assert.Equal(["channel-broken", "channel-measure_post", "channel-read_other_workspace", "result-submit"], request.Tools.Select(t => t.Name).Order());
         var submit = JsonDocument.Parse(request.Tools.Single(t => t.Name == "result-submit").InputSchemaJson).RootElement;
         Assert.Equal("string", submit.GetProperty("properties").GetProperty("output").GetProperty("properties").GetProperty("post").GetProperty("type").GetString());
     }
@@ -141,7 +145,7 @@ public class RepurposeAgentRunnerTests
     [Fact]
     public async Task A_refused_call_goes_back_as_an_error_and_the_run_goes_on()
     {
-        var model = new ScriptedModel(Calls(("c1", "channel-read_other_tenant", """{"id":"x"}""")), Submit("""{"post":"Final"}"""));
+        var model = new ScriptedModel(Calls(("c1", "channel-read_other_workspace", """{"id":"x"}""")), Submit("""{"post":"Final"}"""));
 
         var result = await Runner(model, new RecordingLogs()).RunAsync(Spec(), Input(), default);
 
@@ -159,7 +163,7 @@ public class RepurposeAgentRunnerTests
 
         Assert.Contains("The library is down.", failed.Message, StringComparison.Ordinal);
         var finish = Assert.Single(logs.Finished);
-        Assert.Equal(WorkflowStepLogStatuses.Failed, finish.Status);
+        Assert.Equal(AgentRunStepStatuses.Failed, finish.Status);
         Assert.Equal([("channel-measure_post", "ok"), ("channel-broken", "failed")],
             finish.ToolCalls.EnumerateArray().Select(c => (c.GetProperty("name").GetString(), c.GetProperty("outcome").GetString())));
     }
@@ -177,7 +181,7 @@ public class RepurposeAgentRunnerTests
 
         Assert.Contains("2 tool rounds", failed.Message, StringComparison.Ordinal);
         var finish = Assert.Single(logs.Finished);
-        Assert.Equal(WorkflowStepLogStatuses.Failed, finish.Status);
+        Assert.Equal(AgentRunStepStatuses.Failed, finish.Status);
         Assert.Equal(failed.Message, finish.ErrorDetails);
     }
 
@@ -190,7 +194,7 @@ public class RepurposeAgentRunnerTests
         var logs = new RecordingLogs();
 
         await Assert.ThrowsAsync<RepurposeStepException>(() => Runner(model, logs).RunAsync(Spec(), Input(), default));
-        Assert.Equal(WorkflowStepLogStatuses.Failed, Assert.Single(logs.Finished).Status);
+        Assert.Equal(AgentRunStepStatuses.Failed, Assert.Single(logs.Finished).Status);
     }
 
     [Fact]
@@ -200,7 +204,7 @@ public class RepurposeAgentRunnerTests
         var logs = new RecordingLogs();
 
         await Assert.ThrowsAsync<RepurposeStepException>(() => Runner(model, logs).RunAsync(Spec(), Input(), default));
-        Assert.Equal(WorkflowStepLogStatuses.Failed, Assert.Single(logs.Finished).Status);
+        Assert.Equal(AgentRunStepStatuses.Failed, Assert.Single(logs.Finished).Status);
     }
 
     [Fact]
@@ -221,7 +225,7 @@ public class RepurposeAgentRunnerTests
         var model = new ScriptedModel(Submit("""{"post":"Final"}"""));
 
         var stopped = await Assert.ThrowsAsync<RepurposeStepException>(() =>
-            Runner(model, new RecordingLogs { StartRefusal = RepurposingFailureCodes.LockLost }).RunAsync(Spec(), Input(), default));
+            Runner(model, new RecordingLogs { StartRefusal = StoreFailureCodes.LockLost }).RunAsync(Spec(), Input(), default));
 
         Assert.True(stopped.LockLost);
         Assert.Empty(model.Requests);

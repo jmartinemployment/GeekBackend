@@ -1,0 +1,198 @@
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Workspaces;
+using GeekRepository.Auth;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+using static GeekRepository.Controllers.Workspaces.StoreResults;
+
+namespace GeekRepository.Controllers.ContentCreator.MultiAgent;
+
+/// <summary>
+/// repo/content-creator/agent-runs: one workspace's multi-agent runs, named by the X-Workspace-Id header on every call. The media
+/// server's reports arrive here too, through GeekAPI, because they carry the workspace the file belongs to.
+/// </summary>
+[ApiController]
+[Route("repo/content-creator/agent-runs")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class AgentRunsStoreController(IAgentRunStore runs, IAgentRunStepStore steps) : ControllerBase
+{
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] CreateAgentRunCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A run") : ToAction(this, await runs.CreateAsync(workspaceId, command, ct));
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery] int limit = StoreLimits.DefaultListLimit, CancellationToken ct = default)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await runs.ListAsync(workspaceId, limit, ct));
+    }
+
+    [HttpGet("{runId:guid}")]
+    public async Task<IActionResult> Get(Guid runId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await runs.GetAsync(workspaceId, runId, ct));
+    }
+
+    /// <summary>The run's timeline, in order; only the steps after <paramref name="after"/> when a page is catching up.</summary>
+    [HttpGet("{runId:guid}/steps")]
+    public async Task<IActionResult> Steps(Guid runId, [FromQuery] long? after, [FromQuery] int limit = StoreLimits.MaxListLimit, CancellationToken ct = default)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await steps.ListAsync(workspaceId, runId, after, limit, ct));
+    }
+
+    [HttpPost("{runId:guid}/vps-completed")]
+    public async Task<IActionResult> VpsCompleted(Guid runId, [FromBody] ResumeAfterVpsCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "The media server's report") : ToAction(this, await runs.ResumeAfterVpsAsync(workspaceId, runId, command, ct));
+    }
+
+    [HttpPost("{runId:guid}/vps-failed")]
+    public async Task<IActionResult> VpsFailed(Guid runId, [FromBody] FailAfterVpsCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "The media server's report") : ToAction(this, await runs.FailAfterVpsAsync(workspaceId, runId, command, ct));
+    }
+}
+
+/// <summary>
+/// repo/content-creator/worker: GeekAPI's run worker. Its calls name a run by id and carry the worker's lock id, which guards every
+/// write; they carry no workspace, because the worker serves every workspace and reads the workspace off the run it claims.
+/// </summary>
+[ApiController]
+[Route("repo/content-creator/worker")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class AgentRunWorkerStoreController(IAgentRunStore runs, IAgentRunStepStore steps) : ControllerBase
+{
+    [HttpGet("recoverable")]
+    public async Task<IActionResult> Recoverable(CancellationToken ct) =>
+        ToAction(this, await runs.ListRecoverableAsync(ct));
+
+    [HttpGet("vps-waits")]
+    public async Task<IActionResult> VpsWaits(CancellationToken ct) =>
+        ToAction(this, await runs.ListVpsWaitsAsync(ct));
+
+    [HttpPost("runs/{runId:guid}/expire-vps-wait")]
+    public async Task<IActionResult> ExpireVpsWait(Guid runId, [FromBody] ExpireVpsWaitCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "The wait") : ToAction(this, await runs.ExpireVpsWaitAsync(runId, command, ct));
+
+    [HttpPost("runs/{runId:guid}/claim")]
+    public async Task<IActionResult> Claim(Guid runId, [FromBody] ClaimAgentRunCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A claim") : ToAction(this, await runs.ClaimAsync(runId, command, ct));
+
+    [HttpPost("runs/{runId:guid}/advance")]
+    public async Task<IActionResult> Advance(Guid runId, [FromBody] AdvanceAgentRunCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "An advance") : ToAction(this, await runs.AdvanceAsync(runId, command, ct));
+
+    [HttpPost("runs/{runId:guid}/wait-for-vps")]
+    public async Task<IActionResult> WaitForVps(Guid runId, [FromBody] WaitForVpsCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A step") : ToAction(this, await runs.WaitForVpsAsync(runId, command, ct));
+
+    [HttpPost("runs/{runId:guid}/release")]
+    public async Task<IActionResult> Release(Guid runId, [FromBody] ReleaseAgentRunCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A release") : ToAction(this, await runs.ReleaseAsync(runId, command, ct));
+
+    [HttpPost("runs/{runId:guid}/fail")]
+    public async Task<IActionResult> Fail(Guid runId, [FromBody] FailAgentRunCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A failure") : ToAction(this, await runs.FailAsync(runId, command, ct));
+
+    /// <summary>The run's drafts written and the run completed, in one transaction.</summary>
+    [HttpPost("runs/{runId:guid}/complete")]
+    public async Task<IActionResult> Complete(Guid runId, [FromBody] CompleteAgentRunCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A completion") : ToAction(this, await runs.CompleteWithDraftsAsync(runId, command, ct));
+
+    [HttpPost("runs/{runId:guid}/steps")]
+    public async Task<IActionResult> StartStep(Guid runId, [FromBody] StartAgentRunStepCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A step") : ToAction(this, await steps.StartAsync(runId, command, ct));
+
+    [HttpPost("runs/{runId:guid}/steps/{stepId:guid}/finish")]
+    public async Task<IActionResult> FinishStep(Guid runId, Guid stepId, [FromBody] FinishAgentRunStepCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A finish") : ToAction(this, await steps.FinishAsync(runId, stepId, command, ct));
+}
+
+/// <summary>
+/// repo/content-creator/drafts: one workspace's drafts, the pieces its runs wrote: read, edited and deleted. Publishing reads one to copy
+/// it into a post; a draft with a post under way is not deleted (409).
+/// </summary>
+[ApiController]
+[Route("repo/content-creator/drafts")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class AgentRunDraftsStoreController(IAgentRunDraftStore drafts) : ControllerBase
+{
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery] int limit = StoreLimits.DefaultListLimit, CancellationToken ct = default)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await drafts.ListAsync(workspaceId, limit, ct));
+    }
+
+    [HttpGet("{draftId:guid}")]
+    public async Task<IActionResult> Get(Guid draftId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await drafts.GetAsync(workspaceId, draftId, ct));
+    }
+
+    [HttpPatch("{draftId:guid}")]
+    public async Task<IActionResult> Update(Guid draftId, [FromBody] UpdateDraftCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "An edit") : ToAction(this, await drafts.UpdateAsync(workspaceId, draftId, command, ct));
+    }
+
+    [HttpDelete("{draftId:guid}")]
+    public async Task<IActionResult> Delete(Guid draftId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await drafts.DeleteAsync(workspaceId, draftId, ct));
+    }
+}
+
+/// <summary>repo/content-creator/ctas: one workspace's CTA library, the addresses a long-form article may link to.</summary>
+[ApiController]
+[Route("repo/content-creator/ctas")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class CtasStoreController(ICtaStore ctas) : ControllerBase
+{
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery] bool activeOnly = false, [FromQuery] int limit = StoreLimits.MaxListLimit, CancellationToken ct = default)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await ctas.ListAsync(workspaceId, activeOnly, limit, ct));
+    }
+
+    [HttpGet("{ctaId:guid}")]
+    public async Task<IActionResult> Get(Guid ctaId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await ctas.GetAsync(workspaceId, ctaId, ct));
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] SaveCtaCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A CTA") : ToAction(this, await ctas.CreateAsync(workspaceId, command, ct));
+    }
+
+    [HttpPut("{ctaId:guid}")]
+    public async Task<IActionResult> Update(Guid ctaId, [FromBody] SaveCtaCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A CTA") : ToAction(this, await ctas.UpdateAsync(workspaceId, ctaId, command, ct));
+    }
+
+    [HttpDelete("{ctaId:guid}")]
+    public async Task<IActionResult> Delete(Guid ctaId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await ctas.DeleteAsync(workspaceId, ctaId, ct));
+    }
+}

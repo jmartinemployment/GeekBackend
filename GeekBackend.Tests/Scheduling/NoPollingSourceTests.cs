@@ -27,7 +27,7 @@ public sealed class NoPollingSourceTests
         {
             Path.Combine("GeekAPI", "Services", "Scheduling"),
             Path.Combine("GeekAPI", "Services", "Publishing"),
-            Path.Combine("GeekAPI", "Services", "Repurposing"),
+            Path.Combine("GeekAPI", "Services", "ContentCreator", "MultiAgent"),
         };
         var files = folders
             .SelectMany(folder => Directory.EnumerateFiles(Path.Combine(Root, folder), "*.cs", SearchOption.AllDirectories))
@@ -57,7 +57,7 @@ public sealed class NoPollingSourceTests
             .ToList();
 
         Assert.Equal(
-            [Path.Combine("GeekAPI", "Services", "Repurposing", "RepurposeOrchestratorWorker.cs"), Path.Combine("GeekAPI", "Services", "Scheduling", "Scheduler.cs")],
+            [Path.Combine("GeekAPI", "Services", "ContentCreator", "MultiAgent", "RepurposeOrchestratorWorker.cs"), Path.Combine("GeekAPI", "Services", "Scheduling", "Scheduler.cs")],
             delays);
     }
 }

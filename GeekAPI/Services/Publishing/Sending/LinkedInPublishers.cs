@@ -5,16 +5,18 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GeekAPI.Services.ContentCreator;
-using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.Connector;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Workflow.Services;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 using Microsoft.Extensions.Options;
-using HeldPost = GeekApplication.Models.Repurposing.HeldPost;
+using Post = GeekApplication.Models.Publishing.Post;
 
 namespace GeekAPI.Services.Publishing.Sending;
 
@@ -76,7 +78,7 @@ internal static class LinkedInPosting
     {
         if (hashtags is not { } tags || tags.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             return Result<IReadOnlyList<string>>.Success([]);
-        if (HeldPostHashtags.Problem(tags) is { } problem)
+        if (PostHashtags.Problem(tags) is { } problem)
             return Result<IReadOnlyList<string>>.Failure(problem, SocialFailureCodes.InvalidRequest);
         return Result<IReadOnlyList<string>>.Success(tags.EnumerateArray().Select(t => t.GetString()!).ToList());
     }
@@ -144,16 +146,16 @@ internal static class LinkedInPosting
 /// how"). The publisher is one for the app's life, as the scheduler is; each send takes the account's usable token and LinkedIn's
 /// client from its own scope.
 /// </summary>
-public sealed class LinkedInPostPublisher(IServiceScopeFactory scopes) : IHeldPostPublisher
+public sealed class LinkedInPostPublisher(IServiceScopeFactory scopes) : IPostPublisher
 {
     public bool Sends(string accountPlatform, string postType) =>
-        LinkedInPosting.IsLinkedIn(accountPlatform) && postType == HeldPostTypes.AuthorityPost;
+        LinkedInPosting.IsLinkedIn(accountPlatform) && postType == PostTypes.AuthorityPost;
 
     public bool NeedsPreparation => false;
 
-    public Task<string> PrepareAsync(HeldPostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
+    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
 
-    public async Task<PublishOutcome> PublishAsync(HeldPostForSending post, CancellationToken ct)
+    public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(post.Post.BodyText)) return PublishFailures.NotSent("The post has no text.");
         var tags = LinkedInPosting.TagsOf(post.Post.Hashtags);
@@ -184,18 +186,18 @@ public sealed class LinkedInPostPublisher(IServiceScopeFactory scopes) : IHeldPo
 /// That the app's Community Management access includes the Documents API is settled by the first carousel (plan, "Risks").
 /// </remarks>
 public sealed class LinkedInCarouselPublisher(
-    IServiceScopeFactory scopes, IOptions<CompanyProfileOptions> company, ILogger<LinkedInCarouselPublisher> logger) : IHeldPostPublisher
+    IServiceScopeFactory scopes, IOptions<CompanyProfileOptions> company, ILogger<LinkedInCarouselPublisher> logger) : IPostPublisher
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
     public bool Sends(string accountPlatform, string postType) =>
-        LinkedInPosting.IsLinkedIn(accountPlatform) && postType == HeldPostTypes.CarouselPdf;
+        LinkedInPosting.IsLinkedIn(accountPlatform) && postType == PostTypes.CarouselPdf;
 
     public bool NeedsPreparation => false;
 
-    public Task<string> PrepareAsync(HeldPostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
+    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
 
-    public async Task<PublishOutcome> PublishAsync(HeldPostForSending post, CancellationToken ct)
+    public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         var made = Pdf(post.Post);
         if (made.Failure is { } notMade) return notMade;
@@ -223,7 +225,7 @@ public sealed class LinkedInCarouselPublisher(
     /// The carousel's title and PDF, made before anything is sent, as <c>RepurposingController.CarouselPdf</c> makes them. Slides that do
     /// not read, or a deck the renderer cannot draw, fail the send in words (the renderer's failure logged with its trace): nothing was sent.
     /// </summary>
-    private MadePdf Pdf(HeldPost post)
+    private MadePdf Pdf(Post post)
     {
         if (string.IsNullOrWhiteSpace(post.BodyText)) return new MadePdf(null, null, PublishFailures.NotSent("The carousel has no text to post with it."));
         if (post.CarouselSlides is not { ValueKind: JsonValueKind.Array } stored)
@@ -247,7 +249,7 @@ public sealed class LinkedInCarouselPublisher(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogError(ex, "Held post {HeldPostId}'s carousel PDF could not be made.", post.Id);
+            logger.LogError(ex, "Post {PostId}'s carousel PDF could not be made.", post.Id);
             return new MadePdf(null, null, PublishFailures.NotSent($"The carousel's PDF could not be made ({ex.GetType().Name}: {ex.Message})."));
         }
     }

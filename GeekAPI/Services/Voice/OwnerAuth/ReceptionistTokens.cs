@@ -72,7 +72,7 @@ public sealed class ReceptionistTokenOptions
 public static class ReceptionistAuth
 {
     public const string Scheme = "ReceptionistBearer";
-    public const string TenantClaim = "tenant_id";
+    public const string WorkspaceClaim = "tenant_id";
     public const string SubjectClaim = "sub";
     public const string EmailClaim = "email";
 
@@ -147,7 +147,7 @@ public sealed class ReceptionistTokens(ReceptionistTokenOptions options, TimePro
             Claims = new Dictionary<string, object>
             {
                 [ReceptionistAuth.SubjectClaim] = ownerLoginId.ToString("D"),
-                [ReceptionistAuth.TenantClaim] = tenantId.ToString("D"),
+                [ReceptionistAuth.WorkspaceClaim] = tenantId.ToString("D"),
                 [ReceptionistAuth.EmailClaim] = email,
                 [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString("N"),
             },

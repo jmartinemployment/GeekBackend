@@ -3,7 +3,9 @@ using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using static GeekBackend.Tests.Repurposing.PlatformTestKit;
 

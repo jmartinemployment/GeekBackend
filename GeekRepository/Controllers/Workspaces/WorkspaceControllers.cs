@@ -1,0 +1,47 @@
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.Workspaces;
+using GeekRepository.Auth;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+using static GeekRepository.Controllers.Workspaces.StoreResults;
+
+namespace GeekRepository.Controllers.Workspaces;
+
+/// <summary>
+/// repo/workspaces: the person's workspace, which Content Creator's runs and Publishing's posts both belong to. GeekAPI finds the
+/// signed-in person's workspace by their sub, and makes one only on an explicit sign-up, never by reading.
+/// </summary>
+[ApiController]
+[Route("repo/workspaces")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class WorkspacesController(IWorkspaceStore workspaces) : ControllerBase
+{
+    /// <summary>404 when the person has no workspace yet.</summary>
+    [HttpGet("by-owner/{ownerUserId:guid}")]
+    public async Task<IActionResult> GetByOwner(Guid ownerUserId, CancellationToken ct) =>
+        ToAction(this, await workspaces.GetByOwnerAsync(ownerUserId, ct));
+
+    [HttpGet("{workspaceId:guid}")]
+    public async Task<IActionResult> Get(Guid workspaceId, CancellationToken ct) =>
+        ToAction(this, await workspaces.GetAsync(workspaceId, ct));
+
+    /// <summary>409 when the person already has a workspace.</summary>
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] CreateWorkspaceCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A workspace") : ToAction(this, await workspaces.CreateAsync(command, ct));
+}
+
+/// <summary>repo/media: whether a file on the media server is still needed, asked before its clean-up deletes it.</summary>
+[ApiController]
+[Route("repo/media")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class MediaReferencesController(IMediaReferenceStore media) : ControllerBase
+{
+    [HttpGet("{mediaId:guid}/referenced")]
+    public async Task<IActionResult> Referenced(Guid mediaId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await media.IsMediaReferencedAsync(workspaceId, mediaId, ct));
+    }
+}

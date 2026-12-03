@@ -1,10 +1,14 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.Workflow.Domain.Enums;
 using GeekAPI.Services.Workflow.Providers;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 
 namespace GeekBackend.Tests.Repurposing;
@@ -65,32 +69,32 @@ internal sealed class RoutedFactory(RoutedModel model) : IContentProviderFactory
 }
 
 /// <summary>Step logs kept in order, safe for agents that run side by side.</summary>
-internal sealed class RecordedStepLogs : IWorkflowStepLogStore
+internal sealed class RecordedStepLogs : IAgentRunStepStore
 {
     private readonly object _gate = new();
-    private readonly List<(StartStepLogCommand Start, Guid Id)> _started = [];
-    private readonly Dictionary<Guid, FinishStepLogCommand> _finished = new();
+    private readonly List<(StartAgentRunStepCommand Start, Guid Id)> _started = [];
+    private readonly Dictionary<Guid, FinishAgentRunStepCommand> _finished = new();
     private long _seq;
 
-    public IReadOnlyList<StartStepLogCommand> Started { get { lock (_gate) return _started.Select(s => s.Start).ToList(); } }
+    public IReadOnlyList<StartAgentRunStepCommand> Started { get { lock (_gate) return _started.Select(s => s.Start).ToList(); } }
 
-    public Task<Result<WorkflowStepLog>> StartAsync(Guid workflowId, StartStepLogCommand command, CancellationToken ct = default)
+    public Task<Result<AgentRunStep>> StartAsync(Guid runId, StartAgentRunStepCommand command, CancellationToken ct = default)
     {
         var id = Guid.NewGuid();
         lock (_gate) _started.Add((command, id));
-        return Task.FromResult(Result<WorkflowStepLog>.Success(new WorkflowStepLog(
-            id, Interlocked.Increment(ref _seq), workflowId, Guid.Empty, command.Step, command.AgentName, command.AttemptNumber,
-            WorkflowStepLogStatuses.Started, command.InputPayload, null, command.QaCritique, JsonDocument.Parse("[]").RootElement,
+        return Task.FromResult(Result<AgentRunStep>.Success(new AgentRunStep(
+            id, Interlocked.Increment(ref _seq), runId, Guid.Empty, command.Step, command.AgentName, command.AttemptNumber,
+            AgentRunStepStatuses.Started, command.InputPayload, null, command.QaCritique, JsonDocument.Parse("[]").RootElement,
             null, null, null, null, null, DateTimeOffset.UtcNow, null)));
     }
 
-    public Task<Result<WorkflowStepLog>> FinishAsync(Guid workflowId, Guid stepLogId, FinishStepLogCommand command, CancellationToken ct = default)
+    public Task<Result<AgentRunStep>> FinishAsync(Guid runId, Guid stepLogId, FinishAgentRunStepCommand command, CancellationToken ct = default)
     {
         lock (_gate) _finished[stepLogId] = command;
-        return Task.FromResult(Result<WorkflowStepLog>.Success(null!));
+        return Task.FromResult(Result<AgentRunStep>.Success(null!));
     }
 
-    public Task<Result<IReadOnlyList<WorkflowStepLog>>> ListAsync(Guid tenantId, Guid workflowId, long? afterSeq, int limit, CancellationToken ct = default) =>
+    public Task<Result<IReadOnlyList<AgentRunStep>>> ListAsync(Guid workspaceId, Guid runId, long? afterSeq, int limit, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
     /// <summary>The judge's verdicts, in the order given.</summary>

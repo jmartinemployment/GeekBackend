@@ -1,9 +1,11 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using GeekAPI.Services.Repurposing.Media;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.YouTube;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
@@ -33,7 +35,7 @@ namespace GeekAPI.Services.Publishing.Sending;
 /// Not proven against YouTube. A Google Cloud project that has not passed YouTube's API audit has every API upload locked private,
 /// whatever privacy was asked.
 /// </remarks>
-public sealed partial class YouTubeShortPublisher(IServiceScopeFactory scopes) : IHeldPostPublisher
+public sealed partial class YouTubeShortPublisher(IServiceScopeFactory scopes) : IPostPublisher
 {
     /// <summary>
     /// The largest clip sent as a Short: 1 GB. A cut is at most five minutes (<c>slice.js</c>, <c>MAX_CUT_MS</c>) at 1080 by 1920, CRF 23,
@@ -43,13 +45,13 @@ public sealed partial class YouTubeShortPublisher(IServiceScopeFactory scopes) :
     public const long LargestShortBytes = 1_000_000_000;
 
     public bool Sends(string accountPlatform, string postType) =>
-        accountPlatform == SocialAccountPlatforms.YouTube && postType == HeldPostTypes.ShortVideo;
+        accountPlatform == SocialAccountPlatforms.YouTube && postType == PostTypes.ShortVideo;
 
     public bool NeedsPreparation => false;
 
-    public Task<string> PrepareAsync(HeldPostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
+    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
 
-    public async Task<PublishOutcome> PublishAsync(HeldPostForSending sending, CancellationToken ct)
+    public async Task<PublishOutcome> PublishAsync(PostForSending sending, CancellationToken ct)
     {
         var post = sending.Post;
         if (post.MediaId is not { } mediaId) return PublishFailures.NotSent("The Short names no clip on the media server.");
@@ -69,7 +71,7 @@ public sealed partial class YouTubeShortPublisher(IServiceScopeFactory scopes) :
         var reaches = await SignInReachesAsync(google, channelId, usable.Value.AccessToken, ct).ConfigureAwait(false);
         if (!reaches.IsSuccess) return PublishFailures.NotSent(reaches.Error!);
 
-        var files = await services.GetRequiredService<IVpsMediaClient>().ListAsync(post.TenantId, ct).ConfigureAwait(false);
+        var files = await services.GetRequiredService<IVpsMediaClient>().ListAsync(post.WorkspaceId, ct).ConfigureAwait(false);
         if (!files.IsSuccess) return PublishFailures.NotSent($"The Short's clip could not be looked up on the media server: {files.Error}");
         if (files.Value!.Media.FirstOrDefault(m => m.MediaId == mediaId) is not { } clip)
             return PublishFailures.NotSent("The Short's clip is no longer on the media server.");
@@ -94,7 +96,7 @@ public sealed partial class YouTubeShortPublisher(IServiceScopeFactory scopes) :
         if (!opened.IsSuccess) return PublishFailures.NotSent($"YouTube did not open the upload. {opened.Error}");
 
         var pushed = await services.GetRequiredService<VpsMediaPushClient>()
-            .PushAsync(post.TenantId, mediaId, opened.Value!, clip.Bytes, ct).ConfigureAwait(false);
+            .PushAsync(post.WorkspaceId, mediaId, opened.Value!, clip.Bytes, ct).ConfigureAwait(false);
         if (!pushed.IsSuccess)
         {
             return pushed.ErrorCode == SocialFailureCodes.OutcomeUnknown

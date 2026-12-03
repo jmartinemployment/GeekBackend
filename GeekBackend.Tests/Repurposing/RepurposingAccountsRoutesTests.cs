@@ -2,13 +2,17 @@ using GeekAPI.Controllers.Publishing;
 using System.Security.Claims;
 using System.Text.Json;
 using GeekAPI;
-using GeekAPI.Controllers.Repurposing;
+using GeekAPI.Controllers.ContentCreator.MultiAgent;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 using Microsoft.AspNetCore.Http;
@@ -16,7 +20,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using static GeekBackend.Tests.Repurposing.PlatformTestKit;
-using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
+using SocialAccountStatuses = GeekApplication.Models.Publishing.SocialAccountStatuses;
 
 namespace GeekBackend.Tests.Repurposing;
 
@@ -30,20 +34,20 @@ namespace GeekBackend.Tests.Repurposing;
 public sealed class RepurposingAccountsRoutesTests
 {
     private static readonly Guid Owner = Guid.Parse("aaaaaaaa-0000-0000-0000-0000000000a1");
-    private static readonly Guid Tenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
-    private static readonly Guid OtherTenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b2");
+    private static readonly Guid Workspace = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
+    private static readonly Guid OtherWorkspace = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b2");
     private static readonly DateTimeOffset Now = new(2026, 12, 2, 18, 0, 0, TimeSpan.Zero);
 
-    private sealed class OneTenant(bool exists = true) : IRepurposingTenantStore
+    private sealed class OneWorkspace(bool exists = true) : IWorkspaceStore
     {
-        public Task<Result<RepurposingTenant>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
+        public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
             Task.FromResult(exists
-                ? Result<RepurposingTenant>.Success(new RepurposingTenant(Tenant, ownerUserId, "Geek", 1, Now))
-                : Result<RepurposingTenant>.Failure("No workspace.", RepurposingFailureCodes.NotFound));
+                ? Result<Workspace>.Success(new Workspace(Workspace, ownerUserId, "Geek", 1, Now))
+                : Result<Workspace>.Failure("No workspace.", StoreFailureCodes.NotFound));
 
-        public Task<Result<RepurposingTenant>> GetAsync(Guid tenantId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
 
-        public Task<Result<RepurposingTenant>> CreateAsync(CreateRepurposingTenantCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>A platform's connector the test scripts: its address names the state and the challenge, and its exchange answers what the test says.</summary>
@@ -94,8 +98,8 @@ public sealed class RepurposingAccountsRoutesTests
         public Platform YouTube { get; } = new(SocialAccountPlatforms.YouTube, pkce: true);
         public Platform Facebook { get; } = new(SocialAccountPlatforms.Facebook);
         public Platform LinkedIn { get; } = new(SocialAccountPlatforms.LinkedInOrganization);
-        public bool TenantExists { get; init; } = true;
-        public Guid ActingTenant { get; set; } = Tenant;
+        public bool WorkspaceExists { get; init; } = true;
+        public Guid ActingWorkspace { get; set; } = Workspace;
 
         public Rig()
         {
@@ -122,14 +126,14 @@ public sealed class RepurposingAccountsRoutesTests
         {
             public bool Sends(string network, string postType) => true;
 
-            public void Watch(SenderHeldPost post) => throw new NotSupportedException();
+            public void Watch(SenderPost post) => throw new NotSupportedException();
 
             public void Forget(Guid heldPostId) => forgotten.Add(heldPostId);
         }
 
         public RepurposingMediaTests.Heard Heard { get; } = new();
 
-        public PublishingAccountsController Routes() => new(new OneTenant(TenantExists), Store, Service(), Settings, new Timers(Forgotten), Heard)
+        public PublishingAccountsController Routes() => new(new OneWorkspace(WorkspaceExists), Store, Service(), Settings, new Timers(Forgotten), Heard)
         {
             ControllerContext = new ControllerContext
             {
@@ -186,7 +190,7 @@ public sealed class RepurposingAccountsRoutesTests
         {
             var (status, error, code) = await rig.Refused(call());
             Assert.Equal(503, status);
-            Assert.Equal(RepurposingFailureCodes.NotConfigured, code);
+            Assert.Equal(StoreFailureCodes.NotConfigured, code);
             Assert.Contains(PublishingPlatformSettings.StateKeyVariable, error, StringComparison.Ordinal);
         }
 
@@ -201,7 +205,7 @@ public sealed class RepurposingAccountsRoutesTests
         rig.LinkedIn.MissingText = "LinkedIn Pages is not configured: GEEK_SOCIAL_LINKEDIN_CLIENT_ID is not set.";
 
         var (status, error, code) = await rig.Refused(rig.Routes().Start(SocialAccountPlatforms.LinkedInOrganization, default));
-        Assert.Equal((503, RepurposingFailureCodes.NotConfigured), (status, code));
+        Assert.Equal((503, StoreFailureCodes.NotConfigured), (status, code));
         Assert.Contains("GEEK_SOCIAL_LINKEDIN_CLIENT_ID", error, StringComparison.Ordinal);
 
         var (_, listed) = await rig.Ok<PublishingAccountsController.AccountsView>(rig.Routes().List(default));
@@ -216,11 +220,11 @@ public sealed class RepurposingAccountsRoutesTests
     public async Task A_platform_Geek_Social_v2_does_not_connect_is_refused_and_one_without_a_workspace_is_forbidden()
     {
         var (status, _, code) = await new Rig().Refused(new Rig().Routes().Start("myspace", default));
-        Assert.Equal((400, RepurposingFailureCodes.InvalidRequest), (status, code));
+        Assert.Equal((400, StoreFailureCodes.InvalidRequest), (status, code));
 
-        var noWorkspace = new Rig { TenantExists = false };
+        var noWorkspace = new Rig { WorkspaceExists = false };
         var (forbidden, error, forbiddenCode) = await noWorkspace.Refused(noWorkspace.Routes().Start(SocialAccountPlatforms.YouTube, default));
-        Assert.Equal((403, RepurposingFailureCodes.Forbidden), (forbidden, forbiddenCode));
+        Assert.Equal((403, StoreFailureCodes.Forbidden), (forbidden, forbiddenCode));
         Assert.Contains("workspace first", error, StringComparison.Ordinal);
     }
 
@@ -259,7 +263,7 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.NotNull(exchange.Verifier);
 
         var row = Assert.Single(rig.Store.Rows);
-        Assert.Equal(Tenant, row.TenantId);
+        Assert.Equal(Workspace, row.WorkspaceId);
         Assert.DoesNotContain("PRIVATE", row.AccessToken, StringComparison.Ordinal);
         Assert.DoesNotContain("PRIVATE", row.RefreshToken, StringComparison.Ordinal);
         Assert.Equal(Now.AddHours(1), row.AccessExpiresAt);
@@ -267,7 +271,7 @@ public sealed class RepurposingAccountsRoutesTests
         var owner = TokenOwner.Of(row);
         Assert.Equal("PRIVATE-ACCESS", rig.Protector.Open(row.AccessToken, owner, null).Value!.Reveal());
         Assert.Equal("PRIVATE-REFRESH", rig.Protector.Open(row.RefreshToken, owner, null).Value!.Reveal());
-        Assert.False(rig.Protector.Open(row.AccessToken, owner with { TenantId = OtherTenant }, null).IsSuccess);
+        Assert.False(rig.Protector.Open(row.AccessToken, owner with { WorkspaceId = OtherWorkspace }, null).IsSuccess);
     }
 
     [Fact]
@@ -292,7 +296,7 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Empty(rig.Store.Rows);
 
         var held = Assert.Single(rig.Choices.Rows);
-        Assert.Equal((offered.ChoiceId, Tenant, SocialAccountPlatforms.Facebook, Now + ConnectChoiceSealer.Lifetime), (held.Id, held.TenantId, held.Platform, held.ExpiresAt));
+        Assert.Equal((offered.ChoiceId, Workspace, SocialAccountPlatforms.Facebook, Now + ConnectChoiceSealer.Lifetime), (held.Id, held.WorkspaceId, held.Platform, held.ExpiresAt));
         Assert.DoesNotContain("PRIVATE", held.SealedOffers, StringComparison.Ordinal);
 
         var (_, waiting) = await rig.Ok<ConnectChoiceOffer>(rig.Routes().Choice(held.Id, default));
@@ -307,7 +311,7 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Empty(rig.Choices.Rows);
 
         var (again, againError, againCode) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE2"]), default));
-        Assert.Equal((404, RepurposingFailureCodes.NotFound), (again, againCode));
+        Assert.Equal((404, StoreFailureCodes.NotFound), (again, againCode));
         Assert.Contains("made already", againError, StringComparison.Ordinal);
         Assert.Equal(2, rig.Store.Rows.Count);
     }
@@ -325,8 +329,8 @@ public sealed class RepurposingAccountsRoutesTests
         var (read, _, readCode) = await rig.Refused(rig.Routes().Choice(offered.ChoiceId!.Value, default));
         var (chose, error, code) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE1"]), default));
 
-        Assert.Equal((404, RepurposingFailureCodes.NotFound), (read, readCode));
-        Assert.Equal((404, RepurposingFailureCodes.NotFound), (chose, code));
+        Assert.Equal((404, StoreFailureCodes.NotFound), (read, readCode));
+        Assert.Equal((404, StoreFailureCodes.NotFound), (chose, code));
         Assert.Contains("lapsed 15 minutes after the sign-in", error, StringComparison.Ordinal);
         Assert.Empty(rig.Choices.Rows);
         Assert.Empty(rig.Store.Rows);
@@ -342,7 +346,7 @@ public sealed class RepurposingAccountsRoutesTests
 
         var (status, error, code) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", await rig.StartAsync(SocialAccountPlatforms.Facebook)), default));
 
-        Assert.Equal((503, RepurposingFailureCodes.StoreUnavailable), (status, code));
+        Assert.Equal((503, StoreFailureCodes.StoreUnavailable), (status, code));
         Assert.Equal(
             "The 2 accounts the sign-in offered could not be kept for you to choose from, so nothing was connected. Connect again. GeekRepository could not be reached.",
             error);
@@ -367,13 +371,13 @@ public sealed class RepurposingAccountsRoutesTests
         })
         {
             var (status, _, code) = await rig.Refused(rig.Routes().Choose(platform, request, default));
-            Assert.Equal((400, RepurposingFailureCodes.InvalidRequest), (status, code));
+            Assert.Equal((400, StoreFailureCodes.InvalidRequest), (status, code));
         }
 
         var held = Assert.Single(rig.Choices.Rows);
         rig.Choices.Rows[0] = held with { SealedOffers = held.SealedOffers[..^4] + "AAAA" };
         var (altered, alteredError, alteredCode) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE1"]), default));
-        Assert.Equal((400, RepurposingFailureCodes.InvalidRequest), (altered, alteredCode));
+        Assert.Equal((400, StoreFailureCodes.InvalidRequest), (altered, alteredCode));
         Assert.Contains("altered", alteredError, StringComparison.Ordinal);
 
         Assert.Empty(rig.Store.Rows);
@@ -385,14 +389,14 @@ public sealed class RepurposingAccountsRoutesTests
     {
         var rig = new Rig();
         var sealedOffer = new ConnectChoiceSealer(rig.Settings, rig.Clock)
-            .Seal(OtherTenant, SocialAccountPlatforms.Facebook, [Offer(SocialAccountPlatforms.Facebook, "PAGE9", "Theirs")]).Value!;
-        var theirs = (await rig.Choices.HoldAsync(OtherTenant, new(SocialAccountPlatforms.Facebook, sealedOffer.Ticket, sealedOffer.ExpiresAt))).Value!;
+            .Seal(OtherWorkspace, SocialAccountPlatforms.Facebook, [Offer(SocialAccountPlatforms.Facebook, "PAGE9", "Theirs")]).Value!;
+        var theirs = (await rig.Choices.HoldAsync(OtherWorkspace, new(SocialAccountPlatforms.Facebook, sealedOffer.Ticket, sealedOffer.ExpiresAt))).Value!;
 
         var (read, _, readCode) = await rig.Refused(rig.Routes().Choice(theirs.Id, default));
         var (chose, _, code) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(theirs.Id, ["PAGE9"]), default));
 
-        Assert.Equal((404, RepurposingFailureCodes.NotFound), (read, readCode));
-        Assert.Equal((404, RepurposingFailureCodes.NotFound), (chose, code));
+        Assert.Equal((404, StoreFailureCodes.NotFound), (read, readCode));
+        Assert.Equal((404, StoreFailureCodes.NotFound), (chose, code));
         Assert.Empty(rig.Store.Rows);
         Assert.Single(rig.Choices.Rows);
     }
@@ -402,14 +406,14 @@ public sealed class RepurposingAccountsRoutesTests
     {
         var rig = new Rig();
         var state = await rig.StartAsync(SocialAccountPlatforms.LinkedInOrganization);
-        var theirs = new ConnectStateSigner(rig.Settings, rig.Clock).Issue(OtherTenant, SocialAccountPlatforms.LinkedInOrganization, pkce: false).Value!.State;
+        var theirs = new ConnectStateSigner(rig.Settings, rig.Clock).Issue(OtherWorkspace, SocialAccountPlatforms.LinkedInOrganization, pkce: false).Value!.State;
 
         var (altered, _, alteredCode) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.LinkedInOrganization, new("CODE1", state + "A"), default));
         var (another, anotherError, anotherCode) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.LinkedInOrganization, new("CODE1", theirs), default));
         var (noCode, _, _) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.LinkedInOrganization, new(" ", state), default));
 
-        Assert.Equal((400, RepurposingFailureCodes.InvalidRequest), (altered, alteredCode));
-        Assert.Equal((403, RepurposingFailureCodes.Forbidden), (another, anotherCode));
+        Assert.Equal((400, StoreFailureCodes.InvalidRequest), (altered, alteredCode));
+        Assert.Equal((403, StoreFailureCodes.Forbidden), (another, anotherCode));
         Assert.Contains("another workspace", anotherError, StringComparison.Ordinal);
         Assert.Equal(400, noCode);
         Assert.Empty(rig.LinkedIn.Exchanges);
@@ -439,13 +443,13 @@ public sealed class RepurposingAccountsRoutesTests
     public async Task An_account_another_workspace_holds_is_a_conflict_passed_through()
     {
         var rig = new Rig();
-        await rig.Store.ConnectAsync(OtherTenant, new(SocialAccountPlatforms.YouTube, "UC111", "Theirs", "sealed", null, null, null));
+        await rig.Store.ConnectAsync(OtherWorkspace, new(SocialAccountPlatforms.YouTube, "UC111", "Theirs", "sealed", null, null, null));
         rig.YouTube.Exchange = () => Result<ConnectOffers>.Success(new([Offer(SocialAccountPlatforms.YouTube, "UC111", "Theirs")], []));
         var state = await rig.StartAsync(SocialAccountPlatforms.YouTube);
 
         var (status, error, code) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.YouTube, new("CODE1", state), default));
 
-        Assert.Equal((409, RepurposingFailureCodes.Conflict), (status, code));
+        Assert.Equal((409, StoreFailureCodes.Conflict), (status, code));
         Assert.Contains("another workspace", error, StringComparison.Ordinal);
     }
 
@@ -453,7 +457,7 @@ public sealed class RepurposingAccountsRoutesTests
     public async Task A_choice_stopped_partway_says_which_account_was_refused_how_many_were_connected_and_how_many_were_not_tried()
     {
         var rig = new Rig();
-        await rig.Store.ConnectAsync(OtherTenant, new(SocialAccountPlatforms.Facebook, "PAGE2", "Theirs", "sealed", null, null, null));
+        await rig.Store.ConnectAsync(OtherWorkspace, new(SocialAccountPlatforms.Facebook, "PAGE2", "Theirs", "sealed", null, null, null));
         rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
             [Offer(SocialAccountPlatforms.Facebook, "PAGE1", "One"), Offer(SocialAccountPlatforms.Facebook, "PAGE2", "Two"), Offer(SocialAccountPlatforms.Facebook, "PAGE3", "Three")], []));
         var state = await rig.StartAsync(SocialAccountPlatforms.Facebook);
@@ -493,8 +497,8 @@ public sealed class RepurposingAccountsRoutesTests
 
     private static async Task<SocialAccountTokens> ConnectedAsync(Rig rig, string platform, string id, string refresh = "PRIVATE-REFRESH")
     {
-        var owner = new TokenOwner(Tenant, platform, id);
-        var connected = await rig.Store.ConnectAsync(Tenant, new(platform, id, $"Account {id}",
+        var owner = new TokenOwner(Workspace, platform, id);
+        var connected = await rig.Store.ConnectAsync(Workspace, new(platform, id, $"Account {id}",
             rig.Protector.Seal(new SocialToken("PRIVATE-ACCESS"), owner).Value!, rig.Protector.Seal(new SocialToken(refresh), owner).Value!, Now.AddHours(1), null));
         return rig.Store.Rows.Single(r => r.Id == connected.Value!.Id);
     }
@@ -510,9 +514,10 @@ public sealed class RepurposingAccountsRoutesTests
 
         var (_, outcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(account.Id, default));
 
-        Assert.Equal(new[] { post }, outcome.UnscheduledPostIds);
+        Assert.Equal(new[] { post }, outcome.RemovedPostIds);
         Assert.Equal(new[] { post }, rig.Forgotten);
-        Assert.Equal([(post, HeldPostStatuses.Draft)], rig.Heard.Posts);
+        Assert.Equal([post], rig.Heard.Removed);
+        Assert.Empty(rig.Heard.Posts);
         Assert.True(outcome.AccessRevoked);
         Assert.Null(outcome.AccessNote);
         Assert.Equal(new[] { $"tokens {account.Id}", $"disconnect {account.Id}", "list" }, rig.Store.Calls);
@@ -529,7 +534,7 @@ public sealed class RepurposingAccountsRoutesTests
 
         var (status, error, code) = await rig.Refused(rig.Routes().Disconnect(account.Id, default));
 
-        Assert.Equal((409, RepurposingFailureCodes.Conflict), (status, code));
+        Assert.Equal((409, StoreFailureCodes.Conflict), (status, code));
         Assert.Contains("being sent", error, StringComparison.Ordinal);
         Assert.Empty(rig.YouTube.Revoked);
         Assert.Empty(rig.Heard.Posts);
@@ -585,11 +590,11 @@ public sealed class RepurposingAccountsRoutesTests
     public async Task Another_workspaces_account_is_not_found_and_nothing_is_deleted_or_revoked()
     {
         var rig = new Rig();
-        await rig.Store.ConnectAsync(OtherTenant, new(SocialAccountPlatforms.YouTube, "UC999", "Theirs", "sealed", null, null, null));
+        await rig.Store.ConnectAsync(OtherWorkspace, new(SocialAccountPlatforms.YouTube, "UC999", "Theirs", "sealed", null, null, null));
 
         var (status, _, code) = await rig.Refused(rig.Routes().Disconnect(rig.Store.Rows[0].Id, default));
 
-        Assert.Equal((404, RepurposingFailureCodes.NotFound), (status, code));
+        Assert.Equal((404, StoreFailureCodes.NotFound), (status, code));
         Assert.Single(rig.Store.Rows);
         Assert.Empty(rig.YouTube.Revoked);
     }
@@ -599,7 +604,7 @@ public sealed class RepurposingAccountsRoutesTests
     {
         var rig = new Rig();
         await ConnectedAsync(rig, SocialAccountPlatforms.LinkedInOrganization, "111");
-        await rig.Store.ConnectAsync(OtherTenant, new(SocialAccountPlatforms.YouTube, "UC999", "Theirs", "sealed", null, null, null));
+        await rig.Store.ConnectAsync(OtherWorkspace, new(SocialAccountPlatforms.YouTube, "UC999", "Theirs", "sealed", null, null, null));
 
         var (_, listed) = await rig.Ok<PublishingAccountsController.AccountsView>(rig.Routes().List(default));
 
@@ -616,7 +621,7 @@ public sealed class RepurposingAccountsRoutesTests
             .Cast<Microsoft.AspNetCore.Authorization.AuthorizeAttribute>()
             .Single();
 
-        Assert.Equal(GeekAPI.Auth.RepurposingAuthConstants.ManagePolicy, authorize.Policy);
+        Assert.Equal(GeekAPI.Auth.PublishingAuthConstants.ManagePolicy, authorize.Policy);
         Assert.DoesNotContain(typeof(PublishingAccountsController).GetMethods(),
             m => m.GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AllowAnonymousAttribute), false).Length > 0);
     }
@@ -661,7 +666,7 @@ public sealed class RepurposingAccountsRoutesTests
         using var scope = provider.CreateScope();
 
         var connect = scope.ServiceProvider.GetRequiredService<AccountConnectService>();
-        Assert.All(SocialAccountPlatforms.All, platform => Assert.Equal(RepurposingFailureCodes.NotConfigured, connect.Unavailable(platform)!.Value.Code));
+        Assert.All(SocialAccountPlatforms.All, platform => Assert.Equal(StoreFailureCodes.NotConfigured, connect.Unavailable(platform)!.Value.Code));
     }
 
     [Fact]
@@ -676,7 +681,7 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Equal(502, PublishingAccountsController.StatusFor(SocialFailureCodes.OutcomeUnknown));
         Assert.Equal(503, PublishingAccountsController.StatusFor(SocialFailureCodes.EncryptionUnavailable));
         Assert.Equal(503, PublishingAccountsController.StatusFor("something_new"));
-        Assert.Equal(409, PublishingAccountsController.StatusFor(RepurposingFailureCodes.Conflict));
+        Assert.Equal(409, PublishingAccountsController.StatusFor(StoreFailureCodes.Conflict));
     }
 
     [Fact]

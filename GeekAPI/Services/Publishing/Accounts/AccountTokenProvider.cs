@@ -1,10 +1,14 @@
 using System.Collections.Concurrent;
 using System.Globalization;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
-using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
+using SocialAccountStatuses = GeekApplication.Models.Publishing.SocialAccountStatuses;
 
 namespace GeekAPI.Services.Publishing.Accounts;
 
@@ -53,7 +57,7 @@ public sealed class AccountTokenProvider(
     {
         var read = await accounts.GetTokensForSenderAsync(accountId, ct).ConfigureAwait(false);
         if (!read.IsSuccess)
-            return Result<UsableAccount>.Failure(read.Error!, read.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+            return Result<UsableAccount>.Failure(read.Error!, read.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
         var assessed = await AssessAsync(read.Value!, ct).ConfigureAwait(false);
         if (assessed.Usable is not null || assessed.Failure is not null)
@@ -66,7 +70,7 @@ public sealed class AccountTokenProvider(
             // Read again under the lock: the renewal this one waited for may have written new tokens.
             var again = await accounts.GetTokensForSenderAsync(accountId, ct).ConfigureAwait(false);
             if (!again.IsSuccess)
-                return Result<UsableAccount>.Failure(again.Error!, again.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+                return Result<UsableAccount>.Failure(again.Error!, again.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
             var reassessed = await AssessAsync(again.Value!, ct).ConfigureAwait(false);
             if (reassessed.Usable is not null || reassessed.Failure is not null)
@@ -133,7 +137,7 @@ public sealed class AccountTokenProvider(
         if (connectors.RenewerFor(account.Platform) is not { } renewer)
         {
             return Result<UsableAccount>.Failure(
-                $"Geek-Social-v2 has no renewal for {account.Platform}, so the account's token cannot be renewed.", RepurposingFailureCodes.NotConfigured);
+                $"Geek-Social-v2 has no renewal for {account.Platform}, so the account's token cannot be renewed.", StoreFailureCodes.NotConfigured);
         }
 
         var owner = TokenOwner.Of(account);
@@ -179,21 +183,21 @@ public sealed class AccountTokenProvider(
             return Result<UsableAccount>.Success(new UsableAccount(stored.Value!, renewed.Value.AccessToken));
         }
 
-        if (stored.ErrorCode != RepurposingFailureCodes.Conflict)
-            return Result<UsableAccount>.Failure(stored.Error!, stored.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+        if (stored.ErrorCode != StoreFailureCodes.Conflict)
+            return Result<UsableAccount>.Failure(stored.Error!, stored.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
         // The account changed since it was read (connected again, or renewed by another instance). That is not the platform refusing
         // anything, so the account is not marked: its new tokens are used when they are good, and otherwise the request fails saying so.
         logger.LogInformation("Account {AccountId} changed while it was renewed; its tokens are read again.", account.Id);
         var current = await accounts.GetTokensForSenderAsync(account.Id, ct).ConfigureAwait(false);
         if (!current.IsSuccess)
-            return Result<UsableAccount>.Failure(current.Error!, current.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+            return Result<UsableAccount>.Failure(current.Error!, current.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
         var reassessed = await AssessAsync(current.Value!, ct).ConfigureAwait(false);
         if (reassessed.Usable is { } usable)
             return Result<UsableAccount>.Success(usable);
         return reassessed.Failure
-            ?? Result<UsableAccount>.Failure($"{stored.Error} Its tokens still need renewing; try again.", RepurposingFailureCodes.Conflict);
+            ?? Result<UsableAccount>.Failure($"{stored.Error} Its tokens still need renewing; try again.", StoreFailureCodes.Conflict);
     }
 
     private async Task<Result<UsableAccount>> NeedsReconnectAsync(SocialAccountTokens account, string reason, string code, CancellationToken ct)
@@ -203,7 +207,7 @@ public sealed class AccountTokenProvider(
         {
             // The grant is gone and the store would not say so: the caller sees the store's failure, not a quiet token_invalid.
             logger.LogError("Account {AccountId} could not be marked to connect again: {Code}.", account.Id, marked.ErrorCode);
-            return Result<UsableAccount>.Failure(marked.Error!, marked.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+            return Result<UsableAccount>.Failure(marked.Error!, marked.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
         }
 
         logger.LogWarning("Account {AccountId} ({Platform}) must be connected again: {Code}.", account.Id, account.Platform, code);

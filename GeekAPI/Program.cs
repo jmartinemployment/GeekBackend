@@ -202,8 +202,8 @@ builder.Services.AddSocialAgents();
 builder.Services.AddSocialSending();
 // GeekSocial's Content screen over the Content Creator's services registered above.
 builder.Services.AddSocialContent();
-// Geek-Social-v2 (plans in Geek-Social-v2/plans/multi-agent-repurposing-and-uploader.md): its store over repo/repurposing/*.
-GeekAPI.Services.Repurposing.RepurposingServiceRegistration.AddRepurposing(builder.Services);
+// Content Creator's multi-agent runs, the workspace and Publishing (Geek-Social-v2/plans/geekapi-methods-and-scheduler.md): their stores over repo/workspaces, repo/content-creator/* and repo/publishing/*.
+GeekAPI.Services.ContentCreator.MultiAgent.MultiAgentServiceRegistration.AddMultiAgentRuns(builder.Services);
 builder.Services.AddScoped<GeekAPI.Services.Rag.RagLibrary>();
 // Geek-CRM: geek_crm on GeekRepository through repo/crm/* (docs/GEEK-CRM-DATA-MODEL.md).
 builder.Services.AddScoped<GeekApplication.Interfaces.Crm.ICrmStore>(sp =>
@@ -331,8 +331,8 @@ builder.Services.AddAuthorizationBuilder()
                 && claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
                     .Contains(GeekAPI.Auth.GeekSocialAuthConstants.ManageScope, StringComparer.Ordinal)));
     })
-    // Geek-Social-v2's routes and hub (api/repurposing/*, /hubs/repurpose). Same reading of the scope claim.
-    .AddPolicy(GeekAPI.Auth.RepurposingAuthConstants.ManagePolicy, policy =>
+    // Publishing's routes and hub (api/publishing/*, /hubs/publishing): Geek-Social-v2's scope. Same reading of the scope claim.
+    .AddPolicy(GeekAPI.Auth.PublishingAuthConstants.ManagePolicy, policy =>
     {
         policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
         policy.RequireAuthenticatedUser();
@@ -340,7 +340,15 @@ builder.Services.AddAuthorizationBuilder()
             context.User.Claims.Any(static claim =>
                 (claim.Type is "scope" or "scp")
                 && claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                    .Contains(GeekAPI.Auth.RepurposingAuthConstants.ManageScope, StringComparer.Ordinal)));
+                    .Contains(GeekAPI.Auth.PublishingAuthConstants.ManageScope, StringComparer.Ordinal)));
+    })
+    // Content Creator's multi-agent methods, the workspace and JoinAgentRuns: Content Creator's scope or Geek-Social-v2's, since both
+    // apps are clients of them. Same reading of the scope claim.
+    .AddPolicy(GeekAPI.Auth.MultiAgentAuthConstants.ManagePolicy, policy =>
+    {
+        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+        policy.RequireAuthenticatedUser();
+        policy.RequireAssertion(context => GeekAPI.Auth.MultiAgentAuthConstants.Allows(context.User));
     })
     // OrderStack Catering's menu. Same reading of the scope claim.
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.ManagePolicy, policy =>
@@ -470,9 +478,7 @@ app.MapControllers();
 app.MapHub<GeekCrawlerRealtimeHub>("/hubs/geek-crawler-realtime");
 app.MapHub<WorkflowRealtimeHub>("/hubs/workflow-realtime");
 app.MapHub<GeekAPI.Controllers.Social.Hubs.SocialRealtimeHub>("/hubs/social-realtime");
-// Geek-Social-v2's hubs close a connection when its token expires, so none outlives the sign-in it was opened with.
-app.MapHub<GeekAPI.Controllers.Repurposing.Hubs.RepurposeHub>(GeekAPI.Controllers.Repurposing.Hubs.RepurposeHub.Path,
-    options => options.CloseOnAuthenticationExpiration = true);
+// Publishing's hub closes a connection when its token expires, so none outlives the sign-in it was opened with.
 app.MapHub<GeekAPI.Controllers.Publishing.Hubs.PublishingHub>(GeekAPI.Controllers.Publishing.Hubs.PublishingHub.Path,
     options => options.CloseOnAuthenticationExpiration = true);
 

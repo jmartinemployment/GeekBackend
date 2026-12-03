@@ -1,11 +1,15 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using GeekAPI.Services.Repurposing.Agents;
-using GeekAPI.Services.Repurposing.Tools;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Tools;
 using GeekAPI.Services.Workflow.Domain.Enums;
 using GeekAPI.Services.Workflow.Providers;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 
 namespace GeekBackend.Tests.Repurposing;
@@ -18,8 +22,8 @@ namespace GeekBackend.Tests.Repurposing;
 public class RepurposeOrchestratorTests
 {
     private const string Lock = "lock-1";
-    internal static readonly Guid Tenant = Guid.Parse("eeeeeeee-0000-0000-0000-00000000000e");
-    internal static readonly Guid Cta = Guid.Parse("cccccccc-0000-0000-0000-00000000000c");
+    internal static readonly Guid WorkspaceId = Guid.Parse("eeeeeeee-0000-0000-0000-00000000000e");
+    internal static readonly Guid CtaId = Guid.Parse("cccccccc-0000-0000-0000-00000000000c");
     internal const string SourceText = "Our close took 9 days. We cut it to 4 days by matching invoices daily. Reconcile every day, not every month.";
 
     internal sealed class Fits(params int[] under) : ICarouselFitter
@@ -45,7 +49,7 @@ public class RepurposeOrchestratorTests
         $$"""{"tag":"h2","heading":"{{heading}}","paragraphs":[{"type":"text","runs":[{"text":"{{text}}"}]}],"children":[]}""";
 
     internal static readonly string ArticleJson =
-        $$"""{"lede":{{Section("Why the close drags", "The close took 9 days.")}},"sections":[{{Section("Match daily", "Daily matching cut it to 4 days.")}},{{Section("What changes", "Reconcile every day.")}},{{Section("Start", "Pick one account.")}}],"ctaId":"{{Cta}}"}""";
+        $$"""{"lede":{{Section("Why the close drags", "The close took 9 days.")}},"sections":[{{Section("Match daily", "Daily matching cut it to 4 days.")}},{{Section("What changes", "Reconcile every day.")}},{{Section("Start", "Pick one account.")}}],"ctaId":"{{CtaId}}"}""";
 
     internal const string PostJson = """{"text":"The close took 9 days. Daily matching cut it to 4 days.","hashtags":["accounting","monthEnd","finance"]}""";
     internal const string BadPostJson = """{"text":"The close took 9 days — now 4 days.","hashtags":["accounting","monthEnd","finance"]}""";
@@ -54,14 +58,14 @@ public class RepurposeOrchestratorTests
 
     // ----- the run -----
 
-    private static RepurposeWorkflow Workflow(string sourceType = RepurposeSourceTypes.Text, Guid? page = null) => new(
-        Guid.NewGuid(), Tenant, sourceType, sourceType == RepurposeSourceTypes.RagProject ? Guid.NewGuid() : null, "Daily reconciliation", page, null,
-        sourceType == RepurposeSourceTypes.Text ? SourceText : null, "Closing faster", RepurposeWorkflowStatuses.InProgress, RepurposeWorkflowSteps.IngestionAgent,
+    private static AgentRun Workflow(string sourceType = AgentRunSourceTypes.Text, Guid? page = null) => new(
+        Guid.NewGuid(), WorkspaceId, AgentRunMethods.Repurpose, sourceType, sourceType == AgentRunSourceTypes.RagProject ? Guid.NewGuid() : null, "Daily reconciliation", page, null,
+        sourceType == AgentRunSourceTypes.Text ? SourceText : null, "Closing faster", AgentRunStatuses.InProgress, AgentRunSteps.IngestionAgent,
         null, null, null, null, [], null, null, Lock, DateTimeOffset.UtcNow.AddSeconds(90), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
 
-    private static RepurposeRunContext Run(RepurposeWorkflow? workflow = null, bool owner = false, string? source = null, ProjectCorpora? corpora = null) =>
+    private static RepurposeRunContext Run(AgentRun? workflow = null, bool owner = false, string? source = null, ProjectCorpora? corpora = null) =>
         new(workflow ?? Workflow(), Lock, owner, source ?? SourceText, "Closing faster", corpora,
-            [new RepurposingCta(Cta, Tenant, "Close review", "Offer a review of the close.", "https://site.test/review", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)]);
+            [new Cta(CtaId, WorkspaceId, "Close review", "Offer a review of the close.", "https://site.test/review", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)]);
 
     internal static (RepurposeOrchestrator Orchestrator, RecordedStepLogs Logs) Build(RoutedModel model, RagLibraryToolsTests.FakeRag? rag = null)
     {
@@ -119,13 +123,13 @@ public class RepurposeOrchestratorTests
     }
 
     [Fact]
-    public async Task A_project_run_for_another_tenant_is_stopped_before_any_model_is_asked()
+    public async Task A_project_run_for_another_workspace_is_stopped_before_any_model_is_asked()
     {
         var model = new RoutedModel();
         var (orchestrator, _) = Build(model);
 
         await Assert.ThrowsAsync<RepurposeStepException>(() =>
-            orchestrator.IngestAsync(Run(Workflow(RepurposeSourceTypes.RagProject), owner: false, source: "", corpora: RagLibraryToolsTests.Corpora()), new RepurposeOutputs(), default));
+            orchestrator.IngestAsync(Run(Workflow(AgentRunSourceTypes.RagProject), owner: false, source: "", corpora: RagLibraryToolsTests.Corpora()), new RepurposeOutputs(), default));
 
         Assert.Empty(model.Requests);
     }
@@ -142,7 +146,7 @@ public class RepurposeOrchestratorTests
         var (orchestrator, logs) = Build(model);
         var outputs = new RepurposeOutputs();
 
-        await orchestrator.IngestAsync(Run(Workflow(RepurposeSourceTypes.RagProject), owner: true, source: "", corpora: RagLibraryToolsTests.Corpora()), outputs, default);
+        await orchestrator.IngestAsync(Run(Workflow(AgentRunSourceTypes.RagProject), owner: true, source: "", corpora: RagLibraryToolsTests.Corpora()), outputs, default);
 
         var citation = Assert.Single(outputs.Brief!.Citations);
         Assert.Equal(("c1", "p-1", "Daily matching cut the close to 4 days."), (citation.Id, citation.PageId, citation.Quote));
@@ -183,7 +187,7 @@ public class RepurposeOrchestratorTests
         Assert.True(refused.IsError);
         Assert.Contains("article written first", refused.Content, StringComparison.Ordinal);
         Assert.NotNull(outputs.Article);
-        Assert.Equal(Cta.ToString(), outputs.Article!.CtaId);
+        Assert.Equal(CtaId.ToString(), outputs.Article!.CtaId);
         Assert.Equal(6, outputs.Carousel!.Slides.Count);
         Assert.Contains("The close took 9 days.", model.Requests.First(r => r.Agent == RepurposeSpecialists.Post).Request.Messages.OfType<ToolTurnUserMessage>().Single().Text, StringComparison.Ordinal);
     }
@@ -218,7 +222,7 @@ public class RepurposeOrchestratorTests
         outputs.Article = null; outputs.Post = null; outputs.Carousel = null; outputs.Script = null;
 
         await Assert.ThrowsAsync<RepurposeStepException>(() =>
-            orchestrator.GenerateAsync(Run(Workflow(RepurposeSourceTypes.RagProject, page: Guid.NewGuid()), owner: true), outputs, default));
+            orchestrator.GenerateAsync(Run(Workflow(AgentRunSourceTypes.RagProject, page: Guid.NewGuid()), owner: true), outputs, default));
 
         var offered = model.Requests.Single().Request.Tools.Select(t => t.Name).ToList();
         Assert.DoesNotContain("delegate-to_article_agent", offered);
@@ -252,7 +256,7 @@ public class RepurposeOrchestratorTests
         Assert.True(outcome.Passed);
         Assert.Empty(model.Requests);
         Assert.Single(logs.Verdicts);
-        Assert.Equal(new ChosenCta(Cta.ToString(), "Close review", "https://site.test/review"), outputs.Cta);
+        Assert.Equal(new ChosenCta(CtaId.ToString(), "Close review", "https://site.test/review"), outputs.Cta);
     }
 
     [Fact]

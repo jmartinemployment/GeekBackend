@@ -1,0 +1,101 @@
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Results;
+
+namespace GeekApplication.Interfaces.ContentCreator.MultiAgent;
+
+/// <summary>
+/// content_creator.agent_runs. Workspace-scoped calls read and write only the given workspace's rows. Worker calls name the run by id
+/// and are guarded by the worker's lock id: a write whose lock is no longer the run's writes nothing and is refused lock_lost. Every
+/// method answers a Result: a request that cannot be right is refused (invalid_request) before the database is touched, a missing row
+/// is not_found, and a database fault that is not one of those is raised, not hidden.
+/// </summary>
+public interface IAgentRunStore
+{
+    /// <summary>Stores a queued run at the first step its source type runs.</summary>
+    Task<Result<AgentRun>> CreateAsync(Guid workspaceId, CreateAgentRunCommand command, CancellationToken ct = default);
+
+    Task<Result<AgentRun>> GetAsync(Guid workspaceId, Guid runId, CancellationToken ct = default);
+
+    /// <summary>The workspace's runs, newest first.</summary>
+    Task<Result<IReadOnlyList<AgentRun>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default);
+
+    /// <summary>Every run a worker should claim or watch after a start: queued, or held (with when the hold lapses).</summary>
+    Task<Result<IReadOnlyList<RecoverableAgentRun>>> ListRecoverableAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// One atomic claim. A held row whose lease has lapsed is claimed too (its worker stopped), and its open steps are closed as
+    /// interrupted in the same transaction.
+    /// </summary>
+    Task<Result<AgentRunClaim>> ClaimAsync(Guid runId, ClaimAgentRunCommand command, CancellationToken ct = default);
+
+    Task<Result<AgentRun>> AdvanceAsync(Guid runId, AdvanceAgentRunCommand command, CancellationToken ct = default);
+
+    Task<Result<AgentRun>> WaitForVpsAsync(Guid runId, WaitForVpsCommand command, CancellationToken ct = default);
+
+    /// <summary>Gives a held run back as queued and closes its open steps as interrupted.</summary>
+    Task<Result<AgentRun>> ReleaseAsync(Guid runId, ReleaseAgentRunCommand command, CancellationToken ct = default);
+
+    Task<Result<AgentRun>> FailAsync(Guid runId, FailAgentRunCommand command, CancellationToken ct = default);
+
+    Task<Result<AgentRun>> ResumeAfterVpsAsync(Guid workspaceId, Guid runId, ResumeAfterVpsCommand command, CancellationToken ct = default);
+
+    Task<Result<AgentRun>> FailAfterVpsAsync(Guid workspaceId, Guid runId, FailAfterVpsCommand command, CancellationToken ct = default);
+
+    /// <summary>Every run waiting for the media server, oldest wait first.</summary>
+    Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Fails a run whose wait for the media server went on too long, and closes the step's open records as failed, in one transaction. A
+    /// run that has moved on (no longer waiting, at another step, or written since the wait began) is a conflict: nothing is written.
+    /// </summary>
+    Task<Result<AgentRun>> ExpireVpsWaitAsync(Guid runId, ExpireVpsWaitCommand command, CancellationToken ct = default);
+
+    /// <summary>Writes the drafts and completes the run in one transaction; answers the drafts written.</summary>
+    Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default);
+}
+
+/// <summary>content_creator.agent_run_steps. A step's record is started and finished only by the worker holding its run.</summary>
+public interface IAgentRunStepStore
+{
+    Task<Result<AgentRunStep>> StartAsync(Guid runId, StartAgentRunStepCommand command, CancellationToken ct = default);
+
+    Task<Result<AgentRunStep>> FinishAsync(Guid runId, Guid stepId, FinishAgentRunStepCommand command, CancellationToken ct = default);
+
+    /// <summary>One workspace's records for a run, in order; only those after <paramref name="afterSeq"/> when it is given.</summary>
+    Task<Result<IReadOnlyList<AgentRunStep>>> ListAsync(Guid workspaceId, Guid runId, long? afterSeq, int limit, CancellationToken ct = default);
+}
+
+/// <summary>
+/// content_creator.agent_run_drafts, one workspace at a time: the pieces runs wrote. Publishing reads a draft to copy it into a post;
+/// it never writes one.
+/// </summary>
+public interface IAgentRunDraftStore
+{
+    /// <summary>The workspace's drafts, newest first.</summary>
+    Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default);
+
+    Task<Result<AgentRunDraft>> GetAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default);
+
+    /// <summary>Edits the draft. A post already scheduled from it keeps the copy it was scheduled with.</summary>
+    Task<Result<AgentRunDraft>> UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default);
+
+    /// <summary>Deletes the draft; a conflict while one of its posts is scheduled or being sent. Its other posts keep their copy.</summary>
+    Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default);
+}
+
+/// <summary>content_creator.ctas: one workspace's CTA library, the addresses a long-form article may link to.</summary>
+public interface ICtaStore
+{
+    /// <summary>The workspace's CTAs by label; only those offered now when <paramref name="activeOnly"/>.</summary>
+    Task<Result<IReadOnlyList<Cta>>> ListAsync(Guid workspaceId, bool activeOnly, int limit, CancellationToken ct = default);
+
+    Task<Result<Cta>> GetAsync(Guid workspaceId, Guid ctaId, CancellationToken ct = default);
+
+    Task<Result<Cta>> CreateAsync(Guid workspaceId, SaveCtaCommand command, CancellationToken ct = default);
+
+    /// <summary>Replaces the CTA whole. not_found for another workspace's.</summary>
+    Task<Result<Cta>> UpdateAsync(Guid workspaceId, Guid ctaId, SaveCtaCommand command, CancellationToken ct = default);
+
+    /// <summary>Deletes it. Nothing references a CTA by id, so an article that carries its address keeps it.</summary>
+    Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid ctaId, CancellationToken ct = default);
+}

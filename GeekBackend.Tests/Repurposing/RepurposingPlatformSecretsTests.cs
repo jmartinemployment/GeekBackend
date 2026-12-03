@@ -4,7 +4,9 @@ using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using static GeekBackend.Tests.Repurposing.PlatformTestKit;
 
@@ -18,8 +20,8 @@ namespace GeekBackend.Tests.Repurposing;
 /// </summary>
 public sealed class RepurposingPlatformSecretsTests
 {
-    private static readonly Guid Tenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
-    private static readonly Guid OtherTenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b2");
+    private static readonly Guid Workspace = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
+    private static readonly Guid OtherWorkspace = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b2");
     private static readonly DateTimeOffset Now = new(2026, 12, 2, 20, 0, 0, TimeSpan.Zero);
 
     // ----- Settings -----
@@ -143,7 +145,7 @@ public sealed class RepurposingPlatformSecretsTests
 
     // ----- The token protector -----
 
-    private static readonly TokenOwner Owner = new(Tenant, SocialAccountPlatforms.YouTube, "UC111");
+    private static readonly TokenOwner Owner = new(Workspace, SocialAccountPlatforms.YouTube, "UC111");
 
     [Fact]
     public void A_token_round_trips_with_its_expiry_and_its_ciphertext_names_its_key_and_holds_no_token()
@@ -168,12 +170,12 @@ public sealed class RepurposingPlatformSecretsTests
     [InlineData("bbbbbbbb-0000-0000-0000-0000000000b2", "youtube", "UC111")]
     [InlineData("bbbbbbbb-0000-0000-0000-0000000000b1", "youtube", "UC222")]
     [InlineData("bbbbbbbb-0000-0000-0000-0000000000b1", "linkedin_member", "UC111")]
-    public void A_token_moved_to_another_workspace_or_account_does_not_open(string tenant, string platform, string accountId)
+    public void A_token_moved_to_another_workspace_or_account_does_not_open(string workspace, string platform, string accountId)
     {
         var protector = new PublishingTokenProtector(Configured());
         var sealedText = protector.Seal(new SocialToken("PRIVATE-ACCESS"), Owner).Value!;
 
-        var opened = protector.Open(sealedText, new TokenOwner(Guid.Parse(tenant), platform, accountId), null);
+        var opened = protector.Open(sealedText, new TokenOwner(Guid.Parse(workspace), platform, accountId), null);
 
         Assert.False(opened.IsSuccess);
         Assert.Equal(SocialFailureCodes.EncryptionUnavailable, opened.ErrorCode);
@@ -239,8 +241,8 @@ public sealed class RepurposingPlatformSecretsTests
     {
         var protector = new PublishingTokenProtector(Unconfigured());
 
-        Assert.Equal(RepurposingFailureCodes.NotConfigured, protector.Seal(new SocialToken("PRIVATE"), Owner).ErrorCode);
-        Assert.Equal(RepurposingFailureCodes.NotConfigured, protector.Open("a.AAAA", Owner, null).ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotConfigured, protector.Seal(new SocialToken("PRIVATE"), Owner).ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotConfigured, protector.Open("a.AAAA", Owner, null).ErrorCode);
     }
 
     // ----- The connect state -----
@@ -251,9 +253,9 @@ public sealed class RepurposingPlatformSecretsTests
     public void A_state_opens_for_its_own_workspace_and_platform_and_gives_the_verifier_whose_challenge_was_sent()
     {
         var clock = new Clock(Now);
-        var issued = Signer(clock).Issue(Tenant, SocialAccountPlatforms.YouTube, pkce: true).Value!;
+        var issued = Signer(clock).Issue(Workspace, SocialAccountPlatforms.YouTube, pkce: true).Value!;
 
-        var verifier = Signer(clock).Open(issued.State, Tenant, SocialAccountPlatforms.YouTube, pkce: true);
+        var verifier = Signer(clock).Open(issued.State, Workspace, SocialAccountPlatforms.YouTube, pkce: true);
 
         Assert.True(verifier.IsSuccess, verifier.Error);
         Assert.Equal(43, verifier.Value!.Length);
@@ -266,9 +268,9 @@ public sealed class RepurposingPlatformSecretsTests
     public void A_state_started_before_a_restart_still_opens_because_it_is_signed_with_the_configured_key()
     {
         var clock = new Clock(Now);
-        var issued = new ConnectStateSigner(Configured(), clock).Issue(Tenant, SocialAccountPlatforms.Facebook, pkce: false).Value!;
+        var issued = new ConnectStateSigner(Configured(), clock).Issue(Workspace, SocialAccountPlatforms.Facebook, pkce: false).Value!;
 
-        var reopened = new ConnectStateSigner(Configured(), clock).Open(issued.State, Tenant, SocialAccountPlatforms.Facebook, pkce: false);
+        var reopened = new ConnectStateSigner(Configured(), clock).Open(issued.State, Workspace, SocialAccountPlatforms.Facebook, pkce: false);
 
         Assert.True(reopened.IsSuccess, reopened.Error);
         Assert.Null(reopened.Value);
@@ -279,31 +281,31 @@ public sealed class RepurposingPlatformSecretsTests
     public void An_altered_state_or_one_signed_with_another_key_is_refused_as_not_GeekAPIs()
     {
         var clock = new Clock(Now);
-        var issued = Signer(clock).Issue(Tenant, SocialAccountPlatforms.YouTube, pkce: true).Value!.State;
+        var issued = Signer(clock).Issue(Workspace, SocialAccountPlatforms.YouTube, pkce: true).Value!.State;
         var otherKey = PublishingPlatformSettings.From(Env([.. Everything(), (PublishingPlatformSettings.StateKeyVariable, Convert.ToBase64String(KeyB))]));
-        var body = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(issued.Split('.')[0])).Replace(Tenant.ToString(), OtherTenant.ToString(), StringComparison.Ordinal);
+        var body = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(issued.Split('.')[0])).Replace(Workspace.ToString(), OtherWorkspace.ToString(), StringComparison.Ordinal);
         var forged = $"{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(body))}.{issued.Split('.')[1]}";
 
         foreach (var state in new[] { forged, issued + "x", "nonsense", "", issued.Split('.')[0] })
         {
-            var opened = Signer(clock).Open(state, Tenant, SocialAccountPlatforms.YouTube, pkce: true);
-            Assert.Equal(RepurposingFailureCodes.InvalidRequest, opened.ErrorCode);
+            var opened = Signer(clock).Open(state, Workspace, SocialAccountPlatforms.YouTube, pkce: true);
+            Assert.Equal(StoreFailureCodes.InvalidRequest, opened.ErrorCode);
             Assert.Contains("not one GeekAPI started", opened.Error, StringComparison.Ordinal);
         }
 
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, Signer(clock, otherKey).Open(issued, Tenant, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, Signer(clock, otherKey).Open(issued, Workspace, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
     }
 
     [Fact]
     public void A_state_past_its_fifteen_minutes_is_refused_as_expired()
     {
         var clock = new Clock(Now);
-        var issued = Signer(clock).Issue(Tenant, SocialAccountPlatforms.LinkedInMember, pkce: false).Value!.State;
+        var issued = Signer(clock).Issue(Workspace, SocialAccountPlatforms.LinkedInMember, pkce: false).Value!.State;
         clock.Now = Now + ConnectStateSigner.Lifetime + TimeSpan.FromSeconds(1);
 
-        var opened = Signer(clock).Open(issued, Tenant, SocialAccountPlatforms.LinkedInMember, pkce: false);
+        var opened = Signer(clock).Open(issued, Workspace, SocialAccountPlatforms.LinkedInMember, pkce: false);
 
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, opened.ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, opened.ErrorCode);
         Assert.Contains("expired", opened.Error, StringComparison.Ordinal);
     }
 
@@ -311,11 +313,11 @@ public sealed class RepurposingPlatformSecretsTests
     public void A_state_started_from_another_workspace_is_refused_and_says_so()
     {
         var clock = new Clock(Now);
-        var issued = Signer(clock).Issue(OtherTenant, SocialAccountPlatforms.YouTube, pkce: true).Value!.State;
+        var issued = Signer(clock).Issue(OtherWorkspace, SocialAccountPlatforms.YouTube, pkce: true).Value!.State;
 
-        var opened = Signer(clock).Open(issued, Tenant, SocialAccountPlatforms.YouTube, pkce: true);
+        var opened = Signer(clock).Open(issued, Workspace, SocialAccountPlatforms.YouTube, pkce: true);
 
-        Assert.Equal(RepurposingFailureCodes.Forbidden, opened.ErrorCode);
+        Assert.Equal(StoreFailureCodes.Forbidden, opened.ErrorCode);
         Assert.Contains("another workspace", opened.Error, StringComparison.Ordinal);
     }
 
@@ -323,11 +325,11 @@ public sealed class RepurposingPlatformSecretsTests
     public void A_state_started_for_another_platform_is_refused_and_names_it()
     {
         var clock = new Clock(Now);
-        var issued = Signer(clock).Issue(Tenant, SocialAccountPlatforms.Facebook, pkce: false).Value!.State;
+        var issued = Signer(clock).Issue(Workspace, SocialAccountPlatforms.Facebook, pkce: false).Value!.State;
 
-        var opened = Signer(clock).Open(issued, Tenant, SocialAccountPlatforms.Instagram, pkce: false);
+        var opened = Signer(clock).Open(issued, Workspace, SocialAccountPlatforms.Instagram, pkce: false);
 
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, opened.ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, opened.ErrorCode);
         Assert.Contains("started for facebook", opened.Error, StringComparison.Ordinal);
     }
 
@@ -336,8 +338,8 @@ public sealed class RepurposingPlatformSecretsTests
     {
         var signer = Signer(new Clock(Now), Unconfigured());
 
-        Assert.Equal(RepurposingFailureCodes.NotConfigured, signer.Issue(Tenant, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
-        Assert.Equal(RepurposingFailureCodes.NotConfigured, signer.Open("x.y", Tenant, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotConfigured, signer.Issue(Workspace, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotConfigured, signer.Open("x.y", Workspace, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
     }
 
     // ----- The sealed choice -----
@@ -353,12 +355,12 @@ public sealed class RepurposingPlatformSecretsTests
     public void A_choice_opens_for_its_workspace_and_platform_with_every_offer_and_token_and_holds_no_token_in_the_clear()
     {
         var clock = new Clock(Now);
-        var sealedChoice = new ConnectChoiceSealer(Configured(), clock).Seal(Tenant, SocialAccountPlatforms.Facebook, TwoPages).Value!;
+        var sealedChoice = new ConnectChoiceSealer(Configured(), clock).Seal(Workspace, SocialAccountPlatforms.Facebook, TwoPages).Value!;
 
         Assert.Equal(Now + ConnectChoiceSealer.Lifetime, sealedChoice.ExpiresAt);
         Assert.DoesNotContain("PRIVATE", sealedChoice.Ticket, StringComparison.Ordinal);
 
-        var opened = new ConnectChoiceSealer(Configured(), clock).Open(sealedChoice.Ticket, Tenant, SocialAccountPlatforms.Facebook);
+        var opened = new ConnectChoiceSealer(Configured(), clock).Open(sealedChoice.Ticket, Workspace, SocialAccountPlatforms.Facebook);
         Assert.True(opened.IsSuccess, opened.Error);
         Assert.Equal(new[] { "PAGE1", "PAGE2" }, opened.Value!.Select(o => o.PlatformAccountId));
         Assert.Equal("PRIVATE-PAGE-1", opened.Value[0].AccessToken.Reveal());
@@ -374,15 +376,15 @@ public sealed class RepurposingPlatformSecretsTests
     {
         var clock = new Clock(Now);
         var sealer = new ConnectChoiceSealer(Configured(), clock);
-        var ticket = sealer.Seal(OtherTenant, SocialAccountPlatforms.Facebook, TwoPages).Value!.Ticket;
+        var ticket = sealer.Seal(OtherWorkspace, SocialAccountPlatforms.Facebook, TwoPages).Value!.Ticket;
         var bytes = Base64Url.DecodeFromChars(ticket);
         bytes[20] ^= 0x01;
 
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, sealer.Open(ticket, Tenant, SocialAccountPlatforms.Facebook).ErrorCode);
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, sealer.Open(ticket, OtherTenant, SocialAccountPlatforms.Instagram).ErrorCode);
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, sealer.Open(Base64Url.EncodeToString(bytes), OtherTenant, SocialAccountPlatforms.Facebook).ErrorCode);
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, sealer.Open("not-a-ticket", OtherTenant, SocialAccountPlatforms.Facebook).ErrorCode);
-        Assert.True(sealer.Open(ticket, OtherTenant, SocialAccountPlatforms.Facebook).IsSuccess);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, sealer.Open(ticket, Workspace, SocialAccountPlatforms.Facebook).ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, sealer.Open(ticket, OtherWorkspace, SocialAccountPlatforms.Instagram).ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, sealer.Open(Base64Url.EncodeToString(bytes), OtherWorkspace, SocialAccountPlatforms.Facebook).ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, sealer.Open("not-a-ticket", OtherWorkspace, SocialAccountPlatforms.Facebook).ErrorCode);
+        Assert.True(sealer.Open(ticket, OtherWorkspace, SocialAccountPlatforms.Facebook).IsSuccess);
     }
 
     [Fact]
@@ -390,12 +392,12 @@ public sealed class RepurposingPlatformSecretsTests
     {
         var clock = new Clock(Now);
         var sealer = new ConnectChoiceSealer(Configured(), clock);
-        var ticket = sealer.Seal(Tenant, SocialAccountPlatforms.Facebook, TwoPages).Value!.Ticket;
+        var ticket = sealer.Seal(Workspace, SocialAccountPlatforms.Facebook, TwoPages).Value!.Ticket;
         clock.Now = Now + ConnectChoiceSealer.Lifetime + TimeSpan.FromSeconds(1);
 
-        var opened = sealer.Open(ticket, Tenant, SocialAccountPlatforms.Facebook);
+        var opened = sealer.Open(ticket, Workspace, SocialAccountPlatforms.Facebook);
 
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, opened.ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, opened.ErrorCode);
         Assert.Contains("expired", opened.Error, StringComparison.Ordinal);
     }
 }

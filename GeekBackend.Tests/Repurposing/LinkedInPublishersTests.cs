@@ -1,10 +1,12 @@
 using System.Net;
 using System.Text.Json;
-using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Workflow.Services;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -56,10 +58,10 @@ public sealed class LinkedInPublishersTests
         return response;
     }
 
-    private static HeldPost TextPost(string body = "Close #faster @ 50% (really)", JsonElement? tags = null) =>
-        Post(HeldPostPlatforms.LinkedIn, HeldPostTypes.AuthorityPost, null, body, hashtags: tags ?? Tags);
+    private static Post TextPost(string body = "Close #faster @ 50% (really)", JsonElement? tags = null) =>
+        Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, null, body, hashtags: tags ?? Tags);
 
-    private static HeldPost CarouselPost() => Post(HeldPostPlatforms.LinkedIn, HeldPostTypes.CarouselPdf, "Shorter close", "Shorter close",
+    private static Post CarouselPost() => Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, "Shorter close", "Shorter close",
         slides: JsonSerializer.SerializeToElement(new[] { new CarouselSlide("Close in three days", "Reconcile daily."), new CarouselSlide("Why", "Less rework.") }, Web));
 
     [Fact]
@@ -236,17 +238,17 @@ public sealed class LinkedInPublishersTests
     public async Task Each_sends_one_kind_of_post_through_either_linkedin_account_and_needs_no_preparation()
     {
         var setup = new Setup(_ => Created("urn:li:share:1"));
-        IHeldPostPublisher posts = setup.Posts(), carousels = setup.Carousels();
+        IPostPublisher posts = setup.Posts(), carousels = setup.Carousels();
 
         foreach (var account in new[] { SocialAccountPlatforms.LinkedInOrganization, SocialAccountPlatforms.LinkedInMember })
         {
-            Assert.True(posts.Sends(account, HeldPostTypes.AuthorityPost));
-            Assert.True(carousels.Sends(account, HeldPostTypes.CarouselPdf));
-            Assert.False(posts.Sends(account, HeldPostTypes.CarouselPdf));
-            Assert.False(carousels.Sends(account, HeldPostTypes.Article));
+            Assert.True(posts.Sends(account, PostTypes.AuthorityPost));
+            Assert.True(carousels.Sends(account, PostTypes.CarouselPdf));
+            Assert.False(posts.Sends(account, PostTypes.CarouselPdf));
+            Assert.False(carousels.Sends(account, PostTypes.Article));
         }
 
-        Assert.False(posts.Sends(SocialAccountPlatforms.Facebook, HeldPostTypes.AuthorityPost));
+        Assert.False(posts.Sends(SocialAccountPlatforms.Facebook, PostTypes.AuthorityPost));
         Assert.False(posts.NeedsPreparation || carousels.NeedsPreparation);
         var page = setup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
         await Assert.ThrowsAsync<InvalidOperationException>(() => posts.PrepareAsync(Sending(TextPost(), page), default));

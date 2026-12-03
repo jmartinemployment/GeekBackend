@@ -1,0 +1,84 @@
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Results;
+
+namespace GeekAPI.HttpClients;
+
+/// <summary>
+/// repo/publishing/* over the GeekRepository client: posts, the sender's side of them, connected accounts and connect choices. The
+/// sender's calls carry no workspace (it serves every workspace); every other call names its workspace.
+/// </summary>
+public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishingStores> logger)
+    : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore
+{
+    // ----- Posts -----
+
+    async Task<Result<IReadOnlyList<Post>>> IPostStore.ListAsync(Guid workspaceId, string? status, int limit, CancellationToken ct)
+    {
+        var query = status is null ? $"?limit={Num(limit)}" : $"?status={Uri.EscapeDataString(status)}&limit={Num(limit)}";
+        return AsReadOnly(await SendAsync<List<Post>>(workspaceId, HttpMethod.Get, $"repo/publishing/posts{query}", null, ct).ConfigureAwait(false));
+    }
+
+    Task<Result<Post>> IPostStore.GetAsync(Guid workspaceId, Guid postId, CancellationToken ct) =>
+        SendAsync<Post>(workspaceId, HttpMethod.Get, $"repo/publishing/posts/{postId}", null, ct);
+
+    Task<Result<Post>> IPostStore.CreateAsync(Guid workspaceId, NewPostCommand command, CancellationToken ct) =>
+        SendAsync<Post>(workspaceId, HttpMethod.Post, "repo/publishing/posts", command, ct);
+
+    Task<Result<Post>> IPostStore.DeleteAsync(Guid workspaceId, Guid postId, CancellationToken ct) =>
+        SendAsync<Post>(workspaceId, HttpMethod.Delete, $"repo/publishing/posts/{postId}", null, ct);
+
+    // ----- The sender -----
+
+    async Task<Result<IReadOnlyList<SenderPost>>> IPostSendingStore.ListForSenderAsync(CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<SenderPost>>(null, HttpMethod.Get, "repo/publishing/sender/posts", null, ct).ConfigureAwait(false));
+
+    Task<Result<PostForSending>> IPostSendingStore.ReadScheduledAsync(Guid postId, ReadScheduledPostCommand command, CancellationToken ct) =>
+        SendAsync<PostForSending>(null, HttpMethod.Post, $"repo/publishing/sender/posts/{postId}/read", command, ct);
+
+    Task<Result<Post>> IPostSendingStore.PrepareAsync(Guid postId, PreparePostCommand command, CancellationToken ct) =>
+        SendAsync<Post>(null, HttpMethod.Post, $"repo/publishing/sender/posts/{postId}/prepare", command, ct);
+
+    Task<Result<PostForSending>> IPostSendingStore.ClaimAsync(Guid postId, ClaimPostCommand command, CancellationToken ct) =>
+        SendAsync<PostForSending>(null, HttpMethod.Post, $"repo/publishing/sender/posts/{postId}/claim", command, ct);
+
+    Task<Result<Post>> IPostSendingStore.FinishAsync(Guid postId, FinishPostCommand command, CancellationToken ct) =>
+        SendAsync<Post>(null, HttpMethod.Post, $"repo/publishing/sender/posts/{postId}/finish", command, ct);
+
+    async Task<Result<IReadOnlyList<Post>>> IPostSendingStore.FailStaleAsync(FailStalePostsCommand command, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<Post>>(null, HttpMethod.Post, "repo/publishing/sender/posts/fail-stale", command, ct).ConfigureAwait(false));
+
+    // ----- Connected accounts -----
+
+    async Task<Result<IReadOnlyList<SocialAccount>>> ISocialAccountStore.ListAsync(Guid workspaceId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<SocialAccount>>(workspaceId, HttpMethod.Get, "repo/publishing/accounts", null, ct).ConfigureAwait(false));
+
+    Task<Result<SocialAccount>> ISocialAccountStore.ConnectAsync(Guid workspaceId, ConnectSocialAccountCommand command, CancellationToken ct) =>
+        SendAsync<SocialAccount>(workspaceId, HttpMethod.Post, "repo/publishing/accounts", command, ct);
+
+    Task<Result<DisconnectedSocialAccount>> ISocialAccountStore.DisconnectAsync(Guid workspaceId, Guid accountId, CancellationToken ct) =>
+        SendAsync<DisconnectedSocialAccount>(workspaceId, HttpMethod.Delete, $"repo/publishing/accounts/{accountId}", null, ct);
+
+    Task<Result<SocialAccountTokens>> ISocialAccountStore.GetTokensAsync(Guid workspaceId, Guid accountId, CancellationToken ct) =>
+        SendAsync<SocialAccountTokens>(workspaceId, HttpMethod.Get, $"repo/publishing/accounts/{accountId}/tokens", null, ct);
+
+    Task<Result<SocialAccountTokens>> ISocialAccountStore.GetTokensForSenderAsync(Guid accountId, CancellationToken ct) =>
+        SendAsync<SocialAccountTokens>(null, HttpMethod.Get, $"repo/publishing/sender/accounts/{accountId}/tokens", null, ct);
+
+    Task<Result<SocialAccountTokens>> ISocialAccountStore.RenewAsync(Guid accountId, RenewSocialAccountCommand command, CancellationToken ct) =>
+        SendAsync<SocialAccountTokens>(null, HttpMethod.Post, $"repo/publishing/sender/accounts/{accountId}/renew", command, ct);
+
+    Task<Result<SocialAccount>> ISocialAccountStore.MarkNeedsReconnectAsync(Guid accountId, SocialAccountProblemCommand command, CancellationToken ct) =>
+        SendAsync<SocialAccount>(null, HttpMethod.Post, $"repo/publishing/sender/accounts/{accountId}/needs-reconnect", command, ct);
+
+    // ----- A sign-in's offer, held while the person chooses -----
+
+    Task<Result<HeldConnectChoice>> IConnectChoiceStore.HoldAsync(Guid workspaceId, HoldConnectChoiceCommand command, CancellationToken ct) =>
+        SendAsync<HeldConnectChoice>(workspaceId, HttpMethod.Post, "repo/publishing/connect-choices", command, ct);
+
+    Task<Result<HeldConnectChoice>> IConnectChoiceStore.GetAsync(Guid workspaceId, Guid choiceId, CancellationToken ct) =>
+        SendAsync<HeldConnectChoice>(workspaceId, HttpMethod.Get, $"repo/publishing/connect-choices/{choiceId}", null, ct);
+
+    Task<Result<HeldConnectChoice>> IConnectChoiceStore.TakeAsync(Guid workspaceId, Guid choiceId, CancellationToken ct) =>
+        SendAsync<HeldConnectChoice>(workspaceId, HttpMethod.Post, $"repo/publishing/connect-choices/{choiceId}/take", null, ct);
+}

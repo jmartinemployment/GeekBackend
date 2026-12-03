@@ -130,7 +130,7 @@ public sealed class ConsentSettingControllerTests
                 HttpContext = new DefaultHttpContext
                 {
                     User = new ClaimsPrincipal(
-                        new ClaimsIdentity([new Claim(ReceptionistAuth.TenantClaim, (signedInAs ?? Tenant).ToString())], "test")),
+                        new ClaimsIdentity([new Claim(ReceptionistAuth.WorkspaceClaim, (signedInAs ?? Tenant).ToString())], "test")),
                 },
             },
         };

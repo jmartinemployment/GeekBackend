@@ -1,24 +1,61 @@
 using System.Security.Claims;
+using GeekAPI.Auth;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.Workflow.Services;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.Workspaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
 namespace GeekAPI.Controllers.Workflow.Hubs;
 
 /// <summary>
-/// Realtime channel for Workflow tools generation jobs at <c>/hubs/workflow-realtime</c>.
+/// Realtime channel at <c>/hubs/workflow-realtime</c> for Workflow tools generation jobs, Content Creator's generate jobs, and the
+/// multi-agent runs of the caller's own workspace (<see cref="JoinAgentRuns"/>).
 /// </summary>
 [Authorize]
 public sealed class WorkflowRealtimeHub : Hub
 {
     private readonly ToolsGenerationJobStore _jobs;
     private readonly GccJobStore _gccJobs;
+    private readonly IWorkspaceStore _workspaces;
+    private readonly ILogger<WorkflowRealtimeHub> _logger;
 
-    public WorkflowRealtimeHub(ToolsGenerationJobStore jobs, GccJobStore gccJobs)
+    public WorkflowRealtimeHub(ToolsGenerationJobStore jobs, GccJobStore gccJobs, IWorkspaceStore workspaces, ILogger<WorkflowRealtimeHub> logger)
     {
         _jobs = jobs;
         _gccJobs = gccJobs;
+        _workspaces = workspaces;
+        _logger = logger;
+    }
+
+    /// <summary>The SignalR group of one workspace's multi-agent run connections.</summary>
+    public static string AgentRunsGroup(Guid workspaceId) => $"agent-runs:{workspaceId:N}";
+
+    /// <summary>
+    /// Joins the group of the workspace the caller owns, found from the token's subject and never taken from the caller, so one workspace
+    /// never hears about another's runs: AgentRunUpdated, MediaStored, DraftUpdated and DraftRemoved, ids and states only. Needs Content
+    /// Creator's scope or Geek-Social-v2's (the hub itself asks only for a valid token). A caller with no workspace is refused, so the
+    /// screen shows the failure instead of sitting quiet. A client calls it again after a reconnect, which is a new connection.
+    /// </summary>
+    [Authorize(Policy = MultiAgentAuthConstants.ManagePolicy)]
+    public async Task JoinAgentRuns()
+    {
+        var subject = Context.User?.FindFirstValue("sub") ?? Context.User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!Guid.TryParse(subject, out var owner) || owner == Guid.Empty)
+            throw new HubException("The token's subject is not a user id.");
+
+        var workspace = await _workspaces.GetByOwnerAsync(owner, Context.ConnectionAborted).ConfigureAwait(false);
+        if (!workspace.IsSuccess)
+        {
+            if (workspace.ErrorCode != StoreFailureCodes.NotFound)
+                _logger.LogError("The workspace for a live connection could not be found: {Code}. {Error}", workspace.ErrorCode, workspace.Error);
+            throw new HubException(workspace.ErrorCode == StoreFailureCodes.NotFound
+                ? "Create your workspace before connecting."
+                : "Your workspace could not be found just now. Try again.");
+        }
+
+        await Groups.AddToGroupAsync(Context.ConnectionId, AgentRunsGroup(workspace.Value!.Id)).ConfigureAwait(false);
     }
 
     public static string ToolsJobGroup(Guid jobId) => $"tools-job:{jobId:D}";

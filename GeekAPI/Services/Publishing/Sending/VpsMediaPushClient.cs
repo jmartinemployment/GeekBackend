@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using GeekAPI.Services.Repurposing.Media;
-using GeekApplication.Models.Repurposing;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
@@ -28,7 +30,7 @@ public sealed record PushedVideo(string VideoId, long Bytes);
 /// <item>502 <c>push_failed</c>: the server's PUT failed or YouTube refused it, and YouTube did not answer a video, so none was made. The
 /// server's words (YouTube's own message) are kept, as <see cref="SocialFailureCodes.PlatformRejected"/>.</item>
 /// <item>400 or 404 from the server, or a key it refused: it checked the call before sending anything, so nothing was sent.</item>
-/// <item>No connection made: nothing was sent (<see cref="RepurposingFailureCodes.MediaUnavailable"/>).</item>
+/// <item>No connection made: nothing was sent (<see cref="StoreFailureCodes.MediaUnavailable"/>).</item>
 /// <item>Anything else (a connection that broke, the limit reached, another status, an answer that does not read): the server may still
 /// be sending, or may have finished, so YouTube may have the video (<see cref="SocialFailureCodes.OutcomeUnknown"/>).</item>
 /// </list>
@@ -66,7 +68,7 @@ public sealed class VpsMediaPushClient(HttpClient http, RepurposingMediaSettings
     public async Task<Result<PushedVideo>> PushAsync(Guid tenantId, Guid mediaId, Uri uploadUrl, long bytes, CancellationToken ct)
     {
         if (!settings.Configured)
-            return Result<PushedVideo>.Failure(RepurposingMediaSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<PushedVideo>.Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
 
         var limit = PushLimit(bytes);
         using var timed = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -80,7 +82,7 @@ public sealed class VpsMediaPushClient(HttpClient http, RepurposingMediaSettings
         catch (HttpRequestException ex) when (NeverLeft(ex))
         {
             logger.LogError("The media server could not be reached for a push ({Error}); nothing was sent.", ex.HttpRequestError);
-            return Result<PushedVideo>.Failure("The media server could not be reached, so the video was not sent to YouTube.", RepurposingFailureCodes.MediaUnavailable);
+            return Result<PushedVideo>.Failure("The media server could not be reached, so the video was not sent to YouTube.", StoreFailureCodes.MediaUnavailable);
         }
         catch (HttpRequestException ex)
         {
@@ -118,13 +120,13 @@ public sealed class VpsMediaPushClient(HttpClient http, RepurposingMediaSettings
                     return Result<PushedVideo>.Failure(Scrub(said, uploadUrl), SocialFailureCodes.PlatformRejected);
                 case HttpStatusCode.BadRequest:
                     return Result<PushedVideo>.Failure(
-                        $"The media server refused to send the video: {Scrub(answer?.Error ?? "it gave no reason.", uploadUrl)}", RepurposingFailureCodes.InvalidRequest);
+                        $"The media server refused to send the video: {Scrub(answer?.Error ?? "it gave no reason.", uploadUrl)}", StoreFailureCodes.InvalidRequest);
                 case HttpStatusCode.NotFound:
-                    return Result<PushedVideo>.Failure("The Short's clip is no longer on the media server, so nothing was sent to YouTube.", RepurposingFailureCodes.NotFound);
+                    return Result<PushedVideo>.Failure("The Short's clip is no longer on the media server, so nothing was sent to YouTube.", StoreFailureCodes.NotFound);
                 case HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden:
                     return Result<PushedVideo>.Failure(
                         $"The media server refused GeekAPI's key (HTTP {(int)response.StatusCode}), so nothing was sent to YouTube. Check {RepurposingMediaSettings.ApiKeyVariable}.",
-                        RepurposingFailureCodes.NotConfigured);
+                        StoreFailureCodes.NotConfigured);
                 default:
                     return Unknown($"The media server answered {(int)response.StatusCode} while it was sending the video to YouTube.");
             }

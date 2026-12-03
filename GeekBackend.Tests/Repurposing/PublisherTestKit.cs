@@ -1,16 +1,20 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
-using GeekAPI.Services.Repurposing.Media;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Accounts;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using static GeekBackend.Tests.Repurposing.PlatformTestKit;
-using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
-using HeldPost = GeekApplication.Models.Repurposing.HeldPost;
+using SocialAccountStatuses = GeekApplication.Models.Publishing.SocialAccountStatuses;
+using Post = GeekApplication.Models.Publishing.Post;
 
 namespace GeekBackend.Tests.Repurposing;
 
@@ -22,7 +26,7 @@ namespace GeekBackend.Tests.Repurposing;
 /// </summary>
 internal static class PublisherTestKit
 {
-    public static readonly Guid Tenant = Guid.Parse("dddddddd-0000-0000-0000-0000000000d1");
+    public static readonly Guid WorkspaceId = Guid.Parse("dddddddd-0000-0000-0000-0000000000d1");
     public static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-12-03T12:00:00Z");
     public static readonly DateTimeOffset Time = Now.AddMinutes(1);
 
@@ -99,12 +103,12 @@ internal static class PublisherTestKit
     public static RepurposingMediaSettings NoMedia() => RepurposingMediaSettings.From(_ => null, () => []);
 
     /// <summary>A post as the sender reads it, being sent through <paramref name="account"/>.</summary>
-    public static HeldPostForSending Sending(HeldPost post, SocialAccountTokens account) =>
-        new(post with { Status = HeldPostStatuses.Publishing, AccountId = account.Id }, account);
+    public static PostForSending Sending(Post post, SocialAccountTokens account) =>
+        new(post with { Status = PostStatuses.Publishing, AccountId = account.Id }, account);
 
-    public static HeldPost Post(string platform, string postType, string? title, string body, Guid? mediaId = null, JsonElement? slides = null,
+    public static Post Post(string platform, string postType, string? title, string body, Guid? mediaId = null, JsonElement? slides = null,
         JsonElement? hashtags = null) => new(
-        Guid.NewGuid(), Tenant, Guid.NewGuid(), platform, postType, title, body, mediaId, slides, hashtags, HeldPostStatuses.Scheduled, Time, null, null,
+        Guid.NewGuid(), WorkspaceId, Guid.NewGuid(), platform, postType, title, body, mediaId, slides, hashtags, PostStatuses.Scheduled, Time, null, null,
         Now.AddDays(-1), Now.AddDays(-1));
 
     /// <summary>The store, the token protector and the logs one test's sends use, and the scope they open.</summary>
@@ -120,9 +124,9 @@ internal static class PublisherTestKit
         /// <summary>A connected account whose token never expires (a Meta Page's) or lasts well past the test, sealed as GeekAPI seals it.</summary>
         public SocialAccountTokens Seed(string platform, string platformAccountId, string status = "connected", DateTimeOffset? expires = null)
         {
-            var owner = new TokenOwner(Tenant, platform, platformAccountId);
+            var owner = new TokenOwner(WorkspaceId, platform, platformAccountId);
             var row = new SocialAccountTokens(
-                Guid.NewGuid(), Tenant, platform, platformAccountId, "The account",
+                Guid.NewGuid(), WorkspaceId, platform, platformAccountId, "The account",
                 Protector.Seal(new SocialToken(AccessToken), owner).Value!, null, expires, null, status,
                 status == SocialAccountStatuses.Connected ? null : "The platform refused the renewal.", Now.AddDays(-30), Now.AddDays(-1));
             Store.Rows.Add(row);

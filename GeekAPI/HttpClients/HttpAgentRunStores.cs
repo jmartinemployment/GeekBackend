@@ -1,0 +1,103 @@
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Results;
+
+namespace GeekAPI.HttpClients;
+
+/// <summary>
+/// repo/content-creator/* over the GeekRepository client: Content Creator's multi-agent runs, their steps and drafts, and the CTA
+/// library. The worker's calls carry no workspace (it serves every workspace); every other call names its workspace.
+/// </summary>
+public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStores> logger)
+    : HttpStoreClient(http, logger), IAgentRunStore, IAgentRunStepStore, IAgentRunDraftStore, ICtaStore
+{
+    // ----- Runs -----
+
+    Task<Result<AgentRun>> IAgentRunStore.CreateAsync(Guid workspaceId, CreateAgentRunCommand command, CancellationToken ct) =>
+        SendAsync<AgentRun>(workspaceId, HttpMethod.Post, "repo/content-creator/agent-runs", command, ct);
+
+    Task<Result<AgentRun>> IAgentRunStore.GetAsync(Guid workspaceId, Guid runId, CancellationToken ct) =>
+        SendAsync<AgentRun>(workspaceId, HttpMethod.Get, $"repo/content-creator/agent-runs/{runId}", null, ct);
+
+    async Task<Result<IReadOnlyList<AgentRun>>> IAgentRunStore.ListAsync(Guid workspaceId, int limit, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<AgentRun>>(workspaceId, HttpMethod.Get, $"repo/content-creator/agent-runs?limit={Num(limit)}", null, ct).ConfigureAwait(false));
+
+    public async Task<Result<IReadOnlyList<RecoverableAgentRun>>> ListRecoverableAsync(CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<RecoverableAgentRun>>(null, HttpMethod.Get, "repo/content-creator/worker/recoverable", null, ct).ConfigureAwait(false));
+
+    public Task<Result<AgentRunClaim>> ClaimAsync(Guid runId, ClaimAgentRunCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRunClaim>(null, HttpMethod.Post, $"repo/content-creator/worker/runs/{runId}/claim", command, ct);
+
+    public Task<Result<AgentRun>> AdvanceAsync(Guid runId, AdvanceAgentRunCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRun>(null, HttpMethod.Post, $"repo/content-creator/worker/runs/{runId}/advance", command, ct);
+
+    public Task<Result<AgentRun>> WaitForVpsAsync(Guid runId, WaitForVpsCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRun>(null, HttpMethod.Post, $"repo/content-creator/worker/runs/{runId}/wait-for-vps", command, ct);
+
+    public Task<Result<AgentRun>> ReleaseAsync(Guid runId, ReleaseAgentRunCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRun>(null, HttpMethod.Post, $"repo/content-creator/worker/runs/{runId}/release", command, ct);
+
+    public Task<Result<AgentRun>> FailAsync(Guid runId, FailAgentRunCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRun>(null, HttpMethod.Post, $"repo/content-creator/worker/runs/{runId}/fail", command, ct);
+
+    public Task<Result<AgentRun>> ResumeAfterVpsAsync(Guid workspaceId, Guid runId, ResumeAfterVpsCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRun>(workspaceId, HttpMethod.Post, $"repo/content-creator/agent-runs/{runId}/vps-completed", command, ct);
+
+    public Task<Result<AgentRun>> FailAfterVpsAsync(Guid workspaceId, Guid runId, FailAfterVpsCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRun>(workspaceId, HttpMethod.Post, $"repo/content-creator/agent-runs/{runId}/vps-failed", command, ct);
+
+    public async Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<VpsWait>>(null, HttpMethod.Get, "repo/content-creator/worker/vps-waits", null, ct).ConfigureAwait(false));
+
+    public Task<Result<AgentRun>> ExpireVpsWaitAsync(Guid runId, ExpireVpsWaitCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRun>(null, HttpMethod.Post, $"repo/content-creator/worker/runs/{runId}/expire-vps-wait", command, ct);
+
+    public async Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<AgentRunDraft>>(null, HttpMethod.Post, $"repo/content-creator/worker/runs/{runId}/complete", command, ct).ConfigureAwait(false));
+
+    // ----- Steps -----
+
+    public Task<Result<AgentRunStep>> StartAsync(Guid runId, StartAgentRunStepCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRunStep>(null, HttpMethod.Post, $"repo/content-creator/worker/runs/{runId}/steps", command, ct);
+
+    public Task<Result<AgentRunStep>> FinishAsync(Guid runId, Guid stepId, FinishAgentRunStepCommand command, CancellationToken ct = default) =>
+        SendAsync<AgentRunStep>(null, HttpMethod.Post, $"repo/content-creator/worker/runs/{runId}/steps/{stepId}/finish", command, ct);
+
+    async Task<Result<IReadOnlyList<AgentRunStep>>> IAgentRunStepStore.ListAsync(Guid workspaceId, Guid runId, long? afterSeq, int limit, CancellationToken ct)
+    {
+        var query = afterSeq is { } after ? $"?after={Num(after)}&limit={Num(limit)}" : $"?limit={Num(limit)}";
+        return AsReadOnly(await SendAsync<List<AgentRunStep>>(workspaceId, HttpMethod.Get, $"repo/content-creator/agent-runs/{runId}/steps{query}", null, ct).ConfigureAwait(false));
+    }
+
+    // ----- Drafts -----
+
+    async Task<Result<IReadOnlyList<AgentRunDraft>>> IAgentRunDraftStore.ListAsync(Guid workspaceId, int limit, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<AgentRunDraft>>(workspaceId, HttpMethod.Get, $"repo/content-creator/drafts?limit={Num(limit)}", null, ct).ConfigureAwait(false));
+
+    Task<Result<AgentRunDraft>> IAgentRunDraftStore.GetAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
+        SendAsync<AgentRunDraft>(workspaceId, HttpMethod.Get, $"repo/content-creator/drafts/{draftId}", null, ct);
+
+    Task<Result<AgentRunDraft>> IAgentRunDraftStore.UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct) =>
+        SendAsync<AgentRunDraft>(workspaceId, HttpMethod.Patch, $"repo/content-creator/drafts/{draftId}", command, ct);
+
+    Task<Result<bool>> IAgentRunDraftStore.DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
+        SendAsync<bool>(workspaceId, HttpMethod.Delete, $"repo/content-creator/drafts/{draftId}", null, ct);
+
+    // ----- CTA library -----
+
+    async Task<Result<IReadOnlyList<Cta>>> ICtaStore.ListAsync(Guid workspaceId, bool activeOnly, int limit, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<Cta>>(workspaceId, HttpMethod.Get,
+            $"repo/content-creator/ctas?activeOnly={(activeOnly ? "true" : "false")}&limit={Num(limit)}", null, ct).ConfigureAwait(false));
+
+    Task<Result<Cta>> ICtaStore.GetAsync(Guid workspaceId, Guid ctaId, CancellationToken ct) =>
+        SendAsync<Cta>(workspaceId, HttpMethod.Get, $"repo/content-creator/ctas/{ctaId}", null, ct);
+
+    Task<Result<Cta>> ICtaStore.CreateAsync(Guid workspaceId, SaveCtaCommand command, CancellationToken ct) =>
+        SendAsync<Cta>(workspaceId, HttpMethod.Post, "repo/content-creator/ctas", command, ct);
+
+    Task<Result<Cta>> ICtaStore.UpdateAsync(Guid workspaceId, Guid ctaId, SaveCtaCommand command, CancellationToken ct) =>
+        SendAsync<Cta>(workspaceId, HttpMethod.Put, $"repo/content-creator/ctas/{ctaId}", command, ct);
+
+    Task<Result<bool>> ICtaStore.DeleteAsync(Guid workspaceId, Guid ctaId, CancellationToken ct) =>
+        SendAsync<bool>(workspaceId, HttpMethod.Delete, $"repo/content-creator/ctas/{ctaId}", null, ct);
+}

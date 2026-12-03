@@ -1,7 +1,7 @@
 using System.Text.Json;
 using GeekAPI.Services.GeekCrawler;
-using GeekAPI.Services.Repurposing.Agents;
-using GeekAPI.Services.Repurposing.Tools;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Tools;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Models.ContentCreator;
 using GeekApplication.Models.GeekCrawler;

@@ -17,8 +17,12 @@ using GeekRepository.Repositories.Social;
 using GeekRepository.Repositories.Crm;
 using GeekApplication.Interfaces.Voice;
 using GeekRepository.Repositories.Voice;
-using GeekApplication.Interfaces.Repurposing;
-using GeekRepository.Repositories.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekRepository.Repositories.ContentCreator.MultiAgent;
+using GeekRepository.Repositories.Publishing;
+using GeekRepository.Repositories.Workspaces;
 using GeekApplication.Interfaces.Crm;
 using GeekApplication.Interfaces.Catering;
 using GeekRepository.Repositories.Catering;
@@ -129,16 +133,18 @@ public static class ServiceRegistration
         services.AddScoped<IVoiceOwnerStore, VoiceOwnerRepository>();
         services.AddScoped<IVoiceBillingStore, VoiceBillingRepository>();
 
-        // Geek-Social-v2 (geek_repurposing): tenants, workflows, step logs and held posts for repo/repurposing/*, over Dapper.
-        // Geek-Social-v2/plans/multi-agent-repurposing-and-uploader.md, Step 1.
-        services.AddScoped<IRepurposingTenantStore, RepurposingTenantRepository>();
-        services.AddScoped<IRepurposeWorkflowStore, RepurposeWorkflowRepository>();
-        services.AddScoped<IWorkflowStepLogStore, WorkflowStepLogRepository>();
-        services.AddScoped<IHeldPostStore, HeldPostRepository>();
-        services.AddScoped<IHeldPostSendingStore, HeldPostSendingRepository>();
+        // Workspaces, Content Creator's multi-agent runs and Publishing's posts (geek_workspaces, content_creator, geek_publishing), over
+        // Dapper. Geek-Social-v2/plans/geekapi-methods-and-scheduler.md.
+        services.AddScoped<IWorkspaceStore, GeekWorkspaceRepository>();
+        services.AddScoped<IMediaReferenceStore, MediaReferenceRepository>();
+        services.AddScoped<IAgentRunStore, AgentRunRepository>();
+        services.AddScoped<IAgentRunStepStore, AgentRunStepRepository>();
+        services.AddScoped<IAgentRunDraftStore, AgentRunDraftRepository>();
+        services.AddScoped<ICtaStore, CtaRepository>();
+        services.AddScoped<IPostStore, PostRepository>();
+        services.AddScoped<IPostSendingStore, PostSendingRepository>();
         services.AddScoped<ISocialAccountStore, SocialAccountRepository>();
         services.AddScoped<IConnectChoiceStore, ConnectChoiceRepository>();
-        services.AddScoped<IRepurposingCtaStore, RepurposingCtaRepository>();
 
         return services;
     }

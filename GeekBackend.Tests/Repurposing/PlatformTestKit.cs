@@ -3,12 +3,16 @@ using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
-using SocialAccount = GeekApplication.Models.Repurposing.SocialAccount;
-using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
-using ConnectSocialAccountCommand = GeekApplication.Models.Repurposing.ConnectSocialAccountCommand;
+using SocialAccount = GeekApplication.Models.Publishing.SocialAccount;
+using SocialAccountStatuses = GeekApplication.Models.Publishing.SocialAccountStatuses;
+using ConnectSocialAccountCommand = GeekApplication.Models.Publishing.ConnectSocialAccountCommand;
 
 namespace GeekBackend.Tests.Repurposing;
 
@@ -81,8 +85,8 @@ internal static class PlatformTestKit
         new(status) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
 
     /// <summary>
-    /// geek_repurposing.social_accounts in memory, as SocialAccountRepository behaves: one platform account per tenant (a second
-    /// tenant's connect is a conflict), a reconnect replaces the tokens and clears the problem, a renewal compares the time the tokens
+    /// geek_publishing.social_accounts in memory, as SocialAccountRepository behaves: one platform account per workspace (a second
+    /// workspace's connect is a conflict), a reconnect replaces the tokens and clears the problem, a renewal compares the time the tokens
     /// were read at, and a disconnect can be scripted to meet a post being sent.
     /// </summary>
     public sealed class AccountStore(TimeProvider clock) : ISocialAccountStore
@@ -100,23 +104,23 @@ internal static class PlatformTestKit
 
         private DateTimeOffset Tick() => clock.GetUtcNow().AddTicks(Rows.Count + Calls.Count);
 
-        public Task<Result<IReadOnlyList<SocialAccount>>> ListAsync(Guid tenantId, CancellationToken ct = default)
+        public Task<Result<IReadOnlyList<SocialAccount>>> ListAsync(Guid workspaceId, CancellationToken ct = default)
         {
             Calls.Add("list");
             return Task.FromResult(ListFailure is { } failure
-                ? Result<IReadOnlyList<SocialAccount>>.Failure(failure, RepurposingFailureCodes.StoreUnavailable)
-                : Result<IReadOnlyList<SocialAccount>>.Success(Rows.Where(r => r.TenantId == tenantId).Select(View).ToList()));
+                ? Result<IReadOnlyList<SocialAccount>>.Failure(failure, StoreFailureCodes.StoreUnavailable)
+                : Result<IReadOnlyList<SocialAccount>>.Success(Rows.Where(r => r.WorkspaceId == workspaceId).Select(View).ToList()));
         }
 
-        public Task<Result<SocialAccount>> ConnectAsync(Guid tenantId, ConnectSocialAccountCommand command, CancellationToken ct = default)
+        public Task<Result<SocialAccount>> ConnectAsync(Guid workspaceId, ConnectSocialAccountCommand command, CancellationToken ct = default)
         {
             Calls.Add($"connect {command.PlatformAccountId}");
             var existing = Rows.FindIndex(r => r.Platform == command.Platform && r.PlatformAccountId == command.PlatformAccountId);
-            if (existing >= 0 && Rows[existing].TenantId != tenantId)
-                return Task.FromResult(Result<SocialAccount>.Failure("That account is connected to another workspace. Disconnect it there first.", RepurposingFailureCodes.Conflict));
+            if (existing >= 0 && Rows[existing].WorkspaceId != workspaceId)
+                return Task.FromResult(Result<SocialAccount>.Failure("That account is connected to another workspace. Disconnect it there first.", StoreFailureCodes.Conflict));
 
             var row = new SocialAccountTokens(
-                existing >= 0 ? Rows[existing].Id : Guid.NewGuid(), tenantId, command.Platform, command.PlatformAccountId, command.DisplayName,
+                existing >= 0 ? Rows[existing].Id : Guid.NewGuid(), workspaceId, command.Platform, command.PlatformAccountId, command.DisplayName,
                 command.AccessToken, command.RefreshToken, command.AccessExpiresAt, command.RefreshExpiresAt, SocialAccountStatuses.Connected, null,
                 Tick(), Tick());
             if (existing >= 0) Rows[existing] = row;
@@ -124,23 +128,23 @@ internal static class PlatformTestKit
             return Task.FromResult(Result<SocialAccount>.Success(View(row)));
         }
 
-        public Task<Result<DisconnectedSocialAccount>> DisconnectAsync(Guid tenantId, Guid accountId, CancellationToken ct = default)
+        public Task<Result<DisconnectedSocialAccount>> DisconnectAsync(Guid workspaceId, Guid accountId, CancellationToken ct = default)
         {
             Calls.Add($"disconnect {accountId}");
             if (DisconnectConflict is { } conflict)
-                return Task.FromResult(Result<DisconnectedSocialAccount>.Failure(conflict, RepurposingFailureCodes.Conflict));
-            var removed = Rows.RemoveAll(r => r.Id == accountId && r.TenantId == tenantId);
+                return Task.FromResult(Result<DisconnectedSocialAccount>.Failure(conflict, StoreFailureCodes.Conflict));
+            var removed = Rows.RemoveAll(r => r.Id == accountId && r.WorkspaceId == workspaceId);
             return Task.FromResult(removed == 0
-                ? Result<DisconnectedSocialAccount>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound)
+                ? Result<DisconnectedSocialAccount>.Failure("No connected account has that id.", StoreFailureCodes.NotFound)
                 : Result<DisconnectedSocialAccount>.Success(new DisconnectedSocialAccount(accountId, Unscheduled.GetValueOrDefault(accountId, []))));
         }
 
-        public Task<Result<SocialAccountTokens>> GetTokensAsync(Guid tenantId, Guid accountId, CancellationToken ct = default)
+        public Task<Result<SocialAccountTokens>> GetTokensAsync(Guid workspaceId, Guid accountId, CancellationToken ct = default)
         {
             Calls.Add($"tokens {accountId}");
-            var row = Rows.FirstOrDefault(r => r.Id == accountId && r.TenantId == tenantId);
+            var row = Rows.FirstOrDefault(r => r.Id == accountId && r.WorkspaceId == workspaceId);
             return Task.FromResult(row is null
-                ? Result<SocialAccountTokens>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound)
+                ? Result<SocialAccountTokens>.Failure("No connected account has that id.", StoreFailureCodes.NotFound)
                 : Result<SocialAccountTokens>.Success(row));
         }
 
@@ -149,7 +153,7 @@ internal static class PlatformTestKit
             Calls.Add($"sender tokens {accountId}");
             var row = Rows.FirstOrDefault(r => r.Id == accountId);
             return Task.FromResult(row is null
-                ? Result<SocialAccountTokens>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound)
+                ? Result<SocialAccountTokens>.Failure("No connected account has that id.", StoreFailureCodes.NotFound)
                 : Result<SocialAccountTokens>.Success(row));
         }
 
@@ -160,12 +164,12 @@ internal static class PlatformTestKit
             BeforeRenew?.Invoke(accountId);
             var index = Rows.FindIndex(r => r.Id == accountId);
             if (index < 0)
-                return Task.FromResult(Result<SocialAccountTokens>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound));
+                return Task.FromResult(Result<SocialAccountTokens>.Failure("No connected account has that id.", StoreFailureCodes.NotFound));
             var row = Rows[index];
             if (row.Status != SocialAccountStatuses.Connected)
-                return Task.FromResult(Result<SocialAccountTokens>.Failure("The account must be connected again. Nothing was written.", RepurposingFailureCodes.Conflict));
+                return Task.FromResult(Result<SocialAccountTokens>.Failure("The account must be connected again. Nothing was written.", StoreFailureCodes.Conflict));
             if (row.UpdatedAt != command.ReadAt)
-                return Task.FromResult(Result<SocialAccountTokens>.Failure("The account's tokens changed since they were read. Nothing was written.", RepurposingFailureCodes.Conflict));
+                return Task.FromResult(Result<SocialAccountTokens>.Failure("The account's tokens changed since they were read. Nothing was written.", StoreFailureCodes.Conflict));
 
             var renewed = row with
             {
@@ -185,18 +189,18 @@ internal static class PlatformTestKit
             Marked.Add((accountId, command.Reason));
             var index = Rows.FindIndex(r => r.Id == accountId);
             if (index < 0)
-                return Task.FromResult(Result<SocialAccount>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound));
+                return Task.FromResult(Result<SocialAccount>.Failure("No connected account has that id.", StoreFailureCodes.NotFound));
             Rows[index] = Rows[index] with { Status = SocialAccountStatuses.NeedsReconnect, StatusReason = command.Reason, UpdatedAt = Tick() };
             return Task.FromResult(Result<SocialAccount>.Success(View(Rows[index])));
         }
 
         public static SocialAccount View(SocialAccountTokens row) => new(
-            row.Id, row.TenantId, row.Platform, row.PlatformAccountId, row.DisplayName, row.RefreshToken is not null, row.AccessExpiresAt,
+            row.Id, row.WorkspaceId, row.Platform, row.PlatformAccountId, row.DisplayName, row.RefreshToken is not null, row.AccessExpiresAt,
             row.RefreshExpiresAt, row.Status, row.StatusReason, row.ConnectedAt, row.UpdatedAt);
     }
 
     /// <summary>
-    /// The held choices as GeekRepository keeps them: per tenant, gone once lapsed on the clock, and deleted when taken. A test can
+    /// The held choices as GeekRepository keeps them: per workspace, gone once lapsed on the clock, and deleted when taken. A test can
     /// make holding fail as an unreachable store would.
     /// </summary>
     public sealed class ChoiceStore(TimeProvider clock) : IConnectChoiceStore
@@ -209,33 +213,33 @@ internal static class PlatformTestKit
 
         private void DeleteLapsed() => Rows.RemoveAll(r => r.ExpiresAt <= clock.GetUtcNow());
 
-        public Task<Result<HeldConnectChoice>> HoldAsync(Guid tenantId, HoldConnectChoiceCommand command, CancellationToken ct = default)
+        public Task<Result<HeldConnectChoice>> HoldAsync(Guid workspaceId, HoldConnectChoiceCommand command, CancellationToken ct = default)
         {
             Calls.Add($"hold {command.Platform}");
             if (HoldFailure is { } failure)
-                return Task.FromResult(Result<HeldConnectChoice>.Failure(failure, RepurposingFailureCodes.StoreUnavailable));
+                return Task.FromResult(Result<HeldConnectChoice>.Failure(failure, StoreFailureCodes.StoreUnavailable));
             DeleteLapsed();
-            var row = new HeldConnectChoice(Guid.NewGuid(), tenantId, command.Platform, command.SealedOffers, command.ExpiresAt, clock.GetUtcNow());
+            var row = new HeldConnectChoice(Guid.NewGuid(), workspaceId, command.Platform, command.SealedOffers, command.ExpiresAt, clock.GetUtcNow());
             Rows.Add(row);
             return Task.FromResult(Result<HeldConnectChoice>.Success(row));
         }
 
-        public Task<Result<HeldConnectChoice>> GetAsync(Guid tenantId, Guid choiceId, CancellationToken ct = default)
+        public Task<Result<HeldConnectChoice>> GetAsync(Guid workspaceId, Guid choiceId, CancellationToken ct = default)
         {
             Calls.Add($"get {choiceId}");
             DeleteLapsed();
-            var row = Rows.FirstOrDefault(r => r.Id == choiceId && r.TenantId == tenantId);
+            var row = Rows.FirstOrDefault(r => r.Id == choiceId && r.WorkspaceId == workspaceId);
             return Task.FromResult(row is null
-                ? Result<HeldConnectChoice>.Failure(Gone, RepurposingFailureCodes.NotFound)
+                ? Result<HeldConnectChoice>.Failure(Gone, StoreFailureCodes.NotFound)
                 : Result<HeldConnectChoice>.Success(row));
         }
 
-        public Task<Result<HeldConnectChoice>> TakeAsync(Guid tenantId, Guid choiceId, CancellationToken ct = default)
+        public Task<Result<HeldConnectChoice>> TakeAsync(Guid workspaceId, Guid choiceId, CancellationToken ct = default)
         {
             Calls.Add($"take {choiceId}");
             DeleteLapsed();
-            var row = Rows.FirstOrDefault(r => r.Id == choiceId && r.TenantId == tenantId);
-            if (row is null) return Task.FromResult(Result<HeldConnectChoice>.Failure(Gone, RepurposingFailureCodes.NotFound));
+            var row = Rows.FirstOrDefault(r => r.Id == choiceId && r.WorkspaceId == workspaceId);
+            if (row is null) return Task.FromResult(Result<HeldConnectChoice>.Failure(Gone, StoreFailureCodes.NotFound));
             Rows.Remove(row);
             return Task.FromResult(Result<HeldConnectChoice>.Success(row));
         }

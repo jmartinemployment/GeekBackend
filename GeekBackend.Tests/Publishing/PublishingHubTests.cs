@@ -2,8 +2,12 @@ using System.Reflection;
 using System.Security.Claims;
 using GeekAPI.Controllers.Publishing.Hubs;
 using GeekAPI.Services.Publishing;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.SignalR;
@@ -24,16 +28,16 @@ public sealed class PublishingHubTests
     private static readonly Guid WorkspaceB = Guid.Parse("bbbbbbbb-1111-0000-0000-0000000000b1");
 
     /// <summary>Two people, each with one workspace; anyone else has none.</summary>
-    private sealed class Workspaces : IRepurposingTenantStore
+    private sealed class Workspaces : IWorkspaceStore
     {
-        public Task<Result<RepurposingTenant>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
-            Task.FromResult(ownerUserId == OwnerA ? Result<RepurposingTenant>.Success(new(WorkspaceA, OwnerA, "A", 1, DateTimeOffset.UnixEpoch))
-                : ownerUserId == OwnerB ? Result<RepurposingTenant>.Success(new(WorkspaceB, OwnerB, "B", 1, DateTimeOffset.UnixEpoch))
-                : Result<RepurposingTenant>.Failure("No workspace.", RepurposingFailureCodes.NotFound));
+        public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
+            Task.FromResult(ownerUserId == OwnerA ? Result<Workspace>.Success(new(WorkspaceA, OwnerA, "A", 1, DateTimeOffset.UnixEpoch))
+                : ownerUserId == OwnerB ? Result<Workspace>.Success(new(WorkspaceB, OwnerB, "B", 1, DateTimeOffset.UnixEpoch))
+                : Result<Workspace>.Failure("No workspace.", StoreFailureCodes.NotFound));
 
-        public Task<Result<RepurposingTenant>> GetAsync(Guid tenantId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
 
-        public Task<Result<RepurposingTenant>> CreateAsync(CreateRepurposingTenantCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private sealed class Caller(string connectionId, Guid owner) : HubCallerContext
@@ -139,7 +143,7 @@ public sealed class PublishingHubTests
         var notifier = new PublishingNotifier(sent, NullLogger<PublishingNotifier>.Instance);
         var post = Guid.NewGuid();
 
-        await notifier.PostUpdatedAsync(WorkspaceA, post, HeldPostStatuses.Scheduled, default);
+        await notifier.PostUpdatedAsync(WorkspaceA, post, PostStatuses.Scheduled, default);
         await notifier.PostRemovedAsync(WorkspaceA, post, default);
 
         Assert.Equal(
@@ -152,20 +156,17 @@ public sealed class PublishingHubTests
     }
 
     [Fact]
-    public void Both_of_geek_social_v2s_hubs_close_a_connection_when_its_token_expires()
+    public void Publishings_hub_closes_a_connection_when_its_token_expires_and_the_old_run_hub_is_gone()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "GeekAPI", "GeekAPI.csproj"))) dir = dir.Parent;
         var program = File.ReadAllText(Path.Combine(dir?.FullName ?? throw new InvalidOperationException("GeekAPI/GeekAPI.csproj was not found."), "GeekAPI", "Program.cs"));
 
-        foreach (var hub in new[] { "RepurposeHub", "PublishingHub" })
-        {
-            var start = program.IndexOf($"app.MapHub<GeekAPI.Controllers.Repurposing.Hubs.{hub}>", StringComparison.Ordinal) is var r and >= 0
-                ? r
-                : program.IndexOf($"app.MapHub<GeekAPI.Controllers.Publishing.Hubs.{hub}>", StringComparison.Ordinal);
-            Assert.True(start >= 0, $"{hub} is not mapped.");
-            var call = program[start..program.IndexOf(");", start, StringComparison.Ordinal)];
-            Assert.Contains("options.CloseOnAuthenticationExpiration = true", call, StringComparison.Ordinal);
-        }
+        var start = program.IndexOf("app.MapHub<GeekAPI.Controllers.Publishing.Hubs.PublishingHub>", StringComparison.Ordinal);
+        Assert.True(start >= 0, "PublishingHub is not mapped.");
+        var call = program[start..program.IndexOf(");", start, StringComparison.Ordinal)];
+        Assert.Contains("options.CloseOnAuthenticationExpiration = true", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("RepurposeHub", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("/hubs/repurpose", program, StringComparison.Ordinal);
     }
 }

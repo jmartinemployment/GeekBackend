@@ -1,0 +1,77 @@
+using GeekAPI.HttpClients;
+using GeekAPI.Services.Publishing;
+using GeekAPI.Services.Publishing.Accounts;
+using GeekAPI.Services.Publishing.Sending;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
+using GeekAPI.Services.Scheduling;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace GeekAPI.Services.ContentCreator.MultiAgent;
+
+public static class MultiAgentServiceRegistration
+{
+    /// <summary>
+    /// Content Creator's multi-agent runs and the Publishing they hand drafts to, on GeekAPI's side: the store clients over
+    /// GeekRepository (<see cref="StoreClientsRegistration"/>), account connecting, the RAG-owner gate (read once here, so a malformed
+    /// owner stops the start), the worker's wake queue, the hub notifiers, the run starter, the agents, their judge and the worker that
+    /// runs them, the Scheduler and Publishing's senders, and the media server's settings, upload-token signer and clients.
+    /// </summary>
+    public static IServiceCollection AddMultiAgentRuns(this IServiceCollection services) =>
+        services.AddMultiAgentRuns(Environment.GetEnvironmentVariable);
+
+    internal static IServiceCollection AddMultiAgentRuns(this IServiceCollection services, Func<string, string?> readEnvironment)
+    {
+        services.AddStoreClients();
+        PublishingAccountsRegistration.AddPublishingAccounts(services, readEnvironment);
+
+        services.AddSingleton(RepurposingRagAccess.From(readEnvironment));
+        services.AddSingleton<RepurposeWorkQueue>();
+        services.AddSingleton<IAgentRunNotifier, AgentRunNotifier>();
+        services.AddSingleton<IPublishingNotifier, PublishingNotifier>();
+        services.AddScoped<RepurposeWorkflowStarter>();
+
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton(RepurposingAgentSettings.From(readEnvironment));
+        services.AddScoped<RepurposeAgentRunner>();
+
+        // The agents' judge and the carousel measure it shares with the carousel agent, the orchestrator, and the durable worker.
+        services.AddSingleton<ICarouselFitter, CarouselDeckFitter>();
+        services.AddSingleton<ChannelQaJudge>();
+        services.AddScoped<RepurposeOrchestrator>();
+        services.AddSingleton(RepurposeWorkerSettings.From(readEnvironment));
+        services.AddSingleton<RepurposeLeaseTimers>();
+        services.AddSingleton<RepurposeVpsWatchdog>();
+        services.AddSingleton<IVpsWaitWatch>(sp => sp.GetRequiredService<RepurposeVpsWatchdog>());
+        services.AddHostedService(sp => sp.GetRequiredService<RepurposeVpsWatchdog>());
+        // GeekAPI's scheduler loads after the deploy overlap, as the worker's sweep does; the publishing schedule is its first client.
+        services.AddScheduler(sp => new SchedulerSettings(sp.GetRequiredService<RepurposeWorkerSettings>().SweepDelay));
+        PublishingSendingRegistration.AddPublishingSenders(services);
+        services.AddScoped<RepurposeVpsHandoff>();
+        services.AddScoped<RepurposeWorkflowProcessor>();
+        services.AddHostedService<RepurposeOrchestratorWorker>();
+
+        // The media server: read once here, so a half-set or malformed setting stops the start. Unset, the media routes answer not_configured.
+        var media = RepurposingMediaSettings.From(readEnvironment);
+        services.AddSingleton(media);
+        services.AddSingleton<MediaUploadTokenSigner>();
+        services.AddHttpClient<IVpsMediaClient, VpsMediaClient>(client =>
+        {
+            client.Timeout = VpsMediaClient.Timeout;
+            if (!media.Configured) return;
+            client.BaseAddress = media.BaseUrl;
+            client.DefaultRequestHeaders.Add(VpsMediaClient.ApiKeyHeader, media.ApiKey);
+        });
+
+        // The push to YouTube lasts as long as the upload, so it has a client of its own with no HttpClient timeout; each push is held
+        // to its own limit (VpsMediaPushClient.PushLimit). Its body carries the YouTube upload address, so it logs nothing itself.
+        services.AddHttpClient<VpsMediaPushClient>(client =>
+        {
+            client.Timeout = Timeout.InfiniteTimeSpan;
+            if (!media.Configured) return;
+            client.BaseAddress = media.BaseUrl;
+            client.DefaultRequestHeaders.Add(VpsMediaClient.ApiKeyHeader, media.ApiKey);
+        }).RemoveAllLoggers();
+        return services;
+    }
+}

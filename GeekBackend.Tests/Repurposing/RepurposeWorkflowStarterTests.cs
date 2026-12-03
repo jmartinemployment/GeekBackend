@@ -1,16 +1,19 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using GeekAPI.Controllers.Repurposing;
-using GeekAPI.Controllers.Repurposing.Hubs;
+using GeekAPI.Controllers.ContentCreator.MultiAgent;
 using GeekAPI.HttpClients;
-using GeekAPI.Services.Repurposing;
-using GeekAPI.Services.Repurposing.Media;
+using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Social.Content;
 using GeekApplication.Interfaces.ContentCreator;
-using GeekApplication.Interfaces.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using SocialFailureCodes = GeekApplication.Models.Social.SocialFailureCodes;
 using GeekApplication.Results;
 using Microsoft.AspNetCore.Authorization;
@@ -29,38 +32,37 @@ public class RepurposeWorkflowStarterTests
 {
     private static readonly Guid Jeff = Guid.Parse("11111111-0000-0000-0000-000000000001");
     private static readonly Guid Other = Guid.Parse("22222222-0000-0000-0000-000000000002");
-    private static readonly Guid Tenant = Guid.Parse("aaaaaaaa-0000-0000-0000-00000000000a");
+    private static readonly Guid Workspace = Guid.Parse("aaaaaaaa-0000-0000-0000-00000000000a");
     private static readonly Guid Project = Guid.Parse("bbbbbbbb-0000-0000-0000-00000000000b");
     private static readonly Guid Page = Guid.Parse("cccccccc-0000-0000-0000-00000000000c");
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
-    private sealed class RecordingWorkflows : IRepurposeWorkflowStore
+    private sealed class RecordingWorkflows : IAgentRunStore
     {
-        public List<CreateRepurposeWorkflowCommand> Created { get; } = new();
+        public List<CreateAgentRunCommand> Created { get; } = new();
 
-        public Task<Result<RepurposeWorkflow>> CreateAsync(Guid tenantId, CreateRepurposeWorkflowCommand command, CancellationToken ct = default)
+        public Task<Result<AgentRun>> CreateAsync(Guid workspaceId, CreateAgentRunCommand command, CancellationToken ct = default)
         {
             Created.Add(command);
-            return Task.FromResult(Result<RepurposeWorkflow>.Success(new RepurposeWorkflow(
-                Guid.NewGuid(), tenantId, command.SourceType, command.RagProjectId, command.RagAngle, command.RagPageId, command.SourceMediaId,
-                command.SourceText, command.SourceTitle, RepurposeWorkflowStatuses.Queued, RepurposeWorkflowSteps.IngestionAgent,
+            return Task.FromResult(Result<AgentRun>.Success(new AgentRun(
+                Guid.NewGuid(), workspaceId, command.Method, command.SourceType, command.RagProjectId, command.RagAngle, command.RagPageId, command.SourceMediaId,
+                command.SourceText, command.SourceTitle, AgentRunStatuses.Queued, AgentRunSteps.IngestionAgent,
                 null, null, null, null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)));
         }
 
-        public Task<Result<RepurposeWorkflow>> GetAsync(Guid tenantId, Guid workflowId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<RepurposeWorkflow>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> GetAsync(Guid workspaceId, Guid runId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<AgentRun>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<RecoverableAgentRun>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> ExpireVpsWaitAsync(Guid workflowId, ExpireVpsWaitCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> WaitForVpsAsync(Guid workflowId, WaitForVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> ReleaseAsync(Guid workflowId, ReleaseWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> FailAsync(Guid workflowId, FailWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> ResumeAfterVpsAsync(Guid tenantId, Guid workflowId, ResumeAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> FailAfterVpsAsync(Guid tenantId, Guid workflowId, FailAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<HeldPost>>> CompleteWithHeldPostsAsync(Guid workflowId, CompleteWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid tenantId, Guid mediaId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> ExpireVpsWaitAsync(Guid runId, ExpireVpsWaitCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRunClaim>> ClaimAsync(Guid runId, ClaimAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> AdvanceAsync(Guid runId, AdvanceAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> WaitForVpsAsync(Guid runId, WaitForVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> ReleaseAsync(Guid runId, ReleaseAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> FailAsync(Guid runId, FailAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> ResumeAfterVpsAsync(Guid workspaceId, Guid runId, ResumeAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> FailAfterVpsAsync(Guid workspaceId, Guid runId, FailAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>Jeff owns <see cref="Project"/>; nobody owns anything else.</summary>
@@ -92,11 +94,13 @@ public class RepurposeWorkflowStarterTests
         }
     }
 
-    private sealed class RecordingNotifier : IRepurposeProgressNotifier
+    private sealed class RecordingNotifier : IAgentRunNotifier
     {
         public int Sent { get; private set; }
-        public Task WorkflowProgressAsync(Guid tenantId, Guid workflowId, string status, string currentStep, long? stepLogSeq, CancellationToken ct) { Sent++; return Task.CompletedTask; }
-        public Task MediaStoredAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
+        public Task RunProgressAsync(Guid workspaceId, Guid runId, string status, string currentStep, long? stepLogSeq, CancellationToken ct) { Sent++; return Task.CompletedTask; }
+        public Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
+        public Task DraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
+        public Task DraftRemovedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
     }
 
     /// <summary>Content Creator's project-artifact list, answered with the page given; a 500 when <paramref name="fail"/>.</summary>
@@ -117,14 +121,14 @@ public class RepurposeWorkflowStarterTests
     /// <summary>The media server's list of the workspace's files, or the failure given.</summary>
     private sealed class Uploads(IReadOnlyList<MediaItem> media, string? failure = null) : IVpsMediaClient
     {
-        public Task<Result<TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct) =>
+        public Task<Result<WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) =>
             Task.FromResult(failure is null
-                ? Result<TenantMedia>.Success(new TenantMedia(media, media.Sum(m => m.Bytes)))
-                : Result<TenantMedia>.Failure("The media server could not be reached just now. Nothing was changed.", failure));
+                ? Result<WorkspaceMedia>.Success(new WorkspaceMedia(media, media.Sum(m => m.Bytes)))
+                : Result<WorkspaceMedia>.Failure("The media server could not be reached just now. Nothing was changed.", failure));
 
-        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueSliceAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private static readonly Guid Upload = Guid.Parse("dddddddd-0000-0000-0000-00000000000d");
@@ -151,13 +155,13 @@ public class RepurposeWorkflowStarterTests
         var rag = RepurposingRagAccess.From(name => name == RepurposingRagAccess.OwnerVariable ? ragOwner?.ToString() : null);
         var gcc = new HttpGccRepository(new HttpClient(new ArtifactHandler(page, storeFails)) { BaseAddress = new Uri("http://geek-repository.test/") },
             NullLogger<HttpGccRepository>.Instance);
-        var agents = GeekAPI.Services.Repurposing.Agents.RepurposingAgentSettings.From(_ => agentProvider);
+        var agents = GeekAPI.Services.ContentCreator.MultiAgent.Agents.RepurposingAgentSettings.From(_ => agentProvider);
         var starter = new RepurposeWorkflowStarter(
             workflows, rag, agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance);
         return new Harness(starter, workflows, projects, addresses, queue, notifier);
     }
 
-    private static StartRepurposeRequest Rag(Guid? page = null) => new(RepurposeSourceTypes.RagProject, Project, "For accountants", page, null, null, null);
+    private static StartRepurposeRequest Rag(Guid? page = null) => new(AgentRunSourceTypes.RagProject, Project, "For accountants", page, null, null, null);
 
     private static void AssertNothingStarted(Harness h)
     {
@@ -171,7 +175,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Tenant, Other, new StartRepurposeRequest(RepurposeSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine"), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine"), default);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.Single(h.Workflows.Created);
@@ -186,21 +190,21 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(agentProvider: null);
 
-        var result = await h.Starter.StartAsync(Tenant, Other, new StartRepurposeRequest(RepurposeSourceTypes.Text, null, null, null, null, "A post.", null), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post.", null), default);
 
-        Assert.Equal(RepurposingFailureCodes.NotConfigured, result.ErrorCode);
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, RepurposingController.StatusFor(result.ErrorCode));
+        Assert.Equal(StoreFailureCodes.NotConfigured, result.ErrorCode);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(result.ErrorCode));
         AssertNothingStarted(h);
     }
 
-    private static StartRepurposeRequest Video(Guid? media, string? title = null) => new(RepurposeSourceTypes.Video, null, null, null, media, null, title);
+    private static StartRepurposeRequest Video(Guid? media, string? title = null) => new(AgentRunSourceTypes.Video, null, null, null, media, null, title);
 
     [Fact]
     public async Task A_video_run_of_one_of_the_workspaces_uploads_is_started_and_named_by_the_file_when_untitled()
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Tenant, Other, Video(Upload), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, Video(Upload), default);
 
         Assert.True(result.IsSuccess, result.Error);
         var created = Assert.Single(h.Workflows.Created);
@@ -214,7 +218,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        await h.Starter.StartAsync(Tenant, Other, Video(Upload, "Closing faster"), default);
+        await h.Starter.StartAsync(Workspace, Other, Video(Upload, "Closing faster"), default);
 
         Assert.Equal("Closing faster", Assert.Single(h.Workflows.Created).SourceTitle);
     }
@@ -226,9 +230,9 @@ public class RepurposeWorkflowStarterTests
         {
             var h = Build();
 
-            var result = await h.Starter.StartAsync(Tenant, Other, Video(media), default);
+            var result = await h.Starter.StartAsync(Workspace, Other, Video(media), default);
 
-            Assert.Equal(RepurposingFailureCodes.NotFound, result.ErrorCode);
+            Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
             AssertNothingStarted(h);
         }
     }
@@ -238,23 +242,23 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Tenant, Other, Video(null), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, Video(null), default);
 
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         AssertNothingStarted(h);
     }
 
     [Theory]
-    [InlineData(RepurposingFailureCodes.MediaUnavailable)]
-    [InlineData(RepurposingFailureCodes.NotConfigured)]
+    [InlineData(StoreFailureCodes.MediaUnavailable)]
+    [InlineData(StoreFailureCodes.NotConfigured)]
     public async Task A_media_server_that_cannot_say_which_uploads_there_are_refuses_the_run_with_its_reason(string failure)
     {
         var h = Build(mediaFailure: failure);
 
-        var result = await h.Starter.StartAsync(Tenant, Other, Video(Upload), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, Video(Upload), default);
 
         Assert.Equal(failure, result.ErrorCode);
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, RepurposingController.StatusFor(result.ErrorCode));
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(result.ErrorCode));
         AssertNothingStarted(h);
     }
 
@@ -266,20 +270,20 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Tenant, Other, new StartRepurposeRequest(type, null, null, null, null, "text", null), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, new StartRepurposeRequest(type, null, null, null, null, "text", null), default);
 
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         AssertNothingStarted(h);
     }
 
     [Fact]
-    public async Task Rag_is_refused_to_every_tenant_but_the_owners_before_any_project_is_read()
+    public async Task Rag_is_refused_to_every_workspace_but_the_owners_before_any_project_is_read()
     {
         var h = Build(ragOwner: Jeff);
 
-        var result = await h.Starter.StartAsync(Tenant, Other, Rag(), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, Rag(), default);
 
-        Assert.Equal(RepurposingFailureCodes.Forbidden, result.ErrorCode);
+        Assert.Equal(StoreFailureCodes.Forbidden, result.ErrorCode);
         Assert.Equal(0, h.Projects.Reads);
         AssertNothingStarted(h);
     }
@@ -289,9 +293,9 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: null);
 
-        var result = await h.Starter.StartAsync(Tenant, Jeff, Rag(), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(), default);
 
-        Assert.Equal(RepurposingFailureCodes.Forbidden, result.ErrorCode);
+        Assert.Equal(StoreFailureCodes.Forbidden, result.ErrorCode);
         AssertNothingStarted(h);
     }
 
@@ -300,10 +304,10 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff);
 
-        var result = await h.Starter.StartAsync(Tenant, Jeff,
-            new StartRepurposeRequest(RepurposeSourceTypes.RagProject, Guid.NewGuid(), null, null, null, null, null), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff,
+            new StartRepurposeRequest(AgentRunSourceTypes.RagProject, Guid.NewGuid(), null, null, null, null, null), default);
 
-        Assert.Equal(RepurposingFailureCodes.NotFound, result.ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
         AssertNothingStarted(h);
     }
 
@@ -312,7 +316,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff);
 
-        var result = await h.Starter.StartAsync(Tenant, Jeff, Rag(), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(), default);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.Null(Assert.Single(h.Workflows.Created).RagPageId);
@@ -324,9 +328,9 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Guid.NewGuid()));
 
-        var result = await h.Starter.StartAsync(Tenant, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
 
-        Assert.Equal(RepurposingFailureCodes.NotFound, result.ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
         AssertNothingStarted(h);
     }
 
@@ -335,9 +339,9 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Project, parent: Guid.NewGuid()));
 
-        var result = await h.Starter.StartAsync(Tenant, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
 
-        Assert.Equal(RepurposingFailureCodes.NotFound, result.ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
         AssertNothingStarted(h);
     }
 
@@ -346,9 +350,9 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Project), address: null);
 
-        var result = await h.Starter.StartAsync(Tenant, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
 
-        Assert.Equal(RepurposingFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         Assert.Contains("Cloud costs for accountants", result.Error, StringComparison.Ordinal);
         AssertNothingStarted(h);
     }
@@ -358,9 +362,9 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Project), storeFails: true);
 
-        var result = await h.Starter.StartAsync(Tenant, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
 
-        Assert.Equal(RepurposingFailureCodes.StoreUnavailable, result.ErrorCode);
+        Assert.Equal(StoreFailureCodes.StoreUnavailable, result.ErrorCode);
         AssertNothingStarted(h);
     }
 
@@ -369,7 +373,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Project));
 
-        var result = await h.Starter.StartAsync(Tenant, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.Equal(Page, Assert.Single(h.Workflows.Created).RagPageId);
@@ -397,36 +401,75 @@ public class RepurposeWorkflowStarterTests
     // ----- Routes -----
 
     [Theory]
-    [InlineData(typeof(RepurposingController))]
-    [InlineData(typeof(RepurposingRagProjectsController))]
-    [InlineData(typeof(RepurposeHub))]
-    [InlineData(typeof(GeekAPI.Controllers.Publishing.Hubs.PublishingHub))]
-    [InlineData(typeof(GeekAPI.Controllers.Publishing.PublishingAccountsController))]
-    public void Every_route_and_the_hub_need_the_geek_social_v2_scope(Type type)
+    [InlineData(typeof(MultiAgentRunsController))]
+    [InlineData(typeof(MultiAgentRagProjectsController))]
+    [InlineData(typeof(MultiAgentMediaController))]
+    [InlineData(typeof(GeekAPI.Controllers.Workspaces.WorkspaceController))]
+    public void Content_creators_multi_agent_routes_need_either_clients_scope(Type type)
     {
         var policy = Assert.Single(type.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true).Cast<AuthorizeAttribute>()).Policy;
-        Assert.Equal(GeekAPI.Auth.RepurposingAuthConstants.ManagePolicy, policy);
+        Assert.Equal(GeekAPI.Auth.MultiAgentAuthConstants.ManagePolicy, policy);
         Assert.Empty(type.GetMethods().Where(m => m.GetCustomAttributes(typeof(AllowAnonymousAttribute), true).Length > 0));
     }
 
     [Theory]
-    [InlineData(RepurposingFailureCodes.InvalidRequest, StatusCodes.Status400BadRequest)]
-    [InlineData(RepurposingFailureCodes.Forbidden, StatusCodes.Status403Forbidden)]
-    [InlineData(RepurposingFailureCodes.NotFound, StatusCodes.Status404NotFound)]
-    [InlineData(RepurposingFailureCodes.Conflict, StatusCodes.Status409Conflict)]
-    [InlineData(RepurposingFailureCodes.LockLost, StatusCodes.Status409Conflict)]
-    [InlineData(RepurposingFailureCodes.StoreUnavailable, StatusCodes.Status503ServiceUnavailable)]
+    [InlineData(typeof(GeekAPI.Controllers.Publishing.Hubs.PublishingHub))]
+    [InlineData(typeof(GeekAPI.Controllers.Publishing.PublishingAccountsController))]
+    [InlineData(typeof(GeekAPI.Controllers.Publishing.PostsController))]
+    public void Publishings_routes_and_hub_need_the_geek_social_v2_scope(Type type)
+    {
+        var policy = Assert.Single(type.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true).Cast<AuthorizeAttribute>()).Policy;
+        Assert.Equal(GeekAPI.Auth.PublishingAuthConstants.ManagePolicy, policy);
+        Assert.Empty(type.GetMethods().Where(m => m.GetCustomAttributes(typeof(AllowAnonymousAttribute), true).Length > 0));
+    }
+
+    [Theory]
+    [InlineData("openid content-creator.manage", true)]
+    [InlineData("geek-social-v2.manage openid", true)]
+    [InlineData("content-creator.manage geek-social-v2.manage", true)]
+    [InlineData("openid profile", false)]
+    [InlineData("geeksocial.manage", false)]
+    [InlineData("content-creator.manager", false)]
+    [InlineData("", false)]
+    public void The_multi_agent_methods_take_either_clients_scope_and_refuse_any_other(string scopes, bool allowed)
+    {
+        var user = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim("scope", scopes)], "test"));
+
+        Assert.Equal(allowed, GeekAPI.Auth.MultiAgentAuthConstants.Allows(user));
+    }
+
+    [Fact]
+    public void Joining_a_workspaces_runs_needs_either_clients_scope_and_the_hubs_other_joins_are_unchanged()
+    {
+        var hub = typeof(GeekAPI.Controllers.Workflow.Hubs.WorkflowRealtimeHub);
+        var join = hub.GetMethod(nameof(GeekAPI.Controllers.Workflow.Hubs.WorkflowRealtimeHub.JoinAgentRuns))!;
+        Assert.Empty(join.GetParameters());
+        Assert.Equal(GeekAPI.Auth.MultiAgentAuthConstants.ManagePolicy,
+            Assert.Single(join.GetCustomAttributes(typeof(AuthorizeAttribute), true).Cast<AuthorizeAttribute>()).Policy);
+        foreach (var other in new[] { "JoinToolsJob", "JoinGccGenerate" })
+            Assert.Empty(hub.GetMethod(other)!.GetCustomAttributes(typeof(AuthorizeAttribute), true));
+        Assert.Null(hub.GetMethod("OnConnectedAsync", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly));
+    }
+
+    [Theory]
+    [InlineData(StoreFailureCodes.InvalidRequest, StatusCodes.Status400BadRequest)]
+    [InlineData(StoreFailureCodes.Forbidden, StatusCodes.Status403Forbidden)]
+    [InlineData(StoreFailureCodes.NotFound, StatusCodes.Status404NotFound)]
+    [InlineData(StoreFailureCodes.Conflict, StatusCodes.Status409Conflict)]
+    [InlineData(StoreFailureCodes.LockLost, StatusCodes.Status409Conflict)]
+    [InlineData(StoreFailureCodes.StoreUnavailable, StatusCodes.Status503ServiceUnavailable)]
     [InlineData(null, StatusCodes.Status503ServiceUnavailable)]
     [InlineData("anything_unnamed", StatusCodes.Status503ServiceUnavailable)]
     public void A_failure_code_is_answered_with_its_status_and_an_unnamed_one_is_never_a_success(string? code, int status) =>
-        Assert.Equal(status, RepurposingController.StatusFor(code));
+        Assert.Equal(status, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(code));
 
     [Fact]
     public void A_social_failure_code_name_is_never_reused_for_another_meaning()
     {
         // ContentPageAddress answers GeekSocial's codes; the starter maps them, and the two vocabularies agree where they overlap.
-        Assert.Equal(SocialFailureCodes.NotFound, RepurposingFailureCodes.NotFound);
-        Assert.Equal(SocialFailureCodes.InvalidRequest, RepurposingFailureCodes.InvalidRequest);
-        Assert.Equal(SocialFailureCodes.StoreUnavailable, RepurposingFailureCodes.StoreUnavailable);
+        Assert.Equal(SocialFailureCodes.NotFound, StoreFailureCodes.NotFound);
+        Assert.Equal(SocialFailureCodes.InvalidRequest, StoreFailureCodes.InvalidRequest);
+        Assert.Equal(SocialFailureCodes.StoreUnavailable, StoreFailureCodes.StoreUnavailable);
     }
 }

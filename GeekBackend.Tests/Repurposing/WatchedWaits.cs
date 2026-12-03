@@ -1,5 +1,7 @@
-using GeekAPI.Services.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 
 namespace GeekBackend.Tests.Repurposing;
 

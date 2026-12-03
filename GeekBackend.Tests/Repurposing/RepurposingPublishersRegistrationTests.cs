@@ -1,12 +1,16 @@
-using GeekAPI.Services.Repurposing.Media;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Scheduling;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekBackend.Tests.Scheduling;
 using Microsoft.Extensions.DependencyInjection;
 using static GeekBackend.Tests.Repurposing.PlatformTestKit;
@@ -44,10 +48,10 @@ public sealed class RepurposingPublishersRegistrationTests
     public void Every_kind_of_post_the_plan_publishes_has_exactly_one_publisher_and_nothing_else_has_one()
     {
         using var provider = Registered();
-        var publishers = provider.GetRequiredService<IEnumerable<IHeldPostPublisher>>().ToList();
+        var publishers = provider.GetRequiredService<IEnumerable<IPostPublisher>>().ToList();
 
         var sent = SocialAccountPlatforms.All
-            .SelectMany(account => HeldPostTypes.All.Select(type => (account, type, count: publishers.Count(p => p.Sends(account, type)))))
+            .SelectMany(account => PostTypes.All.Select(type => (account, type, count: publishers.Count(p => p.Sends(account, type)))))
             .Where(pair => pair.count > 0)
             .ToList();
 
@@ -55,13 +59,13 @@ public sealed class RepurposingPublishersRegistrationTests
         Assert.Equal(
             new[]
             {
-                (SocialAccountPlatforms.Facebook, HeldPostTypes.ShortVideo),
-                (SocialAccountPlatforms.Instagram, HeldPostTypes.ShortVideo),
-                (SocialAccountPlatforms.LinkedInMember, HeldPostTypes.AuthorityPost),
-                (SocialAccountPlatforms.LinkedInMember, HeldPostTypes.CarouselPdf),
-                (SocialAccountPlatforms.LinkedInOrganization, HeldPostTypes.AuthorityPost),
-                (SocialAccountPlatforms.LinkedInOrganization, HeldPostTypes.CarouselPdf),
-                (SocialAccountPlatforms.YouTube, HeldPostTypes.ShortVideo),
+                (SocialAccountPlatforms.Facebook, PostTypes.ShortVideo),
+                (SocialAccountPlatforms.Instagram, PostTypes.ShortVideo),
+                (SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost),
+                (SocialAccountPlatforms.LinkedInMember, PostTypes.CarouselPdf),
+                (SocialAccountPlatforms.LinkedInOrganization, PostTypes.AuthorityPost),
+                (SocialAccountPlatforms.LinkedInOrganization, PostTypes.CarouselPdf),
+                (SocialAccountPlatforms.YouTube, PostTypes.ShortVideo),
             }.OrderBy(p => p.Item1, StringComparer.Ordinal).ThenBy(p => p.Item2, StringComparer.Ordinal),
             sent.Select(pair => (pair.account, pair.type)).OrderBy(p => p.account, StringComparer.Ordinal).ThenBy(p => p.type, StringComparer.Ordinal));
 

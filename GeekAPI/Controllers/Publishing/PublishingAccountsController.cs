@@ -1,31 +1,36 @@
 using System.Security.Claims;
 using GeekAPI.Auth;
-using GeekAPI.Controllers.Repurposing;
+using GeekAPI.Controllers.Workspaces;
+using GeekAPI.Controllers.ContentCreator.MultiAgent;
 using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Publishing.Sending;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using SocialAccount = GeekApplication.Models.Repurposing.SocialAccount;
+using SocialAccount = GeekApplication.Models.Publishing.SocialAccount;
 
 namespace GeekAPI.Controllers.Publishing;
 
 /// <summary>
-/// The signed-in person's connected accounts (api/publishing/accounts). The tenant is always the one the person owns, found from the
-/// token's subject, so a route can never name another tenant's accounts. A connect is started here, the platform sends the person to
+/// The signed-in person's connected accounts (api/publishing/accounts). The workspace is always the one the person owns, found from the
+/// token's subject, so a route can never name another workspace's accounts. A connect is started here, the platform sends the person to
 /// the web app's callback page, and that page posts the code and the state to complete; a login that offers several accounts answers
 /// them to choose from, with the id of the offer GeekRepository holds meanwhile. No answer ever carries a token, sealed or not. Without
 /// Geek-Social-v2's account settings, or a platform's app, the routes that need them answer 503 not_configured.
 /// </summary>
 [ApiController]
 [Route("api/publishing/accounts")]
-[Authorize(Policy = RepurposingAuthConstants.ManagePolicy)]
+[Authorize(Policy = PublishingAuthConstants.ManagePolicy)]
 public sealed class PublishingAccountsController(
-    IRepurposingTenantStore tenants,
+    IWorkspaceStore workspaces,
     ISocialAccountStore accounts,
     AccountConnectService connect,
     PublishingPlatformSettings settings,
@@ -35,7 +40,7 @@ public sealed class PublishingAccountsController(
     /// <summary>Whether a platform can be connected now, and why not when it cannot.</summary>
     public sealed record PlatformView(string Platform, bool Configured, string? Problem);
 
-    /// <summary>The tenant's accounts (with each one's expiry and whether it renews), and which platforms can be connected.</summary>
+    /// <summary>The workspace's accounts (with each one's expiry and whether it renews), and which platforms can be connected.</summary>
     public sealed record AccountsView(IReadOnlyList<SocialAccount> Accounts, IReadOnlyList<PlatformView> Platforms);
 
     /// <summary>Where to send the person to sign in to the platform.</summary>
@@ -50,11 +55,11 @@ public sealed class PublishingAccountsController(
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct)
     {
-        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
-        var (tenantId, refusal) = await TenantAsync(ct);
+        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        var (workspaceId, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
 
-        var listed = await accounts.ListAsync(tenantId, ct);
+        var listed = await accounts.ListAsync(workspaceId, ct);
         if (!listed.IsSuccess) return Failure(listed.Error, listed.ErrorCode);
 
         var platforms = SocialAccountPlatforms.All
@@ -70,10 +75,10 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> Start(string platform, CancellationToken ct)
     {
         if (connect.Unavailable(platform) is { } unavailable) return Failure(unavailable.Error, unavailable.Code);
-        var (tenantId, refusal) = await TenantAsync(ct);
+        var (workspaceId, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
 
-        var url = connect.Start(tenantId, platform);
+        var url = connect.Start(workspaceId, platform);
         return url.IsSuccess ? Ok(new StartView(url.Value!.AbsoluteUri)) : Failure(url.Error, url.ErrorCode);
     }
 
@@ -85,11 +90,11 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> Complete(string platform, [FromBody] CompleteRequest? request, CancellationToken ct)
     {
         if (connect.Unavailable(platform) is { } unavailable) return Failure(unavailable.Error, unavailable.Code);
-        var (tenantId, refusal) = await TenantAsync(ct);
+        var (workspaceId, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
-        if (request is null) return Failure("Send the code and the state the platform returned.", RepurposingFailureCodes.InvalidRequest);
+        if (request is null) return Failure("Send the code and the state the platform returned.", StoreFailureCodes.InvalidRequest);
 
-        return Answer(await connect.CompleteAsync(tenantId, platform, request.Code, request.State, ct));
+        return Answer(await connect.CompleteAsync(workspaceId, platform, request.Code, request.State, ct));
     }
 
     /// <summary>
@@ -99,11 +104,11 @@ public sealed class PublishingAccountsController(
     [HttpGet("choices/{choiceId:guid}")]
     public async Task<IActionResult> Choice(Guid choiceId, CancellationToken ct)
     {
-        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
-        var (tenantId, refusal) = await TenantAsync(ct);
+        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        var (workspaceId, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
 
-        return Answer(await connect.ChoiceAsync(tenantId, choiceId, ct));
+        return Answer(await connect.ChoiceAsync(workspaceId, choiceId, ct));
     }
 
     /// <summary>Connects the accounts the person chose from the login's held offer, which is used up by it.</summary>
@@ -111,32 +116,32 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> Choose(string platform, [FromBody] ChooseRequest? request, CancellationToken ct)
     {
         if (connect.Unavailable(platform) is { } unavailable) return Failure(unavailable.Error, unavailable.Code);
-        var (tenantId, refusal) = await TenantAsync(ct);
+        var (workspaceId, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
-        if (request is null) return Failure("Send the accounts chosen and the offer they were chosen from.", RepurposingFailureCodes.InvalidRequest);
+        if (request is null) return Failure("Send the accounts chosen and the offer they were chosen from.", StoreFailureCodes.InvalidRequest);
 
-        return Answer(await connect.ChooseAsync(tenantId, platform, request.ChoiceId, request.PlatformAccountIds, ct));
+        return Answer(await connect.ChooseAsync(workspaceId, platform, request.ChoiceId, request.PlatformAccountIds, ct));
     }
 
     /// <summary>
-    /// Disconnects one of the workspace's accounts and answers the posts moved back to draft, whose timers are dropped here and each of
+    /// Disconnects one of the workspace's accounts and answers the scheduled posts deleted with it (their drafts stay), whose timers are dropped here and each of
     /// which is announced, and whether the platform was told to withdraw access. 409 while one of its posts is being sent, and then
     /// nothing is changed anywhere.
     /// </summary>
     [HttpDelete("{accountId:guid}")]
     public async Task<IActionResult> Disconnect(Guid accountId, CancellationToken ct)
     {
-        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
-        var (tenantId, refusal) = await TenantAsync(ct);
+        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        var (workspaceId, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
 
-        var disconnected = await connect.DisconnectAsync(tenantId, accountId, ct);
+        var disconnected = await connect.DisconnectAsync(workspaceId, accountId, ct);
         if (disconnected.IsSuccess)
         {
-            foreach (var postId in disconnected.Value!.UnscheduledPostIds)
+            foreach (var postId in disconnected.Value!.RemovedPostIds)
             {
                 publishing.Forget(postId);
-                await posts.PostUpdatedAsync(tenantId, postId, HeldPostStatuses.Draft, ct);
+                await posts.PostRemovedAsync(workspaceId, postId, ct);
             }
         }
 
@@ -155,19 +160,19 @@ public sealed class PublishingAccountsController(
             or SocialFailureCodes.PlatformUnavailable
             or SocialFailureCodes.OutcomeUnknown
             or SocialFailureCodes.NotSupported => StatusCodes.Status502BadGateway,
-        _ => RepurposingController.StatusFor(code),
+        _ => StoreAnswers.StatusFor(code),
     };
 
-    private async Task<(Guid TenantId, IActionResult? Refusal)> TenantAsync(CancellationToken ct)
+    private async Task<(Guid WorkspaceId, IActionResult? Refusal)> WorkspaceAsync(CancellationToken ct)
     {
         if (!Guid.TryParse(User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier), out var owner) || owner == Guid.Empty)
-            return (Guid.Empty, Failure("The token's subject is not a user id.", RepurposingFailureCodes.Forbidden));
+            return (Guid.Empty, Failure("The token's subject is not a user id.", StoreFailureCodes.Forbidden));
 
-        var tenant = await tenants.GetByOwnerAsync(owner, ct);
-        if (tenant.IsSuccess) return (tenant.Value!.Id, null);
-        return tenant.ErrorCode == RepurposingFailureCodes.NotFound
-            ? (Guid.Empty, Failure("Create your Geek-Social-v2 workspace first.", RepurposingFailureCodes.Forbidden))
-            : (Guid.Empty, Failure(tenant.Error, tenant.ErrorCode));
+        var workspace = await workspaces.GetByOwnerAsync(owner, ct);
+        if (workspace.IsSuccess) return (workspace.Value!.Id, null);
+        return workspace.ErrorCode == StoreFailureCodes.NotFound
+            ? (Guid.Empty, Failure("Create your Geek-Social-v2 workspace first.", StoreFailureCodes.Forbidden))
+            : (Guid.Empty, Failure(workspace.Error, workspace.ErrorCode));
     }
 
     private IActionResult Answer<T>(Result<T> result) => result.IsSuccess ? Ok(result.Value) : Failure(result.Error, result.ErrorCode);

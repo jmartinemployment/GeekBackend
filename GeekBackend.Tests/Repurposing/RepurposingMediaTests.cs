@@ -3,12 +3,16 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using GeekAPI.Auth;
-using GeekAPI.Controllers.Repurposing;
+using GeekAPI.Controllers.ContentCreator.MultiAgent;
 using GeekAPI.Services.Publishing;
-using GeekAPI.Services.Repurposing;
-using GeekAPI.Services.Repurposing.Media;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -21,13 +25,13 @@ namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
 /// The media server's GeekAPI side: settings that refuse to start half set, an upload token the server can check and nothing else can
-/// forge, routes that keep a tenant to its own files and its quota, a delete refused while a file is used, internal routes only the
+/// forge, routes that keep a workspace to its own files and its quota, a delete refused while a file is used, internal routes only the
 /// media server's own key opens, and a client that never reads a failure as "no files".
 /// </summary>
 public sealed class RepurposingMediaTests
 {
     private static readonly Guid Owner = Guid.Parse("aaaaaaaa-0000-0000-0000-0000000000a1");
-    private static readonly Guid Tenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
+    private static readonly Guid Workspace = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
     private const long Quota = 50_000_000_000;
 
     private static readonly ECDsa Key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -134,14 +138,14 @@ public sealed class RepurposingMediaTests
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 2, 20, 0, 0, TimeSpan.Zero));
         var media = Guid.NewGuid();
-        var signed = new MediaUploadTokenSigner(Configured(), time).Create(Tenant, media, "video/mp4", 1234, Quota, "talk.mp4");
+        var signed = new MediaUploadTokenSigner(Configured(), time).Create(Workspace, media, "video/mp4", 1234, Quota, "talk.mp4");
 
         Assert.Equal(new DateTimeOffset(2026, 12, 2, 20, 15, 0, TimeSpan.Zero), signed.ExpiresAt);
         var result = await ValidateAsync(signed.Token, Key, time.GetUtcNow());
         Assert.True(result.IsValid, result.Exception?.Message);
         var jwt = (JsonWebToken)result.SecurityToken;
         Assert.Equal("ES256", jwt.Alg);
-        Assert.Equal(Tenant.ToString("D"), jwt.GetClaim(MediaUploadToken.TenantClaim).Value);
+        Assert.Equal(Workspace.ToString("D"), jwt.GetClaim(MediaUploadToken.WorkspaceClaim).Value);
         Assert.Equal(media.ToString("D"), jwt.GetClaim(MediaUploadToken.MediaClaim).Value);
         Assert.Equal("video/mp4", jwt.GetClaim(MediaUploadToken.ContentTypeClaim).Value);
         Assert.Equal(1234L, jwt.GetPayloadValue<long>(MediaUploadToken.MaxBytesClaim));
@@ -152,13 +156,13 @@ public sealed class RepurposingMediaTests
     }
 
     [Fact]
-    public async Task A_token_with_a_changed_tenant_or_signed_by_another_key_is_refused()
+    public async Task A_token_with_a_changed_workspace_or_signed_by_another_key_is_refused()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 2, 20, 0, 0, TimeSpan.Zero));
-        var token = new MediaUploadTokenSigner(Configured(), time).Create(Tenant, Guid.NewGuid(), "video/mp4", 10, Quota, "a.mp4").Token;
+        var token = new MediaUploadTokenSigner(Configured(), time).Create(Workspace, Guid.NewGuid(), "video/mp4", 10, Quota, "a.mp4").Token;
 
         var parts = token.Split('.');
-        var payload = Encoding.UTF8.GetString(Base64UrlEncoder.DecodeBytes(parts[1])).Replace(Tenant.ToString("D"), Guid.NewGuid().ToString("D"), StringComparison.Ordinal);
+        var payload = Encoding.UTF8.GetString(Base64UrlEncoder.DecodeBytes(parts[1])).Replace(Workspace.ToString("D"), Guid.NewGuid().ToString("D"), StringComparison.Ordinal);
         var tampered = $"{parts[0]}.{Base64UrlEncoder.Encode(payload)}.{parts[2]}";
         Assert.False((await ValidateAsync(tampered, Key, time.GetUtcNow())).IsValid);
 
@@ -170,8 +174,8 @@ public sealed class RepurposingMediaTests
     public void Without_a_media_server_nothing_is_signed()
     {
         var signer = new MediaUploadTokenSigner(Unconfigured(), TimeProvider.System);
-        Assert.Throws<InvalidOperationException>(() => signer.Create(Tenant, Guid.NewGuid(), "video/mp4", 10, Quota, "a.mp4"));
-        Assert.Throws<InvalidOperationException>(() => signer.CreateFetchAddress(Tenant, Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() => signer.Create(Workspace, Guid.NewGuid(), "video/mp4", 10, Quota, "a.mp4"));
+        Assert.Throws<InvalidOperationException>(() => signer.CreateFetchAddress(Workspace, Guid.NewGuid()));
     }
 
     [Fact]
@@ -179,7 +183,7 @@ public sealed class RepurposingMediaTests
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 2, 20, 0, 0, TimeSpan.Zero));
         var media = Guid.NewGuid();
-        var fetch = new MediaUploadTokenSigner(Configured("https://media.site.test/"), time).CreateFetchAddress(Tenant, media);
+        var fetch = new MediaUploadTokenSigner(Configured("https://media.site.test/"), time).CreateFetchAddress(Workspace, media);
 
         Assert.Equal(new DateTimeOffset(2026, 12, 2, 21, 0, 0, TimeSpan.Zero), fetch.ExpiresAt);
         Assert.StartsWith("https://media.site.test/m/", fetch.Address.AbsoluteUri, StringComparison.Ordinal);
@@ -199,7 +203,7 @@ public sealed class RepurposingMediaTests
         });
         Assert.True(result.IsValid, result.Exception?.Message);
         var jwt = (JsonWebToken)result.SecurityToken;
-        Assert.Equal(Tenant.ToString("D"), jwt.GetClaim(MediaUploadToken.TenantClaim).Value);
+        Assert.Equal(Workspace.ToString("D"), jwt.GetClaim(MediaUploadToken.WorkspaceClaim).Value);
         Assert.Equal(media.ToString("D"), jwt.GetClaim(MediaUploadToken.MediaClaim).Value);
         Assert.Equal(3600, jwt.GetPayloadValue<long>("exp") - jwt.GetPayloadValue<long>("iat"));
         Assert.False(jwt.TryGetPayloadValue<string>(MediaUploadToken.ContentTypeClaim, out _));
@@ -207,82 +211,67 @@ public sealed class RepurposingMediaTests
 
     // ----- The routes -----
 
-    private sealed class OneTenant(long quota = Quota) : IRepurposingTenantStore
+    private sealed class OneWorkspace(long quota = Quota) : IWorkspaceStore
     {
         public bool Exists { get; init; } = true;
 
-        public Task<Result<RepurposingTenant>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
-            Task.FromResult(Result<RepurposingTenant>.Success(new RepurposingTenant(Tenant, ownerUserId, "Geek", quota, DateTimeOffset.UtcNow)));
+        public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
+            Task.FromResult(Result<Workspace>.Success(new Workspace(Workspace, ownerUserId, "Geek", quota, DateTimeOffset.UtcNow)));
 
-        public Task<Result<RepurposingTenant>> GetAsync(Guid tenantId, CancellationToken ct = default) =>
-            Task.FromResult(Exists && tenantId == Tenant
-                ? Result<RepurposingTenant>.Success(new RepurposingTenant(Tenant, Owner, "Geek", quota, DateTimeOffset.UtcNow))
-                : Result<RepurposingTenant>.Failure("No tenant has that id.", RepurposingFailureCodes.NotFound));
+        public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) =>
+            Task.FromResult(Exists && workspaceId == Workspace
+                ? Result<Workspace>.Success(new Workspace(Workspace, Owner, "Geek", quota, DateTimeOffset.UtcNow))
+                : Result<Workspace>.Failure("No workspace has that id.", StoreFailureCodes.NotFound));
 
-        public Task<Result<RepurposingTenant>> CreateAsync(CreateRepurposingTenantCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>Answers whether a file is used: yes, no, or a failure.</summary>
-    private sealed class References(bool referenced, string? failure = null) : IRepurposeWorkflowStore
+    private sealed class References(bool referenced, string? failure = null) : IMediaReferenceStore
     {
-        public List<(Guid Tenant, Guid Media)> Asked { get; } = [];
+        public List<(Guid Workspace, Guid Media)> Asked { get; } = [];
 
-        public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid tenantId, Guid mediaId, CancellationToken ct = default)
+        public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default)
         {
-            Asked.Add((tenantId, mediaId));
+            Asked.Add((workspaceId, mediaId));
             return Task.FromResult(failure is null
                 ? Result<MediaReference>.Success(new MediaReference(mediaId, referenced))
                 : Result<MediaReference>.Failure("The store is down.", failure));
         }
-
-        public Task<Result<RepurposeWorkflow>> CreateAsync(Guid tenantId, CreateRepurposeWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> GetAsync(Guid tenantId, Guid workflowId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<RepurposeWorkflow>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> ExpireVpsWaitAsync(Guid workflowId, ExpireVpsWaitCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> WaitForVpsAsync(Guid workflowId, WaitForVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> ReleaseAsync(Guid workflowId, ReleaseWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> FailAsync(Guid workflowId, FailWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> ResumeAfterVpsAsync(Guid tenantId, Guid workflowId, ResumeAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> FailAfterVpsAsync(Guid tenantId, Guid workflowId, FailAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<HeldPost>>> CompleteWithHeldPostsAsync(Guid workflowId, CompleteWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>The media server as GeekAPI sees it: a list it answers or a failure, and every delete it was asked for.</summary>
     private sealed class Server(long used = 0, string? failure = null) : IVpsMediaClient
     {
-        public List<(Guid Tenant, Guid Media)> Deleted { get; } = [];
+        public List<(Guid Workspace, Guid Media)> Deleted { get; } = [];
         public List<Guid> Listed { get; } = [];
 
-        public Task<Result<TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct)
+        public Task<Result<WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct)
         {
-            Listed.Add(tenantId);
+            Listed.Add(workspaceId);
             return Task.FromResult(failure is null
-                ? Result<TenantMedia>.Success(new TenantMedia(
+                ? Result<WorkspaceMedia>.Success(new WorkspaceMedia(
                     [new MediaItem(Guid.NewGuid(), MediaKinds.Source, "video/mp4", used, "talk.mp4", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(14))], used))
-                : Result<TenantMedia>.Failure("The media server could not be reached just now.", failure));
+                : Result<WorkspaceMedia>.Failure("The media server could not be reached just now.", failure));
         }
 
-        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct)
+        public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct)
         {
-            Deleted.Add((tenantId, mediaId));
+            Deleted.Add((workspaceId, mediaId));
             return Task.FromResult(Result<bool>.Success(true));
         }
 
-        public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) =>
+        public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct) =>
             throw new NotSupportedException();
 
-        public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) =>
+        public Task<Result<bool>> QueueSliceAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) =>
             throw new NotSupportedException();
     }
 
-    private static RepurposingMediaController Routes(Server server, References references, RepurposingMediaSettings? settings = null, long quota = Quota)
+    private static MultiAgentMediaController Routes(Server server, References references, RepurposingMediaSettings? settings = null, long quota = Quota)
     {
         settings ??= Configured();
-        return new RepurposingMediaController(new OneTenant(quota), references, server, new MediaUploadTokenSigner(settings, TimeProvider.System), settings)
+        return new MultiAgentMediaController(new OneWorkspace(quota), references, server, new MediaUploadTokenSigner(settings, TimeProvider.System), settings)
         {
             ControllerContext = new ControllerContext
             {
@@ -298,7 +287,7 @@ public sealed class RepurposingMediaTests
         return (refused.StatusCode ?? 200, code);
     }
 
-    private static readonly RepurposingMediaController.UploadTokenRequest Talk = new("talk.mp4", "video/mp4", 2_000_000_000);
+    private static readonly MultiAgentMediaController.UploadTokenRequest Talk = new("talk.mp4", "video/mp4", 2_000_000_000);
 
     [Fact]
     public async Task Without_a_media_server_every_route_says_so()
@@ -313,7 +302,7 @@ public sealed class RepurposingMediaTests
                      await routes.Delete(Guid.NewGuid(), CancellationToken.None),
                  })
         {
-            Assert.Equal((StatusCodes.Status503ServiceUnavailable, RepurposingFailureCodes.NotConfigured), Refusal(answer));
+            Assert.Equal((StatusCodes.Status503ServiceUnavailable, StoreFailureCodes.NotConfigured), Refusal(answer));
         }
 
         Assert.Empty(server.Listed);
@@ -321,20 +310,20 @@ public sealed class RepurposingMediaTests
     }
 
     [Fact]
-    public async Task A_token_is_for_a_new_file_of_the_persons_own_tenant_sent_to_the_servers_upload_address()
+    public async Task A_token_is_for_a_new_file_of_the_persons_own_workspace_sent_to_the_servers_upload_address()
     {
         var server = new Server(used: 1_000_000_000);
 
         var answer = await Routes(server, new References(false)).CreateUploadToken(Talk, CancellationToken.None);
 
-        var view = Assert.IsType<RepurposingMediaController.UploadTokenView>(Assert.IsType<OkObjectResult>(answer).Value);
+        var view = Assert.IsType<MultiAgentMediaController.UploadTokenView>(Assert.IsType<OkObjectResult>(answer).Value);
         Assert.Equal("https://media.site.test/upload", view.UploadUrl);
         Assert.Equal(Talk.Bytes, view.MaxBytes);
         Assert.NotEqual(Guid.Empty, view.MediaId);
         var jwt = new JsonWebToken(view.Token);
-        Assert.Equal(Tenant.ToString("D"), jwt.GetClaim(MediaUploadToken.TenantClaim).Value);
+        Assert.Equal(Workspace.ToString("D"), jwt.GetClaim(MediaUploadToken.WorkspaceClaim).Value);
         Assert.Equal(view.MediaId.ToString("D"), jwt.GetClaim(MediaUploadToken.MediaClaim).Value);
-        Assert.Equal([Tenant], server.Listed);
+        Assert.Equal([Workspace], server.Listed);
     }
 
     [Theory]
@@ -352,7 +341,7 @@ public sealed class RepurposingMediaTests
 
         var answer = await Routes(server, new References(false)).CreateUploadToken(new(name, type, bytes), CancellationToken.None);
 
-        Assert.Equal((StatusCodes.Status400BadRequest, RepurposingFailureCodes.InvalidRequest), Refusal(answer));
+        Assert.Equal((StatusCodes.Status400BadRequest, StoreFailureCodes.InvalidRequest), Refusal(answer));
         Assert.Empty(server.Listed);
     }
 
@@ -361,23 +350,23 @@ public sealed class RepurposingMediaTests
     {
         var answer = await Routes(new Server(used: Quota - 1_000_000_000), new References(false)).CreateUploadToken(Talk, CancellationToken.None);
 
-        Assert.Equal((StatusCodes.Status409Conflict, RepurposingFailureCodes.Conflict), Refusal(answer));
+        Assert.Equal((StatusCodes.Status409Conflict, StoreFailureCodes.Conflict), Refusal(answer));
     }
 
     [Fact]
     public async Task A_media_server_that_cannot_answer_is_said_and_no_token_is_signed()
     {
-        var answer = await Routes(new Server(failure: RepurposingFailureCodes.MediaUnavailable), new References(false)).CreateUploadToken(Talk, CancellationToken.None);
+        var answer = await Routes(new Server(failure: StoreFailureCodes.MediaUnavailable), new References(false)).CreateUploadToken(Talk, CancellationToken.None);
 
-        Assert.Equal((StatusCodes.Status503ServiceUnavailable, RepurposingFailureCodes.MediaUnavailable), Refusal(answer));
+        Assert.Equal((StatusCodes.Status503ServiceUnavailable, StoreFailureCodes.MediaUnavailable), Refusal(answer));
     }
 
     [Fact]
-    public async Task The_list_is_the_tenants_files_with_its_quota()
+    public async Task The_list_is_the_workspaces_files_with_its_quota()
     {
         var answer = await Routes(new Server(used: 42), new References(false)).List(CancellationToken.None);
 
-        var view = Assert.IsType<RepurposingMediaController.MediaView>(Assert.IsType<OkObjectResult>(answer).Value);
+        var view = Assert.IsType<MultiAgentMediaController.MediaView>(Assert.IsType<OkObjectResult>(answer).Value);
         Assert.Equal(42, view.UsedBytes);
         Assert.Equal(Quota, view.QuotaBytes);
         Assert.Single(view.Media);
@@ -391,7 +380,7 @@ public sealed class RepurposingMediaTests
 
         var answer = await Routes(server, new References(referenced: true)).Delete(media, CancellationToken.None);
 
-        Assert.Equal((StatusCodes.Status409Conflict, RepurposingFailureCodes.Conflict), Refusal(answer));
+        Assert.Equal((StatusCodes.Status409Conflict, StoreFailureCodes.Conflict), Refusal(answer));
         Assert.Empty(server.Deleted);
     }
 
@@ -400,14 +389,14 @@ public sealed class RepurposingMediaTests
     {
         var server = new Server();
 
-        var answer = await Routes(server, new References(false, RepurposingFailureCodes.StoreUnavailable)).Delete(Guid.NewGuid(), CancellationToken.None);
+        var answer = await Routes(server, new References(false, StoreFailureCodes.StoreUnavailable)).Delete(Guid.NewGuid(), CancellationToken.None);
 
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, Refusal(answer).Status);
         Assert.Empty(server.Deleted);
     }
 
     [Fact]
-    public async Task A_file_nothing_uses_is_deleted_from_the_persons_own_tenant()
+    public async Task A_file_nothing_uses_is_deleted_from_the_persons_own_workspace()
     {
         var server = new Server();
         var references = new References(false);
@@ -416,8 +405,8 @@ public sealed class RepurposingMediaTests
         var answer = await Routes(server, references).Delete(media, CancellationToken.None);
 
         Assert.IsType<NoContentResult>(answer);
-        Assert.Equal([(Tenant, media)], references.Asked);
-        Assert.Equal([(Tenant, media)], server.Deleted);
+        Assert.Equal([(Workspace, media)], references.Asked);
+        Assert.Equal([(Workspace, media)], server.Deleted);
     }
 
     [Theory]
@@ -426,26 +415,41 @@ public sealed class RepurposingMediaTests
     [InlineData("  talk.webm  ", "talk.webm")]
     public void A_file_name_keeps_only_the_name(string given, string kept)
     {
-        Assert.Equal(kept, RepurposingMediaController.NameOf(given));
+        Assert.Equal(kept, MultiAgentMediaController.NameOf(given));
     }
 
     // ----- The internal routes -----
 
-    internal sealed class Heard : IRepurposeProgressNotifier, IPublishingNotifier
+    internal sealed class Heard : IAgentRunNotifier, IPublishingNotifier
     {
-        public List<(Guid Tenant, Guid Media)> Stored { get; } = [];
+        public List<(Guid Workspace, Guid Media)> Stored { get; } = [];
 
-        public Task MediaStoredAsync(Guid tenantId, Guid mediaId, CancellationToken ct)
+        public Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct)
         {
-            Stored.Add((tenantId, mediaId));
+            Stored.Add((workspaceId, mediaId));
+            return Task.CompletedTask;
+        }
+
+        /// <summary>Each draft change the screen was told of, in order: edited, or removed.</summary>
+        public List<(Guid Draft, bool Removed)> Drafts { get; } = [];
+
+        public Task DraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct)
+        {
+            lock (Drafts) Drafts.Add((draftId, false));
+            return Task.CompletedTask;
+        }
+
+        public Task DraftRemovedAsync(Guid workspaceId, Guid draftId, CancellationToken ct)
+        {
+            lock (Drafts) Drafts.Add((draftId, true));
             return Task.CompletedTask;
         }
 
         public List<(Guid Workflow, string Status, string Step)> Progress { get; } = [];
 
-        public Task WorkflowProgressAsync(Guid tenantId, Guid workflowId, string status, string currentStep, long? stepLogSeq, CancellationToken ct)
+        public Task RunProgressAsync(Guid workspaceId, Guid runId, string status, string currentStep, long? stepLogSeq, CancellationToken ct)
         {
-            Progress.Add((workflowId, status, currentStep));
+            Progress.Add((runId, status, currentStep));
             return Task.CompletedTask;
         }
 
@@ -468,12 +472,12 @@ public sealed class RepurposingMediaTests
         }
     }
 
-    private static RepurposingMediaInternalController Internal(string? caller, Heard heard, References? references = null, bool tenantExists = true)
+    private static RepurposingMediaInternalController Internal(string? caller, Heard heard, References? references = null, bool workspaceExists = true)
     {
         var context = new DefaultHttpContext();
         if (caller is not null) context.Items[ApiCallerKeys.CallerItem] = caller;
         return new RepurposingMediaInternalController(
-            new OneTenant { Exists = tenantExists }, references ?? new References(false), heard, new RepurposeWorkQueue(),
+            new OneWorkspace { Exists = workspaceExists }, null!, references ?? new References(false), heard, new RepurposeWorkQueue(),
             NullLogger<RepurposingMediaInternalController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = context },
@@ -490,8 +494,8 @@ public sealed class RepurposingMediaTests
         var references = new References(false);
         var routes = Internal(caller, heard, references);
 
-        var report = await routes.MediaEvents(new(RepurposingMediaInternalController.MediaStoredEvent, Tenant, Guid.NewGuid()), CancellationToken.None);
-        var referenced = await routes.Referenced(Tenant, Guid.NewGuid(), CancellationToken.None);
+        var report = await routes.MediaEvents(new(RepurposingMediaInternalController.MediaStoredEvent, Workspace, Guid.NewGuid()), CancellationToken.None);
+        var referenced = await routes.Referenced(Workspace, Guid.NewGuid(), CancellationToken.None);
 
         Assert.Equal(StatusCodes.Status403Forbidden, Refusal(report).Status);
         Assert.Equal(StatusCodes.Status403Forbidden, Refusal(referenced).Status);
@@ -500,24 +504,24 @@ public sealed class RepurposingMediaTests
     }
 
     [Fact]
-    public async Task A_stored_upload_is_told_to_its_tenant()
+    public async Task A_stored_upload_is_told_to_its_workspace()
     {
         var heard = new Heard();
         var media = Guid.NewGuid();
 
-        var answer = await Internal(RepurposingMediaSettings.Caller, heard).MediaEvents(new(RepurposingMediaInternalController.MediaStoredEvent, Tenant, media), CancellationToken.None);
+        var answer = await Internal(RepurposingMediaSettings.Caller, heard).MediaEvents(new(RepurposingMediaInternalController.MediaStoredEvent, Workspace, media), CancellationToken.None);
 
         Assert.IsType<AcceptedResult>(answer);
-        Assert.Equal([(Tenant, media)], heard.Stored);
+        Assert.Equal([(Workspace, media)], heard.Stored);
     }
 
     [Fact]
-    public async Task A_report_for_a_tenant_that_does_not_exist_is_not_found_and_tells_no_one()
+    public async Task A_report_for_a_workspace_that_does_not_exist_is_not_found_and_tells_no_one()
     {
         var heard = new Heard();
 
-        var answer = await Internal(RepurposingMediaSettings.Caller, heard, tenantExists: false)
-            .MediaEvents(new(RepurposingMediaInternalController.MediaStoredEvent, Tenant, Guid.NewGuid()), CancellationToken.None);
+        var answer = await Internal(RepurposingMediaSettings.Caller, heard, workspaceExists: false)
+            .MediaEvents(new(RepurposingMediaInternalController.MediaStoredEvent, Workspace, Guid.NewGuid()), CancellationToken.None);
 
         Assert.Equal(StatusCodes.Status404NotFound, Refusal(answer).Status);
         Assert.Empty(heard.Stored);
@@ -528,26 +532,26 @@ public sealed class RepurposingMediaTests
     [InlineData(null, true, true)]
     [InlineData(RepurposingMediaInternalController.MediaStoredEvent, false, true)]
     [InlineData(RepurposingMediaInternalController.MediaStoredEvent, true, false)]
-    public async Task A_report_that_is_not_one_GeekAPI_takes_is_refused(string? type, bool withTenant, bool withMedia)
+    public async Task A_report_that_is_not_one_GeekAPI_takes_is_refused(string? type, bool withWorkspace, bool withMedia)
     {
         var heard = new Heard();
 
         var answer = await Internal(RepurposingMediaSettings.Caller, heard)
-            .MediaEvents(new(type, withTenant ? Tenant : null, withMedia ? Guid.NewGuid() : null), CancellationToken.None);
+            .MediaEvents(new(type, withWorkspace ? Workspace : null, withMedia ? Guid.NewGuid() : null), CancellationToken.None);
 
-        Assert.Equal((StatusCodes.Status400BadRequest, RepurposingFailureCodes.InvalidRequest), Refusal(answer));
+        Assert.Equal((StatusCodes.Status400BadRequest, StoreFailureCodes.InvalidRequest), Refusal(answer));
         Assert.Empty(heard.Stored);
     }
 
     [Fact]
     public async Task The_sweep_hears_whether_a_file_is_used_and_a_store_fault_is_never_read_as_no()
     {
-        var used = await Internal(RepurposingMediaSettings.Caller, new Heard(), new References(true)).Referenced(Tenant, Guid.NewGuid(), CancellationToken.None);
+        var used = await Internal(RepurposingMediaSettings.Caller, new Heard(), new References(true)).Referenced(Workspace, Guid.NewGuid(), CancellationToken.None);
         var ok = Assert.IsType<OkObjectResult>(used);
         Assert.True((bool)ok.Value!.GetType().GetProperty("referenced")!.GetValue(ok.Value)!);
 
-        var down = await Internal(RepurposingMediaSettings.Caller, new Heard(), new References(false, RepurposingFailureCodes.StoreUnavailable))
-            .Referenced(Tenant, Guid.NewGuid(), CancellationToken.None);
+        var down = await Internal(RepurposingMediaSettings.Caller, new Heard(), new References(false, StoreFailureCodes.StoreUnavailable))
+            .Referenced(Workspace, Guid.NewGuid(), CancellationToken.None);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, Refusal(down).Status);
     }
 
@@ -576,7 +580,7 @@ public sealed class RepurposingMediaTests
     }
 
     [Fact]
-    public async Task The_client_reads_the_tenants_files_newest_first()
+    public async Task The_client_reads_the_workspaces_files_newest_first()
     {
         var older = Guid.NewGuid();
         var newer = Guid.NewGuid();
@@ -587,12 +591,12 @@ public sealed class RepurposingMediaTests
             ]}
             """);
 
-        var listed = await Client(handler).ListAsync(Tenant, CancellationToken.None);
+        var listed = await Client(handler).ListAsync(Workspace, CancellationToken.None);
 
         Assert.True(listed.IsSuccess, listed.Error);
         Assert.Equal(30, listed.Value!.UsedBytes);
         Assert.Equal([newer, older], listed.Value.Media.Select(m => m.MediaId));
-        Assert.Equal($"https://media.site.test/internal/media/{Tenant:D}", handler.Requests.Single().RequestUri!.AbsoluteUri);
+        Assert.Equal($"https://media.site.test/internal/media/{Workspace:D}", handler.Requests.Single().RequestUri!.AbsoluteUri);
     }
 
     [Theory]
@@ -604,38 +608,38 @@ public sealed class RepurposingMediaTests
     [InlineData(HttpStatusCode.OK, "{\"usedBytes\": 1, \"media\": [{\"mediaId\": \"11111111-1111-1111-1111-111111111111\", \"kind\": \"other\", \"contentType\": \"video/mp4\", \"bytes\": 1, \"name\": \"a\", \"createdAt\": \"2026-12-01T00:00:00Z\"}]}")]
     public async Task A_list_the_client_cannot_read_is_media_unavailable_never_an_empty_list(HttpStatusCode status, string body)
     {
-        var listed = await Client(new Answering(status, body)).ListAsync(Tenant, CancellationToken.None);
+        var listed = await Client(new Answering(status, body)).ListAsync(Workspace, CancellationToken.None);
 
         Assert.False(listed.IsSuccess);
-        Assert.Equal(RepurposingFailureCodes.MediaUnavailable, listed.ErrorCode);
+        Assert.Equal(StoreFailureCodes.MediaUnavailable, listed.ErrorCode);
     }
 
     [Fact]
     public async Task A_server_that_cannot_be_reached_is_media_unavailable()
     {
-        var listed = await Client(new Answering(HttpStatusCode.OK, fault: new HttpRequestException("refused"))).ListAsync(Tenant, CancellationToken.None);
-        var deleted = await Client(new Answering(HttpStatusCode.OK, fault: new TaskCanceledException("late"))).DeleteAsync(Tenant, Guid.NewGuid(), CancellationToken.None);
+        var listed = await Client(new Answering(HttpStatusCode.OK, fault: new HttpRequestException("refused"))).ListAsync(Workspace, CancellationToken.None);
+        var deleted = await Client(new Answering(HttpStatusCode.OK, fault: new TaskCanceledException("late"))).DeleteAsync(Workspace, Guid.NewGuid(), CancellationToken.None);
 
-        Assert.Equal(RepurposingFailureCodes.MediaUnavailable, listed.ErrorCode);
-        Assert.Equal(RepurposingFailureCodes.MediaUnavailable, deleted.ErrorCode);
+        Assert.Equal(StoreFailureCodes.MediaUnavailable, listed.ErrorCode);
+        Assert.Equal(StoreFailureCodes.MediaUnavailable, deleted.ErrorCode);
     }
 
     [Theory]
     [InlineData(HttpStatusCode.NoContent, true, null)]
-    [InlineData(HttpStatusCode.NotFound, false, RepurposingFailureCodes.NotFound)]
-    [InlineData(HttpStatusCode.OK, false, RepurposingFailureCodes.MediaUnavailable)]
-    [InlineData(HttpStatusCode.InternalServerError, false, RepurposingFailureCodes.MediaUnavailable)]
+    [InlineData(HttpStatusCode.NotFound, false, StoreFailureCodes.NotFound)]
+    [InlineData(HttpStatusCode.OK, false, StoreFailureCodes.MediaUnavailable)]
+    [InlineData(HttpStatusCode.InternalServerError, false, StoreFailureCodes.MediaUnavailable)]
     public async Task A_delete_is_done_only_on_the_servers_no_content(HttpStatusCode status, bool done, string? code)
     {
         var media = Guid.NewGuid();
         var handler = new Answering(status);
 
-        var deleted = await Client(handler).DeleteAsync(Tenant, media, CancellationToken.None);
+        var deleted = await Client(handler).DeleteAsync(Workspace, media, CancellationToken.None);
 
         Assert.Equal(done, deleted.IsSuccess);
         Assert.Equal(code, deleted.ErrorCode);
         Assert.Equal(HttpMethod.Delete, handler.Requests.Single().Method);
-        Assert.EndsWith($"/internal/media/{Tenant:D}/{media:D}", handler.Requests.Single().RequestUri!.AbsoluteUri);
+        Assert.EndsWith($"/internal/media/{Workspace:D}/{media:D}", handler.Requests.Single().RequestUri!.AbsoluteUri);
     }
 
     [Fact]
@@ -643,9 +647,9 @@ public sealed class RepurposingMediaTests
     {
         var handler = new Answering(HttpStatusCode.OK, "{}");
 
-        var listed = await Client(handler, Unconfigured()).ListAsync(Tenant, CancellationToken.None);
+        var listed = await Client(handler, Unconfigured()).ListAsync(Workspace, CancellationToken.None);
 
-        Assert.Equal(RepurposingFailureCodes.NotConfigured, listed.ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotConfigured, listed.ErrorCode);
         Assert.Empty(handler.Requests);
     }
 }

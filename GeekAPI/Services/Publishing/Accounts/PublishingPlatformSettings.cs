@@ -6,7 +6,7 @@ using GeekAPI.Services.Social.YouTube;
 namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>
-/// What Geek-Social-v2 needs to connect a tenant's own accounts, read once from the environment at start:
+/// What Geek-Social-v2 needs to connect a workspace's own accounts, read once from the environment at start:
 /// <list type="bullet">
 /// <item><c>PUBLISHING_ENCRYPTION_KEY</c>: the keys the platforms' tokens are sealed with, as <c>id:base64</c> entries separated by
 /// commas, each key 32 bytes. The first seals every new token; every entry opens a token sealed with its id, so a key is rotated by

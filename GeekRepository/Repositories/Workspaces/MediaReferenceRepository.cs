@@ -1,0 +1,49 @@
+using Dapper;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.Workspaces;
+using GeekApplication.Results;
+using GeekRepository.Infrastructure;
+
+using static GeekRepository.Repositories.Workspaces.StoreDb;
+
+namespace GeekRepository.Repositories.Workspaces;
+
+/// <summary>
+/// Whether a file on the media server is still needed, asked before its clean-up deletes it. A file is needed while an unfinished run
+/// has it as its source or made it; while a draft names it and none of that draft's posts has been published; and while a post names
+/// it that is scheduled, being sent or failed (and so may be scheduled again). A published post's file is not kept for it.
+/// </summary>
+public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaReferenceStore
+{
+    public async Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || mediaId == Guid.Empty) return Invalid<MediaReference>("A workspace and a media id are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var referenced = await conn.QuerySingleAsync<bool>(new CommandDefinition("""
+            SELECT EXISTS (
+                       SELECT 1
+                         FROM content_creator.agent_runs
+                        WHERE workspace_id = @workspaceId
+                          AND status IN ('queued', 'waiting_for_vps', 'in_progress')
+                          AND (source_media_id = @mediaId OR @mediaId = ANY (derived_media_ids)))
+                OR EXISTS (
+                       SELECT 1
+                         FROM content_creator.agent_run_drafts d
+                        WHERE d.workspace_id = @workspaceId
+                          AND d.media_id = @mediaId
+                          AND NOT EXISTS (
+                                  SELECT 1
+                                    FROM geek_publishing.posts p
+                                   WHERE p.draft_id = d.id
+                                     AND p.status = 'published'))
+                OR EXISTS (
+                       SELECT 1
+                         FROM geek_publishing.posts
+                        WHERE workspace_id = @workspaceId
+                          AND media_id = @mediaId
+                          AND status IN ('scheduled', 'publishing', 'failed'));
+            """, new { workspaceId, mediaId }, cancellationToken: ct));
+        return Result<MediaReference>.Success(new MediaReference(mediaId, referenced));
+    }
+}

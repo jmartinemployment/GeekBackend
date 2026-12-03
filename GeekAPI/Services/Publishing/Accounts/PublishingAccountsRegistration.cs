@@ -1,7 +1,9 @@
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace GeekAPI.Services.Publishing.Accounts;
@@ -9,7 +11,7 @@ namespace GeekAPI.Services.Publishing.Accounts;
 public static class PublishingAccountsRegistration
 {
     /// <summary>
-    /// Connecting a tenant's own accounts: the settings (read once here, so a half-set or malformed one stops the start; unset, the
+    /// Connecting a workspace's own accounts: the settings (read once here, so a half-set or malformed one stops the start; unset, the
     /// account routes answer not_configured), the token protector, the connect state and choice, a connector per platform, the
     /// connect service and the token provider with its per-account renewal locks. The platform clients (<see cref="MetaGraphClient"/>,
     /// <see cref="LinkedInClient"/>, <see cref="YouTubeClient"/>) are GeekSocial's, re-used in place with their own registrations, which

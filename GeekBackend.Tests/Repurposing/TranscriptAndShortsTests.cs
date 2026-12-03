@@ -1,8 +1,10 @@
 using System.Text.Json;
-using GeekAPI.Services.Repurposing;
-using GeekAPI.Services.Repurposing.Agents;
-using GeekAPI.Services.Repurposing.Tools;
-using GeekApplication.Models.Repurposing;
+using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Tools;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using static GeekBackend.Tests.Repurposing.RepurposeOrchestratorTests;
 
 namespace GeekBackend.Tests.Repurposing;
@@ -99,7 +101,7 @@ public sealed class TranscriptAndShortsTests
         var shorts = RepurposingSchemas.Parse<ShortsOutput>(JsonDocument.Parse(shortsJson).RootElement, ChannelQaJudge.AgentShorts);
         var transcript = TheTranscript();
         return new ChannelQaJudge(new Fits()).Judge(new JudgeInput(
-            RepurposeSourceTypes.Video, false, outputs.Brief!, transcript.Text, "Closing faster", new HashSet<string>(), [Cta.ToString()],
+            AgentRunSourceTypes.Video, false, outputs.Brief!, transcript.Text, "Closing faster", new HashSet<string>(), [CtaId.ToString()],
             outputs.Article, outputs.Post, outputs.Carousel, null, shorts, transcript));
     }
 

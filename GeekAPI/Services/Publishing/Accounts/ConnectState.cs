@@ -3,7 +3,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
@@ -15,7 +17,7 @@ public sealed record IssuedConnectState(string State, string? CodeChallenge);
 /// <summary>
 /// The connect state, copied from GeekSocial's <c>SocialConnectService</c> and changed where it could not serve: it is signed with
 /// HMAC-SHA256 under a key derived from <c>PUBLISHING_STATE_KEY</c>, not with Data Protection's default keys, so a connect started
-/// before a restart, or on the other instance during a deploy, still completes. It carries the tenant, the platform, a nonce, when it
+/// before a restart, or on the other instance during a deploy, still completes. It carries the workspace, the platform, a nonce, when it
 /// was issued and when it expires (<see cref="Lifetime"/>), as <c>base64url(payload).base64url(mac)</c>.
 /// <para>
 /// The PKCE verifier is carried without being written into the state: it is an HMAC of the state's nonce under a second derived key,
@@ -44,35 +46,35 @@ public sealed class ConnectStateSigner
         }
     }
 
-    public Result<IssuedConnectState> Issue(Guid tenantId, string platform, bool pkce)
+    public Result<IssuedConnectState> Issue(Guid workspaceId, string platform, bool pkce)
     {
         if (_macKey is null || _pkceKey is null)
-            return Result<IssuedConnectState>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
-        if (tenantId == Guid.Empty || string.IsNullOrWhiteSpace(platform))
-            return Result<IssuedConnectState>.Failure("A tenant and a platform are required.", RepurposingFailureCodes.InvalidRequest);
+            return Result<IssuedConnectState>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        if (workspaceId == Guid.Empty || string.IsNullOrWhiteSpace(platform))
+            return Result<IssuedConnectState>.Failure("A workspace and a platform are required.", StoreFailureCodes.InvalidRequest);
 
         var now = _clock.GetUtcNow();
         var nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        var payload = new StatePayload(tenantId, platform, nonce, now.UtcTicks, (now + Lifetime).UtcTicks);
+        var payload = new StatePayload(workspaceId, platform, nonce, now.UtcTicks, (now + Lifetime).UtcTicks);
         var body = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(payload));
         var state = $"{body}.{Base64Url.EncodeToString(HMACSHA256.HashData(_macKey, Encoding.ASCII.GetBytes(body)))}";
         return Result<IssuedConnectState>.Success(new IssuedConnectState(state, pkce ? ChallengeOf(VerifierOf(nonce)) : null));
     }
 
     /// <summary>
-    /// Reads a state handed back for <paramref name="tenantId"/>'s connect of <paramref name="platform"/>, answering the PKCE verifier
+    /// Reads a state handed back for <paramref name="workspaceId"/>'s connect of <paramref name="platform"/>, answering the PKCE verifier
     /// when the platform takes one. Refused, with the reason: a state GeekAPI did not sign or that was altered, one past its lifetime,
     /// one started from another workspace, or one started for another platform.
     /// </summary>
-    public Result<string?> Open(string? state, Guid tenantId, string platform, bool pkce)
+    public Result<string?> Open(string? state, Guid workspaceId, string platform, bool pkce)
     {
         if (_macKey is null || _pkceKey is null)
-            return Result<string?>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<string?>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
 
         const string Altered = "This connection link is not one GeekAPI started, or it was altered. Start the connection again.";
         var dot = state?.IndexOf('.', StringComparison.Ordinal) ?? -1;
         if (dot <= 0 || dot == state!.Length - 1)
-            return Result<string?>.Failure(Altered, RepurposingFailureCodes.InvalidRequest);
+            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
 
         var body = state[..dot];
         byte[] mac;
@@ -82,11 +84,11 @@ public sealed class ConnectStateSigner
         }
         catch (FormatException)
         {
-            return Result<string?>.Failure(Altered, RepurposingFailureCodes.InvalidRequest);
+            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
         }
 
         if (!CryptographicOperations.FixedTimeEquals(mac, HMACSHA256.HashData(_macKey, Encoding.ASCII.GetBytes(body))))
-            return Result<string?>.Failure(Altered, RepurposingFailureCodes.InvalidRequest);
+            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
 
         StatePayload? payload;
         try
@@ -96,33 +98,33 @@ public sealed class ConnectStateSigner
         catch (Exception ex) when (ex is FormatException or JsonException)
         {
             // Signed by this key and still unreadable: a state written by code that no longer matches this reader.
-            return Result<string?>.Failure(Altered, RepurposingFailureCodes.InvalidRequest);
+            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
         }
 
-        if (payload is null || payload.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(payload.Platform) || string.IsNullOrWhiteSpace(payload.Nonce))
-            return Result<string?>.Failure(Altered, RepurposingFailureCodes.InvalidRequest);
+        if (payload is null || payload.WorkspaceId == Guid.Empty || string.IsNullOrWhiteSpace(payload.Platform) || string.IsNullOrWhiteSpace(payload.Nonce))
+            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
 
         var now = _clock.GetUtcNow().UtcTicks;
         if (payload.IssuedTicks > now + Skew.Ticks)
-            return Result<string?>.Failure(Altered, RepurposingFailureCodes.InvalidRequest);
+            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
         if (now > payload.ExpiresTicks)
         {
             return Result<string?>.Failure(
                 $"This connection link expired: a connection is finished within {Lifetime.TotalMinutes:0} minutes of starting it. Start it again.",
-                RepurposingFailureCodes.InvalidRequest);
+                StoreFailureCodes.InvalidRequest);
         }
 
-        if (payload.TenantId != tenantId)
+        if (payload.WorkspaceId != workspaceId)
         {
             return Result<string?>.Failure(
                 "This connection was started from another workspace, so it cannot finish in yours. Start it again from yours.",
-                RepurposingFailureCodes.Forbidden);
+                StoreFailureCodes.Forbidden);
         }
 
         if (!string.Equals(payload.Platform, platform, StringComparison.Ordinal))
         {
             return Result<string?>.Failure(
-                $"This connection was started for {payload.Platform}, not {platform}. Start it again.", RepurposingFailureCodes.InvalidRequest);
+                $"This connection was started for {payload.Platform}, not {platform}. Start it again.", StoreFailureCodes.InvalidRequest);
         }
 
         return Result<string?>.Success(pkce ? VerifierOf(payload.Nonce) : null);
@@ -135,7 +137,7 @@ public sealed class ConnectStateSigner
     internal static string ChallengeOf(string verifier) => Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
 
     private sealed record StatePayload(
-        [property: JsonPropertyName("t")] Guid TenantId,
+        [property: JsonPropertyName("t")] Guid WorkspaceId,
         [property: JsonPropertyName("p")] string Platform,
         [property: JsonPropertyName("n")] string Nonce,
         [property: JsonPropertyName("i")] long IssuedTicks,
@@ -147,8 +149,8 @@ public sealed record SealedChoice(string Ticket, DateTimeOffset ExpiresAt);
 
 /// <summary>
 /// Seals a login's accounts for the time between "complete" and "choose": the offers, their tokens included, are sealed with
-/// AES-256-GCM under a key derived from <c>PUBLISHING_STATE_KEY</c>, bound to the tenant and the platform as associated data, and
-/// expire after <see cref="Lifetime"/>. GeekRepository holds the ciphertext (geek_repurposing.connect_choices), which it cannot read,
+/// AES-256-GCM under a key derived from <c>PUBLISHING_STATE_KEY</c>, bound to the workspace and the platform as associated data, and
+/// expire after <see cref="Lifetime"/>. GeekRepository holds the ciphertext (geek_publishing.connect_choices), which it cannot read,
 /// and the browser is given only the held choice's id. Held in the database rather than in GeekAPI's memory, a choice made after a
 /// restart, or on the other instance during a deploy, still finds its offer.
 /// </summary>
@@ -169,12 +171,12 @@ public sealed class ConnectChoiceSealer
             _key = ConnectKeys.Derive(key, "geek-repurposing connect choice");
     }
 
-    public Result<SealedChoice> Seal(Guid tenantId, string platform, IReadOnlyList<ConnectOffer> offers)
+    public Result<SealedChoice> Seal(Guid workspaceId, string platform, IReadOnlyList<ConnectOffer> offers)
     {
         if (_key is null)
-            return Result<SealedChoice>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
-        if (tenantId == Guid.Empty || string.IsNullOrWhiteSpace(platform) || offers is null || offers.Count == 0)
-            return Result<SealedChoice>.Failure("A tenant, a platform and the accounts offered are required.", RepurposingFailureCodes.InvalidRequest);
+            return Result<SealedChoice>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        if (workspaceId == Guid.Empty || string.IsNullOrWhiteSpace(platform) || offers is null || offers.Count == 0)
+            return Result<SealedChoice>.Failure("A workspace, a platform and the accounts offered are required.", StoreFailureCodes.InvalidRequest);
 
         var expiresAt = _clock.GetUtcNow() + Lifetime;
         var payload = new ChoicePayload(expiresAt.UtcTicks, offers.Select(OfferPayload.Of).ToList());
@@ -186,7 +188,7 @@ public sealed class ConnectChoiceSealer
             RandomNumberGenerator.Fill(nonce);
             using var aes = new AesGcm(_key, TagBytes);
             aes.Encrypt(nonce, plain, sealedBytes.AsSpan(NonceBytes, plain.Length), sealedBytes.AsSpan(NonceBytes + plain.Length, TagBytes),
-                AssociatedData(tenantId, platform));
+                AssociatedData(workspaceId, platform));
             return Result<SealedChoice>.Success(new SealedChoice(Base64Url.EncodeToString(sealedBytes), expiresAt));
         }
         finally
@@ -196,18 +198,18 @@ public sealed class ConnectChoiceSealer
     }
 
     /// <summary>
-    /// The offers in a ticket sealed for <paramref name="tenantId"/>'s connect of <paramref name="platform"/>. Refused, with the reason,
+    /// The offers in a ticket sealed for <paramref name="workspaceId"/>'s connect of <paramref name="platform"/>. Refused, with the reason,
     /// when it was sealed for another workspace or platform or altered (the two cannot be told apart, by design), or has expired.
     /// </summary>
-    public Result<IReadOnlyList<ConnectOffer>> Open(string? ticket, Guid tenantId, string platform)
+    public Result<IReadOnlyList<ConnectOffer>> Open(string? ticket, Guid workspaceId, string platform)
     {
         if (_key is null)
-            return Result<IReadOnlyList<ConnectOffer>>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<IReadOnlyList<ConnectOffer>>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
 
         const string NotOurs =
             "This choice of accounts is not one GeekAPI offered to your workspace for this platform, or it was altered. Connect again.";
         if (string.IsNullOrWhiteSpace(ticket))
-            return Result<IReadOnlyList<ConnectOffer>>.Failure("The choice of accounts is required.", RepurposingFailureCodes.InvalidRequest);
+            return Result<IReadOnlyList<ConnectOffer>>.Failure("The choice of accounts is required.", StoreFailureCodes.InvalidRequest);
 
         byte[] sealedBytes;
         try
@@ -216,11 +218,11 @@ public sealed class ConnectChoiceSealer
         }
         catch (FormatException)
         {
-            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, RepurposingFailureCodes.InvalidRequest);
+            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, StoreFailureCodes.InvalidRequest);
         }
 
         if (sealedBytes.Length <= NonceBytes + TagBytes)
-            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, RepurposingFailureCodes.InvalidRequest);
+            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, StoreFailureCodes.InvalidRequest);
 
         var cipherLength = sealedBytes.Length - NonceBytes - TagBytes;
         var plain = new byte[cipherLength];
@@ -229,17 +231,17 @@ public sealed class ConnectChoiceSealer
         {
             using var aes = new AesGcm(_key, TagBytes);
             aes.Decrypt(sealedBytes.AsSpan(0, NonceBytes), sealedBytes.AsSpan(NonceBytes, cipherLength),
-                sealedBytes.AsSpan(NonceBytes + cipherLength, TagBytes), plain, AssociatedData(tenantId, platform));
+                sealedBytes.AsSpan(NonceBytes + cipherLength, TagBytes), plain, AssociatedData(workspaceId, platform));
             payload = JsonSerializer.Deserialize<ChoicePayload>(plain);
         }
         catch (AuthenticationTagMismatchException)
         {
-            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, RepurposingFailureCodes.InvalidRequest);
+            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, StoreFailureCodes.InvalidRequest);
         }
         catch (JsonException)
         {
             // Sealed by this key for this workspace and still unreadable: written by code that no longer matches this reader.
-            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, RepurposingFailureCodes.InvalidRequest);
+            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, StoreFailureCodes.InvalidRequest);
         }
         finally
         {
@@ -247,26 +249,26 @@ public sealed class ConnectChoiceSealer
         }
 
         if (payload?.Offers is not { Count: > 0 } offers)
-            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, RepurposingFailureCodes.InvalidRequest);
+            return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, StoreFailureCodes.InvalidRequest);
         if (_clock.GetUtcNow().UtcTicks > payload.ExpiresTicks)
         {
             return Result<IReadOnlyList<ConnectOffer>>.Failure(
                 $"The choice of accounts expired: it is made within {Lifetime.TotalMinutes:0} minutes of signing in. Connect again.",
-                RepurposingFailureCodes.InvalidRequest);
+                StoreFailureCodes.InvalidRequest);
         }
 
         var opened = new List<ConnectOffer>();
         foreach (var offer in offers)
         {
             if (offer.ToOffer(platform) is not { } read)
-                return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, RepurposingFailureCodes.InvalidRequest);
+                return Result<IReadOnlyList<ConnectOffer>>.Failure(NotOurs, StoreFailureCodes.InvalidRequest);
             opened.Add(read);
         }
 
         return Result<IReadOnlyList<ConnectOffer>>.Success(opened);
     }
 
-    private static byte[] AssociatedData(Guid tenantId, string platform) => Encoding.UTF8.GetBytes($"choice|{tenantId:D}|{platform}");
+    private static byte[] AssociatedData(Guid workspaceId, string platform) => Encoding.UTF8.GetBytes($"choice|{workspaceId:D}|{platform}");
 
     private sealed record ChoicePayload(
         [property: JsonPropertyName("e")] long ExpiresTicks,

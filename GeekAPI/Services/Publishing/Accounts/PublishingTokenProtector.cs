@@ -1,30 +1,32 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
 namespace GeekAPI.Services.Publishing.Accounts;
 
 /// <summary>
-/// Whose a sealed token is: the tenant, the platform and the platform's id for the account. That is what identifies an account's row
-/// before the row's own id exists (one platform account belongs to one tenant), so it is what each ciphertext is bound to.
+/// Whose a sealed token is: the workspace, the platform and the platform's id for the account. That is what identifies an account's row
+/// before the row's own id exists (one platform account belongs to one workspace), so it is what each ciphertext is bound to.
 /// </summary>
-public sealed record TokenOwner(Guid TenantId, string Platform, string PlatformAccountId)
+public sealed record TokenOwner(Guid WorkspaceId, string Platform, string PlatformAccountId)
 {
-    /// <summary>The associated data every seal and open of this owner's tokens carries: <c>tenantId|platform|platformAccountId</c>.</summary>
-    internal byte[] AssociatedData() => Encoding.UTF8.GetBytes($"{TenantId:D}|{Platform}|{PlatformAccountId}");
+    /// <summary>The associated data every seal and open of this owner's tokens carries: <c>workspaceId|platform|platformAccountId</c>.</summary>
+    internal byte[] AssociatedData() => Encoding.UTF8.GetBytes($"{WorkspaceId:D}|{Platform}|{PlatformAccountId}");
 
-    public static TokenOwner Of(SocialAccountTokens account) => new(account.TenantId, account.Platform, account.PlatformAccountId);
+    public static TokenOwner Of(SocialAccountTokens account) => new(account.WorkspaceId, account.Platform, account.PlatformAccountId);
 }
 
 /// <summary>
 /// AES-256-GCM for the platform tokens Geek-Social-v2 keeps, copied from GeekSocial's <c>SocialCredentialProtector</c> and changed
 /// where GeekSocial's could not serve: its own keys (<c>PUBLISHING_ENCRYPTION_KEY</c>, read once at start); each ciphertext bound to
-/// its tenant and its platform account as associated data, so a token moved to another row, another workspace or another account no
+/// its workspace and its platform account as associated data, so a token moved to another row, another workspace or another account no
 /// longer opens; and the key's id written in front of the ciphertext (<c>{keyId}.{base64url(nonce, ciphertext, tag)}</c>), so a new key
-/// seals while the old one still opens what it sealed. GeekAPI seals before a token goes to repo/repurposing/* and opens after one
+/// seals while the old one still opens what it sealed. GeekAPI seals before a token goes to repo/publishing/* and opens after one
 /// comes back, so GeekRepository holds ciphertext only. No message here carries a token, a key or any part of either.
 /// </summary>
 public sealed class PublishingTokenProtector(PublishingPlatformSettings settings)
@@ -36,9 +38,9 @@ public sealed class PublishingTokenProtector(PublishingPlatformSettings settings
     public Result<string> Seal(SocialToken token, TokenOwner owner)
     {
         if (token is null || owner is null)
-            return Result<string>.Failure("A token and its owner are required.", RepurposingFailureCodes.InvalidRequest);
+            return Result<string>.Failure("A token and its owner are required.", StoreFailureCodes.InvalidRequest);
         if (settings.EncryptionKeys.Count == 0)
-            return Result<string>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<string>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
 
         var key = settings.EncryptionKeys[0];
         var plain = Encoding.UTF8.GetBytes(token.Reveal());
@@ -66,9 +68,9 @@ public sealed class PublishingTokenProtector(PublishingPlatformSettings settings
     public Result<SocialToken> Open(string? sealedText, TokenOwner owner, DateTimeOffset? expiresAt)
     {
         if (owner is null)
-            return Result<SocialToken>.Failure("A token's owner is required.", RepurposingFailureCodes.InvalidRequest);
+            return Result<SocialToken>.Failure("A token's owner is required.", StoreFailureCodes.InvalidRequest);
         if (settings.EncryptionKeys.Count == 0)
-            return Result<SocialToken>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<SocialToken>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
 
         var dot = sealedText?.IndexOf('.', StringComparison.Ordinal) ?? -1;
         if (dot <= 0)

@@ -1,7 +1,9 @@
-using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.Workflow.Domain.Entities;
 using GeekAPI.Services.Workflow.Services;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using Microsoft.Extensions.Options;
 
 namespace GeekBackend.Tests.Repurposing;
@@ -47,7 +49,7 @@ public class ChannelQaJudgeTests
 
     private static JudgeInput Input(
         ArticleOutput? article = null, LinkedInPostOutput? post = null, CarouselOutput? carousel = null, ScriptOutput? script = null,
-        string sourceType = RepurposeSourceTypes.Text, bool owner = false, ContentBrief? brief = null, IReadOnlySet<string>? verified = null,
+        string sourceType = AgentRunSourceTypes.Text, bool owner = false, ContentBrief? brief = null, IReadOnlySet<string>? verified = null,
         IReadOnlyCollection<string>? ctas = null, string? sourceText = null) =>
         new(sourceType, owner, brief ?? Brief(), sourceText ?? Source, "Daily reconciliation", verified ?? new HashSet<string>(), ctas ?? ["cta-1"], article, post, carousel, script);
 
@@ -87,7 +89,7 @@ public class ChannelQaJudgeTests
     [InlineData("Visit us at 120 Main Street.", "street_address")]
     [InlineData("Read more at https://www.geekatyourspot.com/close.", "link_by_model")]
     [InlineData("Read more at geekatyourspot.com.", "link_by_model")]
-    public void Contact_details_and_links_the_model_wrote_fail_every_tenants_text(string hook, string rule) =>
+    public void Contact_details_and_links_the_model_wrote_fail_every_workspaces_text(string hook, string rule) =>
         Assert.Contains(Judge(Input(script: Script(hook))).Violations, v => v.Agent == ChannelQaJudge.AgentScript && v.Rule == rule);
 
     [Fact]
@@ -165,16 +167,16 @@ public class ChannelQaJudgeTests
         var found = new BriefCitation("c1", "run", "page", "https://site.test/a", "Daily matching cut it to 4 days.");
         var missing = new BriefCitation("c2", "run", "page", "https://site.test/a", "Something it never said.");
 
-        var report = Judge(Input(sourceType: RepurposeSourceTypes.RagProject, brief: LibraryBrief(found, missing), verified: new HashSet<string> { "c1" }, sourceText: ""));
+        var report = Judge(Input(sourceType: AgentRunSourceTypes.RagProject, brief: LibraryBrief(found, missing), verified: new HashSet<string> { "c1" }, sourceText: ""));
 
         AssertOnly(report, ChannelQaJudge.AgentRagBrief, "unverified_citation");
-        AssertOnly(Judge(Input(sourceType: RepurposeSourceTypes.RagProject, brief: LibraryBrief(), sourceText: "")), ChannelQaJudge.AgentRagBrief, "no_citations");
+        AssertOnly(Judge(Input(sourceType: AgentRunSourceTypes.RagProject, brief: LibraryBrief(), sourceText: "")), ChannelQaJudge.AgentRagBrief, "no_citations");
     }
 
     [Fact]
     public void A_project_run_from_a_published_page_stands_on_the_page()
     {
-        var report = Judge(Input(sourceType: RepurposeSourceTypes.RagProject, post: Post()));
+        var report = Judge(Input(sourceType: AgentRunSourceTypes.RagProject, post: Post()));
 
         Assert.True(report.Passed, string.Join("; ", report.Violations.Select(v => $"{v.Agent}:{v.Rule}:{v.Text}")));
     }
@@ -196,7 +198,7 @@ public class ChannelQaJudgeTests
         var quoted = new BriefCitation("c1", "run", "page", "https://site.test/a", "Teams that match daily close in 3 days.");
         var brief = LibraryBrief(quoted);
 
-        var report = Judge(Input(sourceType: RepurposeSourceTypes.RagProject, brief: brief, verified: new HashSet<string> { "c1" }, sourceText: "",
+        var report = Judge(Input(sourceType: AgentRunSourceTypes.RagProject, brief: brief, verified: new HashSet<string> { "c1" }, sourceText: "",
             post: Post("Teams that match daily close in 3 days.")));
 
         Assert.True(report.Passed, string.Join("; ", report.Violations.Select(v => $"{v.Agent}:{v.Rule}:{v.Text}")));

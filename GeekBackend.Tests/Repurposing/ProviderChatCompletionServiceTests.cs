@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Text.Json;
-using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.Workflow.Domain.Enums;
 using GeekAPI.Services.Workflow.Providers;
 using Microsoft.SemanticKernel;

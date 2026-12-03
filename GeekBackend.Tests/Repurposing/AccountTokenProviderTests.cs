@@ -1,10 +1,12 @@
 using GeekAPI.Services.Publishing.Accounts;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 using Microsoft.Extensions.Logging.Abstractions;
 using static GeekBackend.Tests.Repurposing.PlatformTestKit;
-using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
+using SocialAccountStatuses = GeekApplication.Models.Publishing.SocialAccountStatuses;
 
 namespace GeekBackend.Tests.Repurposing;
 
@@ -16,7 +18,7 @@ namespace GeekBackend.Tests.Repurposing;
 /// </summary>
 public sealed class AccountTokenProviderTests
 {
-    private static readonly Guid Tenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
+    private static readonly Guid Workspace = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
     private static readonly DateTimeOffset Now = new(2026, 12, 2, 18, 0, 0, TimeSpan.Zero);
 
     private sealed class Renewer(string platform) : IPlatformTokenRenewer
@@ -58,9 +60,9 @@ public sealed class AccountTokenProviderTests
             string platform, DateTimeOffset? accessExpires, string? refresh = "PRIVATE-REFRESH", DateTimeOffset? refreshExpires = null,
             string status = "connected", string accessToken = "PRIVATE-ACCESS")
         {
-            var owner = new TokenOwner(Tenant, platform, "ACC1");
+            var owner = new TokenOwner(Workspace, platform, "ACC1");
             var row = new SocialAccountTokens(
-                Guid.NewGuid(), Tenant, platform, "ACC1", "The account",
+                Guid.NewGuid(), Workspace, platform, "ACC1", "The account",
                 Protector.Seal(new SocialToken(accessToken), owner).Value!,
                 refresh is null ? null : Protector.Seal(new SocialToken(refresh), owner).Value!,
                 accessExpires, refreshExpires, status, status == SocialAccountStatuses.Connected ? null : "LinkedIn refused it.", Now.AddDays(-30), Now.AddMinutes(-5));
@@ -226,7 +228,7 @@ public sealed class AccountTokenProviderTests
 
         var usable = await rig.Provider().GetAsync(account.Id, default);
 
-        Assert.Equal(RepurposingFailureCodes.Conflict, usable.ErrorCode);
+        Assert.Equal(StoreFailureCodes.Conflict, usable.ErrorCode);
         Assert.Empty(rig.Store.Marked);
         Assert.Equal(SocialAccountStatuses.Connected, Assert.Single(rig.Store.Rows).Status);
     }

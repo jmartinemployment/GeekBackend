@@ -18,12 +18,12 @@ public static class PublishingSendingRegistration
     internal static IServiceCollection AddPublishingSenders(this IServiceCollection services)
     {
         services.AddHttpClient<LinkedInDocumentUploader>(client => client.Timeout = LinkedInDocumentUploader.Timeout).RemoveAllLoggers();
-        services.AddSingleton<IHeldPostPublisher, LinkedInPostPublisher>();
-        services.AddSingleton<IHeldPostPublisher, LinkedInCarouselPublisher>();
-        services.AddSingleton<IHeldPostPublisher, YouTubeShortPublisher>();
-        services.AddSingleton<IHeldPostPublisher, InstagramReelPublisher>();
-        services.AddSingleton<IHeldPostPublisher, FacebookReelPublisher>();
-        services.AddSingleton<HeldPostPublishers>();
+        services.AddSingleton<IPostPublisher, LinkedInPostPublisher>();
+        services.AddSingleton<IPostPublisher, LinkedInCarouselPublisher>();
+        services.AddSingleton<IPostPublisher, YouTubeShortPublisher>();
+        services.AddSingleton<IPostPublisher, InstagramReelPublisher>();
+        services.AddSingleton<IPostPublisher, FacebookReelPublisher>();
+        services.AddSingleton<PostPublishers>();
         services.AddSingleton<IScheduledWork, PostSendWork>();
         services.AddSingleton<IScheduledWork, ReelPrepareWork>();
         services.AddSingleton<IPublishSchedule, PublishSchedule>();

@@ -2,15 +2,19 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.Publishing;
-using GeekAPI.Services.Repurposing;
-using GeekAPI.Services.Repurposing.Agents;
-using GeekAPI.Services.Repurposing.Tools;
+using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Tools;
 using GeekAPI.Services.Workflow.Domain.Enums;
 using GeekAPI.Services.Workflow.Providers;
 using GeekApplication.Interfaces.ContentCreator;
-using GeekApplication.Interfaces.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using GeekBackend.Tests.Scheduling;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -30,32 +34,32 @@ public class RepurposeWorkerTests
 {
     private static readonly Guid Owner = Guid.Parse("aaaaaaaa-0000-0000-0000-00000000000a");
 
-    private sealed class Store(RepurposeWorkflow workflow) : IRepurposeWorkflowStore
+    private sealed class Store(AgentRun workflow) : IAgentRunStore
     {
-        public RepurposeWorkflow Workflow { get; private set; } = workflow;
-        public string ClaimOutcome { get; init; } = WorkflowClaimOutcomes.Claimed;
+        public AgentRun Workflow { get; private set; } = workflow;
+        public string ClaimOutcome { get; init; } = AgentRunClaimOutcomes.Claimed;
         public DateTimeOffset? HeldUntil { get; init; }
         public string? AdvanceRefusal { get; init; }
         public string? ClaimRefusal { get; init; }
         public string? FailRefusal { get; init; }
-        public List<ClaimWorkflowCommand> Claims { get; } = [];
-        public List<AdvanceWorkflowCommand> Advances { get; } = [];
-        public List<FailWorkflowCommand> Fails { get; } = [];
-        public List<ReleaseWorkflowCommand> Releases { get; } = [];
-        public CompleteWorkflowCommand? Completed { get; private set; }
+        public List<ClaimAgentRunCommand> Claims { get; } = [];
+        public List<AdvanceAgentRunCommand> Advances { get; } = [];
+        public List<FailAgentRunCommand> Fails { get; } = [];
+        public List<ReleaseAgentRunCommand> Releases { get; } = [];
+        public CompleteAgentRunCommand? Completed { get; private set; }
 
-        public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default)
+        public Task<Result<AgentRunClaim>> ClaimAsync(Guid runId, ClaimAgentRunCommand command, CancellationToken ct = default)
         {
             Claims.Add(command);
-            if (ClaimRefusal is { } code) return Task.FromResult(Result<WorkflowClaim>.Failure("GeekRepository did not answer.", code));
-            return Task.FromResult(Result<WorkflowClaim>.Success(ClaimOutcome == WorkflowClaimOutcomes.Claimed
-                ? new WorkflowClaim(ClaimOutcome, Workflow with { WorkerLockId = command.LockId }, DateTimeOffset.UtcNow.AddSeconds(command.LeaseSeconds), RepurposeWorkflowStatuses.InProgress)
-                : new WorkflowClaim(ClaimOutcome, null, HeldUntil, Workflow.Status)));
+            if (ClaimRefusal is { } code) return Task.FromResult(Result<AgentRunClaim>.Failure("GeekRepository did not answer.", code));
+            return Task.FromResult(Result<AgentRunClaim>.Success(ClaimOutcome == AgentRunClaimOutcomes.Claimed
+                ? new AgentRunClaim(ClaimOutcome, Workflow with { WorkerLockId = command.LockId }, DateTimeOffset.UtcNow.AddSeconds(command.LeaseSeconds), AgentRunStatuses.InProgress)
+                : new AgentRunClaim(ClaimOutcome, null, HeldUntil, Workflow.Status)));
         }
 
-        public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default)
+        public Task<Result<AgentRun>> AdvanceAsync(Guid runId, AdvanceAgentRunCommand command, CancellationToken ct = default)
         {
-            if (AdvanceRefusal is { } code) return Task.FromResult(Result<RepurposeWorkflow>.Failure("Refused.", code));
+            if (AdvanceRefusal is { } code) return Task.FromResult(Result<AgentRun>.Failure("Refused.", code));
             Advances.Add(command);
             Workflow = Workflow with
             {
@@ -65,68 +69,67 @@ public class RepurposeWorkerTests
                 VideoOutputs = command.VideoOutputs ?? Workflow.VideoOutputs,
                 QaReport = command.QaReport ?? Workflow.QaReport,
             };
-            return Task.FromResult(Result<RepurposeWorkflow>.Success(Workflow));
+            return Task.FromResult(Result<AgentRun>.Success(Workflow));
         }
 
-        public Task<Result<RepurposeWorkflow>> FailAsync(Guid workflowId, FailWorkflowCommand command, CancellationToken ct = default)
+        public Task<Result<AgentRun>> FailAsync(Guid runId, FailAgentRunCommand command, CancellationToken ct = default)
         {
             Fails.Add(command);
             return Task.FromResult(FailRefusal is { } code
-                ? Result<RepurposeWorkflow>.Failure("GeekRepository did not answer.", code)
-                : Result<RepurposeWorkflow>.Success(Workflow with { Status = RepurposeWorkflowStatuses.Failed }));
+                ? Result<AgentRun>.Failure("GeekRepository did not answer.", code)
+                : Result<AgentRun>.Success(Workflow with { Status = AgentRunStatuses.Failed }));
         }
 
-        public Task<Result<RepurposeWorkflow>> ReleaseAsync(Guid workflowId, ReleaseWorkflowCommand command, CancellationToken ct = default)
+        public Task<Result<AgentRun>> ReleaseAsync(Guid runId, ReleaseAgentRunCommand command, CancellationToken ct = default)
         {
             Releases.Add(command);
-            return Task.FromResult(Result<RepurposeWorkflow>.Success(Workflow));
+            return Task.FromResult(Result<AgentRun>.Success(Workflow));
         }
 
-        public Task<Result<IReadOnlyList<HeldPost>>> CompleteWithHeldPostsAsync(Guid workflowId, CompleteWorkflowCommand command, CancellationToken ct = default)
+        public Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default)
         {
             Completed = command;
-            return Task.FromResult(Result<IReadOnlyList<HeldPost>>.Success(command.Posts.Select(p => new HeldPost(
-                Guid.NewGuid(), Workflow.TenantId, workflowId, p.Platform, p.PostType, p.Title, p.BodyText, p.MediaId, p.CarouselSlides, p.Hashtags,
-                HeldPostStatuses.Draft, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)).ToList()));
+            return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Success(command.Drafts.Select(d => new AgentRunDraft(
+                Guid.NewGuid(), Workflow.WorkspaceId, runId, Workflow.Method, d.Platform, d.PostType, d.Title, d.BodyText, d.MediaId, d.CarouselSlides,
+                d.Hashtags, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)).ToList()));
         }
 
-        public Task<Result<RepurposeWorkflow>> CreateAsync(Guid tenantId, CreateRepurposeWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> GetAsync(Guid tenantId, Guid workflowId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<RepurposeWorkflow>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> CreateAsync(Guid workspaceId, CreateAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> GetAsync(Guid workspaceId, Guid runId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<AgentRun>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<RecoverableAgentRun>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> ExpireVpsWaitAsync(Guid workflowId, ExpireVpsWaitCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> ExpireVpsWaitAsync(Guid runId, ExpireVpsWaitCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public List<WaitForVpsCommand> Waits { get; } = [];
 
-        public Task<Result<RepurposeWorkflow>> WaitForVpsAsync(Guid workflowId, WaitForVpsCommand command, CancellationToken ct = default)
+        public Task<Result<AgentRun>> WaitForVpsAsync(Guid runId, WaitForVpsCommand command, CancellationToken ct = default)
         {
             Waits.Add(command);
-            Workflow = Workflow with { Status = RepurposeWorkflowStatuses.WaitingForVps, WorkerLockId = null };
-            return Task.FromResult(Result<RepurposeWorkflow>.Success(Workflow));
+            Workflow = Workflow with { Status = AgentRunStatuses.WaitingForVps, WorkerLockId = null };
+            return Task.FromResult(Result<AgentRun>.Success(Workflow));
         }
 
-        public Task<Result<RepurposeWorkflow>> ResumeAfterVpsAsync(Guid tenantId, Guid workflowId, ResumeAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposeWorkflow>> FailAfterVpsAsync(Guid tenantId, Guid workflowId, FailAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid tenantId, Guid mediaId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> ResumeAfterVpsAsync(Guid workspaceId, Guid runId, ResumeAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRun>> FailAfterVpsAsync(Guid workspaceId, Guid runId, FailAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private sealed class Tenants : IRepurposingTenantStore
+    private sealed class Workspaces : IWorkspaceStore
     {
-        public Task<Result<RepurposingTenant>> GetAsync(Guid tenantId, CancellationToken ct = default) =>
-            Task.FromResult(Result<RepurposingTenant>.Success(new RepurposingTenant(tenantId, Owner, "Geek", 1, DateTimeOffset.UtcNow)));
-        public Task<Result<RepurposingTenant>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposingTenant>> CreateAsync(CreateRepurposingTenantCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) =>
+            Task.FromResult(Result<Workspace>.Success(new Workspace(workspaceId, Owner, "Geek", 1, DateTimeOffset.UtcNow)));
+        public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private sealed class Ctas : IRepurposingCtaStore
+    private sealed class Ctas : ICtaStore
     {
-        public Task<Result<IReadOnlyList<RepurposingCta>>> ListAsync(Guid tenantId, bool activeOnly, int limit, CancellationToken ct = default) =>
-            Task.FromResult(Result<IReadOnlyList<RepurposingCta>>.Success(
-                [new RepurposingCta(Cta, tenantId, "Close review", "Offer a review of the close.", "https://site.test/review", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)]));
-        public Task<Result<RepurposingCta>> GetAsync(Guid tenantId, Guid ctaId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposingCta>> CreateAsync(Guid tenantId, SaveRepurposingCtaCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RepurposingCta>> UpdateAsync(Guid tenantId, Guid ctaId, SaveRepurposingCtaCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid ctaId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<Cta>>> ListAsync(Guid workspaceId, bool activeOnly, int limit, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<Cta>>.Success(
+                [new Cta(CtaId, workspaceId, "Close review", "Offer a review of the close.", "https://site.test/review", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)]));
+        public Task<Result<Cta>> GetAsync(Guid workspaceId, Guid ctaId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Cta>> CreateAsync(Guid workspaceId, SaveCtaCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Cta>> UpdateAsync(Guid workspaceId, Guid ctaId, SaveCtaCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid ctaId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private sealed class NoProjects : IGccOwnProjectRepository
@@ -136,65 +139,59 @@ public class RepurposeWorkerTests
     }
 
     /// <summary>A media server these runs never reach: a text run has no step on it.</summary>
-    private sealed class NoMediaServer : GeekAPI.Services.Repurposing.Media.IVpsMediaClient
+    private sealed class NoMediaServer : GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient
     {
-        public Task<Result<GeekAPI.Services.Repurposing.Media.TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<GeekAPI.Services.Repurposing.Media.ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<GeekAPI.Services.ContentCreator.MultiAgent.Media.WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueSliceAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, IReadOnlyList<GeekAPI.Services.ContentCreator.MultiAgent.Media.ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
     }
 
     /// <summary>A media server that takes every transcription; the uploads it was asked for are kept.</summary>
-    private sealed class TakingMediaServer : GeekAPI.Services.Repurposing.Media.IVpsMediaClient
+    private sealed class TakingMediaServer : GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient
     {
         public List<Guid> Queued { get; } = [];
-        public Task<Result<GeekAPI.Services.Repurposing.Media.TenantMedia>> ListAsync(Guid tenantId, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<bool>> QueueTranscriptionAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, CancellationToken ct)
+        public Task<Result<GeekAPI.Services.ContentCreator.MultiAgent.Media.WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct)
         {
             Queued.Add(mediaId);
             return Task.FromResult(Result<bool>.Success(true));
         }
 
-        public Task<Result<bool>> QueueSliceAsync(Guid tenantId, Guid workflowId, Guid stepLogId, Guid mediaId, IReadOnlyList<GeekAPI.Services.Repurposing.Media.ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> QueueSliceAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, IReadOnlyList<GeekAPI.Services.ContentCreator.MultiAgent.Media.ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private sealed class Notices : IRepurposeProgressNotifier, IPublishingNotifier
+    private sealed class Notices : IAgentRunNotifier
     {
         public List<(string Status, string Step)> Progress { get; } = [];
-        public List<Guid> Posts { get; } = [];
-        public Task WorkflowProgressAsync(Guid tenantId, Guid workflowId, string status, string currentStep, long? stepLogSeq, CancellationToken ct)
+        public Task RunProgressAsync(Guid workspaceId, Guid runId, string status, string currentStep, long? stepLogSeq, CancellationToken ct)
         {
             lock (Progress) Progress.Add((status, currentStep));
             return Task.CompletedTask;
         }
-        public Task MediaStoredAsync(Guid tenantId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
-        public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct)
-        {
-            lock (Posts) Posts.Add(postId);
-            return Task.CompletedTask;
-        }
-
-        public Task PostRemovedAsync(Guid workspaceId, Guid postId, CancellationToken ct) => throw new NotSupportedException();
+        public Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
+        public Task DraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
+        public Task DraftRemovedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private static RepurposeWorkflow TextWorkflow(string step, RepurposeOutputs? stored = null) => new(
-        Guid.NewGuid(), Tenant, RepurposeSourceTypes.Text, null, null, null, null, SourceText, "Closing faster",
-        RepurposeWorkflowStatuses.Queued, step,
+    private static AgentRun TextWorkflow(string step, RepurposeOutputs? stored = null) => new(
+        Guid.NewGuid(), WorkspaceId, AgentRunMethods.Repurpose, AgentRunSourceTypes.Text, null, null, null, null, SourceText, "Closing faster",
+        AgentRunStatuses.Queued, step,
         stored?.Brief is null ? null : stored.BriefJson(), stored?.Post is null ? null : stored.EditorialJson(), stored?.Script is null ? null : stored.VideoJson(),
         null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
 
     private static readonly RepurposeWorkerSettings Settings = new(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1);
 
     private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(
-        Store store, RoutedModel model, GeekAPI.Services.Repurposing.Media.IVpsMediaClient? media = null, TimeProvider? clock = null, Stops? stops = null)
+        Store store, RoutedModel model, GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient? media = null, TimeProvider? clock = null, Stops? stops = null)
     {
         var (orchestrator, _) = Build(model);
         var notices = new Notices();
         var processor = new RepurposeWorkflowProcessor(
-            store, new Tenants(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
+            store, new Workspaces(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
-            new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices, notices,
+            new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
             Settings, clock ?? TimeProvider.System, stops ?? new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
         return (processor, notices);
     }
@@ -213,7 +210,7 @@ public class RepurposeWorkerTests
             .On(RepurposeSpecialists.Script, RoutedModel.Submit(ScriptJson))
             .On(RepurposeSpecialists.Post, RoutedModel.Submit(PostJson))
             .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(CarouselJson));
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent));
+        var store = new Store(TextWorkflow(AgentRunSteps.IngestionAgent));
         var (processor, notices) = Processor(store, model);
 
         var outcome = await processor.ProcessAsync(store.Workflow.Id, default);
@@ -221,33 +218,32 @@ public class RepurposeWorkerTests
         Assert.Null(outcome.LookAgainAt);
         Assert.Empty(store.Fails);
         Assert.Equal(
-            [(RepurposeWorkflowSteps.IngestionAgent, RepurposeWorkflowSteps.ParallelGeneration),
-             (RepurposeWorkflowSteps.ParallelGeneration, RepurposeWorkflowSteps.ChannelQaAgent),
-             (RepurposeWorkflowSteps.ChannelQaAgent, RepurposeWorkflowSteps.PlannerInsertion)],
+            [(AgentRunSteps.IngestionAgent, AgentRunSteps.ParallelGeneration),
+             (AgentRunSteps.ParallelGeneration, AgentRunSteps.ChannelQaAgent),
+             (AgentRunSteps.ChannelQaAgent, AgentRunSteps.PlannerInsertion)],
             store.Advances.Select(a => (a.FromStep, a.ToStep)));
         Assert.NotNull(store.Advances[0].ContentBrief);
         Assert.Null(store.Advances[0].EditorialOutputs);
         Assert.True(store.Advances[2].QaReport!.Value.GetProperty("passed").GetBoolean());
 
-        var posts = store.Completed!.Posts;
-        Assert.Equal([HeldPostTypes.Article, HeldPostTypes.AuthorityPost, HeldPostTypes.CarouselPdf, HeldPostTypes.ShortScript], posts.Select(p => p.PostType));
+        var posts = store.Completed!.Drafts;
+        Assert.Equal([PostTypes.Article, PostTypes.AuthorityPost, PostTypes.CarouselPdf, PostTypes.ShortScript], posts.Select(p => p.PostType));
         Assert.EndsWith("Close review", posts[0].BodyText, StringComparison.Ordinal);
         Assert.Equal("Why the close drags", posts[0].Title);
         Assert.Equal(["accounting", "monthEnd", "finance"], posts[1].Hashtags!.Value.EnumerateArray().Select(t => t.GetString()));
         Assert.Equal(6, posts[2].CarouselSlides!.Value.GetArrayLength());
         Assert.StartsWith("Hook: Your close takes 9 days.", posts[3].BodyText, StringComparison.Ordinal);
-        Assert.Equal(4, notices.Posts.Count);
-        Assert.Equal((RepurposeWorkflowStatuses.Completed, RepurposeWorkflowSteps.Done), notices.Progress[^1]);
+        Assert.Equal((AgentRunStatuses.Completed, AgentRunSteps.Done), notices.Progress[^1]);
     }
 
     [Fact]
     public void The_cta_frozen_at_qa_is_what_the_article_draft_closes_on()
     {
         var stored = Written();
-        stored.Cta = new ChosenCta(Cta.ToString(), "Book the close review", "https://site.test/review");
-        var workflow = TextWorkflow(RepurposeWorkflowSteps.PlannerInsertion, stored);
+        stored.Cta = new ChosenCta(CtaId.ToString(), "Book the close review", "https://site.test/review");
+        var workflow = TextWorkflow(AgentRunSteps.PlannerInsertion, stored);
 
-        var posts = RepurposeWorkflowProcessor.PostsOf(workflow, RepurposeOutputs.From(workflow));
+        var posts = RepurposeWorkflowProcessor.DraftsOf(workflow, RepurposeOutputs.From(workflow));
 
         Assert.EndsWith("Book the close review", posts[0].BodyText, StringComparison.Ordinal);
     }
@@ -261,24 +257,24 @@ public class RepurposeWorkerTests
             .On(RepurposeSpecialists.Orchestrator, RoutedModel.Turn(Delegate(RepurposeSpecialists.ChannelQa)), RoutedModel.Turn(Revise(RepurposeSpecialists.Post)), RoutedModel.Submit(Done))
             .On(RepurposeSpecialists.ChannelQa, RoutedModel.Submit("""{"revisions":[{"agent":"linkedin_post_agent","instructions":"Use a full stop."}]}"""))
             .On(RepurposeSpecialists.Post, RoutedModel.Submit(BadPostJson));
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.ChannelQaAgent, stored));
+        var store = new Store(TextWorkflow(AgentRunSteps.ChannelQaAgent, stored));
         var (processor, notices) = Processor(store, model);
 
         await processor.ProcessAsync(store.Workflow.Id, default);
 
         var fail = Assert.Single(store.Fails);
-        Assert.Equal(RepurposeWorkflowSteps.ChannelQaAgent, fail.FailureStep);
+        Assert.Equal(AgentRunSteps.ChannelQaAgent, fail.FailureStep);
         Assert.Contains("after their one revision", fail.Error, StringComparison.Ordinal);
         Assert.Contains("linkedin_post_agent em_dash", fail.Error, StringComparison.Ordinal);
         Assert.Empty(store.Advances);
         Assert.Null(store.Completed);
-        Assert.Equal(RepurposeWorkflowStatuses.Failed, notices.Progress[^1].Status);
+        Assert.Equal(AgentRunStatuses.Failed, notices.Progress[^1].Status);
     }
 
     [Fact]
     public async Task A_lock_lost_at_a_write_stops_the_run_without_writing_a_failure()
     {
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.ChannelQaAgent, Written())) { AdvanceRefusal = RepurposingFailureCodes.LockLost };
+        var store = new Store(TextWorkflow(AgentRunSteps.ChannelQaAgent, Written())) { AdvanceRefusal = StoreFailureCodes.LockLost };
         var (processor, _) = Processor(store, new RoutedModel());
 
         await processor.ProcessAsync(store.Workflow.Id, default);
@@ -292,7 +288,7 @@ public class RepurposeWorkerTests
     {
         var until = DateTimeOffset.UtcNow.AddSeconds(42);
         var model = new RoutedModel();
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent)) { ClaimOutcome = WorkflowClaimOutcomes.Held, HeldUntil = until };
+        var store = new Store(TextWorkflow(AgentRunSteps.IngestionAgent)) { ClaimOutcome = AgentRunClaimOutcomes.Held, HeldUntil = until };
         var (processor, _) = Processor(store, model);
 
         var outcome = await processor.ProcessAsync(store.Workflow.Id, default);
@@ -313,7 +309,7 @@ public class RepurposeWorkerTests
                 await Task.Delay(Timeout.Infinite, ct);
                 throw new InvalidOperationException("Unreachable.");
             });
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent));
+        var store = new Store(TextWorkflow(AgentRunSteps.IngestionAgent));
         var (processor, _) = Processor(store, model);
         using var stopping = new CancellationTokenSource();
 
@@ -330,14 +326,14 @@ public class RepurposeWorkerTests
     [Fact]
     public async Task A_video_run_at_its_transcription_is_handed_to_the_media_server_and_the_worker_lets_go()
     {
-        var run = TextWorkflow(RepurposeWorkflowSteps.VpsTranscription) with { SourceType = RepurposeSourceTypes.Video, SourceMediaId = Guid.NewGuid() };
+        var run = TextWorkflow(AgentRunSteps.VpsTranscription) with { SourceType = AgentRunSourceTypes.Video, SourceMediaId = Guid.NewGuid() };
         var store = new Store(run);
         var server = new TakingMediaServer();
         var (processor, _) = Processor(store, new RoutedModel(), server);
 
         await processor.ProcessAsync(store.Workflow.Id, default);
 
-        Assert.Equal(RepurposeWorkflowSteps.VpsTranscription, Assert.Single(store.Waits).Step);
+        Assert.Equal(AgentRunSteps.VpsTranscription, Assert.Single(store.Waits).Step);
         Assert.Equal(run.SourceMediaId, Assert.Single(server.Queued));
         Assert.Empty(store.Fails);
         Assert.Empty(store.Releases);
@@ -346,7 +342,7 @@ public class RepurposeWorkerTests
     [Fact]
     public async Task A_video_run_at_its_cutting_with_no_shorts_fails_saying_so_and_sends_no_job()
     {
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.VpsFfmpegSlicing) with { SourceType = RepurposeSourceTypes.Video, SourceMediaId = Guid.NewGuid() });
+        var store = new Store(TextWorkflow(AgentRunSteps.VpsFfmpegSlicing) with { SourceType = AgentRunSourceTypes.Video, SourceMediaId = Guid.NewGuid() });
         var server = new TakingMediaServer();
         var (processor, _) = Processor(store, new RoutedModel(), server);
 
@@ -392,7 +388,7 @@ public class RepurposeWorkerTests
                 await Task.Delay(Timeout.Infinite, ct);
                 throw new InvalidOperationException("Unreachable.");
             });
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent));
+        var store = new Store(TextWorkflow(AgentRunSteps.IngestionAgent));
         var (processor, _) = Processor(store, model);
         using var stopping = new CancellationTokenSource();
 
@@ -419,7 +415,7 @@ public class RepurposeWorkerTests
                 throw new InvalidOperationException("Unreachable.");
             });
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent));
+        var store = new Store(TextWorkflow(AgentRunSteps.IngestionAgent));
         var (processor, notices) = Processor(store, model, clock: clock);
 
         var run = processor.ProcessAsync(store.Workflow.Id, default);
@@ -431,18 +427,18 @@ public class RepurposeWorkerTests
 
         var fail = Assert.Single(store.Fails);
         Assert.Equal(
-            (RepurposeWorkflowSteps.IngestionAgent, "The ingestion_agent phase was still running after 45 minutes, its limit, so it was stopped."),
+            (AgentRunSteps.IngestionAgent, "The ingestion_agent phase was still running after 45 minutes, its limit, so it was stopped."),
             (fail.FailureStep, fail.Error));
         Assert.Empty(store.Advances);
         Assert.Empty(store.Releases);
-        Assert.Equal(RepurposeWorkflowStatuses.Failed, notices.Progress[^1].Status);
+        Assert.Equal(AgentRunStatuses.Failed, notices.Progress[^1].Status);
     }
 
     [Fact]
     public async Task A_claim_geekrepository_answers_with_an_error_stops_geekapi_and_runs_nothing()
     {
         var model = new RoutedModel();
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent)) { ClaimRefusal = RepurposingFailureCodes.StoreUnavailable };
+        var store = new Store(TextWorkflow(AgentRunSteps.IngestionAgent)) { ClaimRefusal = StoreFailureCodes.StoreUnavailable };
         var stops = new Stops();
         var (processor, _) = Processor(store, model, stops: stops);
 
@@ -458,9 +454,9 @@ public class RepurposeWorkerTests
     [Fact]
     public async Task A_failure_geekrepository_cannot_write_stops_geekapi_and_sets_no_timer()
     {
-        var store = new Store(TextWorkflow(RepurposeWorkflowSteps.IngestionAgent) with { CurrentStep = "no_such_step" })
+        var store = new Store(TextWorkflow(AgentRunSteps.IngestionAgent) with { CurrentStep = "no_such_step" })
         {
-            FailRefusal = RepurposingFailureCodes.StoreUnavailable,
+            FailRefusal = StoreFailureCodes.StoreUnavailable,
         };
         var stops = new Stops();
         var (processor, _) = Processor(store, new RoutedModel(), stops: stops);
@@ -483,7 +479,7 @@ public class RepurposeWorkerTests
 
         Assert.Equal(TimeSpan.FromMinutes(45), settings.PhaseLimit);
         Assert.Equal(47 * 60, settings.LeaseSeconds);
-        Assert.InRange(settings.LeaseSeconds, RepurposingLimits.MinLeaseSeconds, RepurposingLimits.MaxLeaseSeconds);
+        Assert.InRange(settings.LeaseSeconds, StoreLimits.MinLeaseSeconds, StoreLimits.MaxLeaseSeconds);
         Assert.Throws<InvalidOperationException>(() => new RepurposeWorkerSettings(TimeSpan.FromMinutes(59), TimeSpan.Zero, 1));
         Assert.Throws<InvalidOperationException>(() => new RepurposeWorkerSettings(TimeSpan.Zero, TimeSpan.Zero, 1));
     }
@@ -528,7 +524,7 @@ public class RepurposeWorkerTests
     private static ToolTurnReply Reply(string name, string args) =>
         new(null, [new LlmToolCall(Guid.NewGuid().ToString("N"), name, args)], "gpt-4.1", 1, 1, "tool_calls");
 
-    private static AgentRunInput Input() => new(Guid.NewGuid(), "lock", RepurposeWorkflowSteps.ParallelGeneration, 1, JsonDocument.Parse("{}").RootElement, "Write.", null);
+    private static AgentRunInput Input() => new(Guid.NewGuid(), "lock", AgentRunSteps.ParallelGeneration, 1, JsonDocument.Parse("{}").RootElement, "Write.", null);
 
     [Fact]
     public async Task Slides_sent_as_the_model_writes_them_are_read_by_name()
@@ -571,9 +567,9 @@ public class RepurposeWorkerTests
         Assert.Throws<ToolRefusedException>(() => source.ReadSource(SourceText.Length, 10));
 
         var ctas = JsonDocument.Parse(new CtaTools(
-            [new RepurposingCta(Cta, Tenant, "Close review", "Offer a review.", "https://site.test/review", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)]).ListCtas()).RootElement;
+            [new Cta(CtaId, WorkspaceId, "Close review", "Offer a review.", "https://site.test/review", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)]).ListCtas()).RootElement;
         var listed = ctas.GetProperty("ctas")[0];
-        Assert.Equal(Cta.ToString(), listed.GetProperty("id").GetString());
+        Assert.Equal(CtaId.ToString(), listed.GetProperty("id").GetString());
         Assert.False(listed.TryGetProperty("targetUrl", out _));
 
         var brief = new BriefTools(Written().Brief!, SourceText);

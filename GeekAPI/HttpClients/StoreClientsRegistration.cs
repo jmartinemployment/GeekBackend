@@ -1,0 +1,38 @@
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+
+namespace GeekAPI.HttpClients;
+
+public static class StoreClientsRegistration
+{
+    /// <summary>
+    /// The workspace, Content Creator run and Publishing stores over the GeekRepository client: one client of each per request, each
+    /// serving the store interfaces of its area.
+    /// </summary>
+    public static IServiceCollection AddStoreClients(this IServiceCollection services)
+    {
+        services.AddScoped(sp => new HttpWorkspaceStores(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+            sp.GetRequiredService<ILogger<HttpWorkspaceStores>>()));
+        services.AddScoped<IWorkspaceStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
+        services.AddScoped<IMediaReferenceStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
+
+        services.AddScoped(sp => new HttpAgentRunStores(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+            sp.GetRequiredService<ILogger<HttpAgentRunStores>>()));
+        services.AddScoped<IAgentRunStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
+        services.AddScoped<IAgentRunStepStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
+        services.AddScoped<IAgentRunDraftStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
+        services.AddScoped<ICtaStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
+
+        services.AddScoped(sp => new HttpPublishingStores(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+            sp.GetRequiredService<ILogger<HttpPublishingStores>>()));
+        services.AddScoped<IPostStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<IPostSendingStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<ISocialAccountStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<IConnectChoiceStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        return services;
+    }
+}

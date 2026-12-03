@@ -1,10 +1,14 @@
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
-using SocialAccount = GeekApplication.Models.Repurposing.SocialAccount;
-using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
-using ConnectSocialAccountCommand = GeekApplication.Models.Repurposing.ConnectSocialAccountCommand;
+using SocialAccount = GeekApplication.Models.Publishing.SocialAccount;
+using SocialAccountStatuses = GeekApplication.Models.Publishing.SocialAccountStatuses;
+using ConnectSocialAccountCommand = GeekApplication.Models.Publishing.ConnectSocialAccountCommand;
 
 namespace GeekAPI.Services.Publishing.Accounts;
 
@@ -27,16 +31,16 @@ public sealed record ConnectOutcome(
 public sealed record ConnectChoiceOffer(Guid ChoiceId, string Platform, DateTimeOffset ExpiresAt, IReadOnlyList<ConnectChoiceView> Accounts);
 
 /// <summary>
-/// A disconnected account: its scheduled posts moved back to draft, and whether the platform was told to withdraw Geek-Social-v2's
+/// A disconnected account: its scheduled posts deleted with it (their drafts stay), and whether the platform was told to withdraw Geek-Social-v2's
 /// access. <see cref="AccessRevoked"/> is null where the platform has nothing to withdraw, false with <see cref="AccessNote"/> saying
 /// why when the account is gone here but the platform was not told, and true when the platform confirmed it.
 /// </summary>
 public sealed record DisconnectOutcome(
-    Guid AccountId, string Platform, string DisplayName, IReadOnlyList<Guid> UnscheduledPostIds, bool? AccessRevoked, string? AccessNote);
+    Guid AccountId, string Platform, string DisplayName, IReadOnlyList<Guid> RemovedPostIds, bool? AccessRevoked, string? AccessNote);
 
 /// <summary>
-/// Connecting a tenant's own accounts (plan, Step 6 "Connecting"), copied from GeekSocial's <c>SocialConnectService</c> and wired to
-/// Geek-Social-v2's store: start (the platform's sign-in address, with a state only this tenant can finish), complete (the code traded
+/// Connecting a workspace's own accounts (plan, Step 6 "Connecting"), copied from GeekSocial's <c>SocialConnectService</c> and wired to
+/// Geek-Social-v2's store: start (the platform's sign-in address, with a state only this workspace can finish), complete (the code traded
 /// for the accounts the login reaches; one is connected at once, several are offered to choose from), choose, and disconnect. A token
 /// leaves this class only sealed: to the accounts store by <see cref="PublishingTokenProtector"/>, or, while the person chooses, to
 /// the choices store inside the <see cref="ConnectChoiceSealer"/>'s ciphertext. The browser is given a choice's id, never the offer.
@@ -56,20 +60,20 @@ public sealed class AccountConnectService(
     public (string Error, string Code)? Unavailable(string? platform)
     {
         if (!settings.Configured)
-            return (PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return (PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
         if (connectors.For(platform) is not { } connector)
-            return ($"Geek-Social-v2 connects {string.Join(", ", SocialAccountPlatforms.All)} accounts.", RepurposingFailureCodes.InvalidRequest);
-        return connector.Missing() is { } missing ? (missing, RepurposingFailureCodes.NotConfigured) : null;
+            return ($"Geek-Social-v2 connects {string.Join(", ", SocialAccountPlatforms.All)} accounts.", StoreFailureCodes.InvalidRequest);
+        return connector.Missing() is { } missing ? (missing, StoreFailureCodes.NotConfigured) : null;
     }
 
-    /// <summary>The platform's sign-in address for <paramref name="tenantId"/>, returning to the web app's callback page for it.</summary>
-    public Result<Uri> Start(Guid tenantId, string platform)
+    /// <summary>The platform's sign-in address for <paramref name="workspaceId"/>, returning to the web app's callback page for it.</summary>
+    public Result<Uri> Start(Guid workspaceId, string platform)
     {
         if (Unavailable(platform) is { } unavailable)
             return Result<Uri>.Failure(unavailable.Error, unavailable.Code);
 
         var connector = connectors.For(platform)!;
-        var issued = states.Issue(tenantId, platform, connector.UsesPkce);
+        var issued = states.Issue(workspaceId, platform, connector.UsesPkce);
         if (!issued.IsSuccess)
             return Result<Uri>.Failure(issued.Error!, issued.ErrorCode!);
 
@@ -80,19 +84,19 @@ public sealed class AccountConnectService(
     }
 
     /// <summary>
-    /// Finishes a sign-in. The state must be one <see cref="Start"/> issued to this tenant for this platform, within its lifetime. A
+    /// Finishes a sign-in. The state must be one <see cref="Start"/> issued to this workspace for this platform, within its lifetime. A
     /// login that offers one account connects it; one that offers several is sealed and held in GeekRepository, and answered as the
     /// accounts to choose from and the held choice's id.
     /// </summary>
-    public async Task<Result<ConnectOutcome>> CompleteAsync(Guid tenantId, string platform, string? code, string? state, CancellationToken ct)
+    public async Task<Result<ConnectOutcome>> CompleteAsync(Guid workspaceId, string platform, string? code, string? state, CancellationToken ct)
     {
         if (Unavailable(platform) is { } unavailable)
             return Result<ConnectOutcome>.Failure(unavailable.Error, unavailable.Code);
         if (string.IsNullOrWhiteSpace(code))
-            return Result<ConnectOutcome>.Failure("The platform sent no code, so nothing was connected. Start the connection again.", RepurposingFailureCodes.InvalidRequest);
+            return Result<ConnectOutcome>.Failure("The platform sent no code, so nothing was connected. Start the connection again.", StoreFailureCodes.InvalidRequest);
 
         var connector = connectors.For(platform)!;
-        var verifier = states.Open(state, tenantId, platform, connector.UsesPkce);
+        var verifier = states.Open(state, workspaceId, platform, connector.UsesPkce);
         if (!verifier.IsSuccess)
         {
             logger.LogWarning("A {Platform} connect was refused at its state: {Code}.", platform, verifier.ErrorCode);
@@ -115,24 +119,24 @@ public sealed class AccountConnectService(
 
         if (offers.Count == 1)
         {
-            var connected = await ConnectAllAsync(tenantId, offers, ct).ConfigureAwait(false);
+            var connected = await ConnectAllAsync(workspaceId, offers, ct).ConfigureAwait(false);
             return connected.IsSuccess
                 ? Result<ConnectOutcome>.Success(new ConnectOutcome(connected.Value!, [], null, null, notices))
                 : Result<ConnectOutcome>.Failure(connected.Error!, connected.ErrorCode!);
         }
 
-        var sealedChoice = choices.Seal(tenantId, platform, offers);
+        var sealedChoice = choices.Seal(workspaceId, platform, offers);
         if (!sealedChoice.IsSuccess)
             return Result<ConnectOutcome>.Failure(sealedChoice.Error!, sealedChoice.ErrorCode!);
 
-        var held = await heldChoices.HoldAsync(tenantId, new HoldConnectChoiceCommand(platform, sealedChoice.Value!.Ticket, sealedChoice.Value.ExpiresAt), ct)
+        var held = await heldChoices.HoldAsync(workspaceId, new HoldConnectChoiceCommand(platform, sealedChoice.Value!.Ticket, sealedChoice.Value.ExpiresAt), ct)
             .ConfigureAwait(false);
         if (!held.IsSuccess)
         {
             logger.LogError("A {Platform} login's {Count} accounts could not be held for the choice: {Code}. {Error}", platform, offers.Count, held.ErrorCode, held.Error);
             return Result<ConnectOutcome>.Failure(
                 $"The {offers.Count} accounts the sign-in offered could not be kept for you to choose from, so nothing was connected. Connect again. {held.Error}",
-                held.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+                held.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
         }
 
         logger.LogInformation("A {Platform} login offered {Count} accounts to choose from.", platform, offers.Count);
@@ -140,15 +144,15 @@ public sealed class AccountConnectService(
     }
 
     /// <summary>
-    /// A held choice of the tenant's, as the person sees it while choosing: its accounts' names and ids, never their tokens. Not found
+    /// A held choice of the workspace's, as the person sees it while choosing: its accounts' names and ids, never their tokens. Not found
     /// once it is made or has lapsed.
     /// </summary>
-    public async Task<Result<ConnectChoiceOffer>> ChoiceAsync(Guid tenantId, Guid choiceId, CancellationToken ct)
+    public async Task<Result<ConnectChoiceOffer>> ChoiceAsync(Guid workspaceId, Guid choiceId, CancellationToken ct)
     {
         if (!settings.Configured)
-            return Result<ConnectChoiceOffer>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<ConnectChoiceOffer>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
 
-        var opened = await OpenHeldAsync(tenantId, choiceId, null, ct).ConfigureAwait(false);
+        var opened = await OpenHeldAsync(workspaceId, choiceId, null, ct).ConfigureAwait(false);
         return opened.IsSuccess
             ? Result<ConnectChoiceOffer>.Success(new ConnectChoiceOffer(choiceId, opened.Value!.Held.Platform, opened.Value.Held.ExpiresAt, Views(opened.Value.Offers)))
             : Result<ConnectChoiceOffer>.Failure(opened.Error!, opened.ErrorCode!);
@@ -160,18 +164,18 @@ public sealed class AccountConnectService(
     /// racing it, finds nothing. The accounts are connected in the order the platform listed them.
     /// </summary>
     public async Task<Result<ConnectOutcome>> ChooseAsync(
-        Guid tenantId, string platform, Guid? choiceId, IReadOnlyList<string>? chosenIds, CancellationToken ct)
+        Guid workspaceId, string platform, Guid? choiceId, IReadOnlyList<string>? chosenIds, CancellationToken ct)
     {
         if (Unavailable(platform) is { } unavailable)
             return Result<ConnectOutcome>.Failure(unavailable.Error, unavailable.Code);
         if (choiceId is not { } id || id == Guid.Empty)
-            return Result<ConnectOutcome>.Failure("The choice of accounts is required.", RepurposingFailureCodes.InvalidRequest);
+            return Result<ConnectOutcome>.Failure("The choice of accounts is required.", StoreFailureCodes.InvalidRequest);
 
         var chosen = (chosenIds ?? []).Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct(StringComparer.Ordinal).ToList();
         if (chosen.Count == 0)
-            return Result<ConnectOutcome>.Failure("Choose at least one account to connect.", RepurposingFailureCodes.InvalidRequest);
+            return Result<ConnectOutcome>.Failure("Choose at least one account to connect.", StoreFailureCodes.InvalidRequest);
 
-        var opened = await OpenHeldAsync(tenantId, id, platform, ct).ConfigureAwait(false);
+        var opened = await OpenHeldAsync(workspaceId, id, platform, ct).ConfigureAwait(false);
         if (!opened.IsSuccess)
             return Result<ConnectOutcome>.Failure(opened.Error!, opened.ErrorCode!);
 
@@ -181,14 +185,14 @@ public sealed class AccountConnectService(
         {
             return Result<ConnectOutcome>.Failure(
                 $"{string.Join(", ", unknown)} {(unknown.Count == 1 ? "was" : "were")} not among the accounts this login offered, so nothing was connected.",
-                RepurposingFailureCodes.InvalidRequest);
+                StoreFailureCodes.InvalidRequest);
         }
 
-        var taken = await heldChoices.TakeAsync(tenantId, id, ct).ConfigureAwait(false);
+        var taken = await heldChoices.TakeAsync(workspaceId, id, ct).ConfigureAwait(false);
         if (!taken.IsSuccess)
-            return Result<ConnectOutcome>.Failure(taken.Error!, taken.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+            return Result<ConnectOutcome>.Failure(taken.Error!, taken.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
-        var connected = await ConnectAllAsync(tenantId, offers.Where(o => chosen.Contains(o.PlatformAccountId)).ToList(), ct).ConfigureAwait(false);
+        var connected = await ConnectAllAsync(workspaceId, offers.Where(o => chosen.Contains(o.PlatformAccountId)).ToList(), ct).ConfigureAwait(false);
         return connected.IsSuccess
             ? Result<ConnectOutcome>.Success(new ConnectOutcome(connected.Value!, [], null, null, []))
             : Result<ConnectOutcome>.Failure(connected.Error!, connected.ErrorCode!);
@@ -199,20 +203,20 @@ public sealed class AccountConnectService(
     /// found as the store answers it; an offer GeekAPI cannot open (sealed under another key, or altered) is refused with the reason.
     /// </summary>
     private async Task<Result<(HeldConnectChoice Held, IReadOnlyList<ConnectOffer> Offers)>> OpenHeldAsync(
-        Guid tenantId, Guid choiceId, string? platform, CancellationToken ct)
+        Guid workspaceId, Guid choiceId, string? platform, CancellationToken ct)
     {
-        var held = await heldChoices.GetAsync(tenantId, choiceId, ct).ConfigureAwait(false);
+        var held = await heldChoices.GetAsync(workspaceId, choiceId, ct).ConfigureAwait(false);
         if (!held.IsSuccess)
-            return Result<(HeldConnectChoice, IReadOnlyList<ConnectOffer>)>.Failure(held.Error!, held.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+            return Result<(HeldConnectChoice, IReadOnlyList<ConnectOffer>)>.Failure(held.Error!, held.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
         var choice = held.Value!;
         if (platform is not null && !string.Equals(choice.Platform, platform, StringComparison.Ordinal))
         {
             return Result<(HeldConnectChoice, IReadOnlyList<ConnectOffer>)>.Failure(
-                $"This choice of accounts was offered for {choice.Platform}, not {platform}. Connect again.", RepurposingFailureCodes.InvalidRequest);
+                $"This choice of accounts was offered for {choice.Platform}, not {platform}. Connect again.", StoreFailureCodes.InvalidRequest);
         }
 
-        var opened = choices.Open(choice.SealedOffers, tenantId, choice.Platform);
+        var opened = choices.Open(choice.SealedOffers, workspaceId, choice.Platform);
         if (!opened.IsSuccess)
         {
             logger.LogWarning("A held {Platform} choice of accounts could not be opened: {Code}.", choice.Platform, opened.ErrorCode);
@@ -226,45 +230,45 @@ public sealed class AccountConnectService(
         offers.Select(o => new ConnectChoiceView(o.PlatformAccountId, o.DisplayName)).ToList();
 
     /// <summary>
-    /// Disconnects one of the tenant's accounts: its tokens are read first, then the store deletes it and moves its scheduled posts
-    /// back to draft (a conflict while one of its posts is being sent, and then nothing is revoked), and only then is the platform
+    /// Disconnects one of the workspace's accounts: its tokens are read first, then the store deletes it with its scheduled posts,
+    /// their drafts kept (a conflict while one of its posts is being sent, and then nothing is revoked), and only then is the platform
     /// told to withdraw Geek-Social-v2's access, where it has a way (Google). A platform that cannot be told does not undo the
     /// disconnect; the outcome says the account is gone here and the platform was not told, and why.
     /// </summary>
-    public async Task<Result<DisconnectOutcome>> DisconnectAsync(Guid tenantId, Guid accountId, CancellationToken ct)
+    public async Task<Result<DisconnectOutcome>> DisconnectAsync(Guid workspaceId, Guid accountId, CancellationToken ct)
     {
         if (!settings.Configured)
-            return Result<DisconnectOutcome>.Failure(PublishingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+            return Result<DisconnectOutcome>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
 
-        var tokens = await accounts.GetTokensAsync(tenantId, accountId, ct).ConfigureAwait(false);
+        var tokens = await accounts.GetTokensAsync(workspaceId, accountId, ct).ConfigureAwait(false);
         if (!tokens.IsSuccess)
-            return Result<DisconnectOutcome>.Failure(tokens.Error!, tokens.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+            return Result<DisconnectOutcome>.Failure(tokens.Error!, tokens.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
-        var disconnected = await accounts.DisconnectAsync(tenantId, accountId, ct).ConfigureAwait(false);
+        var disconnected = await accounts.DisconnectAsync(workspaceId, accountId, ct).ConfigureAwait(false);
         if (!disconnected.IsSuccess)
-            return Result<DisconnectOutcome>.Failure(disconnected.Error!, disconnected.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+            return Result<DisconnectOutcome>.Failure(disconnected.Error!, disconnected.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
         var account = tokens.Value!;
-        var (revoked, note) = await RevokeAsync(tenantId, account, ct).ConfigureAwait(false);
+        var (revoked, note) = await RevokeAsync(workspaceId, account, ct).ConfigureAwait(false);
         logger.LogInformation(
-            "Account {AccountId} ({Platform}) was disconnected; {Count} scheduled post(s) went back to draft; access withdrawn at the platform: {Revoked}.",
-            accountId, account.Platform, disconnected.Value!.UnscheduledPostIds.Count, revoked?.ToString() ?? "nothing to withdraw");
+            "Account {AccountId} ({Platform}) was disconnected; {Count} scheduled post(s) were deleted with it, their drafts kept; access withdrawn at the platform: {Revoked}.",
+            accountId, account.Platform, disconnected.Value!.RemovedPostIds.Count, revoked?.ToString() ?? "nothing to withdraw");
         return Result<DisconnectOutcome>.Success(new DisconnectOutcome(
-            accountId, account.Platform, account.DisplayName, disconnected.Value.UnscheduledPostIds, revoked, note));
+            accountId, account.Platform, account.DisplayName, disconnected.Value.RemovedPostIds, revoked, note));
     }
 
     /// <summary>
     /// Seals and stores each offer in turn. A refused one stops the rest, and the failure says which account it was, how many were
     /// stored before it and how many after it were not tried, so a partial connect never reads as one that did nothing.
     /// </summary>
-    private async Task<Result<IReadOnlyList<SocialAccount>>> ConnectAllAsync(Guid tenantId, IReadOnlyList<ConnectOffer> offers, CancellationToken ct)
+    private async Task<Result<IReadOnlyList<SocialAccount>>> ConnectAllAsync(Guid workspaceId, IReadOnlyList<ConnectOffer> offers, CancellationToken ct)
     {
         var stored = new List<SocialAccount>();
         for (var i = 0; i < offers.Count; i++)
         {
             var offer = offers[i];
             var accountId = offer.PlatformAccountId.Trim();
-            var owner = new TokenOwner(tenantId, offer.Platform, accountId);
+            var owner = new TokenOwner(workspaceId, offer.Platform, accountId);
             var access = protector.Seal(offer.AccessToken, owner);
             if (!access.IsSuccess)
                 return Stopped(access.Error!, access.ErrorCode!, offer, stored.Count, offers.Count - i - 1);
@@ -278,7 +282,7 @@ public sealed class AccountConnectService(
                 refresh = sealedRefresh.Value;
             }
 
-            var connected = await accounts.ConnectAsync(tenantId, new ConnectSocialAccountCommand(
+            var connected = await accounts.ConnectAsync(workspaceId, new ConnectSocialAccountCommand(
                 offer.Platform,
                 accountId,
                 offer.DisplayName,
@@ -289,7 +293,7 @@ public sealed class AccountConnectService(
             if (!connected.IsSuccess)
             {
                 logger.LogError("A connected {Platform} account could not be stored: {Code}. {Error}", offer.Platform, connected.ErrorCode, connected.Error);
-                return Stopped(connected.Error!, connected.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable, offer, stored.Count, offers.Count - i - 1);
+                return Stopped(connected.Error!, connected.ErrorCode ?? StoreFailureCodes.StoreUnavailable, offer, stored.Count, offers.Count - i - 1);
             }
 
             stored.Add(connected.Value!);
@@ -308,10 +312,10 @@ public sealed class AccountConnectService(
 
     /// <summary>
     /// Withdraws Geek-Social-v2's access at the platform where it has a way. One Google sign-in can be stored for several channels the
-    /// tenant connected from the same login, so while another of them holds the same sign-in it is kept, and the note names that
+    /// workspace connected from the same login, so while another of them holds the same sign-in it is kept, and the note names that
     /// account: withdrawing it would cut that one off too. Null where there is nothing to withdraw.
     /// </summary>
-    private async Task<(bool? Revoked, string? Note)> RevokeAsync(Guid tenantId, SocialAccountTokens account, CancellationToken ct)
+    private async Task<(bool? Revoked, string? Note)> RevokeAsync(Guid workspaceId, SocialAccountTokens account, CancellationToken ct)
     {
         if (connectors.RevokerFor(account.Platform) is not { } revoker)
             return (null, null);
@@ -328,14 +332,14 @@ public sealed class AccountConnectService(
             return (false, $"The account's sign-in could not be opened to withdraw it at the platform. {token.Error}");
         }
 
-        var others = await accounts.ListAsync(tenantId, ct).ConfigureAwait(false);
+        var others = await accounts.ListAsync(workspaceId, ct).ConfigureAwait(false);
         if (!others.IsSuccess)
             return (false, $"Whether another account uses the same sign-in could not be checked, so access was not withdrawn. {others.Error}");
 
         var sharing = new List<string>();
         foreach (var other in others.Value!.Where(o => o.Id != account.Id && o.Platform == account.Platform && o.Status == SocialAccountStatuses.Connected))
         {
-            var otherTokens = await accounts.GetTokensAsync(tenantId, other.Id, ct).ConfigureAwait(false);
+            var otherTokens = await accounts.GetTokensAsync(workspaceId, other.Id, ct).ConfigureAwait(false);
             if (!otherTokens.IsSuccess)
                 return (false, $"Whether {other.DisplayName} uses the same sign-in could not be checked, so access was not withdrawn. {otherTokens.Error}");
 

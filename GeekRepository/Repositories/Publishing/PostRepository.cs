@@ -1,0 +1,284 @@
+using Dapper;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Results;
+using GeekRepository.Infrastructure;
+using GeekRepository.Repositories.ContentCreator.MultiAgent;
+using Npgsql;
+
+using static GeekRepository.Repositories.Workspaces.StoreDb;
+
+namespace GeekRepository.Repositories.Publishing;
+
+/// <summary>
+/// geek_publishing.posts over Dapper, one workspace at a time: a post is written scheduled, as a copy of a draft, and deleted when it is
+/// unscheduled or failed. A scheduled post is sent only by the sender (<see cref="PostSendingRepository"/>). A delete is compare-and-set on
+/// the post's state, so a post the sender took a moment ago is never deleted under it.
+/// </summary>
+public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostRepository> logger) : IPostStore
+{
+    internal const string Columns = """
+        id AS Id,
+        workspace_id AS WorkspaceId,
+        draft_id AS DraftId,
+        platform AS Platform,
+        post_type AS PostType,
+        title AS Title,
+        body_text AS BodyText,
+        media_id AS MediaId,
+        carousel_slides::text AS CarouselSlides,
+        hashtags::text AS Hashtags,
+        status AS Status,
+        scheduled_for AS ScheduledFor,
+        published_at AS PublishedAt,
+        error_message AS ErrorMessage,
+        created_at AS CreatedAt,
+        updated_at AS UpdatedAt,
+        account_id AS AccountId,
+        platform_media_id AS PlatformMediaId,
+        prepared_at AS PreparedAt,
+        platform_post_id AS PlatformPostId,
+        claim_id AS ClaimId,
+        claimed_until AS ClaimedUntil,
+        youtube_privacy AS YouTubePrivacy,
+        youtube_made_for_kids AS YouTubeMadeForKids,
+        youtube_altered_content AS YouTubeAlteredContent
+        """;
+
+    public async Task<Result<IReadOnlyList<Post>>> ListAsync(Guid workspaceId, string? status, int limit, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<IReadOnlyList<Post>>("A workspace is required.");
+        if (status is not null && !PostStatuses.All.Contains(status))
+            return Invalid<IReadOnlyList<Post>>($"A status is one of {string.Join(", ", PostStatuses.All)}.");
+        if (LimitProblem(limit) is { } problem) return Invalid<IReadOnlyList<Post>>(problem);
+
+        await using var conn = await OpenAsync(db, ct);
+        var rows = await conn.QueryAsync<PostRow>(new CommandDefinition($"""
+            SELECT {Columns}
+              FROM geek_publishing.posts
+             WHERE workspace_id = @workspaceId
+               AND (@status::text IS NULL OR status = @status)
+             ORDER BY scheduled_for DESC, id
+             LIMIT @limit;
+            """, new { workspaceId, status, limit }, cancellationToken: ct));
+        return Result<IReadOnlyList<Post>>.Success(rows.Select(r => r.ToModel()).ToList());
+    }
+
+    public async Task<Result<Post>> GetAsync(Guid workspaceId, Guid postId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || postId == Guid.Empty) return Invalid<Post>("A workspace and a post are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await ReadAsync(conn, workspaceId, postId, ct);
+        return row is null ? NotFound<Post>("No post has that id.") : Result<Post>.Success(row.ToModel());
+    }
+
+    /// <summary>
+    /// Writes a scheduled post from a copy of a draft, through a connected account of the post's network at a time still ahead. The draft
+    /// must still be there and be the kind and network the copy says; a YouTube Short is scheduled only with YouTube's three answers and
+    /// words YouTube takes, and any other post is refused with answers. The draft and the account are both locked shared until the post
+    /// is written, so neither can be deleted under it.
+    /// </summary>
+    public async Task<Result<Post>> CreateAsync(Guid workspaceId, NewPostCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<Post>("A workspace is required.");
+        if (NewPostProblem(command) is { } problem) return Invalid<Post>(problem);
+
+        var youTubeShort = PostTypes.IsYouTubeShort(command.PostType, command.Platform);
+        if (youTubeShort)
+        {
+            if (command.YouTube is null) return Invalid<Post>(YouTubeShortRules.PrivacyQuestion);
+            if (YouTubeShortRules.AnswersProblem(command.YouTube.Privacy, command.YouTube.MadeForKids, command.YouTube.AlteredContent) is { } answerProblem)
+                return Invalid<Post>(answerProblem);
+            if (YouTubeShortRules.WordsProblem(command.Title, command.BodyText) is { } wordsProblem) return Invalid<Post>(wordsProblem);
+        }
+        else if (command.YouTube is not null)
+        {
+            return Invalid<Post>($"Only a YouTube Short is asked YouTube's questions; this post is a {command.PostType} for {command.Platform}.");
+        }
+
+        try
+        {
+            await using var conn = await OpenAsync(db, ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+
+            // Shared, so a draft delete (which locks the draft for update) waits for this post or this post finds the draft gone.
+            var draft = await conn.QuerySingleOrDefaultAsync<DraftKind>(new CommandDefinition("""
+                SELECT platform AS Platform, post_type AS PostType, media_id AS MediaId
+                  FROM content_creator.agent_run_drafts
+                 WHERE id = @DraftId AND workspace_id = @workspaceId
+                   FOR KEY SHARE;
+                """, new { workspaceId, command.DraftId }, tx, cancellationToken: ct));
+            if (draft is null) return NotFound<Post>("No draft has that id.");
+            if (draft.Platform != command.Platform || draft.PostType != command.PostType || draft.MediaId != command.MediaId)
+                return Invalid<Post>("The post is not a copy of its draft: the draft's network, kind or media differ.");
+
+            // Shared, so a disconnect (which deletes the account) waits for this post or this post waits for it.
+            var account = await conn.QuerySingleOrDefaultAsync<AccountState>(new CommandDefinition("""
+                SELECT platform AS Platform, status AS Status, status_reason AS StatusReason,
+                       refresh_token IS NOT NULL AS Renewable, access_expires_at AS AccessExpiresAt
+                  FROM geek_publishing.social_accounts
+                 WHERE id = @AccountId AND workspace_id = @workspaceId
+                   FOR SHARE;
+                """, new { workspaceId, command.AccountId }, tx, cancellationToken: ct));
+            if (account is null) return NotFound<Post>("No connected account has that id.");
+            if (account.Status != SocialAccountStatuses.Connected)
+                return Conflict<Post>($"The account must be connected again: {account.StatusReason}");
+            if (SocialAccountPlatforms.Network(account.Platform) != command.Platform)
+                return Invalid<Post>($"A {command.Platform} post is not sent through a {account.Platform} account.");
+            var scheduledFor = command.ScheduledFor.ToUniversalTime();
+            if (!account.Renewable && Utc(account.AccessExpiresAt) is { } accessEnds && scheduledFor >= accessEnds)
+                return Invalid<Post>(
+                    $"The account's access ends {accessEnds:yyyy-MM-dd HH:mm} UTC and {command.Platform} gave no way to renew it. Schedule the post before then, or connect the account again.");
+            var reel = PostTypes.IsReel(command.PostType, command.Platform);
+            var lead = reel ? PostTypes.ReelLead : TimeSpan.Zero;
+
+            var row = await conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition($"""
+                INSERT INTO geek_publishing.posts (
+                    workspace_id, draft_id, platform, post_type, title, body_text, media_id, carousel_slides, hashtags, account_id, status,
+                    scheduled_for, youtube_privacy, youtube_made_for_kids, youtube_altered_content)
+                SELECT @workspaceId, @DraftId, @Platform, @PostType, @Title, @BodyText, @MediaId, @CarouselSlides::jsonb, @Hashtags::jsonb,
+                       @AccountId, 'scheduled', @ScheduledFor, @YouTubePrivacy, @YouTubeMadeForKids, @YouTubeAlteredContent
+                 WHERE @ScheduledFor > now() + @lead
+                RETURNING {Columns};
+                """,
+                new
+                {
+                    workspaceId,
+                    command.DraftId,
+                    command.Platform,
+                    command.PostType,
+                    Title = Blank(command.Title) ? null : command.Title!.Trim(),
+                    command.BodyText,
+                    command.MediaId,
+                    CarouselSlides = JsonText(command.CarouselSlides),
+                    Hashtags = JsonText(command.Hashtags),
+                    command.AccountId,
+                    ScheduledFor = scheduledFor,
+                    lead,
+                    YouTubePrivacy = youTubeShort ? command.YouTube!.Privacy : null,
+                    YouTubeMadeForKids = youTubeShort ? command.YouTube!.MadeForKids : (bool?)null,
+                    YouTubeAlteredContent = youTubeShort ? command.YouTube!.AlteredContent : (bool?)null,
+                },
+                tx, cancellationToken: ct));
+            if (row is null)
+                return Invalid<Post>(reel
+                    ? $"A Reel is scheduled at least {PostTypes.ReelLead.TotalMinutes:0} minutes ahead, so Meta has time to prepare it."
+                    : "That time has passed.");
+
+            await tx.CommitAsync(ct);
+            return Result<Post>.Success(row.ToModel());
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            return Conflict<Post>("This draft already has a post scheduled or being sent through that account. Unschedule it first, or choose another account.");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            logger.LogWarning("A new post was refused by a check: constraint {Constraint}.", ex.ConstraintName);
+            return Invalid<Post>("The post was refused by the database.");
+        }
+    }
+
+    public async Task<Result<Post>> DeleteAsync(Guid workspaceId, Guid postId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || postId == Guid.Empty) return Invalid<Post>("A workspace and a post are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition($"""
+            DELETE FROM geek_publishing.posts
+             WHERE id = @postId
+               AND workspace_id = @workspaceId
+               AND status IN ('scheduled', 'failed')
+            RETURNING {Columns};
+            """, new { workspaceId, postId }, cancellationToken: ct));
+        if (row is not null) return Result<Post>.Success(row.ToModel());
+
+        var current = await ReadAsync(conn, workspaceId, postId, ct);
+        return current is null
+            ? NotFound<Post>("No post has that id.")
+            : Conflict<Post>($"The post is {current.Status}; only a scheduled or a failed post is deleted.");
+    }
+
+    private static Task<PostRow?> ReadAsync(NpgsqlConnection conn, Guid workspaceId, Guid postId, CancellationToken ct) =>
+        conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition(
+            $"SELECT {Columns} FROM geek_publishing.posts WHERE id = @postId AND workspace_id = @workspaceId;",
+            new { workspaceId, postId }, cancellationToken: ct));
+
+    /// <summary>A new post as Publishing sends it, checked here before the database's own checks see it.</summary>
+    public static string? NewPostProblem(NewPostCommand? post)
+    {
+        if (post is null) return "A post is required.";
+        if (post.DraftId == Guid.Empty) return "A draft is required.";
+        if (post.AccountId == Guid.Empty) return "An account is required.";
+        if (post.ScheduledFor == default) return "A time is required.";
+        if (!PostPlatforms.All.Contains(post.Platform)) return $"A network is one of {string.Join(", ", PostPlatforms.All)}.";
+        if (!PostTypes.Publishable.Contains(post.PostType))
+            return $"A {post.PostType} is not published; it is copied from the planner. A post is one of {string.Join(", ", PostTypes.Publishable)}.";
+        if (!PostTypes.Fits(post.PostType, post.Platform)) return $"A {post.PostType} is not sent to {post.Platform}.";
+        if (Blank(post.BodyText)) return "A post's text is required.";
+        if (post.BodyText.Contains('\0')) return "A post's text cannot hold a NUL character.";
+        if (AgentRunDraftRepository.TitleProblem(post.Title) is { } titleProblem) return titleProblem;
+        var isCarousel = post.PostType == PostTypes.CarouselPdf;
+        if (isCarousel != IsJsonArray(post.CarouselSlides))
+            return isCarousel ? "A carousel's slides are a JSON array." : "Only a carousel has slides.";
+        if (post.Hashtags is { } tags && IsJson(tags))
+        {
+            if (post.PostType != PostTypes.AuthorityPost) return "Only a LinkedIn post has hashtags.";
+            if (PostHashtags.Problem(tags) is { } tagProblem) return tagProblem;
+        }
+        if (post.MediaId == Guid.Empty) return "A media id cannot be empty.";
+        if (post.PostType == PostTypes.ShortVideo && post.MediaId is null) return "A Short names its file on the media server.";
+        return null;
+    }
+
+    internal sealed class PostRow
+    {
+        public Guid Id { get; init; }
+        public Guid WorkspaceId { get; init; }
+        public Guid? DraftId { get; init; }
+        public string Platform { get; init; } = "";
+        public string PostType { get; init; } = "";
+        public string? Title { get; init; }
+        public string BodyText { get; init; } = "";
+        public Guid? MediaId { get; init; }
+        public string? CarouselSlides { get; init; }
+        public string? Hashtags { get; init; }
+        public string Status { get; init; } = "";
+        public DateTime ScheduledFor { get; init; }
+        public DateTime? PublishedAt { get; init; }
+        public string? ErrorMessage { get; init; }
+        public DateTime CreatedAt { get; init; }
+        public DateTime UpdatedAt { get; init; }
+        public Guid? AccountId { get; init; }
+        public string? PlatformMediaId { get; init; }
+        public DateTime? PreparedAt { get; init; }
+        public string? PlatformPostId { get; init; }
+        public string? ClaimId { get; init; }
+        public DateTime? ClaimedUntil { get; init; }
+        public string? YouTubePrivacy { get; init; }
+        public bool? YouTubeMadeForKids { get; init; }
+        public bool? YouTubeAlteredContent { get; init; }
+
+        public Post ToModel() => new(
+            Id, WorkspaceId, DraftId, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags), Status,
+            Utc(ScheduledFor), Utc(PublishedAt), ErrorMessage, Utc(CreatedAt), Utc(UpdatedAt), AccountId, PlatformMediaId, Utc(PreparedAt),
+            PlatformPostId, ClaimId, Utc(ClaimedUntil), YouTubePrivacy, YouTubeMadeForKids, YouTubeAlteredContent);
+    }
+
+    private sealed class DraftKind
+    {
+        public string Platform { get; init; } = "";
+        public string PostType { get; init; } = "";
+        public Guid? MediaId { get; init; }
+    }
+
+    private sealed class AccountState
+    {
+        public string Platform { get; init; } = "";
+        public string Status { get; init; } = "";
+        public string? StatusReason { get; init; }
+        public bool Renewable { get; init; }
+        public DateTime? AccessExpiresAt { get; init; }
+    }
+}

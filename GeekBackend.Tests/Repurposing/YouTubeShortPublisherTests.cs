@@ -1,8 +1,10 @@
 using System.Net;
-using GeekAPI.Services.Repurposing.Media;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Social.YouTube;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using static GeekBackend.Tests.Repurposing.PublisherTestKit;
@@ -51,7 +53,7 @@ public sealed class YouTubeShortPublisherTests
             });
             Media = new Network(seen =>
             {
-                if (seen.Method == HttpMethod.Get && seen.Address == $"{MediaServer}internal/media/{Tenant:D}")
+                if (seen.Method == HttpMethod.Get && seen.Address == $"{MediaServer}internal/media/{WorkspaceId:D}")
                 {
                     return Answer(HttpStatusCode.OK, new
                     {
@@ -84,10 +86,10 @@ public sealed class YouTubeShortPublisherTests
 
         public YouTubeShortPublisher Publisher() => new(Provider.GetRequiredService<IServiceScopeFactory>());
 
-        public HeldPostForSending Short(string privacy = YouTubePrivacies.Unlisted, bool? madeForKids = false, bool? altered = true)
+        public PostForSending Short(string privacy = YouTubePrivacies.Unlisted, bool? madeForKids = false, bool? altered = true)
         {
             var channel = Rig.Seed(SocialAccountPlatforms.YouTube, Channel, expires: Now.AddHours(1));
-            var post = Post(HeldPostPlatforms.YouTube, HeldPostTypes.ShortVideo, "Close in three days", "How a monthly close got shorter.", Clip) with
+            var post = Post(PostPlatforms.YouTube, PostTypes.ShortVideo, "Close in three days", "How a monthly close got shorter.", Clip) with
             {
                 YouTubePrivacy = privacy, YouTubeMadeForKids = madeForKids, YouTubeAlteredContent = altered,
             };
@@ -131,7 +133,7 @@ public sealed class YouTubeShortPublisherTests
 
         Assert.Equal([HttpMethod.Get, HttpMethod.Post], setup.Media.Calls.Select(c => c.Method));
         var push = setup.Media.Calls[1].Json();
-        Assert.Equal((Tenant, Clip, UploadUrl), (push.GetProperty("tenantId").GetGuid(), push.GetProperty("mediaId").GetGuid(), push.GetProperty("uploadUrl").GetString()));
+        Assert.Equal((WorkspaceId, Clip, UploadUrl), (push.GetProperty("tenantId").GetGuid(), push.GetProperty("mediaId").GetGuid(), push.GetProperty("uploadUrl").GetString()));
         Assert.Equal("PRIVATE-MEDIA-KEY", setup.Media.Calls[1].Header(VpsMediaClient.ApiKeyHeader));
         setup.Rig.AssertNothingCarries([], UploadUrl, UploadId);
     }
@@ -281,9 +283,9 @@ public sealed class YouTubeShortPublisherTests
     {
         var publisher = new Setup().Publisher();
 
-        Assert.True(publisher.Sends(SocialAccountPlatforms.YouTube, HeldPostTypes.ShortVideo));
-        Assert.False(publisher.Sends(SocialAccountPlatforms.YouTube, HeldPostTypes.ShortScript));
-        Assert.False(publisher.Sends(SocialAccountPlatforms.Instagram, HeldPostTypes.ShortVideo));
+        Assert.True(publisher.Sends(SocialAccountPlatforms.YouTube, PostTypes.ShortVideo));
+        Assert.False(publisher.Sends(SocialAccountPlatforms.YouTube, PostTypes.ShortScript));
+        Assert.False(publisher.Sends(SocialAccountPlatforms.Instagram, PostTypes.ShortVideo));
         Assert.False(publisher.NeedsPreparation);
     }
 }

@@ -1,12 +1,14 @@
 using System.Globalization;
 using System.Text.Json;
-using GeekAPI.Services.Repurposing.Media;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.Meta;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
-using HeldPost = GeekApplication.Models.Repurposing.HeldPost;
+using Post = GeekApplication.Models.Publishing.Post;
 
 namespace GeekAPI.Services.Publishing.Sending;
 
@@ -22,7 +24,7 @@ internal static class Reels
     /// <summary>The account's usable token and the Graph API client, for one send or one preparation.</summary>
     public sealed record Session(MetaGraphClient Graph, SocialAccountTokens Account, SocialToken Token);
 
-    public static async Task<Result<Session>> OpenAsync(IServiceProvider services, HeldPostForSending post, string network, CancellationToken ct)
+    public static async Task<Result<Session>> OpenAsync(IServiceProvider services, PostForSending post, string network, CancellationToken ct)
     {
         var usable = await services.GetRequiredService<AccountTokenProvider>().GetAsync(post.Account.Id, ct).ConfigureAwait(false);
         return usable.IsSuccess
@@ -35,11 +37,11 @@ internal static class Reels
     /// in words. The address carries a signed token: it goes to Meta in the call's body or header only, and is never logged or put into
     /// a failure.
     /// </summary>
-    public static Result<Uri> FetchAddress(RepurposingMediaSettings media, MediaUploadTokenSigner signer, HeldPost post)
+    public static Result<Uri> FetchAddress(RepurposingMediaSettings media, MediaUploadTokenSigner signer, Post post)
     {
-        if (!media.Configured) return Result<Uri>.Failure(RepurposingMediaSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+        if (!media.Configured) return Result<Uri>.Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
         if (post.MediaId is not { } mediaId) return Result<Uri>.Failure("The Reel names no clip on the media server.", SocialFailureCodes.InvalidRequest);
-        return Result<Uri>.Success(signer.CreateFetchAddress(post.TenantId, mediaId).Address);
+        return Result<Uri>.Success(signer.CreateFetchAddress(post.WorkspaceId, mediaId).Address);
     }
 
     /// <summary>A Meta id as the Graph API writes one: digits only. Anything else is never put into an address.</summary>
@@ -49,10 +51,10 @@ internal static class Reels
     /// Said when a Reel is not ready at its time and Meta had less than the usual lead to prepare it: it was prepared late, which only
     /// happens when GeekAPI was not running at the preparation's time. Empty when the lead was the usual one.
     /// </summary>
-    public static string LeadOf(HeldPost post)
+    public static string LeadOf(Post post)
     {
-        if (post.PreparedAt is not { } preparedAt || post.ScheduledFor is not { } at) return string.Empty;
-        var lead = at - preparedAt;
+        if (post.PreparedAt is not { } preparedAt) return string.Empty;
+        var lead = post.ScheduledFor - preparedAt;
         var usual = PublishTimes.PrepareLead;
         return lead >= usual - TimeSpan.FromMinutes(1)
             ? string.Empty
@@ -81,25 +83,25 @@ internal static class Reels
 /// media's id is the answer. Any other status fails with it.</item>
 /// </list>
 /// </summary>
-public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, RepurposingMediaSettings media, MediaUploadTokenSigner signer) : IHeldPostPublisher
+public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, RepurposingMediaSettings media, MediaUploadTokenSigner signer) : IPostPublisher
 {
     private const string Network = "Instagram";
 
     public bool Sends(string accountPlatform, string postType) =>
-        accountPlatform == SocialAccountPlatforms.Instagram && postType == HeldPostTypes.ShortVideo;
+        accountPlatform == SocialAccountPlatforms.Instagram && postType == PostTypes.ShortVideo;
 
     public bool NeedsPreparation => true;
 
-    public async Task<string> PrepareAsync(HeldPostForSending post, CancellationToken ct)
+    public async Task<string> PrepareAsync(PostForSending post, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var session = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
-        if (!session.IsSuccess) throw new HeldPostPreparationException(session.Error!);
+        if (!session.IsSuccess) throw new PostPreparationException(session.Error!);
         var container = await ContainerAsync(session.Value!, post.Post, ct).ConfigureAwait(false);
-        return container.IsSuccess ? container.Value! : throw new HeldPostPreparationException(container.Error!);
+        return container.IsSuccess ? container.Value! : throw new PostPreparationException(container.Error!);
     }
 
-    public async Task<PublishOutcome> PublishAsync(HeldPostForSending post, CancellationToken ct)
+    public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var opened = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
@@ -158,7 +160,7 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
     }
 
     /// <summary>The container Meta prepares the Reel in: its id, or why Instagram did not make one.</summary>
-    private async Task<Result<string>> ContainerAsync(Reels.Session session, HeldPost post, CancellationToken ct)
+    private async Task<Result<string>> ContainerAsync(Reels.Session session, Post post, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(post.BodyText)) return Result<string>.Failure("The Reel has no caption.", SocialFailureCodes.InvalidRequest);
         var address = Reels.FetchAddress(media, signer, post);
@@ -216,25 +218,25 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
 /// </list>
 /// </summary>
 /// <remarks>Not proven against Meta: that a hosted file reaches <c>ready</c> before the finish step is the page's word, settled by the first real Reel.</remarks>
-public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, RepurposingMediaSettings media, MediaUploadTokenSigner signer) : IHeldPostPublisher
+public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, RepurposingMediaSettings media, MediaUploadTokenSigner signer) : IPostPublisher
 {
     private const string Network = "Facebook";
 
     public bool Sends(string accountPlatform, string postType) =>
-        accountPlatform == SocialAccountPlatforms.Facebook && postType == HeldPostTypes.ShortVideo;
+        accountPlatform == SocialAccountPlatforms.Facebook && postType == PostTypes.ShortVideo;
 
     public bool NeedsPreparation => true;
 
-    public async Task<string> PrepareAsync(HeldPostForSending post, CancellationToken ct)
+    public async Task<string> PrepareAsync(PostForSending post, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var session = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
-        if (!session.IsSuccess) throw new HeldPostPreparationException(session.Error!);
+        if (!session.IsSuccess) throw new PostPreparationException(session.Error!);
         var video = await UploadAsync(session.Value!, post.Post, ct).ConfigureAwait(false);
-        return video.IsSuccess ? video.Value! : throw new HeldPostPreparationException(video.Error!);
+        return video.IsSuccess ? video.Value! : throw new PostPreparationException(video.Error!);
     }
 
-    public async Task<PublishOutcome> PublishAsync(HeldPostForSending post, CancellationToken ct)
+    public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(post.Post.BodyText)) return PublishFailures.NotSent("The Reel has no description.");
 
@@ -293,7 +295,7 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
     }
 
     /// <summary>Starts the Reel's upload and has Meta fetch the clip from the media server: the video's id, or why not.</summary>
-    private async Task<Result<string>> UploadAsync(Reels.Session session, HeldPost post, CancellationToken ct)
+    private async Task<Result<string>> UploadAsync(Reels.Session session, Post post, CancellationToken ct)
     {
         var address = Reels.FetchAddress(media, signer, post);
         if (!address.IsSuccess) return Result<string>.Failure(address.Error!, address.ErrorCode!);

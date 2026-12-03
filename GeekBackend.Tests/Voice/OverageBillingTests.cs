@@ -619,7 +619,7 @@ public sealed class OverageBillingTests
         {
             ControllerContext = new ControllerContext
             {
-                HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ReceptionistAuth.TenantClaim, Tenant.ToString())], "test")) },
+                HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ReceptionistAuth.WorkspaceClaim, Tenant.ToString())], "test")) },
             },
         };
 

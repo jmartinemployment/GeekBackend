@@ -1,7 +1,11 @@
 using System.Security.Claims;
 using GeekAPI.Auth;
-using GeekApplication.Interfaces.Repurposing;
-using GeekApplication.Models.Repurposing;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
@@ -14,8 +18,8 @@ namespace GeekAPI.Controllers.Publishing.Hubs;
 /// never names a workspace. A person with no workspace yet is refused, so the screen shows the failure instead of sitting quiet. The
 /// hub is mapped to close a connection when its token expires, so a connection never outlives the sign-in it was opened with.
 /// </summary>
-[Authorize(Policy = RepurposingAuthConstants.ManagePolicy)]
-public sealed class PublishingHub(IRepurposingTenantStore workspaces, ILogger<PublishingHub> logger) : Hub
+[Authorize(Policy = PublishingAuthConstants.ManagePolicy)]
+public sealed class PublishingHub(IWorkspaceStore workspaces, ILogger<PublishingHub> logger) : Hub
 {
     public const string Path = "/hubs/publishing";
 
@@ -31,9 +35,9 @@ public sealed class PublishingHub(IRepurposingTenantStore workspaces, ILogger<Pu
         var workspace = await workspaces.GetByOwnerAsync(owner, Context.ConnectionAborted).ConfigureAwait(false);
         if (!workspace.IsSuccess)
         {
-            if (workspace.ErrorCode != RepurposingFailureCodes.NotFound)
+            if (workspace.ErrorCode != StoreFailureCodes.NotFound)
                 logger.LogError("Publishing could not find the workspace for a live connection: {Code}. {Error}", workspace.ErrorCode, workspace.Error);
-            throw new HubException(workspace.ErrorCode == RepurposingFailureCodes.NotFound
+            throw new HubException(workspace.ErrorCode == StoreFailureCodes.NotFound
                 ? "Create your Geek-Social-v2 workspace before connecting."
                 : "Geek-Social-v2 could not find your workspace just now. Try again.");
         }

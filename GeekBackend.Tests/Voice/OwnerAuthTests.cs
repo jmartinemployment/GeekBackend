@@ -277,7 +277,7 @@ public sealed class OwnerAuthTests
 
         var identity = await ValidateAsync(session.AccessToken, rig.Options, rig.Time.GetUtcNow());
         Assert.NotNull(identity);
-        Assert.Equal(Tenant.ToString("D"), identity!.FindFirst(ReceptionistAuth.TenantClaim)?.Value);
+        Assert.Equal(Tenant.ToString("D"), identity!.FindFirst(ReceptionistAuth.WorkspaceClaim)?.Value);
         Assert.Equal(rig.Owners.Logins[0].Id.ToString("D"), identity.FindFirst(ReceptionistAuth.SubjectClaim)?.Value);
         Assert.Equal(Tenant, session.TenantId);
         Assert.Equal(rig.Time.GetUtcNow() + ReceptionistTokenOptions.AccessTokenLifetime, session.AccessTokenExpiresAt);
@@ -337,7 +337,7 @@ public sealed class OwnerAuthTests
             Expires = now.UtcDateTime.AddMinutes(5),
             NotBefore = now.UtcDateTime,
             SigningCredentials = new SigningCredentials(rig.Options.SigningKey, SecurityAlgorithms.HmacSha256),
-            Claims = new Dictionary<string, object> { ["sub"] = Guid.NewGuid().ToString(), [ReceptionistAuth.TenantClaim] = Tenant.ToString() },
+            Claims = new Dictionary<string, object> { ["sub"] = Guid.NewGuid().ToString(), [ReceptionistAuth.WorkspaceClaim] = Tenant.ToString() },
         });
         Assert.Null(await ValidateAsync(foreign, rig.Options, now));
 
@@ -347,7 +347,7 @@ public sealed class OwnerAuthTests
             Audience = ReceptionistTokenOptions.Audience,
             Expires = now.UtcDateTime.AddMinutes(5),
             NotBefore = now.UtcDateTime,
-            Claims = new Dictionary<string, object> { ["sub"] = Guid.NewGuid().ToString(), [ReceptionistAuth.TenantClaim] = Tenant.ToString() },
+            Claims = new Dictionary<string, object> { ["sub"] = Guid.NewGuid().ToString(), [ReceptionistAuth.WorkspaceClaim] = Tenant.ToString() },
         });
         Assert.Null(await ValidateAsync(unsigned, rig.Options, now));
     }
