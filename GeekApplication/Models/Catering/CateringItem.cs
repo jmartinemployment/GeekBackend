@@ -15,7 +15,29 @@ public sealed record CateringItem(
     int UnitPriceCents,
     uint Version);
 
-public sealed record CateringLocation(Guid Id, string Name);
+/// <summary>
+/// <see cref="TaxRatePpm"/> is parts per million of the subtotal. Null means no rate is set.
+/// <see cref="DailyGuestCap"/> null means the today view does not warn. <see cref="Version"/> is Postgres xmin.
+/// </summary>
+public sealed record CateringLocation(Guid Id, string Name, int? TaxRatePpm, int? DailyGuestCap, uint Version);
+
+public sealed record UpdateCateringLocationCommand(int? TaxRatePpm, int? DailyGuestCap);
+
+public sealed record CateringLocationWrite(CateringLocation? Location, string? Error, string? ErrorCode)
+{
+    public bool IsSuccess => Location is not null && ErrorCode is null;
+
+    public static CateringLocationWrite Ok(CateringLocation location) => new(location, null, null);
+
+    public static CateringLocationWrite Fail(string error, string errorCode) => new(null, error, errorCode);
+
+    public static CateringLocationWrite Stale(CateringLocation current) =>
+        new(current, "The location changed. Reload it and try again.", CateringFailureCodes.Conflict);
+}
+
+public sealed record CateringDeliveryZone(Guid Id, Guid LocationId, string Name, int MinimumSubtotalCents, int FeeCents);
+
+public sealed record CreateCateringDeliveryZoneCommand(Guid LocationId, string Name, int MinimumSubtotalCents, int FeeCents);
 
 /// <summary>An update. On conflict, <see cref="Item"/> is the row that won and <see cref="ErrorCode"/> is <c>conflict</c>.</summary>
 public sealed record CateringWrite(CateringItem? Item, string? Error, string? ErrorCode)

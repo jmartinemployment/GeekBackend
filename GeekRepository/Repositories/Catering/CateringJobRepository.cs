@@ -41,7 +41,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             row.Status,
             row.Revision,
             row.DeliverByAt,
-            row.Version)).ToList();
+            row.Version,
+            row.LocationId)).ToList();
         return Result<IReadOnlyList<CateringJobSummary>>.Success(items);
     }
 

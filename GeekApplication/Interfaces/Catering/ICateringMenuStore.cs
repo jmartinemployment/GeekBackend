@@ -16,4 +16,13 @@ public interface ICateringMenuStore
 
     /// <summary><paramref name="version"/> is the If-Match xmin. A stale version returns the current row with <c>conflict</c>.</summary>
     Task<CateringWrite> UpdateItemAsync(Guid id, uint version, UpdateCateringItemCommand command, CancellationToken ct = default);
+
+    /// <summary><paramref name="version"/> is the location xmin. A null tax rate stays null. A null guest cap stays null.</summary>
+    Task<CateringLocationWrite> UpdateLocationAsync(Guid id, uint version, UpdateCateringLocationCommand command, CancellationToken ct = default);
+
+    Task<Result<IReadOnlyList<CateringDeliveryZone>>> ListZonesAsync(Guid locationId, CancellationToken ct = default);
+
+    Task<Result<CateringDeliveryZone>> CreateZoneAsync(CreateCateringDeliveryZoneCommand command, CancellationToken ct = default);
+
+    Task<Result<CateringDeliveryZone>> DeleteZoneAsync(Guid id, CancellationToken ct = default);
 }

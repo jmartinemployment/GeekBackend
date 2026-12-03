@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace GeekApplication.Models.Catering;
 
 public static class CateringDocumentKinds
@@ -44,6 +46,17 @@ public static class CateringBalances
 
     public static int Due(int subtotalCents, int appliedCents) => subtotalCents - appliedCents;
 
+    /// <summary>Half-up. A zero rate charges nothing. Callers pass a rate only when the location has one.</summary>
+    public static int TaxCents(int subtotalCents, int taxRatePpm)
+    {
+        if (subtotalCents <= 0 || taxRatePpm <= 0) return 0;
+        var product = (long)subtotalCents * taxRatePpm;
+        return (int)((product + 500_000L) / 1_000_000L);
+    }
+
+    public static string FormatTaxPercent(int taxRatePpm) =>
+        (taxRatePpm / 10_000m).ToString("0.###", CultureInfo.InvariantCulture) + "%";
+
     /// <summary>A certificate applies only while the account is exempt and the expiry has not passed. No expiry means it still applies.</summary>
     public static bool CertificateApplies(bool taxExempt, DateOnly? expiresOn, DateOnly today) =>
         taxExempt && (expiresOn is null || expiresOn.Value >= today);
@@ -87,7 +100,8 @@ public sealed record CateringJobMoney(
     int BalanceDueCents,
     bool TaxExemptApplies,
     string? TaxNote,
-    IReadOnlyList<CateringPayment> Payments);
+    IReadOnlyList<CateringPayment> Payments,
+    int TaxCents);
 
 public sealed record CateringDocumentInfo(
     Guid Id,

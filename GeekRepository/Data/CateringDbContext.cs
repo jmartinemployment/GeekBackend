@@ -6,13 +6,14 @@ namespace GeekRepository.Data;
 
 /// <summary>
 /// The geek_catering schema, served to GeekAPI through repo/catering/*.
-/// No EF migrations: Migrations/Sql/0103, 0104, 0106, 0107, and 0108 create it, like geek_crm.
+/// No EF migrations: Migrations/Sql/0103, 0104, 0106, 0107, 0108, and 0111 create it, like geek_crm.
 /// </summary>
 public sealed class CateringDbContext(DbContextOptions<CateringDbContext> options) : DbContext(options)
 {
     public const string Schema = "geek_catering";
 
     public DbSet<CateringLocationRow> Locations => Set<CateringLocationRow>();
+    public DbSet<CateringDeliveryZoneRow> DeliveryZones => Set<CateringDeliveryZoneRow>();
     public DbSet<CateringItemRow> Items => Set<CateringItemRow>();
     public DbSet<CateringAccountRow> Accounts => Set<CateringAccountRow>();
     public DbSet<CateringContactRow> Contacts => Set<CateringContactRow>();
@@ -38,6 +39,12 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         {
             e.ToTable("locations", Schema);
             e.HasKey(x => x.Id);
+        });
+        modelBuilder.Entity<CateringDeliveryZoneRow>(e =>
+        {
+            e.ToTable("delivery_zones", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.LocationId, x.Name }).IsUnique();
         });
         modelBuilder.Entity<CateringItemRow>(e =>
         {
@@ -154,6 +161,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         }
 
         // After snake_case, so Version stays xmin and is not a column the scripts do not have.
+        modelBuilder.Entity<CateringLocationRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         modelBuilder.Entity<CateringItemRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         modelBuilder.Entity<CateringBookingRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();

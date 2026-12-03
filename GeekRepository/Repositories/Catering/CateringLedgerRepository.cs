@@ -55,24 +55,35 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             : null;
         var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
         var applies = account is not null && CateringBalances.CertificateApplies(account.TaxExempt, account.TaxCertificateExpiresOn, today);
+        var location = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == job.LocationId, ct);
         string? note = null;
         if (account is { TaxExempt: true, TaxCertificateExpiresOn: { } expiry } && expiry < today)
             note = $"The tax-exempt certificate expired on {expiry:yyyy-MM-dd}.";
         else if (applies)
             note = "Tax-exempt certificate on the account.";
-        else
-            note = "No tax rate is set for this location.";
         var mappedLines = lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList();
         var mappedPayments = payments.Select(MapPayment).ToList();
         var subtotal = CateringBalances.Subtotal(mappedLines);
         var applied = CateringBalances.Applied(mappedPayments);
+        var tax = 0;
+        if (!applies && location?.TaxRatePpm is int ppm)
+        {
+            tax = CateringBalances.TaxCents(subtotal, ppm);
+            var rate = $"Location tax {CateringBalances.FormatTaxPercent(ppm)}.";
+            note = note is null ? rate : $"{note} {rate}";
+        }
+        else if (!applies && note is null)
+        {
+            note = "No tax rate is set for this location.";
+        }
         return Result<CateringJobMoney>.Success(new CateringJobMoney(
             subtotal,
             applied,
-            CateringBalances.Due(subtotal, applied),
+            CateringBalances.Due(subtotal + tax, applied),
             applies,
             note,
-            mappedPayments));
+            mappedPayments,
+            tax));
     }
 
     public async Task<Result<CateringPayment>> RecordPaymentAsync(Guid fulfillmentId, RecordCateringPaymentCommand command, CancellationToken ct = default)

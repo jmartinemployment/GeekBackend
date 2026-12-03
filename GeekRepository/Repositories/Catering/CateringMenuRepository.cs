@@ -12,7 +12,7 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
     public async Task<Result<IReadOnlyList<CateringLocation>>> ListLocationsAsync(CancellationToken ct = default)
     {
         var rows = await db.Locations.AsNoTracking().OrderBy(x => x.Name).ToListAsync(ct);
-        IReadOnlyList<CateringLocation> items = rows.Select(x => new CateringLocation(x.Id, x.Name)).ToList();
+        IReadOnlyList<CateringLocation> items = rows.Select(ToLocation).ToList();
         return Result<IReadOnlyList<CateringLocation>>.Success(items);
     }
 
@@ -98,6 +98,92 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         return CateringWrite.Ok(ToModel(row));
     }
 
+    public async Task<CateringLocationWrite> UpdateLocationAsync(Guid id, uint version, UpdateCateringLocationCommand command, CancellationToken ct = default)
+    {
+        var error = ValidateLocation(command.TaxRatePpm, command.DailyGuestCap);
+        if (error is not null)
+            return CateringLocationWrite.Fail(error, CateringFailureCodes.InvalidRequest);
+
+        var row = await db.Locations.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null)
+            return CateringLocationWrite.Fail("That location does not exist.", CateringFailureCodes.NotFound);
+
+        db.Entry(row).Property(x => x.Version).OriginalValue = version;
+        row.TaxRatePpm = command.TaxRatePpm;
+        row.DailyGuestCap = command.DailyGuestCap;
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+            return current is null
+                ? CateringLocationWrite.Fail("That location does not exist.", CateringFailureCodes.NotFound)
+                : CateringLocationWrite.Stale(ToLocation(current));
+        }
+
+        return CateringLocationWrite.Ok(ToLocation(row));
+    }
+
+    public async Task<Result<IReadOnlyList<CateringDeliveryZone>>> ListZonesAsync(Guid locationId, CancellationToken ct = default)
+    {
+        if (locationId == Guid.Empty)
+            return Result<IReadOnlyList<CateringDeliveryZone>>.Failure("A location is required.", CateringFailureCodes.InvalidRequest);
+        if (!await db.Locations.AsNoTracking().AnyAsync(x => x.Id == locationId, ct))
+            return Result<IReadOnlyList<CateringDeliveryZone>>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
+
+        var rows = await db.DeliveryZones.AsNoTracking().Where(x => x.LocationId == locationId).OrderBy(x => x.Name).ToListAsync(ct);
+        IReadOnlyList<CateringDeliveryZone> zones = rows.Select(ToZone).ToList();
+        return Result<IReadOnlyList<CateringDeliveryZone>>.Success(zones);
+    }
+
+    public async Task<Result<CateringDeliveryZone>> CreateZoneAsync(CreateCateringDeliveryZoneCommand command, CancellationToken ct = default)
+    {
+        var name = command.Name?.Trim() ?? "";
+        if (name.Length == 0)
+            return Result<CateringDeliveryZone>.Failure("A zone name is required.", CateringFailureCodes.InvalidRequest);
+        if (command.MinimumSubtotalCents < 0 || command.FeeCents < 0)
+            return Result<CateringDeliveryZone>.Failure("A zone minimum and fee cannot be negative.", CateringFailureCodes.InvalidRequest);
+        if (!await db.Locations.AsNoTracking().AnyAsync(x => x.Id == command.LocationId, ct))
+            return Result<CateringDeliveryZone>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
+        if (await db.DeliveryZones.AsNoTracking().AnyAsync(x => x.LocationId == command.LocationId && x.Name == name, ct))
+            return Result<CateringDeliveryZone>.Failure("That location already has a zone with this name.", CateringFailureCodes.InvalidRequest);
+
+        var row = new CateringDeliveryZoneRow
+        {
+            Id = Guid.NewGuid(),
+            LocationId = command.LocationId,
+            Name = name,
+            MinimumSubtotalCents = command.MinimumSubtotalCents,
+            FeeCents = command.FeeCents,
+            CreatedAt = DateTime.UtcNow,
+        };
+        db.DeliveryZones.Add(row);
+        await db.SaveChangesAsync(ct);
+        return Result<CateringDeliveryZone>.Success(ToZone(row));
+    }
+
+    public async Task<Result<CateringDeliveryZone>> DeleteZoneAsync(Guid id, CancellationToken ct = default)
+    {
+        var row = await db.DeliveryZones.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null)
+            return Result<CateringDeliveryZone>.Failure("That zone does not exist.", CateringFailureCodes.NotFound);
+        var zone = ToZone(row);
+        db.DeliveryZones.Remove(row);
+        await db.SaveChangesAsync(ct);
+        return Result<CateringDeliveryZone>.Success(zone);
+    }
+
+    public static string? ValidateLocation(int? taxRatePpm, int? dailyGuestCap)
+    {
+        if (taxRatePpm is < 0 or > 1_000_000) return "A tax rate is a percent from 0 through 100.";
+        if (dailyGuestCap is <= 0) return "A daily guest cap is a positive whole number, or empty.";
+        return null;
+    }
+
     public static string? Validate(string? name, string? pricingMode, int? servings, int leadTimeMinutes, int? minQty, int? maxQty, int unitPriceCents)
     {
         if (string.IsNullOrWhiteSpace(name)) return "A name is required.";
@@ -112,6 +198,12 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         if (minQty is { } min && maxQty is { } max && min > max) return "Minimum quantity cannot exceed maximum quantity.";
         return null;
     }
+
+    private static CateringLocation ToLocation(CateringLocationRow row) =>
+        new(row.Id, row.Name, row.TaxRatePpm, row.DailyGuestCap, row.Version);
+
+    private static CateringDeliveryZone ToZone(CateringDeliveryZoneRow row) =>
+        new(row.Id, row.LocationId, row.Name, row.MinimumSubtotalCents, row.FeeCents);
 
     private static CateringItem ToModel(CateringItemRow row) => new(
         row.Id,

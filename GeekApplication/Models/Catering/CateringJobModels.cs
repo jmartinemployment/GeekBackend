@@ -22,7 +22,8 @@ public sealed record CateringJobSummary(
     string Status,
     int Revision,
     DateTime DeliverByAt,
-    uint Version);
+    uint Version,
+    Guid LocationId);
 
 public sealed record CateringJob(
     Guid Id,

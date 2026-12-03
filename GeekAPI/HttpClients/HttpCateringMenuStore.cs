@@ -84,6 +84,67 @@ public sealed class HttpCateringMenuStore(HttpClient http, ILogger<HttpCateringM
         }
     }
 
+    public async Task<CateringLocationWrite> UpdateLocationAsync(Guid id, uint version, UpdateCateringLocationCommand command, CancellationToken ct = default)
+    {
+        HttpResponseMessage response;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Put, $"repo/catering/locations/{id}");
+            request.Headers.TryAddWithoutValidation("If-Match", $"\"{version.ToString(CultureInfo.InvariantCulture)}\"");
+            request.Content = new StringContent(JsonSerializer.Serialize(command, JsonOpts), Encoding.UTF8, "application/json");
+            response = await http.SendAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            logger.LogError(ex, "GeekRepository unreachable for PUT repo/catering/locations/{Id}.", id);
+            return CateringLocationWrite.Fail("GeekRepository unreachable.", CateringFailureCodes.StoreUnavailable);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            logger.LogError("GeekRepository timed out for PUT repo/catering/locations/{Id}.", id);
+            return CateringLocationWrite.Fail("GeekRepository timed out.", CateringFailureCodes.StoreUnavailable);
+        }
+
+        using (response)
+        {
+            if (response.StatusCode == HttpStatusCode.Conflict)
+            {
+                var stale = await Read<CateringLocation>(response, ct);
+                return stale is null
+                    ? CateringLocationWrite.Fail("The location changed. Reload it and try again.", CateringFailureCodes.Conflict)
+                    : CateringLocationWrite.Stale(stale);
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                var message = await ReadMessage(response, ct);
+                var code = response.StatusCode switch
+                {
+                    HttpStatusCode.NotFound => CateringFailureCodes.NotFound,
+                    HttpStatusCode.BadRequest => CateringFailureCodes.InvalidRequest,
+                    _ => CateringFailureCodes.StoreUnavailable,
+                };
+                if (code == CateringFailureCodes.StoreUnavailable)
+                    logger.LogError("GeekRepository answered {Status} for PUT repo/catering/locations/{Id}.", (int)response.StatusCode, id);
+                return CateringLocationWrite.Fail(message ?? "The location update failed.", code);
+            }
+
+            var saved = await Read<CateringLocation>(response, ct);
+            return saved is null
+                ? CateringLocationWrite.Fail("GeekRepository answered an empty body.", CateringFailureCodes.StoreUnavailable)
+                : CateringLocationWrite.Ok(saved);
+        }
+    }
+
+    public async Task<Result<IReadOnlyList<CateringDeliveryZone>>> ListZonesAsync(Guid locationId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<CateringDeliveryZone>>(HttpMethod.Get, $"repo/catering/zones?locationId={locationId}", null, null, ct));
+
+    public Task<Result<CateringDeliveryZone>> CreateZoneAsync(CreateCateringDeliveryZoneCommand command, CancellationToken ct = default) =>
+        SendAsync<CateringDeliveryZone>(HttpMethod.Post, "repo/catering/zones", command, null, ct);
+
+    public Task<Result<CateringDeliveryZone>> DeleteZoneAsync(Guid id, CancellationToken ct = default) =>
+        SendAsync<CateringDeliveryZone>(HttpMethod.Delete, $"repo/catering/zones/{id}", null, null, ct);
+
     private static Result<IReadOnlyList<T>> AsReadOnly<T>(Result<List<T>> result) =>
         result.IsSuccess
             ? Result<IReadOnlyList<T>>.Success(result.Value!)

@@ -64,6 +64,43 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
         return Ok(write.Item);
     }
 
+    [HttpPut("locations/{id:guid}")]
+    public async Task<IActionResult> UpdateLocation(Guid id, [FromBody] UpdateCateringLocationCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A location is required.");
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the location version.");
+
+        var write = await store.UpdateLocationAsync(id, version, command, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Location is not null)
+        {
+            SetEtag(write.Location.Version);
+            return Conflict(write.Location);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringLocation>.Failure(write.Error ?? "The location update failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+
+        SetEtag(write.Location!.Version);
+        return Ok(write.Location);
+    }
+
+    [HttpGet("zones")]
+    public async Task<IActionResult> ListZones([FromQuery] Guid locationId, CancellationToken ct) =>
+        ToAction(await store.ListZonesAsync(locationId, ct));
+
+    [HttpPost("zones")]
+    public async Task<IActionResult> CreateZone([FromBody] CreateCateringDeliveryZoneCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A delivery zone is required.");
+        var result = await store.CreateZoneAsync(command, ct);
+        if (!result.IsSuccess) return ToAction(result);
+        return Created($"/api/catering/zones/{result.Value!.Id}", result.Value);
+    }
+
+    [HttpDelete("zones/{id:guid}")]
+    public async Task<IActionResult> DeleteZone(Guid id, CancellationToken ct) =>
+        ToAction(await store.DeleteZoneAsync(id, ct));
+
     private bool TryIfMatch(out uint version)
     {
         version = 0;

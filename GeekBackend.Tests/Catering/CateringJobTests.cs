@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using GeekApplication.Models.Catering;
 using GeekRepository.Data;
 using GeekRepository.Data.Entities.Catering;
+using GeekRepository.Repositories.Catering;
 using Microsoft.EntityFrameworkCore;
 
 namespace GeekBackend.Tests.Catering;
@@ -13,6 +14,34 @@ public class CateringJobTests
             AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0104_geek_catering_jobs.sql"))),
         @"--[^\n]*",
         string.Empty);
+
+    [Fact]
+    public void Tax_uses_the_location_rate_and_rounds_half_up()
+    {
+        Assert.Equal(0, CateringBalances.TaxCents(10_000, 0));
+        Assert.Equal(1_000, CateringBalances.TaxCents(10_000, 100_000));
+        Assert.Equal(888, CateringBalances.TaxCents(10_000, 88_750));
+        Assert.Equal("8.875%", CateringBalances.FormatTaxPercent(88_750));
+        Assert.Equal("8.8%", CateringBalances.FormatTaxPercent(88_000));
+        Assert.Null(CateringMenuRepository.ValidateLocation(null, null));
+        Assert.Null(CateringMenuRepository.ValidateLocation(88_750, 120));
+        Assert.NotNull(CateringMenuRepository.ValidateLocation(1_000_001, null));
+        Assert.NotNull(CateringMenuRepository.ValidateLocation(null, 0));
+    }
+
+    [Fact]
+    public void Location_settings_sql_stores_a_rate_a_cap_and_zones_without_an_xmin_column()
+    {
+        var sql = Regex.Replace(
+            File.ReadAllText(Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0111_geek_catering_location_settings.sql"))),
+            @"--[^\n]*",
+            string.Empty);
+        Assert.Contains("tax_rate_ppm", sql, StringComparison.Ordinal);
+        Assert.Contains("daily_guest_cap", sql, StringComparison.Ordinal);
+        Assert.Contains("delivery_zones", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("xmin", sql, StringComparison.OrdinalIgnoreCase);
+    }
 
     [Theory]
     [InlineData(10, 3, 4)]
