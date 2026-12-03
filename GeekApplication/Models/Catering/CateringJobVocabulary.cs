@@ -14,6 +14,21 @@ public static class CateringServiceStyles
     public static bool IsKnown(string? value) => value is not null && All.Contains(value);
 }
 
+public static class CateringZoneRules
+{
+    /// <summary>A null zone is not an error. A pickup cannot carry one. The fee is copied only when this returns null.</summary>
+    public static string? Refusal(string serviceStyle, bool zoneAtLocation, int subtotalCents, int minimumSubtotalCents)
+    {
+        if (serviceStyle == CateringServiceStyles.Pickup)
+            return "A pickup has no delivery zone.";
+        if (!zoneAtLocation)
+            return "That delivery zone does not exist for this location.";
+        if (subtotalCents < minimumSubtotalCents)
+            return "The order is under that zone's minimum.";
+        return null;
+    }
+}
+
 public static class CateringChannels
 {
     public const string Phone = "phone";

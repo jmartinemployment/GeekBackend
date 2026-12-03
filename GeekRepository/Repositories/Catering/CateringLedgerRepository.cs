@@ -79,11 +79,12 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         return Result<CateringJobMoney>.Success(new CateringJobMoney(
             subtotal,
             applied,
-            CateringBalances.Due(subtotal + tax, applied),
+            CateringBalances.Due(subtotal + tax + job.DeliveryFeeCents, applied),
             applies,
             note,
             mappedPayments,
-            tax));
+            tax,
+            job.DeliveryFeeCents));
     }
 
     public async Task<Result<CateringPayment>> RecordPaymentAsync(Guid fulfillmentId, RecordCateringPaymentCommand command, CancellationToken ct = default)

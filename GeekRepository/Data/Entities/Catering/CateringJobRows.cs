@@ -134,6 +134,8 @@ public sealed class CateringFulfillmentRow
     public DateTime ServeEndAt { get; set; }
     public string Status { get; set; } = "";
     public int Revision { get; set; }
+    public Guid? DeliveryZoneId { get; set; }
+    public int DeliveryFeeCents { get; set; }
     public DateTime CreatedAt { get; set; }
     public uint Version { get; set; }
 }

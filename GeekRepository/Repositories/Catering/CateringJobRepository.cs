@@ -79,10 +79,16 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             ContactId = people.ContactId,
             CreatedAt = now,
         };
+        var subtotal = built.Lines!.Sum(x => checked(x.Quantity * x.UnitPriceCents));
+        var zone = await FeeForAsync(command, subtotal, ct);
+        if (zone.Error is not null)
+            return Result<CateringJob>.Failure(zone.Error, CateringFailureCodes.InvalidRequest);
         var fulfillment = new CateringFulfillmentRow
         {
             Id = Guid.NewGuid(),
             LocationId = command.LocationId,
+            DeliveryZoneId = zone.Id,
+            DeliveryFeeCents = zone.Fee,
             BookingId = booking.Id,
             AccountId = people.AccountId,
             ContactId = people.ContactId,
@@ -137,6 +143,11 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
         row.GuestCount = command.GuestCount;
         row.ServiceStyle = command.ServiceStyle;
+        if (command.ServiceStyle == CateringServiceStyles.Pickup)
+        {
+            row.DeliveryZoneId = null;
+            row.DeliveryFeeCents = 0;
+        }
         row.Venue = command.Venue.Trim();
         row.DietaryNotes = BlankToNull(command.DietaryNotes);
         row.KitchenReadyAt = Utc(command.KitchenReadyAt);
@@ -567,7 +578,12 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             row.Status,
             row.Revision,
             row.Version,
-            lines.Select(ToLine).ToList());
+            lines.Select(ToLine).ToList(),
+            row.DeliveryZoneId,
+            row.DeliveryZoneId is Guid zoneId
+                ? await db.DeliveryZones.AsNoTracking().Where(x => x.Id == zoneId).Select(x => x.Name).FirstOrDefaultAsync(ct)
+                : null,
+            row.DeliveryFeeCents);
     }
 
     private async Task<CateringQuote?> LoadQuoteAsync(Guid leadId, CancellationToken ct)
@@ -651,6 +667,15 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         await Task.CompletedTask;
         ct.ThrowIfCancellationRequested();
         return (accountId, contactId);
+    }
+
+    private async Task<(Guid? Id, int Fee, string? Error)> FeeForAsync(CateringEventCommand command, int subtotalCents, CancellationToken ct)
+    {
+        if (command.DeliveryZoneId is not Guid zoneId) return (null, 0, null);
+        var zone = await db.DeliveryZones.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == zoneId && x.LocationId == command.LocationId, ct);
+        var error = CateringZoneRules.Refusal(command.ServiceStyle, zone is not null, subtotalCents, zone?.MinimumSubtotalCents ?? 0);
+        return error is null ? (zone!.Id, zone.FeeCents, null) : (null, 0, error);
     }
 
     private async Task<Built> BuildFreshLinesAsync(CateringEventCommand command, CancellationToken ct)
@@ -779,6 +804,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             || row.ServeEndAt != Utc(command.ServeEndAt))
             parts.Add("A clock changed.");
         if (row.Status != command.Status) parts.Add($"Status {row.Status} to {command.Status}.");
+        if (command.ServiceStyle == CateringServiceStyles.Pickup && row.DeliveryZoneId is not null)
+            parts.Add("Delivery zone removed because the job is a pickup.");
         return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 

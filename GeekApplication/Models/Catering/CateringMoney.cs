@@ -101,7 +101,8 @@ public sealed record CateringJobMoney(
     bool TaxExemptApplies,
     string? TaxNote,
     IReadOnlyList<CateringPayment> Payments,
-    int TaxCents);
+    int TaxCents,
+    int DeliveryFeeCents);
 
 public sealed record CateringDocumentInfo(
     Guid Id,

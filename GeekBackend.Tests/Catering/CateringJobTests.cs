@@ -16,6 +16,15 @@ public class CateringJobTests
         string.Empty);
 
     [Fact]
+    public void A_zone_fee_is_refused_for_a_pickup_an_unknown_zone_and_a_short_order()
+    {
+        Assert.Equal("A pickup has no delivery zone.", CateringZoneRules.Refusal("pickup", true, 5_000, 2_000));
+        Assert.Equal("That delivery zone does not exist for this location.", CateringZoneRules.Refusal("drop_off", false, 5_000, 0));
+        Assert.Equal("The order is under that zone's minimum.", CateringZoneRules.Refusal("drop_off", true, 1_000, 2_500));
+        Assert.Null(CateringZoneRules.Refusal("drop_off", true, 2_500, 2_500));
+    }
+
+    [Fact]
     public void Tax_uses_the_location_rate_and_rounds_half_up()
     {
         Assert.Equal(0, CateringBalances.TaxCents(10_000, 0));

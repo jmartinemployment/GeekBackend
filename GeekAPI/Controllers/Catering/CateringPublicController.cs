@@ -16,6 +16,14 @@ namespace GeekAPI.Controllers.Catering;
 [AllowAnonymous]
 public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJobStore jobs, CateringDocumentIssuer documents) : ControllerBase
 {
+    [HttpGet("zones")]
+    public async Task<IActionResult> Zones(CancellationToken ct)
+    {
+        var location = await OnlyLocationAsync(ct);
+        if (location.Error is not null) return location.Error;
+        return ToAction(await menu.ListZonesAsync(location.Id, ct));
+    }
+
     [HttpGet("menu")]
     public async Task<IActionResult> Menu(CancellationToken ct)
     {

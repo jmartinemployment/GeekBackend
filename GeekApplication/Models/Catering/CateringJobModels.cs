@@ -45,7 +45,10 @@ public sealed record CateringJob(
     string Status,
     int Revision,
     uint Version,
-    IReadOnlyList<CateringLine> Lines);
+    IReadOnlyList<CateringLine> Lines,
+    Guid? DeliveryZoneId,
+    string? DeliveryZoneName,
+    int DeliveryFeeCents);
 
 public sealed record CateringProposal(
     Guid Id,
@@ -99,7 +102,8 @@ public sealed record CateringEventCommand(
     DateTime DriverPickupAt,
     DateTime DeliverByAt,
     DateTime ServeEndAt,
-    IReadOnlyList<CateringLineInput> Lines);
+    IReadOnlyList<CateringLineInput> Lines,
+    Guid? DeliveryZoneId);
 
 public sealed record UpdateCateringJobCommand(
     int GuestCount,
