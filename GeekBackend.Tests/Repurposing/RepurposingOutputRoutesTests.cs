@@ -18,7 +18,7 @@ namespace GeekBackend.Tests.Repurposing;
 /// <summary>
 /// The article is rendered by the one renderer, with its CTA as a closing link once the run has passed; a run from a published page
 /// writes none. A carousel draft comes back as the PDF the deck renderer makes; any other post is refused. A post scheduled is armed
-/// with the publish scheduler and one unscheduled is disarmed; a refusal arms nothing.
+/// with the publishing schedule and one unscheduled is disarmed; a refusal arms nothing.
 /// </summary>
 public class RepurposingOutputRoutesTests
 {
@@ -55,7 +55,7 @@ public class RepurposingOutputRoutesTests
         public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid tenantId, Guid mediaId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    /// <summary>What the routes asked of the publish scheduler.</summary>
+    /// <summary>What the routes asked of the publishing schedule.</summary>
     private sealed class Publishing : IPublishSchedule
     {
         public List<SenderHeldPost> Watched { get; } = [];

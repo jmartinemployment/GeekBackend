@@ -10,8 +10,8 @@ using static GeekRepository.Repositories.Repurposing.RepurposingDb;
 namespace GeekRepository.Repositories.Repurposing;
 
 /// <summary>
-/// The sender's side of geek_repurposing.held_posts (GeekAPI's publish scheduler, plan Step 6). A post is taken from scheduled to
-/// publishing by one atomic claim on its state and its time, held for a lease the sender renews while it sends, and finished only by
+/// The sender's side of geek_repurposing.held_posts (GeekAPI's publishing schedule, plan Step 6). A post is taken from scheduled to
+/// publishing by one atomic claim on its state and its time, held once for the whole send, and finished only by
 /// the sender holding it. A post whose sender's hold lapsed is failed, never sent again: it may have reached the network.
 /// </summary>
 public sealed class HeldPostSendingRepository(IDbConnectionFactory db) : IHeldPostSendingStore
@@ -115,26 +115,6 @@ public sealed class HeldPostSendingRepository(IDbConnectionFactory db) : IHeldPo
 
         await tx.CommitAsync(ct);
         return claimed;
-    }
-
-    public async Task<Result<HeldPost>> RenewClaimAsync(Guid heldPostId, RenewHeldPostClaimCommand command, CancellationToken ct = default)
-    {
-        if (heldPostId == Guid.Empty) return Invalid<HeldPost>("A post is required.");
-        if (command is null) return Invalid<HeldPost>("A renewal is required.");
-        if (LockProblem(command.ClaimId) is { } claimProblem) return Invalid<HeldPost>(claimProblem);
-        if (LeaseProblem(command.ClaimSeconds) is { } leaseProblem) return Invalid<HeldPost>(leaseProblem);
-
-        await using var conn = await OpenAsync(db, ct);
-        var row = await conn.QuerySingleOrDefaultAsync<HeldPostRepository.HeldPostRow>(new CommandDefinition($"""
-            UPDATE geek_repurposing.held_posts
-               SET claimed_until = now() + @ClaimSeconds * interval '1 second'
-             WHERE id = @heldPostId
-               AND status = 'publishing'
-               AND claim_id = @ClaimId
-            RETURNING {HeldPostRepository.Columns};
-            """, new { heldPostId, command.ClaimId, command.ClaimSeconds }, cancellationToken: ct));
-        if (row is not null) return Result<HeldPost>.Success(row.ToModel());
-        return await ClaimLostAsync<HeldPost>(conn, heldPostId, ct);
     }
 
     public async Task<Result<HeldPost>> FinishAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct = default)

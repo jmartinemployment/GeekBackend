@@ -1,3 +1,4 @@
+using GeekAPI.Services.Scheduling;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
 
@@ -17,20 +18,21 @@ public interface IVpsWaitWatch
 /// One timer per wait, without polling: armed by the handoff when it releases a run to the media server, and for every wait at each
 /// start. When it fires the run is failed only if it is still waiting at the same step and unchanged since the wait began
 /// (<see cref="IRepurposeWorkflowStore.ExpireVpsWaitAsync"/>), so a report that arrived first always wins, and two instances during a
-/// deploy fail a run once. A store that cannot answer is said in the log and tried again <see cref="RetryAfter"/> later.
+/// deploy fail a run once. Nothing is retried on a timer: a store that answers with an error, or does not answer, at the start or at a
+/// deadline stops GeekAPI (<see cref="IStopGeekApi"/>), and the next start's load arms that wait again, at once when it is past.
 /// </para>
 /// </summary>
 public sealed class RepurposeVpsWatchdog(
     IServiceScopeFactory scopes,
     RepurposeWorkerSettings settings,
     TimeProvider clock,
+    IStopGeekApi stop,
     ILogger<RepurposeVpsWatchdog> logger) : BackgroundService, IVpsWaitWatch
 {
-    /// <summary>How soon a wait that could not be read or failed is tried again.</summary>
-    public static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(5);
-
     private readonly object _gate = new();
     private readonly Dictionary<Guid, (ITimer Timer, long Generation)> _timers = new();
+    private readonly HashSet<Task> _running = [];
+    private readonly TaskCompletionSource _loaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _generation;
     private CancellationToken _stopping = CancellationToken.None;
 
@@ -43,29 +45,38 @@ public sealed class RepurposeVpsWatchdog(
     /// <summary>Arms the wait's timer at its deadline, replacing any timer the run already had.</summary>
     public void Watch(VpsWait wait) => Arm(wait, wait.Since + settings.MaxVpsWait - clock.GetUtcNow());
 
-    /// <summary>Arms a timer for every run waiting now. A store that cannot answer is said, and asked again after <see cref="RetryAfter"/>.</summary>
+    /// <summary>Completes when the start's load has armed every wait, or stopped GeekAPI.</summary>
+    public Task Loaded => _loaded.Task;
+
+    /// <summary>Completes when every deadline fired so far has been dealt with.</summary>
+    public Task IdleAsync()
+    {
+        lock (_gate) return Task.WhenAll(_running.ToArray());
+    }
+
+    /// <summary>Arms a timer for every run waiting now, once per start. A store that cannot answer stops GeekAPI.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _stopping = stoppingToken;
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            await using var scope = scopes.CreateAsyncScope();
+            var waits = await scope.ServiceProvider.GetRequiredService<IRepurposeWorkflowStore>().ListVpsWaitsAsync(stoppingToken).ConfigureAwait(false);
+            if (!waits.IsSuccess)
             {
-                await using var scope = scopes.CreateAsyncScope();
-                var waits = await scope.ServiceProvider.GetRequiredService<IRepurposeWorkflowStore>().ListVpsWaitsAsync(stoppingToken).ConfigureAwait(false);
-                if (waits.IsSuccess)
-                {
-                    foreach (var wait in waits.Value!) Watch(wait);
-                    logger.LogInformation("The watchdog is watching {Count} runs waiting for the media server.", waits.Value!.Count);
-                    return;
-                }
-
-                logger.LogError("The runs waiting for the media server could not be read: {Error}. Asked again in {Minutes} minutes.", waits.Error, RetryAfter.TotalMinutes);
-                await Task.Delay(RetryAfter, clock, stoppingToken).ConfigureAwait(false);
+                stop.Stop("The runs waiting for the media server could not be read at GeekAPI's start", waits.Error!);
+                return;
             }
+
+            foreach (var wait in waits.Value!) Watch(wait);
+            logger.LogInformation("The watchdog is watching {Count} runs waiting for the media server.", waits.Value!.Count);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
+        }
+        finally
+        {
+            _loaded.TrySetResult();
         }
     }
 
@@ -76,8 +87,8 @@ public sealed class RepurposeVpsWatchdog(
         return $"The media server did not report on {what} within {limit.TotalHours:0.#} hours, so the run was stopped. Start it again; if this happens again, the media server needs looking at.";
     }
 
-    /// <summary>Fails the wait if it is still the one this timer was armed for. Answers when to look again, or null when done.</summary>
-    internal async Task<TimeSpan?> ExpireAsync(VpsWait wait, CancellationToken ct)
+    /// <summary>Fails the wait if it is still the one this timer was armed for.</summary>
+    internal async Task ExpireAsync(VpsWait wait, CancellationToken ct)
     {
         try
         {
@@ -90,28 +101,23 @@ public sealed class RepurposeVpsWatchdog(
                     "Workflow {WorkflowId} waited for the media server at {Step} since {Since} with no report, and was failed.", wait.Id, wait.Step, wait.Since);
                 await scope.ServiceProvider.GetRequiredService<IRepurposeProgressNotifier>()
                     .WorkflowProgressAsync(wait.TenantId, wait.Id, RepurposeWorkflowStatuses.Failed, wait.Step, null, ct).ConfigureAwait(false);
-                return null;
+                return;
             }
 
             if (expired.ErrorCode is RepurposingFailureCodes.Conflict or RepurposingFailureCodes.NotFound)
             {
                 logger.LogInformation("Workflow {WorkflowId} moved on before its wait for the media server ran out: {Error}", wait.Id, expired.Error);
-                return null;
+                return;
             }
 
-            logger.LogError(
-                "Workflow {WorkflowId}'s wait for the media server ran out but it could not be failed: {Error}. Tried again in {Minutes} minutes.",
-                wait.Id, expired.Error, RetryAfter.TotalMinutes);
-            return RetryAfter;
+            stop.Stop($"Workflow {wait.Id}'s wait for the media server ran out but it could not be failed; GeekAPI's next start fails it", expired.Error!);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return null;
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failing workflow {WorkflowId}'s overlong wait for the media server threw. Tried again in {Minutes} minutes.", wait.Id, RetryAfter.TotalMinutes);
-            return RetryAfter;
+            logger.LogCritical(ex, "Failing workflow {WorkflowId}'s overlong wait for the media server threw. GeekAPI's next start fails it.", wait.Id);
         }
     }
 
@@ -138,13 +144,14 @@ public sealed class RepurposeVpsWatchdog(
             if (!_timers.TryGetValue(wait.Id, out var armed) || armed.Generation != generation) return;
             _timers.Remove(wait.Id);
             armed.Timer.Dispose();
-        }
 
-        _ = Task.Run(async () =>
-        {
-            var again = await ExpireAsync(wait, _stopping).ConfigureAwait(false);
-            if (again is { } after && !_stopping.IsCancellationRequested) Arm(wait, after);
-        }, CancellationToken.None);
+            var run = Task.Run(() => ExpireAsync(wait, _stopping), CancellationToken.None);
+            _running.Add(run);
+            run.ContinueWith(done =>
+            {
+                lock (_gate) _running.Remove(done);
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
     }
 
     public override void Dispose()

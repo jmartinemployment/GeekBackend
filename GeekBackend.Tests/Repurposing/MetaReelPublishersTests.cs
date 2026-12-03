@@ -56,7 +56,7 @@ public sealed class MetaReelPublishersTests
         Post(platform, HeldPostTypes.ShortVideo, "Close in three days", "How a monthly close got shorter.", Clip) with
         {
             PlatformMediaId = preparedId,
-            PreparedAt = preparedId is null ? null : Time - (lead ?? PublishSchedulerSettings.PrepareLead),
+            PreparedAt = preparedId is null ? null : Time - (lead ?? PublishTimes.PrepareLead),
         };
 
     private static HttpResponseMessage Unexpected(Seen seen) => throw new InvalidOperationException($"No call expected: {seen.Method} {seen.Address}");

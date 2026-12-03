@@ -32,7 +32,7 @@ public sealed class YouTubeShortPublisherTests
         public Network Media { get; }
         public ServiceProvider Provider { get; }
 
-        public Setup(Func<Seen, HttpResponseMessage>? push = null, Func<Seen, HttpResponseMessage>? video = null, string[]? channels = null)
+        public Setup(Func<Seen, HttpResponseMessage>? push = null, Func<Seen, HttpResponseMessage>? video = null, string[]? channels = null, long clipBytes = ClipBytes)
         {
             Google = new Network(seen =>
             {
@@ -55,8 +55,8 @@ public sealed class YouTubeShortPublisherTests
                 {
                     return Answer(HttpStatusCode.OK, new
                     {
-                        media = new[] { new { mediaId = Clip, kind = "derived", contentType = "video/mp4", bytes = ClipBytes, name = "short-1.mp4", createdAt = Now, deletesAt = (DateTimeOffset?)null } },
-                        usedBytes = ClipBytes,
+                        media = new[] { new { mediaId = Clip, kind = "derived", contentType = "video/mp4", bytes = clipBytes, name = "short-1.mp4", createdAt = Now, deletesAt = (DateTimeOffset?)null } },
+                        usedBytes = clipBytes,
                     });
                 }
 
@@ -216,6 +216,18 @@ public sealed class YouTubeShortPublisherTests
         var outcome = await setup.Publisher().PublishAsync(setup.Short(), default);
 
         Assert.Equal($"YouTube took the upload as {VideoId} but did not keep the video: rejected (duplicate). Nothing was published.", outcome.Error);
+    }
+
+    [Fact]
+    public async Task A_clip_larger_than_the_largest_short_opens_no_upload_and_sends_nothing()
+    {
+        var setup = new Setup(clipBytes: YouTubeShortPublisher.LargestShortBytes + 1);
+
+        var outcome = await setup.Publisher().PublishAsync(setup.Short(), default);
+
+        Assert.Equal("The Short's clip is 1000000001 bytes, more than the 1000000000 bytes GeekAPI sends as a Short. Nothing was published.", outcome.Error);
+        Assert.DoesNotContain(setup.Google.Calls, call => call.Address.Contains("/upload/", StringComparison.Ordinal));
+        Assert.DoesNotContain(setup.Media.Calls, call => call.Method == HttpMethod.Post);
     }
 
     [Fact]

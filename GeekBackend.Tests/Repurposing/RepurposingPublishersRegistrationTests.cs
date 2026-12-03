@@ -1,11 +1,13 @@
 using GeekAPI.Services.Repurposing.Media;
 using GeekAPI.Services.Repurposing.Platforms;
 using GeekAPI.Services.Repurposing.Publishing;
+using GeekAPI.Services.Scheduling;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
+using GeekBackend.Tests.Scheduling;
 using Microsoft.Extensions.DependencyInjection;
 using static GeekBackend.Tests.Repurposing.PlatformTestKit;
 
@@ -32,6 +34,8 @@ public sealed class RepurposingPublishersRegistrationTests
         services.AddSingleton<MediaUploadTokenSigner>();
         services.AddHttpClient<IVpsMediaClient, VpsMediaClient>();
         services.AddHttpClient<VpsMediaPushClient>();
+        services.AddSingleton<IStopGeekApi, Stops>();
+        services.AddScheduler(_ => new SchedulerSettings(TimeSpan.FromMinutes(4)));
         PublishingServiceRegistration.AddRepurposingPublishers(services);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
     }
@@ -64,6 +68,19 @@ public sealed class RepurposingPublishersRegistrationTests
         Assert.Equal(
             new[] { nameof(FacebookReelPublisher), nameof(InstagramReelPublisher) },
             publishers.Where(p => p.NeedsPreparation).Select(p => p.GetType().Name).OrderBy(n => n, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void The_scheduler_runs_a_posts_send_and_a_reels_preparation_and_the_routes_schedule_through_it()
+    {
+        using var provider = Registered();
+
+        Assert.Equal(
+            [PostSendWork.KindName, ReelPrepareWork.KindName],
+            provider.GetRequiredService<IEnumerable<IScheduledWork>>().Select(w => w.Kind));
+        Assert.Same(provider.GetRequiredService<Scheduler>(), provider.GetRequiredService<IScheduler>());
+        Assert.IsType<PublishSchedule>(provider.GetRequiredService<IPublishSchedule>());
+        Assert.IsType<Stops>(provider.GetRequiredService<IStopGeekApi>());
     }
 
     [Fact]

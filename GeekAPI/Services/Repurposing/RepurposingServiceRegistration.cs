@@ -1,6 +1,7 @@
 using GeekAPI.HttpClients;
 using GeekAPI.Services.Repurposing.Agents;
 using GeekAPI.Services.Repurposing.Media;
+using GeekAPI.Services.Scheduling;
 using GeekApplication.Interfaces.Repurposing;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -50,11 +51,9 @@ public static class RepurposingServiceRegistration
         services.AddSingleton<RepurposeVpsWatchdog>();
         services.AddSingleton<IVpsWaitWatch>(sp => sp.GetRequiredService<RepurposeVpsWatchdog>());
         services.AddHostedService(sp => sp.GetRequiredService<RepurposeVpsWatchdog>());
-        services.AddSingleton(sp => Publishing.PublishSchedulerSettings.From(sp.GetRequiredService<RepurposeWorkerSettings>()));
+        // GeekAPI's scheduler loads after the deploy overlap, as the worker's sweep does; the publishing schedule is its first client.
+        services.AddScheduler(sp => new SchedulerSettings(sp.GetRequiredService<RepurposeWorkerSettings>().SweepDelay));
         Publishing.PublishingServiceRegistration.AddRepurposingPublishers(services);
-        services.AddSingleton<Publishing.RepurposingPublishScheduler>();
-        services.AddSingleton<Publishing.IPublishSchedule>(sp => sp.GetRequiredService<Publishing.RepurposingPublishScheduler>());
-        services.AddHostedService(sp => sp.GetRequiredService<Publishing.RepurposingPublishScheduler>());
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();

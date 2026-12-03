@@ -275,9 +275,6 @@ public sealed record ClaimHeldPostCommand(string ClaimId, DateTimeOffset Schedul
 /// <summary>A scheduled post read for preparing, only while it is still scheduled for <see cref="ScheduledFor"/>.</summary>
 public sealed record ReadScheduledHeldPostCommand(DateTimeOffset ScheduledFor);
 
-/// <summary>A sender keeps its hold on a post it is still sending.</summary>
-public sealed record RenewHeldPostClaimCommand(string ClaimId, int ClaimSeconds);
-
 /// <summary>A post and its account's tokens (ciphertext), as the sender needs them.</summary>
 public sealed record HeldPostForSending(HeldPost Post, SocialAccountTokens Account);
 

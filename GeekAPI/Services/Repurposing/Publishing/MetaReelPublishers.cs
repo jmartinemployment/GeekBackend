@@ -53,7 +53,7 @@ internal static class Reels
     {
         if (post.PreparedAt is not { } preparedAt || post.ScheduledFor is not { } at) return string.Empty;
         var lead = at - preparedAt;
-        var usual = PublishSchedulerSettings.PrepareLead;
+        var usual = PublishTimes.PrepareLead;
         return lead >= usual - TimeSpan.FromMinutes(1)
             ? string.Empty
             : $" Meta was asked to prepare it only {Math.Max(0, Math.Round(lead.TotalMinutes)).ToString(CultureInfo.InvariantCulture)} minutes before its time, not {usual.TotalMinutes:0}, because GeekAPI was not running when it should have asked.";
@@ -61,7 +61,7 @@ internal static class Reels
 
     /// <summary>Said when a Reel is not ready at its time because it was prepared only then: the preparation ahead of it did not happen.</summary>
     public static string PreparedAtItsTime =>
-        $" Meta was asked to prepare it only at its time, because the preparation {PublishSchedulerSettings.PrepareLead.TotalMinutes:0} minutes ahead did not happen.";
+        $" Meta was asked to prepare it only at its time, because the preparation {PublishTimes.PrepareLead.TotalMinutes:0} minutes ahead did not happen.";
 
     public static string? StringOf(JsonElement element, string name) => PlatformAnswers.StringOf(element, name);
 

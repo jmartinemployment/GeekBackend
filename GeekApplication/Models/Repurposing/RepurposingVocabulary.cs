@@ -316,9 +316,12 @@ public static class RepurposingLimits
     public const int DefaultListLimit = 50;
     public const int MaxListLimit = 200;
 
-    /// <summary>The shortest and longest lease a worker may ask for. Step 2's worker asks for 90 seconds and renews every 30.</summary>
+    /// <summary>
+    /// The shortest and longest hold a worker or a sender may ask for. A hold is taken once and never renewed, so it covers the whole of
+    /// the work: a post's send is held for <c>PostSendWork.Hold</c>, the push of the largest Short included.
+    /// </summary>
     public const int MinLeaseSeconds = 15;
-    public const int MaxLeaseSeconds = 600;
+    public const int MaxLeaseSeconds = 3600;
 
     /// <summary>The directive's default quota: 50 GiB of media per tenant.</summary>
     public const long DefaultStorageQuotaBytes = 53_687_091_200;

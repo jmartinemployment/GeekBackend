@@ -128,7 +128,7 @@ public interface IHeldPostStore
 }
 
 /// <summary>
-/// The sender's side of geek_repurposing.held_posts (GeekAPI's publish scheduler). Its calls name a post by id and carry no tenant:
+/// The sender's side of geek_repurposing.held_posts (GeekAPI's publishing schedule). Its calls name a post by id and carry no tenant:
 /// the sender serves every tenant and reads the tenant off the post. Every write is compare-and-set on the post's state, its time and
 /// the sender's claim, so a post is sent once.
 /// </summary>
@@ -143,10 +143,10 @@ public interface IHeldPostSendingStore
     /// <summary>Keeps Meta's id for a Reel it was asked to prepare. A conflict when the post moved or was prepared already.</summary>
     Task<Result<HeldPost>> PrepareAsync(Guid heldPostId, PrepareHeldPostCommand command, CancellationToken ct = default);
 
-    /// <summary>One atomic move from scheduled to publishing; a conflict when the post is not scheduled for that time.</summary>
+    /// <summary>
+    /// One atomic move from scheduled to publishing, held for the whole send; a conflict when the post is not scheduled for that time.
+    /// </summary>
     Task<Result<HeldPostForSending>> ClaimAsync(Guid heldPostId, ClaimHeldPostCommand command, CancellationToken ct = default);
-
-    Task<Result<HeldPost>> RenewClaimAsync(Guid heldPostId, RenewHeldPostClaimCommand command, CancellationToken ct = default);
 
     /// <summary>Publishing to published or failed, by the sender holding the post; a conflict for any other.</summary>
     Task<Result<HeldPost>> FinishAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct = default);

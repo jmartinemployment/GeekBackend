@@ -263,7 +263,7 @@ public sealed class RepurposingConnectChoicesController(IConnectChoiceStore choi
 }
 
 /// <summary>
-/// repo/repurposing/sender: GeekAPI's publish scheduler. Its calls name a post or an account by id and carry no tenant, because the
+/// repo/repurposing/sender: GeekAPI's publishing schedule. Its calls name a post or an account by id and carry no tenant, because the
 /// sender serves every tenant; every write is guarded by the post's state and time, or by the sender's claim.
 /// </summary>
 [ApiController]
@@ -286,10 +286,6 @@ public sealed class RepurposingSenderController(IHeldPostSendingStore posts, ISo
     [HttpPost("held-posts/{heldPostId:guid}/claim")]
     public async Task<IActionResult> Claim(Guid heldPostId, [FromBody] ClaimHeldPostCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "A claim") : ToAction(this, await posts.ClaimAsync(heldPostId, command, ct));
-
-    [HttpPost("held-posts/{heldPostId:guid}/renew")]
-    public async Task<IActionResult> Renew(Guid heldPostId, [FromBody] RenewHeldPostClaimCommand? command, CancellationToken ct) =>
-        command is null ? Missing(this, "A renewal") : ToAction(this, await posts.RenewClaimAsync(heldPostId, command, ct));
 
     [HttpPost("held-posts/{heldPostId:guid}/finish")]
     public async Task<IActionResult> Finish(Guid heldPostId, [FromBody] FinishHeldPostCommand? command, CancellationToken ct) =>

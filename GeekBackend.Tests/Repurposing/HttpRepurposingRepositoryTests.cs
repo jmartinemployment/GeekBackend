@@ -197,7 +197,6 @@ public class HttpRepurposingRepositoryTests
         await ((IHeldPostSendingStore)repo).ReadScheduledAsync(post, new ReadScheduledHeldPostCommand(at));
         await ((IHeldPostSendingStore)repo).PrepareAsync(post, new PrepareHeldPostCommand(at, "17900000000000001"));
         await ((IHeldPostSendingStore)repo).ClaimAsync(post, new ClaimHeldPostCommand("sender-1", at, 90));
-        await ((IHeldPostSendingStore)repo).RenewClaimAsync(post, new RenewHeldPostClaimCommand("sender-1", 90));
         await ((IHeldPostSendingStore)repo).FinishAsync(post, new FinishHeldPostCommand("sender-1", HeldPostStatuses.Failed, null, "Refused."));
         await ((ISocialAccountStore)repo).GetTokensForSenderAsync(account);
         await ((ISocialAccountStore)repo).RenewAsync(account, new RenewSocialAccountCommand(at, "cipher", null, null, null));
@@ -214,7 +213,6 @@ public class HttpRepurposingRepositoryTests
                 (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/read", (string?)null),
                 (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/prepare", (string?)null),
                 (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/claim", (string?)null),
-                (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/renew", (string?)null),
                 (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/finish", (string?)null),
                 (HttpMethod.Get, $"/repo/repurposing/sender/accounts/{account}/tokens", (string?)null),
                 (HttpMethod.Post, $"/repo/repurposing/sender/accounts/{account}/renew", (string?)null),

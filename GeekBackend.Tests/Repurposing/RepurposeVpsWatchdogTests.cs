@@ -2,6 +2,7 @@ using GeekAPI.Services.Repurposing;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
 using GeekApplication.Results;
+using GeekBackend.Tests.Scheduling;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -10,8 +11,8 @@ namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
 /// The watchdog: a run waiting for the media server past the limit is failed, with why, and the screen is told; a run that moved on
-/// first is left alone; a store that cannot answer is tried again; a later wait for the same run replaces the earlier; and every wait
-/// standing at a start is watched.
+/// first is left alone; a store that answers with an error, at a deadline or at the start, stops GeekAPI, with no timer to ask again,
+/// as the worker's sweep does; a later wait for the same run replaces the earlier; every wait standing at a start is watched. Nothing is polled: each test waits only for the watchdog's own work.
 /// </summary>
 public sealed class RepurposeVpsWatchdogTests
 {
@@ -28,6 +29,7 @@ public sealed class RepurposeVpsWatchdogTests
         public Queue<string> Answers { get; } = new();
         public IReadOnlyList<VpsWait> Standing { get; init; } = [];
         public string? ListRefusal { get; set; }
+        public string? RecoverableRefusal { get; set; }
         public int Lists { get; private set; }
 
         public IReadOnlyList<(Guid Workflow, ExpireVpsWaitCommand Command)> Expired
@@ -38,11 +40,7 @@ public sealed class RepurposeVpsWatchdogTests
         public Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default)
         {
             Lists++;
-            if (ListRefusal is { } code)
-            {
-                ListRefusal = null;
-                return Task.FromResult(Result<IReadOnlyList<VpsWait>>.Failure("GeekRepository did not answer.", code));
-            }
+            if (ListRefusal is { } code) return Task.FromResult(Result<IReadOnlyList<VpsWait>>.Failure("GeekRepository did not answer.", code));
 
             return Task.FromResult(Result<IReadOnlyList<VpsWait>>.Success(Standing));
         }
@@ -66,7 +64,10 @@ public sealed class RepurposeVpsWatchdogTests
         public Task<Result<RepurposeWorkflow>> GetAsync(Guid tenantId, Guid workflowId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RepurposeWorkflow>> CreateAsync(Guid tenantId, CreateRepurposeWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<RepurposeWorkflow>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) =>
+            Task.FromResult(RecoverableRefusal is { } code
+                ? Result<IReadOnlyList<RecoverableWorkflow>>.Failure("GeekRepository did not answer.", code)
+                : Result<IReadOnlyList<RecoverableWorkflow>>.Success([]));
         public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<WorkflowLease>> RenewLockAsync(Guid workflowId, RenewWorkflowLockCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
@@ -79,48 +80,43 @@ public sealed class RepurposeVpsWatchdogTests
         public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid tenantId, Guid mediaId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private static (RepurposeVpsWatchdog Watchdog, Waits Store, RepurposingMediaTests.Heard Heard, FakeTimeProvider Clock) Build(Waits? store = null)
+    private static (RepurposeVpsWatchdog Watchdog, Waits Store, RepurposingMediaTests.Heard Heard, FakeTimeProvider Clock, Stops Stops) Build(Waits? store = null)
     {
         store ??= new Waits();
         var heard = new RepurposingMediaTests.Heard();
         var clock = new FakeTimeProvider(Noon);
+        var stops = new Stops();
         var services = new ServiceCollection()
             .AddSingleton<IRepurposeWorkflowStore>(store)
             .AddSingleton<IRepurposeProgressNotifier>(heard)
             .BuildServiceProvider();
         var settings = new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1);
-        return (new RepurposeVpsWatchdog(services.GetRequiredService<IServiceScopeFactory>(), settings, clock, NullLogger<RepurposeVpsWatchdog>.Instance), store, heard, clock);
+        var watchdog = new RepurposeVpsWatchdog(services.GetRequiredService<IServiceScopeFactory>(), settings, clock, stops, NullLogger<RepurposeVpsWatchdog>.Instance);
+        return (watchdog, store, heard, clock, stops);
     }
 
     private static VpsWait Wait(DateTimeOffset since, string step = RepurposeWorkflowSteps.VpsTranscription) => new(Guid.NewGuid(), Tenant, step, since);
 
-    /// <summary>The fired timer's work runs off the timer's thread; this waits until it has done <paramref name="count"/> expiries.</summary>
-    private static async Task UntilExpired(Waits store, int count)
-    {
-        for (var i = 0; i < 200 && store.Expired.Count < count; i++) await Task.Delay(10);
-        Assert.Equal(count, store.Expired.Count);
-    }
-
     [Fact]
     public async Task A_wait_past_the_limit_fails_the_run_saying_why_and_tells_the_screen()
     {
-        var (watchdog, store, heard, clock) = Build();
+        var (watchdog, store, heard, clock, _) = Build();
         var wait = Wait(Noon);
 
         watchdog.Watch(wait);
         clock.Advance(Limit - TimeSpan.FromMinutes(1));
+        await watchdog.IdleAsync();
         Assert.Empty(store.Expired);
 
         clock.Advance(TimeSpan.FromMinutes(1));
-        await UntilExpired(store, 1);
+        await watchdog.IdleAsync();
 
-        var (workflow, command) = store.Expired.Single();
+        var (workflow, command) = Assert.Single(store.Expired);
         Assert.Equal(wait.Id, workflow);
         Assert.Equal((RepurposeWorkflowSteps.VpsTranscription, Noon), (command.Step, command.Since));
         Assert.Equal(
             "The media server did not report on the transcription within 24 hours, so the run was stopped. Start it again; if this happens again, the media server needs looking at.",
             command.Error);
-        for (var i = 0; i < 200 && heard.Progress.Count == 0; i++) await Task.Delay(10);
         Assert.Equal((wait.Id, RepurposeWorkflowStatuses.Failed, RepurposeWorkflowSteps.VpsTranscription), Assert.Single(heard.Progress));
         Assert.Equal(0, watchdog.Armed);
     }
@@ -130,40 +126,43 @@ public sealed class RepurposeVpsWatchdogTests
     {
         var store = new Waits();
         store.Answers.Enqueue(RepurposingFailureCodes.Conflict);
-        var (watchdog, _, heard, clock) = Build(store);
+        var (watchdog, _, heard, clock, _) = Build(store);
 
         watchdog.Watch(Wait(Noon, RepurposeWorkflowSteps.VpsFfmpegSlicing));
         clock.Advance(Limit);
-        await UntilExpired(store, 1);
-        await Task.Delay(50);
+        await watchdog.IdleAsync();
 
+        Assert.Single(store.Expired);
         Assert.Empty(heard.Progress);
         Assert.Equal(0, watchdog.Armed);
     }
 
     [Fact]
-    public async Task A_store_that_cannot_answer_is_tried_again_later()
+    public async Task A_store_that_cannot_answer_at_a_deadline_stops_geekapi_and_is_not_asked_again()
     {
         var store = new Waits();
         store.Answers.Enqueue(RepurposingFailureCodes.StoreUnavailable);
-        var (watchdog, _, heard, clock) = Build(store);
+        var (watchdog, _, heard, clock, stops) = Build(store);
+        var wait = Wait(Noon);
 
-        watchdog.Watch(Wait(Noon));
+        watchdog.Watch(wait);
         clock.Advance(Limit);
-        await UntilExpired(store, 1);
-        for (var i = 0; i < 200 && watchdog.Armed == 0; i++) await Task.Delay(10);
-        Assert.Equal(1, watchdog.Armed);
+        await watchdog.IdleAsync();
+        clock.Advance(TimeSpan.FromDays(1));
+        await watchdog.IdleAsync();
 
-        clock.Advance(RepurposeVpsWatchdog.RetryAfter);
-        await UntilExpired(store, 2);
-        for (var i = 0; i < 200 && heard.Progress.Count == 0; i++) await Task.Delay(10);
-        Assert.Single(heard.Progress);
+        Assert.Single(store.Expired);
+        Assert.Empty(heard.Progress);
+        Assert.Equal(0, watchdog.Armed);
+        Assert.Equal(
+            ($"Workflow {wait.Id}'s wait for the media server ran out but it could not be failed; GeekAPI's next start fails it", "Not that."),
+            Assert.Single(stops.Stopped));
     }
 
     [Fact]
     public async Task A_later_wait_for_the_same_run_replaces_the_earlier()
     {
-        var (watchdog, store, _, clock) = Build();
+        var (watchdog, store, _, clock, _) = Build();
         var first = Wait(Noon);
         var recut = first with { Step = RepurposeWorkflowSteps.ChannelQaAgent, Since = Noon.AddHours(2) };
 
@@ -171,13 +170,13 @@ public sealed class RepurposeVpsWatchdogTests
         clock.Advance(TimeSpan.FromHours(2));
         watchdog.Watch(recut);
         clock.Advance(Limit - TimeSpan.FromHours(1));
-        await Task.Delay(50);
+        await watchdog.IdleAsync();
         Assert.Empty(store.Expired);
         Assert.Equal(1, watchdog.Armed);
 
         clock.Advance(TimeSpan.FromHours(1));
-        await UntilExpired(store, 1);
-        Assert.Equal(recut.Step, store.Expired.Single().Command.Step);
+        await watchdog.IdleAsync();
+        Assert.Equal(recut.Step, Assert.Single(store.Expired).Command.Step);
         Assert.Equal("The media server did not report on the cutting of the Shorts within 24 hours, so the run was stopped. Start it again; if this happens again, the media server needs looking at.",
             store.Expired.Single().Command.Error);
     }
@@ -187,20 +186,57 @@ public sealed class RepurposeVpsWatchdogTests
     {
         var overdue = Wait(Noon - Limit - TimeSpan.FromHours(3));
         var recent = Wait(Noon - TimeSpan.FromHours(1));
-        var store = new Waits { Standing = [overdue, recent], ListRefusal = RepurposingFailureCodes.StoreUnavailable };
-        var (watchdog, _, _, clock) = Build(store);
+        var store = new Waits { Standing = [overdue, recent] };
+        var (watchdog, _, _, clock, stops) = Build(store);
 
         await watchdog.StartAsync(CancellationToken.None);
-        for (var i = 0; i < 200 && store.Lists == 0; i++) await Task.Delay(10);
-        Assert.Equal(1, store.Lists);
-        Assert.Empty(store.Expired);
+        await watchdog.Loaded;
+        clock.Advance(TimeSpan.Zero);
+        await watchdog.IdleAsync();
 
-        clock.Advance(RepurposeVpsWatchdog.RetryAfter);
-        await UntilExpired(store, 1);
-        Assert.Equal(overdue.Id, store.Expired.Single().Workflow);
+        Assert.Equal(overdue.Id, Assert.Single(store.Expired).Workflow);
         Assert.Equal(1, watchdog.Armed);
+        Assert.Empty(stops.Stopped);
 
         await watchdog.StopAsync(CancellationToken.None);
         watchdog.Dispose();
+    }
+
+    [Fact]
+    public async Task A_start_that_cannot_read_the_waits_stops_geekapi_and_does_not_ask_again()
+    {
+        var store = new Waits { Standing = [Wait(Noon)], ListRefusal = RepurposingFailureCodes.StoreUnavailable };
+        var (watchdog, _, _, clock, stops) = Build(store);
+
+        await watchdog.StartAsync(CancellationToken.None);
+        await watchdog.Loaded;
+        clock.Advance(TimeSpan.FromDays(2));
+
+        Assert.Equal(("The runs waiting for the media server could not be read at GeekAPI's start", "GeekRepository did not answer."), Assert.Single(stops.Stopped));
+        Assert.Equal((1, 0), (store.Lists, watchdog.Armed));
+        await watchdog.StopAsync(CancellationToken.None);
+        watchdog.Dispose();
+    }
+
+    [Fact]
+    public async Task A_worker_sweep_that_cannot_read_the_workflows_stops_geekapi()
+    {
+        var store = new Waits { RecoverableRefusal = RepurposingFailureCodes.StoreUnavailable };
+        var services = new ServiceCollection().AddSingleton<IRepurposeWorkflowStore>(store).BuildServiceProvider();
+        var clock = new FakeTimeProvider(Noon);
+        var queue = new RepurposeWorkQueue();
+        using var timers = new RepurposeLeaseTimers(queue, clock);
+        var stops = new Stops();
+        var worker = new RepurposeOrchestratorWorker(
+            services.GetRequiredService<IServiceScopeFactory>(), queue, timers, new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1),
+            clock, stops, NullLogger<RepurposeOrchestratorWorker>.Instance);
+
+        await worker.StartAsync(CancellationToken.None);
+        var stopped = await stops.First.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(("The workflows left by an earlier start could not be read at GeekAPI's start", "GeekRepository did not answer."), stopped);
+        queue.Complete();
+        await worker.StopAsync(CancellationToken.None);
+        worker.Dispose();
     }
 }

@@ -161,9 +161,6 @@ public sealed class HttpRepurposingRepository(HttpClient http, ILogger<HttpRepur
     Task<Result<HeldPostForSending>> IHeldPostSendingStore.ClaimAsync(Guid heldPostId, ClaimHeldPostCommand command, CancellationToken ct) =>
         SendAsync<HeldPostForSending>(null, HttpMethod.Post, $"repo/repurposing/sender/held-posts/{heldPostId}/claim", command, ct);
 
-    Task<Result<HeldPost>> IHeldPostSendingStore.RenewClaimAsync(Guid heldPostId, RenewHeldPostClaimCommand command, CancellationToken ct) =>
-        SendAsync<HeldPost>(null, HttpMethod.Post, $"repo/repurposing/sender/held-posts/{heldPostId}/renew", command, ct);
-
     Task<Result<HeldPost>> IHeldPostSendingStore.FinishAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct) =>
         SendAsync<HeldPost>(null, HttpMethod.Post, $"repo/repurposing/sender/held-posts/{heldPostId}/finish", command, ct);
 

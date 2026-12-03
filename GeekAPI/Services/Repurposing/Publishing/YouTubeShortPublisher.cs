@@ -35,6 +35,13 @@ namespace GeekAPI.Services.Repurposing.Publishing;
 /// </remarks>
 public sealed partial class YouTubeShortPublisher(IServiceScopeFactory scopes) : IHeldPostPublisher
 {
+    /// <summary>
+    /// The largest clip sent as a Short: 1 GB. A cut is at most five minutes (<c>slice.js</c>, <c>MAX_CUT_MS</c>) at 1080 by 1920, CRF 23,
+    /// a few hundred MB, so this leaves room. A larger file is refused before anything is sent, which bounds the push
+    /// (<see cref="VpsMediaPushClient.PushLimit"/>) and so the post's hold (<see cref="PublishTimes.Hold"/>).
+    /// </summary>
+    public const long LargestShortBytes = 1_000_000_000;
+
     public bool Sends(string accountPlatform, string postType) =>
         accountPlatform == SocialAccountPlatforms.YouTube && postType == HeldPostTypes.ShortVideo;
 
@@ -68,6 +75,8 @@ public sealed partial class YouTubeShortPublisher(IServiceScopeFactory scopes) :
             return PublishFailures.NotSent("The Short's clip is no longer on the media server.");
         if (!clip.ContentType.StartsWith("video/", StringComparison.Ordinal) || clip.Bytes <= 0)
             return PublishFailures.NotSent($"The Short's file on the media server is not a video YouTube can take ({clip.ContentType}, {clip.Bytes} bytes).");
+        if (clip.Bytes > LargestShortBytes)
+            return PublishFailures.NotSent($"The Short's clip is {clip.Bytes} bytes, more than the {LargestShortBytes} bytes GeekAPI sends as a Short.");
 
         var privacy = post.YouTubePrivacy!;
         var json = JsonSerializer.Serialize(new

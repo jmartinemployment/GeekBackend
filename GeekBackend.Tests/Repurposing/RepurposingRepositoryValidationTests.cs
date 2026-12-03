@@ -116,8 +116,8 @@ public sealed class RepurposingRepositoryValidationTests
     [InlineData("   ", 90)]
     [InlineData("worker\n1", 90)]
     [InlineData(Lock, 14)]
-    [InlineData(Lock, 601)]
-    public Task A_claim_needs_a_plain_lock_id_and_a_lease_of_15_to_600_seconds(string lockId, int leaseSeconds) =>
+    [InlineData(Lock, 3601)]
+    public Task A_claim_needs_a_plain_lock_id_and_a_lease_of_15_to_3600_seconds(string lockId, int leaseSeconds) =>
         AssertInvalid(Workflows().ClaimAsync(Workflow, new ClaimWorkflowCommand(lockId, leaseSeconds)));
 
     [Fact]
@@ -467,7 +467,7 @@ public sealed class RepurposingRepositoryValidationTests
         new ClaimHeldPostCommand(" ", Later, 90),
         new ClaimHeldPostCommand(new string('c', 65), Later, 90),
         new ClaimHeldPostCommand("sender-1", Later, 5),
-        new ClaimHeldPostCommand("sender-1", Later, 601),
+        new ClaimHeldPostCommand("sender-1", Later, 3601),
         new ClaimHeldPostCommand("sender-1", default, 90),
     };
 
@@ -497,7 +497,6 @@ public sealed class RepurposingRepositoryValidationTests
         await AssertInvalid(Sending().PrepareAsync(Workflow, new PrepareHeldPostCommand(Later, " ")));
         await AssertInvalid(Sending().PrepareAsync(Workflow, new PrepareHeldPostCommand(default, "17900000000000001")));
         await AssertInvalid(Sending().ReadScheduledAsync(Workflow, new ReadScheduledHeldPostCommand(default)));
-        await AssertInvalid(Sending().RenewClaimAsync(Workflow, new RenewHeldPostClaimCommand("sender-1", 0)));
         await AssertInvalid(Sending().FailStaleAsync(new FailStaleHeldPostsCommand(" ")));
     }
 

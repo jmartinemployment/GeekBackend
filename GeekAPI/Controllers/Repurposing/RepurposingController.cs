@@ -257,7 +257,7 @@ public sealed class RepurposingController(
         }
 
         var scheduled = await heldPosts.ScheduleAsync(tenantId, heldPostId, new ScheduleHeldPostCommand(accountId, scheduledFor, youTube), ct);
-        if (scheduled.IsSuccess) publishing.Watch(RepurposingPublishScheduler.SenderOf(scheduled.Value!));
+        if (scheduled.IsSuccess) publishing.Watch(PublishSchedule.SenderOf(scheduled.Value!));
         return Answer(scheduled);
     }
 

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using GeekAPI.Services.Scheduling;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
 
@@ -62,8 +63,9 @@ public sealed class RepurposeLeaseTimers(RepurposeWorkQueue queue, TimeProvider 
 /// The durable worker (plan, Step 2). It is woken through <see cref="RepurposeWorkQueue"/> when a run is started, by a lease timer, or
 /// by the one sweep after a start, and runs at most <see cref="RepurposeWorkerSettings.MaxConcurrentRuns"/> workflows at a time, each
 /// in a scope of its own. The sweep runs once, after an outgoing instance can no longer be running (Railway's overlap and draining,
-/// then two leases), and takes every workflow left queued or with a lapsed lease, setting a timer at each lease still held. A second
-/// wake for a workflow already running here is dropped: the run in hand finishes it.
+/// then two leases), and takes every workflow left queued or with a lapsed lease, setting a timer at each lease still held. A sweep
+/// that cannot read the workflows stops GeekAPI (<see cref="IStopGeekApi"/>), and the next start sweeps again. A second wake for a
+/// workflow already running here is dropped: the run in hand finishes it.
 /// </summary>
 public sealed class RepurposeOrchestratorWorker(
     IServiceScopeFactory scopes,
@@ -71,6 +73,7 @@ public sealed class RepurposeOrchestratorWorker(
     RepurposeLeaseTimers timers,
     RepurposeWorkerSettings settings,
     TimeProvider clock,
+    IStopGeekApi stop,
     ILogger<RepurposeOrchestratorWorker> logger) : BackgroundService
 {
     private readonly ConcurrentDictionary<Guid, Task> _running = new();
@@ -150,7 +153,7 @@ public sealed class RepurposeOrchestratorWorker(
             var recoverable = await scope.ServiceProvider.GetRequiredService<IRepurposeWorkflowStore>().ListRecoverableAsync(stoppingToken).ConfigureAwait(false);
             if (!recoverable.IsSuccess)
             {
-                logger.LogError("The workflows left by an earlier start could not be read: {Error}. Each is taken when it is next woken or at the next start.", recoverable.Error);
+                stop.Stop("The workflows left by an earlier start could not be read at GeekAPI's start", recoverable.Error!);
                 return;
             }
 
