@@ -9,7 +9,7 @@ namespace GeekApplication.Interfaces.Catering;
 /// </summary>
 public interface ICateringJobStore
 {
-    Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, CancellationToken ct = default);
+    Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, string? channel, CancellationToken ct = default);
 
     Task<Result<CateringJob>> GetJobAsync(Guid id, CancellationToken ct = default);
 

@@ -17,11 +17,12 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
         PropertyNameCaseInsensitive = true,
     };
 
-    public Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, CancellationToken ct = default)
+    public Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, string? channel, CancellationToken ct = default)
     {
-        var path = string.IsNullOrWhiteSpace(status)
-            ? "repo/catering/jobs"
-            : $"repo/catering/jobs?status={Uri.EscapeDataString(status)}";
+        var query = new List<string>();
+        if (!string.IsNullOrWhiteSpace(status)) query.Add($"status={Uri.EscapeDataString(status)}");
+        if (!string.IsNullOrWhiteSpace(channel)) query.Add($"channel={Uri.EscapeDataString(channel)}");
+        var path = query.Count == 0 ? "repo/catering/jobs" : $"repo/catering/jobs?{string.Join('&', query)}";
         return SendList<CateringJobSummary>(HttpMethod.Get, path, null, null, ct);
     }
 

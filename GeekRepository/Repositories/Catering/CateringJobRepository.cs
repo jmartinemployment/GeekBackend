@@ -9,7 +9,7 @@ namespace GeekRepository.Repositories.Catering;
 
 public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobStore
 {
-    public async Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, CancellationToken ct = default)
+    public async Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, string? channel, CancellationToken ct = default)
     {
         var query = db.Fulfillments.AsNoTracking();
         if (string.IsNullOrWhiteSpace(status))
@@ -26,6 +26,13 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         else
         {
             query = query.Where(x => x.Status == status);
+        }
+
+        if (!string.IsNullOrWhiteSpace(channel))
+        {
+            if (!CateringChannels.IsKnown(channel))
+                return Result<IReadOnlyList<CateringJobSummary>>.Failure("That channel is unknown.", CateringFailureCodes.InvalidRequest);
+            query = query.Where(x => x.Channel == channel);
         }
 
         var rows = await query.OrderBy(x => x.DeliverByAt).ToListAsync(ct);
