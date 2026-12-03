@@ -22,7 +22,7 @@ namespace GeekBackend.Tests.Repurposing;
 /// <summary>
 /// The account routes (api/repurposing/accounts): not_configured until the settings and the platform's app are there; a sign-in
 /// address whose state only this workspace can finish; a login with one account connected at once, sealed and bound to its owner;
-/// a login with several answered as a sealed choice and connected as chosen; a platform's refusal passed through with its words and
+/// a login with several held sealed in GeekRepository, answered by id, and connected once as chosen; a platform's refusal passed through with its words and
 /// code; a disconnect that reads the tokens first, deletes, then revokes, and says when the platform was not told; and no token in any
 /// answer.
 /// </summary>
@@ -89,13 +89,18 @@ public sealed class RepurposingAccountsRoutesTests
         public Clock Clock { get; } = new(Now);
         public RepurposingPlatformSettings Settings { get; init; } = Configured();
         public AccountStore Store { get; }
+        public ChoiceStore Choices { get; }
         public Platform YouTube { get; } = new(SocialAccountPlatforms.YouTube, pkce: true);
         public Platform Facebook { get; } = new(SocialAccountPlatforms.Facebook);
         public Platform LinkedIn { get; } = new(SocialAccountPlatforms.LinkedInOrganization);
         public bool TenantExists { get; init; } = true;
         public Guid ActingTenant { get; set; } = Tenant;
 
-        public Rig() => Store = new AccountStore(Clock);
+        public Rig()
+        {
+            Store = new AccountStore(Clock);
+            Choices = new ChoiceStore(Clock);
+        }
 
         public RepurposingTokenProtector Protector => new(Settings);
 
@@ -106,6 +111,7 @@ public sealed class RepurposingAccountsRoutesTests
             new ConnectChoiceSealer(Settings, Clock),
             Protector,
             Store,
+            Choices,
             NullLogger<AccountConnectService>.Instance);
 
         /// <summary>The posts whose timers the routes dropped.</summary>
@@ -170,7 +176,8 @@ public sealed class RepurposingAccountsRoutesTests
             () => routes.List(default),
             () => routes.Start(SocialAccountPlatforms.YouTube, default),
             () => routes.Complete(SocialAccountPlatforms.YouTube, new("CODE", "STATE"), default),
-            () => routes.Choose(SocialAccountPlatforms.YouTube, new("TICKET", ["UC1"]), default),
+            () => routes.Choose(SocialAccountPlatforms.YouTube, new(Guid.NewGuid(), ["UC1"]), default),
+            () => routes.Choice(Guid.NewGuid(), default),
             () => routes.Disconnect(Guid.NewGuid(), default),
         })
         {
@@ -181,6 +188,7 @@ public sealed class RepurposingAccountsRoutesTests
         }
 
         Assert.Empty(rig.Store.Calls);
+        Assert.Empty(rig.Choices.Calls);
     }
 
     [Fact]
@@ -239,7 +247,8 @@ public sealed class RepurposingAccountsRoutesTests
         var connected = Assert.Single(outcome.Connected);
         Assert.Equal(("UC111", "Geek At Your Spot", true), (connected.PlatformAccountId, connected.DisplayName, connected.CanRenew));
         Assert.Empty(outcome.Choices);
-        Assert.Null(outcome.ChoiceToken);
+        Assert.Null(outcome.ChoiceId);
+        Assert.Empty(rig.Choices.Rows);
 
         var exchange = Assert.Single(rig.YouTube.Exchanges);
         Assert.Equal("CODE1", exchange.Code);
@@ -259,7 +268,7 @@ public sealed class RepurposingAccountsRoutesTests
     }
 
     [Fact]
-    public async Task A_login_with_several_accounts_answers_them_to_choose_from_stores_nothing_and_connects_what_is_chosen()
+    public async Task A_login_with_several_accounts_is_held_sealed_answered_by_id_and_connected_once_as_chosen()
     {
         var rig = new Rig();
         rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
@@ -275,42 +284,114 @@ public sealed class RepurposingAccountsRoutesTests
 
         Assert.Empty(offered.Connected);
         Assert.Equal(new[] { "PAGE1", "PAGE2", "PAGE3" }, offered.Choices.Select(c => c.PlatformAccountId));
-        Assert.NotNull(offered.ChoiceToken);
         Assert.Equal(Now + ConnectChoiceSealer.Lifetime, offered.ChoiceExpiresAt);
         Assert.Contains("Page Four", Assert.Single(offered.Notices), StringComparison.Ordinal);
         Assert.Empty(rig.Store.Rows);
 
-        var (_, chosen) = await rig.Ok<ConnectOutcome>(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceToken, ["PAGE3", "PAGE1"]), default));
+        var held = Assert.Single(rig.Choices.Rows);
+        Assert.Equal((offered.ChoiceId, Tenant, SocialAccountPlatforms.Facebook, Now + ConnectChoiceSealer.Lifetime), (held.Id, held.TenantId, held.Platform, held.ExpiresAt));
+        Assert.DoesNotContain("PRIVATE", held.SealedOffers, StringComparison.Ordinal);
+
+        var (_, waiting) = await rig.Ok<ConnectChoiceOffer>(rig.Routes().Choice(held.Id, default));
+        Assert.Equal((held.Id, SocialAccountPlatforms.Facebook, held.ExpiresAt), (waiting.ChoiceId, waiting.Platform, waiting.ExpiresAt));
+        Assert.Equal(new[] { ("PAGE1", "One"), ("PAGE2", "Two"), ("PAGE3", "Three") }, waiting.Accounts.Select(a => (a.PlatformAccountId, a.DisplayName)));
+
+        var (_, chosen) = await rig.Ok<ConnectOutcome>(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE3", "PAGE1"]), default));
 
         Assert.Equal(new[] { "PAGE1", "PAGE3" }, chosen.Connected.Select(a => a.PlatformAccountId));
         Assert.Equal(new[] { "PAGE1", "PAGE3" }, rig.Store.Rows.Select(r => r.PlatformAccountId));
         Assert.Equal("PRIVATE-PAGE-3", rig.Protector.Open(rig.Store.Rows[1].AccessToken, TokenOwner.Of(rig.Store.Rows[1]), null).Value!.Reveal());
+        Assert.Empty(rig.Choices.Rows);
+
+        var (again, againError, againCode) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE2"]), default));
+        Assert.Equal((404, RepurposingFailureCodes.NotFound), (again, againCode));
+        Assert.Contains("made already", againError, StringComparison.Ordinal);
+        Assert.Equal(2, rig.Store.Rows.Count);
     }
 
     [Fact]
-    public async Task A_choice_of_an_account_not_offered_or_from_another_workspace_or_with_nothing_chosen_connects_nothing()
+    public async Task A_choice_past_its_15_minutes_is_gone_and_connects_nothing()
+    {
+        var rig = new Rig();
+        rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
+            [Offer(SocialAccountPlatforms.Facebook, "PAGE1", "One"), Offer(SocialAccountPlatforms.Facebook, "PAGE2", "Two")], []));
+        var (_, offered) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", await rig.StartAsync(SocialAccountPlatforms.Facebook)), default));
+
+        rig.Clock.Now = Now + ConnectChoiceSealer.Lifetime;
+
+        var (read, _, readCode) = await rig.Refused(rig.Routes().Choice(offered.ChoiceId!.Value, default));
+        var (chose, error, code) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE1"]), default));
+
+        Assert.Equal((404, RepurposingFailureCodes.NotFound), (read, readCode));
+        Assert.Equal((404, RepurposingFailureCodes.NotFound), (chose, code));
+        Assert.Contains("lapsed 15 minutes after the sign-in", error, StringComparison.Ordinal);
+        Assert.Empty(rig.Choices.Rows);
+        Assert.Empty(rig.Store.Rows);
+    }
+
+    [Fact]
+    public async Task An_offer_that_cannot_be_held_connects_nothing_and_says_so()
+    {
+        var rig = new Rig();
+        rig.Choices.HoldFailure = "GeekRepository could not be reached.";
+        rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
+            [Offer(SocialAccountPlatforms.Facebook, "PAGE1", "One"), Offer(SocialAccountPlatforms.Facebook, "PAGE2", "Two")], []));
+
+        var (status, error, code) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", await rig.StartAsync(SocialAccountPlatforms.Facebook)), default));
+
+        Assert.Equal((503, RepurposingFailureCodes.StoreUnavailable), (status, code));
+        Assert.Equal(
+            "The 2 accounts the sign-in offered could not be kept for you to choose from, so nothing was connected. Connect again. GeekRepository could not be reached.",
+            error);
+        Assert.Empty(rig.Store.Rows);
+    }
+
+    [Fact]
+    public async Task A_choice_of_an_account_not_offered_for_another_platform_altered_or_with_nothing_chosen_connects_nothing_and_stays_waiting()
     {
         var rig = new Rig();
         rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
             [Offer(SocialAccountPlatforms.Facebook, "PAGE1", "One"), Offer(SocialAccountPlatforms.Facebook, "PAGE2", "Two")], []));
         var state = await rig.StartAsync(SocialAccountPlatforms.Facebook);
         var (_, offered) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", state), default));
-        var otherWorkspace = new ConnectChoiceSealer(rig.Settings, rig.Clock)
-            .Seal(OtherTenant, SocialAccountPlatforms.Facebook, [Offer(SocialAccountPlatforms.Facebook, "PAGE9", "Theirs")]).Value!.Ticket;
 
-        foreach (var request in new RepurposingAccountsController.ChooseRequest[]
+        foreach (var (platform, request) in new (string, RepurposingAccountsController.ChooseRequest)[]
         {
-            new(offered.ChoiceToken, ["PAGE1", "PAGE7"]),
-            new(otherWorkspace, ["PAGE9"]),
-            new(offered.ChoiceToken, []),
-            new(null, ["PAGE1"]),
+            (SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE1", "PAGE7"])),
+            (SocialAccountPlatforms.Facebook, new(offered.ChoiceId, [])),
+            (SocialAccountPlatforms.Facebook, new(null, ["PAGE1"])),
+            (SocialAccountPlatforms.LinkedInOrganization, new(offered.ChoiceId, ["PAGE1"])),
         })
         {
-            var (status, _, code) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, request, default));
+            var (status, _, code) = await rig.Refused(rig.Routes().Choose(platform, request, default));
             Assert.Equal((400, RepurposingFailureCodes.InvalidRequest), (status, code));
         }
 
+        var held = Assert.Single(rig.Choices.Rows);
+        rig.Choices.Rows[0] = held with { SealedOffers = held.SealedOffers[..^4] + "AAAA" };
+        var (altered, alteredError, alteredCode) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE1"]), default));
+        Assert.Equal((400, RepurposingFailureCodes.InvalidRequest), (altered, alteredCode));
+        Assert.Contains("altered", alteredError, StringComparison.Ordinal);
+
         Assert.Empty(rig.Store.Rows);
+        Assert.Single(rig.Choices.Rows);
+    }
+
+    [Fact]
+    public async Task Another_workspaces_choice_is_not_found_from_this_one()
+    {
+        var rig = new Rig();
+        var sealedOffer = new ConnectChoiceSealer(rig.Settings, rig.Clock)
+            .Seal(OtherTenant, SocialAccountPlatforms.Facebook, [Offer(SocialAccountPlatforms.Facebook, "PAGE9", "Theirs")]).Value!;
+        var theirs = (await rig.Choices.HoldAsync(OtherTenant, new(SocialAccountPlatforms.Facebook, sealedOffer.Ticket, sealedOffer.ExpiresAt))).Value!;
+
+        var (read, _, readCode) = await rig.Refused(rig.Routes().Choice(theirs.Id, default));
+        var (chose, _, code) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(theirs.Id, ["PAGE9"]), default));
+
+        Assert.Equal((404, RepurposingFailureCodes.NotFound), (read, readCode));
+        Assert.Equal((404, RepurposingFailureCodes.NotFound), (chose, code));
+        Assert.Empty(rig.Store.Rows);
+        Assert.Single(rig.Choices.Rows);
     }
 
     [Fact]
@@ -375,7 +456,7 @@ public sealed class RepurposingAccountsRoutesTests
         var state = await rig.StartAsync(SocialAccountPlatforms.Facebook);
         var (_, offered) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", state), default));
 
-        var (status, error, _) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceToken, ["PAGE1", "PAGE2", "PAGE3"]), default));
+        var (status, error, _) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE1", "PAGE2", "PAGE3"]), default));
 
         Assert.Equal(409, status);
         Assert.Contains("\"Two\" was not connected; 1 account(s) were connected before it and 1 after it were not tried.", error, StringComparison.Ordinal);
@@ -390,14 +471,17 @@ public sealed class RepurposingAccountsRoutesTests
         rig.YouTube.Exchange = () => Result<ConnectOffers>.Success(new([Offer(SocialAccountPlatforms.YouTube, "UC1", "Channel", "PRIVATE-YT", "PRIVATE-YT-REFRESH")], []));
 
         var (_, offered) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", await rig.StartAsync(SocialAccountPlatforms.Facebook)), default));
-        await rig.Ok<ConnectOutcome>(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceToken, ["PAGE1", "PAGE2"]), default));
+        var sealedOffers = Assert.Single(rig.Choices.Rows).SealedOffers;
+        await rig.Ok<ConnectChoiceOffer>(rig.Routes().Choice(offered.ChoiceId!.Value, default));
+        await rig.Ok<ConnectOutcome>(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceId, ["PAGE1", "PAGE2"]), default));
         await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.YouTube, new("CODE2", await rig.StartAsync(SocialAccountPlatforms.YouTube)), default));
         await rig.Ok<RepurposingAccountsController.AccountsView>(rig.Routes().List(default));
         await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(rig.Store.Rows.Single(r => r.Platform == SocialAccountPlatforms.YouTube).Id, default));
 
         var json = JsonSerializer.Serialize(rig.Answers, GeekApiJsonOptions.ForBinding());
         Assert.DoesNotContain("PRIVATE", json, StringComparison.Ordinal);
-        Assert.Contains("choiceToken", json, StringComparison.Ordinal);
+        Assert.DoesNotContain(sealedOffers, json, StringComparison.Ordinal);
+        Assert.Contains("choiceId", json, StringComparison.Ordinal);
         Assert.Contains("accessExpiresAt", json, StringComparison.Ordinal);
         Assert.DoesNotContain(rig.Store.Rows, row => json.Contains(row.AccessToken, StringComparison.Ordinal));
     }
@@ -542,6 +626,7 @@ public sealed class RepurposingAccountsRoutesTests
         services.AddHttpClient<LinkedInClient>(client => client.BaseAddress = new Uri("https://api.linkedin.com/"));
         services.AddHttpClient<YouTubeClient>(client => client.BaseAddress = new Uri("https://www.googleapis.com/"));
         services.AddScoped<ISocialAccountStore>(_ => new AccountStore(TimeProvider.System));
+        services.AddScoped<IConnectChoiceStore>(_ => new ChoiceStore(TimeProvider.System));
         PlatformsServiceRegistration.AddRepurposingPlatforms(services, environment);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
     }

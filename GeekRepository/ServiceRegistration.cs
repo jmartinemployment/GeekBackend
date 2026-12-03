@@ -137,6 +137,7 @@ public static class ServiceRegistration
         services.AddScoped<IHeldPostStore, HeldPostRepository>();
         services.AddScoped<IHeldPostSendingStore, HeldPostSendingRepository>();
         services.AddScoped<ISocialAccountStore, SocialAccountRepository>();
+        services.AddScoped<IConnectChoiceStore, ConnectChoiceRepository>();
         services.AddScoped<IRepurposingCtaStore, RepurposingCtaRepository>();
 
         return services;

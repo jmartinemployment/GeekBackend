@@ -156,6 +156,22 @@ public interface IHeldPostSendingStore
 }
 
 /// <summary>
+/// geek_repurposing.connect_choices: a sign-in's offer of several accounts, held for its tenant to choose from. Every call first
+/// deletes the choices that have lapsed, so a lapsed one is not found; taking a choice deletes it, so one is made once.
+/// </summary>
+public interface IConnectChoiceStore
+{
+    /// <summary>Holds a sealed offer for the tenant and answers it with its id.</summary>
+    Task<Result<HeldConnectChoice>> HoldAsync(Guid tenantId, HoldConnectChoiceCommand command, CancellationToken ct = default);
+
+    /// <summary>The tenant's choice, still waiting; not found once it is made or has lapsed, or when it is another tenant's.</summary>
+    Task<Result<HeldConnectChoice>> GetAsync(Guid tenantId, Guid choiceId, CancellationToken ct = default);
+
+    /// <summary>The tenant's choice, deleted as it is read, so only one caller gets it; not found as <see cref="GetAsync"/> is.</summary>
+    Task<Result<HeldConnectChoice>> TakeAsync(Guid tenantId, Guid choiceId, CancellationToken ct = default);
+}
+
+/// <summary>
 /// geek_repurposing.social_accounts. Tenant calls list, connect and disconnect one tenant's accounts and never carry tokens back.
 /// The sender's calls read an account's tokens (ciphertext) by id, write renewed ones, and mark an account to be connected again.
 /// </summary>

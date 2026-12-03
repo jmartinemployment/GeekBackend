@@ -242,6 +242,29 @@ public class HttpRepurposingRepositoryTests
     }
 
     [Fact]
+    public async Task A_held_choice_is_held_read_and_taken_on_tenant_routes()
+    {
+        var choice = Guid.NewGuid();
+        var at = DateTimeOffset.Parse("2026-12-03T15:15:00Z");
+        var (repo, handler, _) = Build(_ => Json(new HeldConnectChoice(choice, Tenant, SocialAccountPlatforms.Facebook, "sealed", at, at.AddMinutes(-15))));
+        var store = (IConnectChoiceStore)repo;
+
+        var held = await store.HoldAsync(Tenant, new HoldConnectChoiceCommand(SocialAccountPlatforms.Facebook, "sealed", at));
+        Assert.True((await store.GetAsync(Tenant, choice)).IsSuccess);
+        Assert.True((await store.TakeAsync(Tenant, choice)).IsSuccess);
+
+        Assert.Equal((choice, "sealed", at), (held.Value!.Id, held.Value.SealedOffers, held.Value.ExpiresAt));
+        var tenant = (string?)Tenant.ToString();
+        Assert.Equal(
+            [
+                (HttpMethod.Post, "/repo/repurposing/connect-choices", tenant),
+                (HttpMethod.Get, $"/repo/repurposing/connect-choices/{choice}", tenant),
+                (HttpMethod.Post, $"/repo/repurposing/connect-choices/{choice}/take", tenant),
+            ],
+            handler.Requests);
+    }
+
+    [Fact]
     public async Task A_catch_up_read_asks_only_after_the_last_log_seen()
     {
         var workflowId = Guid.NewGuid();
@@ -273,5 +296,28 @@ public class HttpRepurposingRepositoryTests
 
         Assert.NotEmpty(log.Lines);
         Assert.DoesNotContain(log.Lines, line => line.Contains(Secret, StringComparison.Ordinal) || line.Contains("draft", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_youtube_shorts_answers_go_with_its_schedule_and_come_back_on_the_post()
+    {
+        var post = Guid.NewGuid();
+        var at = DateTimeOffset.Parse("2026-12-03T15:00:00Z");
+        string? sent = null;
+        var (repo, _, _) = Build(request =>
+        {
+            sent = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json(new HeldPost(post, Tenant, null, HeldPostPlatforms.YouTube, HeldPostTypes.ShortVideo, "A Short", "Its text.", Guid.NewGuid(), null, null,
+                HeldPostStatuses.Scheduled, at, null, null, at, at, Guid.NewGuid(), YouTubePrivacy: YouTubePrivacies.Private, YouTubeMadeForKids: false,
+                YouTubeAlteredContent: true));
+        });
+
+        var scheduled = await ((IHeldPostStore)repo).ScheduleAsync(Tenant, post, new ScheduleHeldPostCommand(Guid.NewGuid(), at, new YouTubeSettings(YouTubePrivacies.Private, false, true)));
+
+        using var body = JsonDocument.Parse(sent!);
+        var youTube = body.RootElement.GetProperty("youTube");
+        Assert.Equal(("private", false, true), (youTube.GetProperty("privacy").GetString(), youTube.GetProperty("madeForKids").GetBoolean(), youTube.GetProperty("alteredContent").GetBoolean()));
+        Assert.True(scheduled.IsSuccess, scheduled.Error);
+        Assert.Equal((YouTubePrivacies.Private, (bool?)false, (bool?)true), (scheduled.Value!.YouTubePrivacy, scheduled.Value.YouTubeMadeForKids, scheduled.Value.YouTubeAlteredContent));
     }
 }

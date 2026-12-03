@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace GeekApplication.Models.Repurposing;
 
@@ -229,13 +230,30 @@ public sealed record HeldPost(
     DateTimeOffset? PreparedAt = null,
     string? PlatformPostId = null,
     string? ClaimId = null,
-    DateTimeOffset? ClaimedUntil = null);
+    DateTimeOffset? ClaimedUntil = null,
+    string? YouTubePrivacy = null,
+    bool? YouTubeMadeForKids = null,
+    bool? YouTubeAlteredContent = null);
 
 /// <summary>A person's edit of a draft. Only a draft is edited; the slides are given only for a carousel.</summary>
 public sealed record UpdateHeldPostDraftCommand(string? Title, string BodyText, JsonElement? CarouselSlides, JsonElement? Hashtags = null);
 
-/// <summary>A draft or a scheduled post given its account and time. A post already scheduled is moved, and any preparation is undone.</summary>
-public sealed record ScheduleHeldPostCommand(Guid AccountId, DateTimeOffset ScheduledFor);
+/// <summary>
+/// A draft, a scheduled post or a failed one given its account and time. A post already scheduled is moved, and any preparation is
+/// undone; a failed one is scheduled again with its failure cleared. A YouTube Short carries <see cref="YouTube"/>, its three answers;
+/// any other post carries none.
+/// </summary>
+public sealed record ScheduleHeldPostCommand(Guid AccountId, DateTimeOffset ScheduledFor, YouTubeSettings? YouTube = null);
+
+/// <summary>
+/// A YouTube Short's three answers, which are the person's own declarations and never defaulted: who can see it
+/// (<see cref="YouTubePrivacies"/>), whether it is made for kids (a legal declaration YouTube requires), and whether it shows realistic
+/// altered or synthetic content. A body that leaves one out is refused when it is read, never filled with false.
+/// </summary>
+public sealed record YouTubeSettings(
+    [property: JsonRequired] string Privacy,
+    [property: JsonRequired] bool MadeForKids,
+    [property: JsonRequired] bool AlteredContent);
 
 /// <summary>A post the sender must look at after a start: waiting for its time, or being sent (with when its sender's hold lapses).</summary>
 public sealed record SenderHeldPost(
@@ -340,6 +358,16 @@ public sealed record SocialAccountProblemCommand(string Reason);
 
 /// <summary>A disconnected account, and its scheduled posts moved back to draft with it.</summary>
 public sealed record DisconnectedSocialAccount(Guid AccountId, IReadOnlyList<Guid> UnscheduledPostIds);
+
+/// <summary>
+/// The accounts a sign-in offered, held while the person chooses which to connect: GeekAPI's sealed offer (ciphertext only GeekAPI
+/// opens, the accounts' tokens inside it), the platform it was offered for, and when the choice lapses. The browser is given only
+/// <see cref="Id"/>.
+/// </summary>
+public sealed record HeldConnectChoice(Guid Id, Guid TenantId, string Platform, string SealedOffers, DateTimeOffset ExpiresAt, DateTimeOffset CreatedAt);
+
+/// <summary>A sign-in's sealed offer to hold until <see cref="ExpiresAt"/>, at most an hour away.</summary>
+public sealed record HoldConnectChoiceCommand(string Platform, string SealedOffers, DateTimeOffset ExpiresAt);
 
 // ----- Media -----
 

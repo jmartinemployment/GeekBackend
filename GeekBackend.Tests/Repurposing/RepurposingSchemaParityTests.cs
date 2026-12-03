@@ -15,8 +15,15 @@ namespace GeekBackend.Tests.Repurposing;
 /// </summary>
 public sealed class RepurposingSchemaParityTests
 {
-    /// <summary>The schema's scripts, in the order they run: 0103 creates it, 0105 adds the connected accounts and what sending needs.</summary>
-    private static readonly string[] ScriptNames = ["0103_init_multi_agent_repurposing.sql", "0105_repurposing_social_accounts.sql"];
+    /// <summary>
+    /// The schema's scripts, in the order they run: 0103 creates it, 0105 adds the connected accounts and what sending needs, 0109 a
+    /// YouTube Short's three answers, 0110 the sign-in offers held while the person chooses.
+    /// </summary>
+    private static readonly string[] ScriptNames =
+    [
+        "0103_init_multi_agent_repurposing.sql", "0105_repurposing_social_accounts.sql", "0109_repurposing_youtube_settings.sql",
+        "0110_repurposing_connect_choices.sql",
+    ];
 
     private static string ScriptPath(string name) => Path.GetFullPath(Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", name));
@@ -73,6 +80,7 @@ public sealed class RepurposingSchemaParityTests
         { "tenants", ConstantOf(typeof(RepurposingTenantRepository), "Columns"), "TenantRow", typeof(RepurposingTenantRepository) },
         { "ctas", ConstantOf(typeof(RepurposingCtaRepository), "Columns"), "CtaRow", typeof(RepurposingCtaRepository) },
         { "social_accounts", ConstantOf(typeof(SocialAccountRepository), "TokenColumns"), "TokenRow", typeof(SocialAccountRepository) },
+        { "connect_choices", ConstantOf(typeof(ConnectChoiceRepository), "Columns"), "ChoiceRow", typeof(ConnectChoiceRepository) },
         {
             "workflow_step_logs",
             (string)typeof(WorkflowStepLogRepository).GetMethod("Columns", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [""])!,
@@ -96,6 +104,7 @@ public sealed class RepurposingSchemaParityTests
     [InlineData(typeof(RepurposingTenantRepository), "TenantRow", typeof(RepurposingTenant))]
     [InlineData(typeof(RepurposingCtaRepository), "CtaRow", typeof(RepurposingCta))]
     [InlineData(typeof(SocialAccountRepository), "TokenRow", typeof(SocialAccountTokens))]
+    [InlineData(typeof(ConnectChoiceRepository), "ChoiceRow", typeof(HeldConnectChoice))]
     [InlineData(typeof(WorkflowStepLogRepository), "StepLogRow", typeof(WorkflowStepLog))]
     public void Each_row_becomes_a_model_with_the_same_fields(Type owner, string row, Type model) =>
         Assert.Equal(Properties(model), Properties(NestedRow(owner, row)));
@@ -106,6 +115,7 @@ public sealed class RepurposingSchemaParityTests
         Assert.Equal(Sorted(RepurposeSourceTypes.All), CheckList("ck_repurpose_workflows_source_type"));
         Assert.Equal(Sorted(RepurposeWorkflowStatuses.All), CheckList("ck_repurpose_workflows_status"));
         Assert.Equal(Sorted(SocialAccountPlatforms.All), CheckList("ck_social_accounts_platform"));
+        Assert.Equal(Sorted(SocialAccountPlatforms.All), CheckList("ck_connect_choices_platform"));
         Assert.Equal(Sorted(SocialAccountStatuses.All), CheckList("ck_social_accounts_status"));
         Assert.Equal(Sorted(RepurposeWorkflowSteps.All), CheckList("ck_repurpose_workflows_current_step"));
         Assert.Equal(Sorted(WorkflowStepLogStatuses.All), CheckList("ck_workflow_step_logs_status"));
@@ -113,6 +123,7 @@ public sealed class RepurposingSchemaParityTests
         Assert.Equal(Sorted(HeldPostStatuses.All), CheckList("ck_held_posts_status"));
         Assert.Equal(Sorted(HeldPostPlatforms.All), CheckList("ck_held_posts_platform"));
         Assert.Equal(Sorted(HeldPostTypes.All), CheckList("ck_held_posts_post_type"));
+        Assert.Equal(Sorted(YouTubePrivacies.All), CheckList("ck_held_posts_youtube_privacy"));
 
         var failureStep = Regex.Match(Sql, @"ck_repurpose_workflows_failure_step\s+CHECK\s*\(\s*failure_step\s+IS\s+NULL\s+OR\s+failure_step\s+IN\s*\(([^)]*)\)");
         Assert.True(failureStep.Success, "ck_repurpose_workflows_failure_step is not in the script.");
@@ -204,5 +215,37 @@ public sealed class RepurposingSchemaParityTests
         Assert.Matches(@"ck_repurpose_workflows_failed\s+CHECK\s*\(\s*status <> 'failed' OR \(failure_step IS NOT NULL AND error_message IS NOT NULL", Sql);
         Assert.Matches(@"ck_workflow_step_logs_failed\s+CHECK\s*\(\s*status <> 'failed' OR \(error_details IS NOT NULL", Sql);
         Assert.Matches(@"ck_held_posts_failed\s+CHECK\s*\(\s*status <> 'failed' OR \(error_message IS NOT NULL", Sql);
+    }
+
+    [Fact]
+    public void A_youtube_shorts_three_answers_are_typed_columns_held_by_state_and_nothing_else_has_any()
+    {
+        Assert.Matches(@"ADD COLUMN IF NOT EXISTS youtube_privacy varchar\(16\) NULL;", Sql);
+        Assert.Matches(@"ADD COLUMN IF NOT EXISTS youtube_made_for_kids boolean NULL;", Sql);
+        Assert.Matches(@"ADD COLUMN IF NOT EXISTS youtube_altered_content boolean NULL;", Sql);
+
+        var check = Regex.Match(Sql, @"CONSTRAINT ck_held_posts_youtube_settings CHECK \((.*?)END\);", RegexOptions.Singleline);
+        Assert.True(check.Success, "ck_held_posts_youtube_settings is not in the script.");
+        var rule = Regex.Replace(check.Groups[1].Value, @"\s+", " ");
+        Assert.Contains("WHEN post_type <> 'short_video' OR platform <> 'youtube' OR status = 'draft' THEN youtube_privacy IS NULL AND youtube_made_for_kids IS NULL AND youtube_altered_content IS NULL", rule, StringComparison.Ordinal);
+        Assert.Contains("WHEN status IN ('scheduled', 'publishing', 'published') THEN youtube_privacy IS NOT NULL AND youtube_made_for_kids IS NOT NULL AND youtube_altered_content IS NOT NULL", rule, StringComparison.Ordinal);
+        Assert.Equal((HeldPostTypes.ShortVideo, HeldPostPlatforms.YouTube), ("short_video", "youtube"));
+    }
+
+    [Fact]
+    public void Every_write_that_returns_a_post_to_draft_clears_its_youtube_answers()
+    {
+        var repositories = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Repositories", "Repurposing"));
+        var drafts = Directory.GetFiles(repositories, "*.cs")
+            .SelectMany(file => Regex.Matches(File.ReadAllText(file), @"SET status = 'draft',(.*?)WHERE", RegexOptions.Singleline).Select(m => m.Groups[1].Value))
+            .ToList();
+
+        Assert.Equal(2, drafts.Count);
+        Assert.All(drafts, set =>
+        {
+            Assert.Contains("youtube_privacy = NULL", set, StringComparison.Ordinal);
+            Assert.Contains("youtube_made_for_kids = NULL", set, StringComparison.Ordinal);
+            Assert.Contains("youtube_altered_content = NULL", set, StringComparison.Ordinal);
+        });
     }
 }

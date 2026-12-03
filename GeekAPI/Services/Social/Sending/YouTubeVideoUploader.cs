@@ -61,7 +61,8 @@ public sealed class YouTubeVideoUploader : ISocialVideoUploader
         var json = JsonSerializer.Serialize(new { snippet = new { title = video.Title, description = video.Description }, status });
 
         var opened = await _google.OpenUploadAsync(
-            "snippet,status", json, video.Privacy == SocialVideoPrivacies.Public, video.FileBytes, video.ContentType, accessToken, ct).ConfigureAwait(false);
+            "snippet,status", json, video.Privacy == SocialVideoPrivacies.Public, video.FileBytes, video.ContentType, accessToken,
+            YouTubeOptions.ScreenOrigin, ct).ConfigureAwait(false);
         return opened.IsSuccess
             ? Result<SocialVideoUploadStart>.Success(new SocialVideoUploadStart { UploadUrl = opened.Value!.AbsoluteUri })
             : Fail($"YouTube did not open the upload. {opened.Error}", opened.ErrorCode!);

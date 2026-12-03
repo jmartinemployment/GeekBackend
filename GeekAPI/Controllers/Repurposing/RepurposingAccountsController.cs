@@ -16,7 +16,7 @@ namespace GeekAPI.Controllers.Repurposing;
 /// The signed-in person's connected accounts (api/repurposing/accounts). The tenant is always the one the person owns, found from the
 /// token's subject, so a route can never name another tenant's accounts. A connect is started here, the platform sends the person to
 /// the web app's callback page, and that page posts the code and the state to complete; a login that offers several accounts answers
-/// them to choose from. No answer ever carries a token: accounts are shown without them, and a choice carries them sealed. Without
+/// them to choose from, with the id of the offer GeekRepository holds meanwhile. No answer ever carries a token, sealed or not. Without
 /// Geek-Social-v2's account settings, or a platform's app, the routes that need them answer 503 not_configured.
 /// </summary>
 [ApiController]
@@ -41,8 +41,8 @@ public sealed class RepurposingAccountsController(
     /// <summary>What the web app's callback page received from the platform.</summary>
     public sealed record CompleteRequest(string? Code, string? State);
 
-    /// <summary>The accounts the person chose from a login's offer, and the sealed offer they were chosen from.</summary>
-    public sealed record ChooseRequest(string? ChoiceToken, IReadOnlyList<string>? PlatformAccountIds);
+    /// <summary>The accounts the person chose from a login's offer, and the id of the held offer they were chosen from.</summary>
+    public sealed record ChooseRequest(Guid? ChoiceId, IReadOnlyList<string>? PlatformAccountIds);
 
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct)
@@ -89,7 +89,21 @@ public sealed class RepurposingAccountsController(
         return Answer(await connect.CompleteAsync(tenantId, platform, request.Code, request.State, ct));
     }
 
-    /// <summary>Connects the accounts the person chose from the login's offer.</summary>
+    /// <summary>
+    /// A held choice: the platform, the accounts offered (names and ids) and when it lapses. 404 once it is made or has lapsed, and for
+    /// another workspace's.
+    /// </summary>
+    [HttpGet("choices/{choiceId:guid}")]
+    public async Task<IActionResult> Choice(Guid choiceId, CancellationToken ct)
+    {
+        if (!settings.Configured) return Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+        var (tenantId, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+
+        return Answer(await connect.ChoiceAsync(tenantId, choiceId, ct));
+    }
+
+    /// <summary>Connects the accounts the person chose from the login's held offer, which is used up by it.</summary>
     [HttpPost("{platform}/connect/choose")]
     public async Task<IActionResult> Choose(string platform, [FromBody] ChooseRequest? request, CancellationToken ct)
     {
@@ -98,7 +112,7 @@ public sealed class RepurposingAccountsController(
         if (refusal is not null) return refusal;
         if (request is null) return Failure("Send the accounts chosen and the offer they were chosen from.", RepurposingFailureCodes.InvalidRequest);
 
-        return Answer(await connect.ChooseAsync(tenantId, platform, request.ChoiceToken, request.PlatformAccountIds, ct));
+        return Answer(await connect.ChooseAsync(tenantId, platform, request.ChoiceId, request.PlatformAccountIds, ct));
     }
 
     /// <summary>

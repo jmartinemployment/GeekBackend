@@ -127,7 +127,10 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
                        account_id = NULL,
                        scheduled_for = NULL,
                        platform_media_id = NULL,
-                       prepared_at = NULL
+                       prepared_at = NULL,
+                       youtube_privacy = NULL,
+                       youtube_made_for_kids = NULL,
+                       youtube_altered_content = NULL
                  WHERE tenant_id = @tenantId
                    AND account_id = @accountId
                    AND status = 'scheduled'

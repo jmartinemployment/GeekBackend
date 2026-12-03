@@ -39,7 +39,10 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
         prepared_at AS PreparedAt,
         platform_post_id AS PlatformPostId,
         claim_id AS ClaimId,
-        claimed_until AS ClaimedUntil
+        claimed_until AS ClaimedUntil,
+        youtube_privacy AS YouTubePrivacy,
+        youtube_made_for_kids AS YouTubeMadeForKids,
+        youtube_altered_content AS YouTubeAlteredContent
         """;
 
     public async Task<Result<IReadOnlyList<HeldPost>>> ListAsync(Guid tenantId, string? status, int limit, CancellationToken ct = default)
@@ -124,11 +127,18 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
         }
     }
 
+    /// <summary>
+    /// Schedules a draft, moves a scheduled post, or schedules a failed post again (its failure, and anything a send left on it, cleared),
+    /// through a connected account of the post's network at a time still ahead. A YouTube Short is scheduled only with YouTube's three
+    /// answers and words YouTube takes; any other post is refused with answers.
+    /// </summary>
     public async Task<Result<HeldPost>> ScheduleAsync(Guid tenantId, Guid heldPostId, ScheduleHeldPostCommand command, CancellationToken ct = default)
     {
         if (tenantId == Guid.Empty || heldPostId == Guid.Empty) return Invalid<HeldPost>("A tenant and a post are required.");
         if (command is null || command.AccountId == Guid.Empty) return Invalid<HeldPost>("An account is required.");
         if (command.ScheduledFor == default) return Invalid<HeldPost>("A time is required.");
+        if (command.YouTube is { } given && YouTubeShortRules.AnswersProblem(given.Privacy, given.MadeForKids, given.AlteredContent) is { } answerProblem)
+            return Invalid<HeldPost>(answerProblem);
 
         await using var conn = await OpenAsync(db, ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -138,8 +148,19 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
         if (post is null) return NotFound<HeldPost>("No post has that id.");
         if (!HeldPostTypes.Publishable.Contains(post.PostType))
             return Invalid<HeldPost>($"A {post.PostType} is not published; it is copied from the planner.");
-        if (post.Status is not (HeldPostStatuses.Draft or HeldPostStatuses.Scheduled))
-            return Conflict<HeldPost>($"The post is {post.Status}; only a draft or a scheduled post is scheduled.");
+        if (post.Status is not (HeldPostStatuses.Draft or HeldPostStatuses.Scheduled or HeldPostStatuses.Failed))
+            return Conflict<HeldPost>($"The post is {post.Status}; only a draft, a scheduled or a failed post is scheduled.");
+
+        var youTubeShort = HeldPostTypes.IsYouTubeShort(post.PostType, post.Platform);
+        if (youTubeShort)
+        {
+            if (command.YouTube is null) return Invalid<HeldPost>(YouTubeShortRules.PrivacyQuestion);
+            if (YouTubeShortRules.WordsProblem(post.Title, post.BodyText) is { } wordsProblem) return Invalid<HeldPost>(wordsProblem);
+        }
+        else if (command.YouTube is not null)
+        {
+            return Invalid<HeldPost>($"Only a YouTube Short is asked YouTube's questions; this post is a {post.PostType} for {post.Platform}.");
+        }
 
         // Shared, so a disconnect (which deletes the account) waits for this schedule or this schedule waits for it.
         var account = await conn.QuerySingleOrDefaultAsync<AccountState>(new CommandDefinition("""
@@ -168,12 +189,30 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
                    scheduled_for = @ScheduledFor,
                    platform_media_id = NULL,
                    prepared_at = NULL,
-                   error_message = NULL
+                   platform_post_id = NULL,
+                   published_at = NULL,
+                   error_message = NULL,
+                   youtube_privacy = @YouTubePrivacy,
+                   youtube_made_for_kids = @YouTubeMadeForKids,
+                   youtube_altered_content = @YouTubeAlteredContent
              WHERE id = @heldPostId
                AND tenant_id = @tenantId
+               AND status IN ('draft', 'scheduled', 'failed')
                AND @ScheduledFor > now() + @lead
             RETURNING {Columns};
-            """, new { tenantId, heldPostId, command.AccountId, ScheduledFor = scheduledFor, lead }, tx, cancellationToken: ct));
+            """,
+            new
+            {
+                tenantId,
+                heldPostId,
+                command.AccountId,
+                ScheduledFor = scheduledFor,
+                lead,
+                YouTubePrivacy = youTubeShort ? command.YouTube!.Privacy : null,
+                YouTubeMadeForKids = youTubeShort ? command.YouTube!.MadeForKids : (bool?)null,
+                YouTubeAlteredContent = youTubeShort ? command.YouTube!.AlteredContent : (bool?)null,
+            },
+            tx, cancellationToken: ct));
         if (row is null)
             return Invalid<HeldPost>(reel
                 ? $"A Reel is scheduled at least {HeldPostTypes.ReelLead.TotalMinutes:0} minutes ahead, so Meta has time to prepare it."
@@ -194,7 +233,10 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
                    account_id = NULL,
                    scheduled_for = NULL,
                    platform_media_id = NULL,
-                   prepared_at = NULL
+                   prepared_at = NULL,
+                   youtube_privacy = NULL,
+                   youtube_made_for_kids = NULL,
+                   youtube_altered_content = NULL
              WHERE id = @heldPostId
                AND tenant_id = @tenantId
                AND status = 'scheduled'
@@ -287,11 +329,14 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
         public string? PlatformPostId { get; init; }
         public string? ClaimId { get; init; }
         public DateTime? ClaimedUntil { get; init; }
+        public string? YouTubePrivacy { get; init; }
+        public bool? YouTubeMadeForKids { get; init; }
+        public bool? YouTubeAlteredContent { get; init; }
 
         public HeldPost ToModel() => new(
             Id, TenantId, WorkflowId, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags), Status,
             Utc(ScheduledFor), Utc(PublishedAt), ErrorMessage, Utc(CreatedAt), Utc(UpdatedAt), AccountId, PlatformMediaId, Utc(PreparedAt),
-            PlatformPostId, ClaimId, Utc(ClaimedUntil));
+            PlatformPostId, ClaimId, Utc(ClaimedUntil), YouTubePrivacy, YouTubeMadeForKids, YouTubeAlteredContent);
     }
 
     private sealed class AccountState

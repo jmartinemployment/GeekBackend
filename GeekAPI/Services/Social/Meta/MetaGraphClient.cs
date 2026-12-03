@@ -95,6 +95,30 @@ public sealed class MetaGraphClient
         return await SendAsync(request, write: false, ct).ConfigureAwait(false);
     }
 
+    /// <summary>The one host outside the Graph API a call is sent to: Meta's video upload host, which takes a Facebook Reel's file.</summary>
+    public const string UploadHost = "rupload.facebook.com";
+
+    /// <summary>
+    /// POST to an absolute address on Meta's video upload host (<see cref="UploadHost"/>), with no body: the Reels upload step, where
+    /// the token goes as <c>Authorization: OAuth {token}</c>, as that host asks, and <paramref name="headers"/> carry the rest (a hosted
+    /// file's <c>file_url</c>). Any address that is not https on that host is refused before anything is sent, so the token goes nowhere
+    /// else. Nothing people see is made by it, so a failure is read the way a read's is.
+    /// </summary>
+    public async Task<Result<JsonElement>> PostToUploadHostAsync(
+        Uri address, SocialToken token, IEnumerable<KeyValuePair<string, string>> headers, CancellationToken ct)
+    {
+        if (!address.IsAbsoluteUri || address.Scheme != Uri.UriSchemeHttps || !address.IsDefaultPort || address.UserInfo.Length > 0
+            || !string.Equals(address.IdnHost, UploadHost, StringComparison.OrdinalIgnoreCase))
+            return Result<JsonElement>.Failure(
+                $"Meta named an upload address that is not https on {UploadHost}, so nothing was sent to it.", SocialFailureCodes.PlatformRejected);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, address);
+        request.Headers.TryAddWithoutValidation("Authorization", $"OAuth {token.Reveal()}");
+        foreach (var (name, value) in headers)
+            request.Headers.TryAddWithoutValidation(name, value);
+        return await SendAsync(request, write: false, ct).ConfigureAwait(false);
+    }
+
     private const string UnknownAdvice = " It may have been applied: check the Page before doing it again.";
 
     private async Task<Result<JsonElement>> SendAsync(HttpRequestMessage request, bool write, CancellationToken ct)

@@ -29,6 +29,7 @@ public static class RepurposingServiceRegistration
         services.AddScoped<IHeldPostStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
         services.AddScoped<IHeldPostSendingStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
         services.AddScoped<ISocialAccountStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
+        services.AddScoped<IConnectChoiceStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
         Platforms.PlatformsServiceRegistration.AddRepurposingPlatforms(services, readEnvironment);
 
         services.AddSingleton(RepurposingRagAccess.From(readEnvironment));
@@ -50,6 +51,7 @@ public static class RepurposingServiceRegistration
         services.AddSingleton<IVpsWaitWatch>(sp => sp.GetRequiredService<RepurposeVpsWatchdog>());
         services.AddHostedService(sp => sp.GetRequiredService<RepurposeVpsWatchdog>());
         services.AddSingleton(sp => Publishing.PublishSchedulerSettings.From(sp.GetRequiredService<RepurposeWorkerSettings>()));
+        Publishing.PublishingServiceRegistration.AddRepurposingPublishers(services);
         services.AddSingleton<Publishing.RepurposingPublishScheduler>();
         services.AddSingleton<Publishing.IPublishSchedule>(sp => sp.GetRequiredService<Publishing.RepurposingPublishScheduler>());
         services.AddHostedService(sp => sp.GetRequiredService<Publishing.RepurposingPublishScheduler>());
@@ -68,6 +70,16 @@ public static class RepurposingServiceRegistration
             client.BaseAddress = media.BaseUrl;
             client.DefaultRequestHeaders.Add(VpsMediaClient.ApiKeyHeader, media.ApiKey);
         });
+
+        // The push to YouTube lasts as long as the upload, so it has a client of its own with no HttpClient timeout; each push is held
+        // to its own limit (VpsMediaPushClient.PushLimit). Its body carries the YouTube upload address, so it logs nothing itself.
+        services.AddHttpClient<VpsMediaPushClient>(client =>
+        {
+            client.Timeout = Timeout.InfiniteTimeSpan;
+            if (!media.Configured) return;
+            client.BaseAddress = media.BaseUrl;
+            client.DefaultRequestHeaders.Add(VpsMediaClient.ApiKeyHeader, media.ApiKey);
+        }).RemoveAllLoggers();
         return services;
     }
 }

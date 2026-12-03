@@ -18,7 +18,7 @@ namespace GeekAPI.HttpClients;
 /// </summary>
 public sealed class HttpRepurposingRepository(HttpClient http, ILogger<HttpRepurposingRepository> logger)
     : IRepurposingTenantStore, IRepurposeWorkflowStore, IWorkflowStepLogStore, IRepurposingCtaStore, IHeldPostStore, IHeldPostSendingStore,
-      ISocialAccountStore
+      ISocialAccountStore, IConnectChoiceStore
 {
     /// <summary>The header every tenant-scoped call carries; GeekRepository refuses a tenant-scoped call without it.</summary>
     public const string TenantHeader = "X-Repurposing-Tenant-Id";
@@ -192,6 +192,17 @@ public sealed class HttpRepurposingRepository(HttpClient http, ILogger<HttpRepur
 
     Task<Result<SocialAccount>> ISocialAccountStore.MarkNeedsReconnectAsync(Guid accountId, SocialAccountProblemCommand command, CancellationToken ct) =>
         SendAsync<SocialAccount>(null, HttpMethod.Post, $"repo/repurposing/sender/accounts/{accountId}/needs-reconnect", command, ct);
+
+    // ----- A sign-in's offer, held while the person chooses -----
+
+    Task<Result<HeldConnectChoice>> IConnectChoiceStore.HoldAsync(Guid tenantId, HoldConnectChoiceCommand command, CancellationToken ct) =>
+        SendAsync<HeldConnectChoice>(tenantId, HttpMethod.Post, "repo/repurposing/connect-choices", command, ct);
+
+    Task<Result<HeldConnectChoice>> IConnectChoiceStore.GetAsync(Guid tenantId, Guid choiceId, CancellationToken ct) =>
+        SendAsync<HeldConnectChoice>(tenantId, HttpMethod.Get, $"repo/repurposing/connect-choices/{choiceId}", null, ct);
+
+    Task<Result<HeldConnectChoice>> IConnectChoiceStore.TakeAsync(Guid tenantId, Guid choiceId, CancellationToken ct) =>
+        SendAsync<HeldConnectChoice>(tenantId, HttpMethod.Post, $"repo/repurposing/connect-choices/{choiceId}/take", null, ct);
 
     // ----- Transport -----
 

@@ -378,12 +378,88 @@ public sealed class RepurposingRepositoryValidationTests
     private static SocialAccountRepository Accounts() => new(new NoDatabase(), NullLogger<SocialAccountRepository>.Instance);
     private static readonly DateTimeOffset Later = DateTimeOffset.Parse("2026-12-03T15:00:00Z");
 
+    private static ConnectChoiceRepository Choices() => new(new NoDatabase());
+
+    [Fact]
+    public async Task A_held_choice_names_its_tenant_a_platform_an_offer_and_when_it_lapses_before_any_connection_is_asked_for()
+    {
+        await AssertInvalid(Choices().HoldAsync(Guid.Empty, new HoldConnectChoiceCommand(SocialAccountPlatforms.Facebook, "sealed", Later)));
+        await AssertInvalid(Choices().HoldAsync(Tenant, new HoldConnectChoiceCommand("myspace", "sealed", Later)));
+        await AssertInvalid(Choices().HoldAsync(Tenant, new HoldConnectChoiceCommand(SocialAccountPlatforms.Facebook, " ", Later)));
+        await AssertInvalid(Choices().HoldAsync(Tenant, new HoldConnectChoiceCommand(SocialAccountPlatforms.Facebook, "sealed", default)));
+        await AssertInvalid(Choices().HoldAsync(Tenant, new HoldConnectChoiceCommand(
+            SocialAccountPlatforms.Facebook, new string('s', ConnectChoiceRepository.LongestSealedOffers + 1), Later)));
+        await AssertInvalid(Choices().GetAsync(Tenant, Guid.Empty));
+        await AssertInvalid(Choices().GetAsync(Guid.Empty, Workflow));
+        await AssertInvalid(Choices().TakeAsync(Tenant, Guid.Empty));
+        await AssertInvalid(Choices().TakeAsync(Guid.Empty, Workflow));
+        Assert.Null(ConnectChoiceRepository.HoldProblem(new HoldConnectChoiceCommand(
+            SocialAccountPlatforms.LinkedInOrganization, new string('s', ConnectChoiceRepository.LongestSealedOffers), Later)));
+    }
+
     [Fact]
     public async Task A_schedule_names_an_account_and_a_time()
     {
         await AssertInvalid(HeldPosts().ScheduleAsync(Tenant, Workflow, new ScheduleHeldPostCommand(Guid.Empty, Later)));
         await AssertInvalid(HeldPosts().ScheduleAsync(Tenant, Workflow, new ScheduleHeldPostCommand(Guid.NewGuid(), default)));
         await AssertInvalid(HeldPosts().UnscheduleAsync(Guid.Empty, Workflow));
+    }
+
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+
+    [Theory]
+    [InlineData("friends")]
+    [InlineData("Public")]
+    [InlineData("")]
+    public async Task A_schedules_youtube_privacy_is_one_youtube_has_and_the_refusal_asks_the_question(string privacy)
+    {
+        var refused = await HeldPosts().ScheduleAsync(Tenant, Workflow, new ScheduleHeldPostCommand(Guid.NewGuid(), Later, new YouTubeSettings(privacy, false, false)));
+
+        Assert.Equal((RepurposingFailureCodes.InvalidRequest, YouTubeShortRules.PrivacyQuestion), (refused.ErrorCode, refused.Error));
+    }
+
+    [Theory]
+    [InlineData("""{"accountId":"8d4c6a1e-0000-0000-0000-000000000001","scheduledFor":"2026-12-03T15:00:00Z","youTube":{"privacy":"public","alteredContent":false}}""")]
+    [InlineData("""{"accountId":"8d4c6a1e-0000-0000-0000-000000000001","scheduledFor":"2026-12-03T15:00:00Z","youTube":{"privacy":"public","madeForKids":false}}""")]
+    [InlineData("""{"accountId":"8d4c6a1e-0000-0000-0000-000000000001","scheduledFor":"2026-12-03T15:00:00Z","youTube":{"madeForKids":false,"alteredContent":false}}""")]
+    [InlineData("""{"accountId":"8d4c6a1e-0000-0000-0000-000000000001","scheduledFor":"2026-12-03T15:00:00Z","youTube":{"privacy":"public","madeForKids":null,"alteredContent":false}}""")]
+    public void A_youtube_answer_left_out_of_the_body_is_refused_as_it_is_read_never_read_as_false(string body) =>
+        Assert.ThrowsAny<JsonException>(() => JsonSerializer.Deserialize<ScheduleHeldPostCommand>(body, Web));
+
+    [Fact]
+    public void A_body_with_every_youtube_answer_reads_them_as_given_and_one_without_youtube_carries_none()
+    {
+        var command = JsonSerializer.Deserialize<ScheduleHeldPostCommand>(
+            """{"accountId":"8d4c6a1e-0000-0000-0000-000000000001","scheduledFor":"2026-12-03T15:00:00Z","youTube":{"privacy":"unlisted","madeForKids":true,"alteredContent":false}}""",
+            Web)!;
+        Assert.Equal(new YouTubeSettings(YouTubePrivacies.Unlisted, true, false), command.YouTube);
+
+        var plain = JsonSerializer.Deserialize<ScheduleHeldPostCommand>("""{"accountId":"8d4c6a1e-0000-0000-0000-000000000001","scheduledFor":"2026-12-03T15:00:00Z"}""", Web)!;
+        Assert.Null(plain.YouTube);
+    }
+
+    [Fact]
+    public void A_youtube_shorts_words_are_held_to_youtubes_limits_and_refused_never_shortened()
+    {
+        Assert.Null(YouTubeShortRules.WordsProblem(new string('t', 100), new string('d', 5000)));
+        Assert.Null(YouTubeShortRules.TitleProblem(string.Concat(Enumerable.Repeat("\U0001F600", 100))));
+        Assert.Contains("at most 100 characters and this one has 101", YouTubeShortRules.TitleProblem(new string('t', 101)), StringComparison.Ordinal);
+        Assert.Contains("needs a title", YouTubeShortRules.TitleProblem("  "), StringComparison.Ordinal);
+        Assert.Contains("needs a title", YouTubeShortRules.TitleProblem(null), StringComparison.Ordinal);
+        Assert.Contains("< or >", YouTubeShortRules.TitleProblem("A <b> title"), StringComparison.Ordinal);
+        Assert.Contains("at most 5000 bytes", YouTubeShortRules.DescriptionProblem(new string('é', 2501)), StringComparison.Ordinal);
+        Assert.Contains("< or >", YouTubeShortRules.DescriptionProblem("a -> b"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Each_unanswered_youtube_question_is_named_by_itself()
+    {
+        Assert.Equal(YouTubeShortRules.PrivacyQuestion, YouTubeShortRules.AnswersProblem(null, true, true));
+        Assert.Equal(YouTubeShortRules.PrivacyQuestion, YouTubeShortRules.AnswersProblem("everyone", true, true));
+        Assert.Equal(YouTubeShortRules.MadeForKidsQuestion, YouTubeShortRules.AnswersProblem(YouTubePrivacies.Private, null, true));
+        Assert.Equal(YouTubeShortRules.AlteredContentQuestion, YouTubeShortRules.AnswersProblem(YouTubePrivacies.Private, false, null));
+        Assert.Null(YouTubeShortRules.AnswersProblem(YouTubePrivacies.Public, false, false));
+        Assert.StartsWith("Say whether the video is made for kids.", YouTubeShortRules.MadeForKidsQuestion, StringComparison.Ordinal);
     }
 
     public static TheoryData<ClaimHeldPostCommand> BadClaims => new()

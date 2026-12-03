@@ -91,10 +91,14 @@ public sealed partial class YouTubeClient
     /// the upload's address in <c>Location</c>. An address anywhere but Google's own upload path is refused, so a browser is
     /// never told to send a person's video to another host. One attempt.
     /// </summary>
+    /// <param name="origin">
+    /// Sent as <c>Origin</c> only when given: GeekSocial passes its screen's address, because a browser there sends the file;
+    /// Geek-Social-v2 passes none, because its media server sends the file from a server.
+    /// </param>
     public Task<Result<Uri>> OpenUploadAsync(
-        string part, string json, bool notifySubscribers, long fileBytes, string contentType, SocialToken accessToken, CancellationToken ct) =>
+        string part, string json, bool notifySubscribers, long fileBytes, string contentType, SocialToken accessToken, string? origin, CancellationToken ct) =>
         OpenAsync(UploadPath, $"uploadType=resumable&part={part}&notifySubscribers={(notifySubscribers ? "true" : "false")}",
-            json, fileBytes, contentType, accessToken, ct);
+            json, fileBytes, contentType, accessToken, origin, ct);
 
     /// <summary>
     /// Opens a resumable upload of a thumbnail: <c>POST /upload/youtube/v3/thumbnails/set?uploadType=resumable&amp;videoId=</c>.
@@ -102,10 +106,11 @@ public sealed partial class YouTubeClient
     /// </summary>
     public Task<Result<Uri>> OpenThumbnailAsync(
         string videoId, long fileBytes, string contentType, SocialToken accessToken, CancellationToken ct) =>
-        OpenAsync(ThumbnailPath, $"uploadType=resumable&videoId={Uri.EscapeDataString(videoId)}", null, fileBytes, contentType, accessToken, ct);
+        OpenAsync(ThumbnailPath, $"uploadType=resumable&videoId={Uri.EscapeDataString(videoId)}", null, fileBytes, contentType, accessToken,
+            YouTubeOptions.ScreenOrigin, ct);
 
     private async Task<Result<Uri>> OpenAsync(
-        string path, string query, string? json, long fileBytes, string contentType, SocialToken accessToken, CancellationToken ct)
+        string path, string query, string? json, long fileBytes, string contentType, SocialToken accessToken, string? origin, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{path.TrimStart('/')}?{query}")
         {
@@ -114,7 +119,8 @@ public sealed partial class YouTubeClient
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Reveal());
         request.Headers.Add("X-Upload-Content-Length", fileBytes.ToString(System.Globalization.CultureInfo.InvariantCulture));
         request.Headers.Add("X-Upload-Content-Type", contentType);
-        request.Headers.Add("Origin", YouTubeOptions.ScreenOrigin);
+        if (origin is not null)
+            request.Headers.Add("Origin", origin);
 
         HttpResponseMessage response;
         try

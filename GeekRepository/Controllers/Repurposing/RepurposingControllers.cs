@@ -230,6 +230,39 @@ public sealed class RepurposingAccountsController(ISocialAccountStore accounts) 
 }
 
 /// <summary>
+/// repo/repurposing/connect-choices: a sign-in's offer of several accounts, held for one tenant to choose from. The offer is GeekAPI's
+/// ciphertext; this side keeps it and never reads it. Every call deletes the lapsed choices first; taking a choice deletes it.
+/// </summary>
+[ApiController]
+[Route("repo/repurposing/connect-choices")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class RepurposingConnectChoicesController(IConnectChoiceStore choices) : ControllerBase
+{
+    [HttpPost]
+    public async Task<IActionResult> Hold([FromBody] HoldConnectChoiceCommand? command, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A choice") : ToAction(this, await choices.HoldAsync(tenantId, command, ct));
+    }
+
+    /// <summary>404 once the choice is made or has lapsed, and for another tenant's.</summary>
+    [HttpGet("{choiceId:guid}")]
+    public async Task<IActionResult> Get(Guid choiceId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await choices.GetAsync(tenantId, choiceId, ct));
+    }
+
+    /// <summary>The choice, deleted as it is read: one caller gets it, any other 404.</summary>
+    [HttpPost("{choiceId:guid}/take")]
+    public async Task<IActionResult> Take(Guid choiceId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await choices.TakeAsync(tenantId, choiceId, ct));
+    }
+}
+
+/// <summary>
 /// repo/repurposing/sender: GeekAPI's publish scheduler. Its calls name a post or an account by id and carry no tenant, because the
 /// sender serves every tenant; every write is guarded by the post's state and time, or by the sender's claim.
 /// </summary>

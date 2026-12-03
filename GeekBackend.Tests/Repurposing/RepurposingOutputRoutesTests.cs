@@ -207,4 +207,54 @@ public class RepurposingOutputRoutesTests
         Assert.Single(publishing.Watched);
         Assert.Single(publishing.Forgotten);
     }
+
+    private static HeldPost YouTubeShort() => new(
+        Guid.NewGuid(), Tenant, null, HeldPostPlatforms.YouTube, HeldPostTypes.ShortVideo, "Close in three days", "How the close got shorter.", Guid.NewGuid(),
+        null, null, HeldPostStatuses.Draft, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+
+    private static string? ErrorOf(IActionResult result)
+    {
+        var value = Assert.IsAssignableFrom<ObjectResult>(result).Value!;
+        return (string?)value.GetType().GetProperty("error")!.GetValue(value);
+    }
+
+    [Fact]
+    public async Task A_youtube_short_is_scheduled_only_with_its_three_answers_each_refused_by_its_question()
+    {
+        var shortVideo = YouTubeShort();
+        var posts = new OnePost(shortVideo);
+        var publishing = new Publishing();
+        var account = Guid.NewGuid();
+        var at = DateTimeOffset.UtcNow.AddHours(3);
+        var controller = Controller(posts: posts, publishing: publishing);
+
+        var none = await controller.ScheduleHeldPost(shortVideo.Id, new(account, at), default);
+        Assert.Equal((400, YouTubeShortRules.PrivacyQuestion), (StatusOf(none), ErrorOf(none)));
+        var badPrivacy = await controller.ScheduleHeldPost(shortVideo.Id, new(account, at, new("friends", false, false)), default);
+        Assert.Equal((400, YouTubeShortRules.PrivacyQuestion), (StatusOf(badPrivacy), ErrorOf(badPrivacy)));
+        var noKids = await controller.ScheduleHeldPost(shortVideo.Id, new(account, at, new(YouTubePrivacies.Public, null, false)), default);
+        Assert.Equal((400, YouTubeShortRules.MadeForKidsQuestion), (StatusOf(noKids), ErrorOf(noKids)));
+        var noAltered = await controller.ScheduleHeldPost(shortVideo.Id, new(account, at, new(YouTubePrivacies.Public, false, null)), default);
+        Assert.Equal((400, YouTubeShortRules.AlteredContentQuestion), (StatusOf(noAltered), ErrorOf(noAltered)));
+        Assert.Empty(posts.Scheduled);
+        Assert.Empty(publishing.Watched);
+
+        Assert.IsType<OkObjectResult>(await controller.ScheduleHeldPost(shortVideo.Id, new(account, at, new(YouTubePrivacies.Unlisted, true, false)), default));
+        Assert.Equal(new ScheduleHeldPostCommand(account, at, new YouTubeSettings(YouTubePrivacies.Unlisted, true, false)), Assert.Single(posts.Scheduled));
+        Assert.Single(publishing.Watched);
+    }
+
+    [Fact]
+    public async Task Youtubes_answers_on_any_post_but_a_youtube_short_are_refused()
+    {
+        var carousel = Carousel();
+        var posts = new OnePost(carousel);
+        var controller = Controller(posts: posts);
+
+        var refused = await controller.ScheduleHeldPost(carousel.Id, new(Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3), new(YouTubePrivacies.Public, false, false)), default);
+
+        Assert.Equal(400, StatusOf(refused));
+        Assert.StartsWith("Only a YouTube Short is asked YouTube's questions", ErrorOf(refused), StringComparison.Ordinal);
+        Assert.Empty(posts.Scheduled);
+    }
 }

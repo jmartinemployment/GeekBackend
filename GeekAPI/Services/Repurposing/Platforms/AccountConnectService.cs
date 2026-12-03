@@ -13,14 +13,18 @@ public sealed record ConnectChoiceView(string PlatformAccountId, string DisplayN
 
 /// <summary>
 /// What a finished sign-in or a choice answers: the accounts connected, or, when the login offered several, the accounts to choose
-/// from with the sealed <see cref="ChoiceToken"/> the choice is sent back with. <see cref="Notices"/> says what the login left out.
+/// from and the <see cref="ChoiceId"/> of the offer GeekRepository holds for the choice. <see cref="Notices"/> says what the login
+/// left out.
 /// </summary>
 public sealed record ConnectOutcome(
     IReadOnlyList<SocialAccount> Connected,
     IReadOnlyList<ConnectChoiceView> Choices,
-    string? ChoiceToken,
+    Guid? ChoiceId,
     DateTimeOffset? ChoiceExpiresAt,
     IReadOnlyList<string> Notices);
+
+/// <summary>A held choice as the person sees it: the platform, the accounts offered (never their tokens), and when it lapses.</summary>
+public sealed record ConnectChoiceOffer(Guid ChoiceId, string Platform, DateTimeOffset ExpiresAt, IReadOnlyList<ConnectChoiceView> Accounts);
 
 /// <summary>
 /// A disconnected account: its scheduled posts moved back to draft, and whether the platform was told to withdraw Geek-Social-v2's
@@ -34,7 +38,8 @@ public sealed record DisconnectOutcome(
 /// Connecting a tenant's own accounts (plan, Step 6 "Connecting"), copied from GeekSocial's <c>SocialConnectService</c> and wired to
 /// Geek-Social-v2's store: start (the platform's sign-in address, with a state only this tenant can finish), complete (the code traded
 /// for the accounts the login reaches; one is connected at once, several are offered to choose from), choose, and disconnect. A token
-/// leaves this class only sealed: to the store by <see cref="RepurposingTokenProtector"/>, or to the browser inside a choice ticket.
+/// leaves this class only sealed: to the accounts store by <see cref="RepurposingTokenProtector"/>, or, while the person chooses, to
+/// the choices store inside the <see cref="ConnectChoiceSealer"/>'s ciphertext. The browser is given a choice's id, never the offer.
 /// Nothing here logs a token, a code, a state or a sign-in address.
 /// </summary>
 public sealed class AccountConnectService(
@@ -44,6 +49,7 @@ public sealed class AccountConnectService(
     ConnectChoiceSealer choices,
     RepurposingTokenProtector protector,
     ISocialAccountStore accounts,
+    IConnectChoiceStore heldChoices,
     ILogger<AccountConnectService> logger)
 {
     /// <summary>Why <paramref name="platform"/> cannot be connected now, with the failure code, or null when it can.</summary>
@@ -75,7 +81,8 @@ public sealed class AccountConnectService(
 
     /// <summary>
     /// Finishes a sign-in. The state must be one <see cref="Start"/> issued to this tenant for this platform, within its lifetime. A
-    /// login that offers one account connects it; one that offers several answers them to choose from, sealed.
+    /// login that offers one account connects it; one that offers several is sealed and held in GeekRepository, and answered as the
+    /// accounts to choose from and the held choice's id.
     /// </summary>
     public async Task<Result<ConnectOutcome>> CompleteAsync(Guid tenantId, string platform, string? code, string? state, CancellationToken ct)
     {
@@ -118,37 +125,58 @@ public sealed class AccountConnectService(
         if (!sealedChoice.IsSuccess)
             return Result<ConnectOutcome>.Failure(sealedChoice.Error!, sealedChoice.ErrorCode!);
 
+        var held = await heldChoices.HoldAsync(tenantId, new HoldConnectChoiceCommand(platform, sealedChoice.Value!.Ticket, sealedChoice.Value.ExpiresAt), ct)
+            .ConfigureAwait(false);
+        if (!held.IsSuccess)
+        {
+            logger.LogError("A {Platform} login's {Count} accounts could not be held for the choice: {Code}. {Error}", platform, offers.Count, held.ErrorCode, held.Error);
+            return Result<ConnectOutcome>.Failure(
+                $"The {offers.Count} accounts the sign-in offered could not be kept for you to choose from, so nothing was connected. Connect again. {held.Error}",
+                held.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+        }
+
         logger.LogInformation("A {Platform} login offered {Count} accounts to choose from.", platform, offers.Count);
-        return Result<ConnectOutcome>.Success(new ConnectOutcome(
-            [],
-            offers.Select(o => new ConnectChoiceView(o.PlatformAccountId, o.DisplayName)).ToList(),
-            sealedChoice.Value!.Ticket,
-            sealedChoice.Value.ExpiresAt,
-            notices));
+        return Result<ConnectOutcome>.Success(new ConnectOutcome([], Views(offers), held.Value!.Id, held.Value.ExpiresAt, notices));
     }
 
     /// <summary>
-    /// Connects the accounts the person chose from a login's offer. Each chosen id must be one the sealed offer holds; the accounts are
-    /// connected in the order the platform listed them.
+    /// A held choice of the tenant's, as the person sees it while choosing: its accounts' names and ids, never their tokens. Not found
+    /// once it is made or has lapsed.
+    /// </summary>
+    public async Task<Result<ConnectChoiceOffer>> ChoiceAsync(Guid tenantId, Guid choiceId, CancellationToken ct)
+    {
+        if (!settings.Configured)
+            return Result<ConnectChoiceOffer>.Failure(RepurposingPlatformSettings.Unconfigured, RepurposingFailureCodes.NotConfigured);
+
+        var opened = await OpenHeldAsync(tenantId, choiceId, null, ct).ConfigureAwait(false);
+        return opened.IsSuccess
+            ? Result<ConnectChoiceOffer>.Success(new ConnectChoiceOffer(choiceId, opened.Value!.Held.Platform, opened.Value.Held.ExpiresAt, Views(opened.Value.Offers)))
+            : Result<ConnectChoiceOffer>.Failure(opened.Error!, opened.ErrorCode!);
+    }
+
+    /// <summary>
+    /// Connects the accounts the person chose from a login's held offer. Each chosen id must be one the offer holds, and a choice naming
+    /// any other connects nothing and leaves the offer waiting. The offer is then taken, so a choice is made once: a second one, or one
+    /// racing it, finds nothing. The accounts are connected in the order the platform listed them.
     /// </summary>
     public async Task<Result<ConnectOutcome>> ChooseAsync(
-        Guid tenantId, string platform, string? choiceToken, IReadOnlyList<string>? chosenIds, CancellationToken ct)
+        Guid tenantId, string platform, Guid? choiceId, IReadOnlyList<string>? chosenIds, CancellationToken ct)
     {
         if (Unavailable(platform) is { } unavailable)
             return Result<ConnectOutcome>.Failure(unavailable.Error, unavailable.Code);
+        if (choiceId is not { } id || id == Guid.Empty)
+            return Result<ConnectOutcome>.Failure("The choice of accounts is required.", RepurposingFailureCodes.InvalidRequest);
 
-        var chosen = (chosenIds ?? []).Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()).Distinct(StringComparer.Ordinal).ToList();
+        var chosen = (chosenIds ?? []).Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct(StringComparer.Ordinal).ToList();
         if (chosen.Count == 0)
             return Result<ConnectOutcome>.Failure("Choose at least one account to connect.", RepurposingFailureCodes.InvalidRequest);
 
-        var opened = choices.Open(choiceToken, tenantId, platform);
+        var opened = await OpenHeldAsync(tenantId, id, platform, ct).ConfigureAwait(false);
         if (!opened.IsSuccess)
-        {
-            logger.LogWarning("A {Platform} choice of accounts was refused: {Code}.", platform, opened.ErrorCode);
             return Result<ConnectOutcome>.Failure(opened.Error!, opened.ErrorCode!);
-        }
 
-        var unknown = chosen.Where(id => !opened.Value!.Any(o => o.PlatformAccountId == id)).ToList();
+        var offers = opened.Value!.Offers;
+        var unknown = chosen.Where(c => !offers.Any(o => o.PlatformAccountId == c)).ToList();
         if (unknown.Count > 0)
         {
             return Result<ConnectOutcome>.Failure(
@@ -156,11 +184,46 @@ public sealed class AccountConnectService(
                 RepurposingFailureCodes.InvalidRequest);
         }
 
-        var connected = await ConnectAllAsync(tenantId, opened.Value!.Where(o => chosen.Contains(o.PlatformAccountId)).ToList(), ct).ConfigureAwait(false);
+        var taken = await heldChoices.TakeAsync(tenantId, id, ct).ConfigureAwait(false);
+        if (!taken.IsSuccess)
+            return Result<ConnectOutcome>.Failure(taken.Error!, taken.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+
+        var connected = await ConnectAllAsync(tenantId, offers.Where(o => chosen.Contains(o.PlatformAccountId)).ToList(), ct).ConfigureAwait(false);
         return connected.IsSuccess
             ? Result<ConnectOutcome>.Success(new ConnectOutcome(connected.Value!, [], null, null, []))
             : Result<ConnectOutcome>.Failure(connected.Error!, connected.ErrorCode!);
     }
+
+    /// <summary>
+    /// A held choice and its offers, opened. When <paramref name="platform"/> is named the choice must have been offered for it. Not
+    /// found as the store answers it; an offer GeekAPI cannot open (sealed under another key, or altered) is refused with the reason.
+    /// </summary>
+    private async Task<Result<(HeldConnectChoice Held, IReadOnlyList<ConnectOffer> Offers)>> OpenHeldAsync(
+        Guid tenantId, Guid choiceId, string? platform, CancellationToken ct)
+    {
+        var held = await heldChoices.GetAsync(tenantId, choiceId, ct).ConfigureAwait(false);
+        if (!held.IsSuccess)
+            return Result<(HeldConnectChoice, IReadOnlyList<ConnectOffer>)>.Failure(held.Error!, held.ErrorCode ?? RepurposingFailureCodes.StoreUnavailable);
+
+        var choice = held.Value!;
+        if (platform is not null && !string.Equals(choice.Platform, platform, StringComparison.Ordinal))
+        {
+            return Result<(HeldConnectChoice, IReadOnlyList<ConnectOffer>)>.Failure(
+                $"This choice of accounts was offered for {choice.Platform}, not {platform}. Connect again.", RepurposingFailureCodes.InvalidRequest);
+        }
+
+        var opened = choices.Open(choice.SealedOffers, tenantId, choice.Platform);
+        if (!opened.IsSuccess)
+        {
+            logger.LogWarning("A held {Platform} choice of accounts could not be opened: {Code}.", choice.Platform, opened.ErrorCode);
+            return Result<(HeldConnectChoice, IReadOnlyList<ConnectOffer>)>.Failure(opened.Error!, opened.ErrorCode!);
+        }
+
+        return Result<(HeldConnectChoice, IReadOnlyList<ConnectOffer>)>.Success((choice, opened.Value!));
+    }
+
+    private static List<ConnectChoiceView> Views(IReadOnlyList<ConnectOffer> offers) =>
+        offers.Select(o => new ConnectChoiceView(o.PlatformAccountId, o.DisplayName)).ToList();
 
     /// <summary>
     /// Disconnects one of the tenant's accounts: its tokens are read first, then the store deletes it and moves its scheduled posts

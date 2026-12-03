@@ -146,11 +146,11 @@ public sealed class ConnectStateSigner
 public sealed record SealedChoice(string Ticket, DateTimeOffset ExpiresAt);
 
 /// <summary>
-/// Carries a login's accounts from "complete" to "choose" without any token reaching the browser, and without GeekAPI keeping them:
-/// the offers, their tokens included, are sealed with AES-256-GCM under a key derived from <c>REPURPOSING_STATE_KEY</c>, bound to the
-/// tenant and the platform as associated data, and expire after <see cref="Lifetime"/>. The browser holds ciphertext it cannot read
-/// or alter, and either instance can open it, a restarted one included. Kept server side instead, a choice made after a restart, or
-/// on the other instance during a deploy, would find nothing.
+/// Seals a login's accounts for the time between "complete" and "choose": the offers, their tokens included, are sealed with
+/// AES-256-GCM under a key derived from <c>REPURPOSING_STATE_KEY</c>, bound to the tenant and the platform as associated data, and
+/// expire after <see cref="Lifetime"/>. GeekRepository holds the ciphertext (geek_repurposing.connect_choices), which it cannot read,
+/// and the browser is given only the held choice's id. Held in the database rather than in GeekAPI's memory, a choice made after a
+/// restart, or on the other instance during a deploy, still finds its offer.
 /// </summary>
 public sealed class ConnectChoiceSealer
 {

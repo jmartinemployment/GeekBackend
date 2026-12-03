@@ -213,12 +213,20 @@ public sealed class RepurposingController(
         return File(pdf, "application/pdf", $"carousel-{heldPostId:N}.pdf");
     }
 
-    public sealed record ScheduleHeldPostRequest(Guid? AccountId, DateTimeOffset? ScheduledFor);
+    /// <summary>
+    /// A YouTube Short's three answers as the form sends them. Each is nullable so a missing answer is refused with its question, never
+    /// read as false or as a privacy.
+    /// </summary>
+    public sealed record YouTubeSettingsRequest(string? Privacy, bool? MadeForKids, bool? AlteredContent);
+
+    /// <param name="YouTube">Required for a YouTube Short, refused for any other post.</param>
+    public sealed record ScheduleHeldPostRequest(Guid? AccountId, DateTimeOffset? ScheduledFor, YouTubeSettingsRequest? YouTube = null);
 
     /// <summary>
-    /// Schedules a draft, or moves a scheduled post, to be sent through one of the tenant's connected accounts of its network at a
-    /// time still ahead (a Reel at least half an hour ahead), and arms its timer on this instance. Every rule is GeekRepository's,
-    /// checked with the post and the account locked.
+    /// Schedules a draft, moves a scheduled post, or schedules a failed post again, to be sent through one of the tenant's connected
+    /// accounts of its network at a time still ahead (a Reel at least half an hour ahead), and arms its timer on this instance. A YouTube
+    /// Short needs YouTube's three answers, each refused by its question when missing; any other post is refused with them. Every other
+    /// rule is GeekRepository's, checked with the post and the account locked.
     /// </summary>
     [HttpPost("held-posts/{heldPostId:guid}/schedule")]
     public async Task<IActionResult> ScheduleHeldPost(Guid heldPostId, [FromBody] ScheduleHeldPostRequest? request, CancellationToken ct)
@@ -234,7 +242,21 @@ public sealed class RepurposingController(
         if (HeldPostTypes.Publishable.Contains(post.Value!.PostType) && !publishing.Sends(post.Value.Platform, post.Value.PostType))
             return Failure($"GeekAPI cannot publish a {post.Value.PostType} to {post.Value.Platform} yet.", RepurposingFailureCodes.InvalidRequest);
 
-        var scheduled = await heldPosts.ScheduleAsync(tenantId, heldPostId, new ScheduleHeldPostCommand(accountId, scheduledFor), ct);
+        YouTubeSettings? youTube = null;
+        if (HeldPostTypes.IsYouTubeShort(post.Value.PostType, post.Value.Platform))
+        {
+            var answers = request.YouTube;
+            if (YouTubeShortRules.AnswersProblem(answers?.Privacy, answers?.MadeForKids, answers?.AlteredContent) is { } unanswered)
+                return Failure(unanswered, RepurposingFailureCodes.InvalidRequest);
+            youTube = new YouTubeSettings(answers!.Privacy!, answers.MadeForKids!.Value, answers.AlteredContent!.Value);
+        }
+        else if (request.YouTube is not null)
+        {
+            return Failure($"Only a YouTube Short is asked YouTube's questions; this post is a {post.Value.PostType} for {post.Value.Platform}.",
+                RepurposingFailureCodes.InvalidRequest);
+        }
+
+        var scheduled = await heldPosts.ScheduleAsync(tenantId, heldPostId, new ScheduleHeldPostCommand(accountId, scheduledFor, youTube), ct);
         if (scheduled.IsSuccess) publishing.Watch(RepurposingPublishScheduler.SenderOf(scheduled.Value!));
         return Answer(scheduled);
     }

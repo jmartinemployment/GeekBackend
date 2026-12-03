@@ -194,4 +194,50 @@ internal static class PlatformTestKit
             row.Id, row.TenantId, row.Platform, row.PlatformAccountId, row.DisplayName, row.RefreshToken is not null, row.AccessExpiresAt,
             row.RefreshExpiresAt, row.Status, row.StatusReason, row.ConnectedAt, row.UpdatedAt);
     }
+
+    /// <summary>
+    /// The held choices as GeekRepository keeps them: per tenant, gone once lapsed on the clock, and deleted when taken. A test can
+    /// make holding fail as an unreachable store would.
+    /// </summary>
+    public sealed class ChoiceStore(TimeProvider clock) : IConnectChoiceStore
+    {
+        private const string Gone = "No choice of accounts has that id: it was made already, or it lapsed 15 minutes after the sign-in. Connect again.";
+
+        public List<HeldConnectChoice> Rows { get; } = [];
+        public List<string> Calls { get; } = [];
+        public string? HoldFailure { get; set; }
+
+        private void DeleteLapsed() => Rows.RemoveAll(r => r.ExpiresAt <= clock.GetUtcNow());
+
+        public Task<Result<HeldConnectChoice>> HoldAsync(Guid tenantId, HoldConnectChoiceCommand command, CancellationToken ct = default)
+        {
+            Calls.Add($"hold {command.Platform}");
+            if (HoldFailure is { } failure)
+                return Task.FromResult(Result<HeldConnectChoice>.Failure(failure, RepurposingFailureCodes.StoreUnavailable));
+            DeleteLapsed();
+            var row = new HeldConnectChoice(Guid.NewGuid(), tenantId, command.Platform, command.SealedOffers, command.ExpiresAt, clock.GetUtcNow());
+            Rows.Add(row);
+            return Task.FromResult(Result<HeldConnectChoice>.Success(row));
+        }
+
+        public Task<Result<HeldConnectChoice>> GetAsync(Guid tenantId, Guid choiceId, CancellationToken ct = default)
+        {
+            Calls.Add($"get {choiceId}");
+            DeleteLapsed();
+            var row = Rows.FirstOrDefault(r => r.Id == choiceId && r.TenantId == tenantId);
+            return Task.FromResult(row is null
+                ? Result<HeldConnectChoice>.Failure(Gone, RepurposingFailureCodes.NotFound)
+                : Result<HeldConnectChoice>.Success(row));
+        }
+
+        public Task<Result<HeldConnectChoice>> TakeAsync(Guid tenantId, Guid choiceId, CancellationToken ct = default)
+        {
+            Calls.Add($"take {choiceId}");
+            DeleteLapsed();
+            var row = Rows.FirstOrDefault(r => r.Id == choiceId && r.TenantId == tenantId);
+            if (row is null) return Task.FromResult(Result<HeldConnectChoice>.Failure(Gone, RepurposingFailureCodes.NotFound));
+            Rows.Remove(row);
+            return Task.FromResult(Result<HeldConnectChoice>.Success(row));
+        }
+    }
 }
