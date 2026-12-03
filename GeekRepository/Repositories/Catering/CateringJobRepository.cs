@@ -177,6 +177,31 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
     }
 
+    public async Task<CateringJobWrite> MoveJobAsync(Guid id, uint version, string status, CancellationToken ct = default)
+    {
+        var row = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null)
+            return CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound);
+        var refusal = CateringProduction.Move(row.Status, status);
+        if (refusal is not null)
+            return CateringJobWrite.Fail(refusal, CateringFailureCodes.InvalidRequest);
+        db.Entry(row).Property(x => x.Version).OriginalValue = version;
+        row.Status = status;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await LoadJobAsync(id, ct);
+            return current is null
+                ? CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound)
+                : CateringJobWrite.Stale(current);
+        }
+        return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
+    }
+
     public async Task<Result<IReadOnlyList<CateringQuoteSummary>>> ListQuotesAsync(CancellationToken ct = default)
     {
         var drafts = await db.ProposalVersions.AsNoTracking()

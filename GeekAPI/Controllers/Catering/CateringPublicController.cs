@@ -1,3 +1,4 @@
+using GeekAPI.Services.Catering;
 using GeekApplication.Interfaces.Catering;
 using GeekApplication.Models.Catering;
 using GeekApplication.Results;
@@ -13,7 +14,7 @@ namespace GeekAPI.Controllers.Catering;
 [ApiController]
 [Route("api/catering/public")]
 [AllowAnonymous]
-public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJobStore jobs) : ControllerBase
+public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJobStore jobs, CateringDocumentIssuer documents) : ControllerBase
 {
     [HttpGet("menu")]
     public async Task<IActionResult> Menu(CancellationToken ct)
@@ -31,7 +32,10 @@ public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJ
         if (location.Error is not null) return location.Error;
         var result = await jobs.CreateStorefrontJobAsync(command with { LocationId = location.Id }, ct);
         if (!result.IsSuccess) return ToAction(result);
-        return Created($"/api/catering/public/orders/{result.Value!.Id}", result.Value);
+        var issued = await documents.IssueFulfillmentAsync(result.Value!.Id, ct);
+        if (!issued.IsSuccess)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, $"The order is saved. The PDF was not stored. {issued.Error}");
+        return Created($"/api/catering/public/orders/{result.Value.Id}", result.Value);
     }
 
     [HttpPost("quotes")]
@@ -42,7 +46,10 @@ public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJ
         if (location.Error is not null) return location.Error;
         var result = await jobs.CreateQuoteAsync(command with { LocationId = location.Id }, ct);
         if (!result.IsSuccess) return ToAction(result);
-        return Created($"/api/catering/public/quotes/{result.Value!.Id}", result.Value);
+        var issued = await documents.IssueProposalAsync(result.Value!.Id, ct);
+        if (!issued.IsSuccess)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, $"The quote is saved. The proposal PDF was not stored. {issued.Error}");
+        return Created($"/api/catering/public/quotes/{result.Value.Id}", result.Value);
     }
 
     [HttpGet("proposals/{token}")]
@@ -66,7 +73,10 @@ public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJ
         }
         if (!write.IsSuccess)
             return ToAction(Result<CateringJob>.Failure(write.Error ?? "The proposal was not accepted.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
-        return Created($"/api/catering/jobs/{write.Job!.Id}", write.Job);
+        var issued = await documents.IssueFulfillmentAsync(write.Job!.Id, ct);
+        if (!issued.IsSuccess)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, $"The proposal is accepted. The PDF was not stored. {issued.Error}");
+        return Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
     }
 
     private async Task<(Guid Id, IActionResult? Error)> OnlyLocationAsync(CancellationToken ct)

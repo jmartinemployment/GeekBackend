@@ -1,0 +1,133 @@
+using GeekApplication.Interfaces.Catering;
+using GeekApplication.Models.Catering;
+using GeekApplication.Results;
+
+namespace GeekAPI.Services.Catering;
+
+/// <summary>
+/// Draws the PDFs for the current revision and stores them. A revision that already has a live PDF is left as it was.
+/// </summary>
+public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedgerStore ledger, ICateringProductionStore production)
+{
+    public async Task<Result<int>> IssueFulfillmentAsync(Guid fulfillmentId, CancellationToken ct = default)
+    {
+        var job = await jobs.GetJobAsync(fulfillmentId, ct);
+        if (!job.IsSuccess || job.Value is null)
+            return Result<int>.Failure(job.Error ?? "That job does not exist.", job.ErrorCode ?? CateringFailureCodes.NotFound);
+        var money = await ledger.JobMoneyAsync(fulfillmentId, ct);
+        if (!money.IsSuccess || money.Value is null)
+            return Result<int>.Failure(money.Error ?? "The job balance could not be read.", money.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        var listed = await ledger.ListFulfillmentDocumentsAsync(fulfillmentId, ct);
+        if (!listed.IsSuccess || listed.Value is null)
+            return Result<int>.Failure(listed.Error ?? "The job documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+
+        var stored = 0;
+        foreach (var kind in CateringDocumentKinds.Fulfillment)
+        {
+            if (listed.Value.Any(x => x.Revision == job.Value.Revision && x.Kind == kind && x.VoidedAt is null))
+                continue;
+            var saved = await ledger.SaveDocumentAsync(new SaveCateringDocumentCommand(
+                fulfillmentId,
+                null,
+                job.Value.Revision,
+                kind,
+                CateringPdf.Render(Page(job.Value, money.Value, kind))), ct);
+            if (!saved.IsSuccess)
+                return Result<int>.Failure(saved.Error ?? "The PDF was not stored.", saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            stored++;
+        }
+        return Result<int>.Success(stored);
+    }
+
+    public async Task<Result<int>> IssueProposalAsync(Guid leadId, CancellationToken ct = default)
+    {
+        var quote = await jobs.GetQuoteAsync(leadId, ct);
+        if (!quote.IsSuccess || quote.Value is null)
+            return Result<int>.Failure(quote.Error ?? "That quote does not exist.", quote.ErrorCode ?? CateringFailureCodes.NotFound);
+        var current = quote.Value.Current;
+        var listed = await ledger.ListProposalDocumentsAsync(current.Id, ct);
+        if (!listed.IsSuccess || listed.Value is null)
+            return Result<int>.Failure(listed.Error ?? "The proposal documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        if (listed.Value.Any(x => x.Kind == CateringDocumentKinds.Proposal && x.VoidedAt is null))
+            return Result<int>.Success(0);
+
+        var page = new CateringPdfDocument(
+            CateringDocumentKinds.Proposal,
+            current.VersionNumber,
+            "Proposal",
+            current.GuestCount,
+            current.ServiceStyle,
+            current.Venue,
+            current.DietaryNotes,
+            current.KitchenReadyAt,
+            current.DriverPickupAt,
+            current.DeliverByAt,
+            current.ServeEndAt,
+            current.Lines,
+            CateringBalances.Subtotal(current.Lines),
+            0,
+            CateringBalances.Subtotal(current.Lines),
+            null);
+        var saved = await ledger.SaveDocumentAsync(new SaveCateringDocumentCommand(
+            null, current.Id, current.VersionNumber, CateringDocumentKinds.Proposal, CateringPdf.Render(page)), ct);
+        return saved.IsSuccess
+            ? Result<int>.Success(1)
+            : Result<int>.Failure(saved.Error ?? "The proposal PDF was not stored.", saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
+
+    public async Task<Result<CateringDocumentInfo>> IssueLabelsAsync(Guid fulfillmentId, CancellationToken ct = default)
+    {
+        var job = await jobs.GetJobAsync(fulfillmentId, ct);
+        if (!job.IsSuccess || job.Value is null)
+            return Result<CateringDocumentInfo>.Failure(job.Error ?? "That job does not exist.", job.ErrorCode ?? CateringFailureCodes.NotFound);
+        var recipes = await production.ListRecipesAsync(job.Value.LocationId, ct);
+        if (!recipes.IsSuccess || recipes.Value is null)
+            return Result<CateringDocumentInfo>.Failure(recipes.Error ?? "The recipes could not be read.", recipes.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        var listed = await ledger.ListFulfillmentDocumentsAsync(fulfillmentId, ct);
+        if (!listed.IsSuccess || listed.Value is null)
+            return Result<CateringDocumentInfo>.Failure(listed.Error ?? "The job documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        var existing = listed.Value.FirstOrDefault(x =>
+            x.Revision == job.Value.Revision && x.Kind == CateringDocumentKinds.Label && x.VoidedAt is null);
+        if (existing is not null)
+            return Result<CateringDocumentInfo>.Success(existing);
+
+        var tasks = CateringProduction.Expand(job.Value.Lines, recipes.Value);
+        var saved = await ledger.SaveDocumentAsync(new SaveCateringDocumentCommand(
+            fulfillmentId,
+            null,
+            job.Value.Revision,
+            CateringDocumentKinds.Label,
+            CateringPdf.RenderLabels(job.Value.Revision, job.Value.Venue, job.Value.DeliverByAt, job.Value.DietaryNotes, tasks)), ct);
+        return saved.IsSuccess
+            ? Result<CateringDocumentInfo>.Success(saved.Value!)
+            : Result<CateringDocumentInfo>.Failure(saved.Error ?? "The label PDF was not stored.", saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
+
+    private static CateringPdfDocument Page(CateringJob job, CateringJobMoney money, string kind)
+    {
+        var heading = kind switch
+        {
+            CateringDocumentKinds.BeoKitchen => "Kitchen",
+            CateringDocumentKinds.BeoFoh => "Front of house",
+            CateringDocumentKinds.BeoDriver => "Driver",
+            _ => "Invoice",
+        };
+        return new CateringPdfDocument(
+            kind,
+            job.Revision,
+            heading,
+            job.GuestCount,
+            job.ServiceStyle,
+            job.Venue,
+            job.DietaryNotes,
+            job.KitchenReadyAt,
+            job.DriverPickupAt,
+            job.DeliverByAt,
+            job.ServeEndAt,
+            job.Lines,
+            money.SubtotalCents,
+            money.AppliedCents,
+            money.BalanceDueCents,
+            money.TaxNote);
+    }
+}

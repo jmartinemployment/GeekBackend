@@ -6,6 +6,11 @@ public sealed class CateringAccountRow
     public Guid LocationId { get; set; }
     public string Name { get; set; } = "";
     public string? BillingEmail { get; set; }
+    public string? Terms { get; set; }
+    public int? CreditLimitCents { get; set; }
+    public bool TaxExempt { get; set; }
+    public string? TaxCertificate { get; set; }
+    public DateOnly? TaxCertificateExpiresOn { get; set; }
     public DateTime CreatedAt { get; set; }
 }
 
@@ -22,6 +27,30 @@ public sealed class CateringAccountContactRow
 {
     public Guid AccountId { get; set; }
     public Guid ContactId { get; set; }
+}
+
+public sealed class CateringPaymentRow
+{
+    public Guid Id { get; set; }
+    public Guid BookingId { get; set; }
+    public Guid? FulfillmentId { get; set; }
+    public int AmountCents { get; set; }
+    public string Purpose { get; set; } = "";
+    public DateTime? VoidedAt { get; set; }
+    public string? VoidReason { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+public sealed class CateringDocumentRow
+{
+    public Guid Id { get; set; }
+    public Guid? FulfillmentId { get; set; }
+    public Guid? ProposalVersionId { get; set; }
+    public int Revision { get; set; }
+    public string Kind { get; set; } = "";
+    public byte[] Pdf { get; set; } = [];
+    public DateTime? VoidedAt { get; set; }
+    public DateTime CreatedAt { get; set; }
 }
 
 public sealed class CateringProposalLinkRow

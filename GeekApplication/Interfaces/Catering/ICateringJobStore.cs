@@ -20,6 +20,9 @@ public interface ICateringJobStore
 
     Task<CateringJobWrite> UpdateJobAsync(Guid id, uint version, UpdateCateringJobCommand command, CancellationToken ct = default);
 
+    /// <summary>Confirmed to in production, or in production to out for delivery. The revision stays.</summary>
+    Task<CateringJobWrite> MoveJobAsync(Guid id, uint version, string status, CancellationToken ct = default);
+
     Task<Result<IReadOnlyList<CateringQuoteSummary>>> ListQuotesAsync(CancellationToken ct = default);
 
     Task<Result<CateringQuote>> GetQuoteAsync(Guid leadId, CancellationToken ct = default);

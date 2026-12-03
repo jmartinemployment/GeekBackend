@@ -6,7 +6,7 @@ namespace GeekRepository.Data;
 
 /// <summary>
 /// The geek_catering schema, served to GeekAPI through repo/catering/*.
-/// No EF migrations: Migrations/Sql/0103, 0104, and 0106 create it, like geek_crm.
+/// No EF migrations: Migrations/Sql/0103, 0104, 0106, 0107, and 0108 create it, like geek_crm.
 /// </summary>
 public sealed class CateringDbContext(DbContextOptions<CateringDbContext> options) : DbContext(options)
 {
@@ -25,6 +25,12 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringFulfillmentLineRow> FulfillmentLines => Set<CateringFulfillmentLineRow>();
     public DbSet<CateringFulfillmentRevisionRow> FulfillmentRevisions => Set<CateringFulfillmentRevisionRow>();
     public DbSet<CateringProposalLinkRow> ProposalLinks => Set<CateringProposalLinkRow>();
+    public DbSet<CateringPaymentRow> Payments => Set<CateringPaymentRow>();
+    public DbSet<CateringDocumentRow> Documents => Set<CateringDocumentRow>();
+    public DbSet<CateringStationRow> Stations => Set<CateringStationRow>();
+    public DbSet<CateringRecipeRow> Recipes => Set<CateringRecipeRow>();
+    public DbSet<CateringPrepItemRow> PrepItems => Set<CateringPrepItemRow>();
+    public DbSet<CateringDeliveryProofRow> DeliveryProofs => Set<CateringDeliveryProofRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -101,6 +107,44 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.ToTable("proposal_links", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.TokenHash).IsUnique();
+        });
+        modelBuilder.Entity<CateringPaymentRow>(e =>
+        {
+            e.ToTable("payments", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.FulfillmentId);
+        });
+        modelBuilder.Entity<CateringDocumentRow>(e =>
+        {
+            e.ToTable("documents", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.FulfillmentId);
+            e.HasIndex(x => x.ProposalVersionId);
+        });
+        modelBuilder.Entity<CateringStationRow>(e =>
+        {
+            e.ToTable("stations", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.LocationId, x.Name }).IsUnique();
+        });
+        modelBuilder.Entity<CateringRecipeRow>(e =>
+        {
+            e.ToTable("recipes", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.CateringItemId).IsUnique();
+        });
+        modelBuilder.Entity<CateringPrepItemRow>(e =>
+        {
+            e.ToTable("prep_items", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.RecipeId);
+            e.Property(x => x.QuantityPerUnit).HasPrecision(12, 3);
+        });
+        modelBuilder.Entity<CateringDeliveryProofRow>(e =>
+        {
+            e.ToTable("delivery_proofs", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.FulfillmentId);
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

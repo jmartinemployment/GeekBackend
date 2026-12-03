@@ -37,6 +37,17 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<CateringJobWrite> UpdateJobAsync(Guid id, uint version, UpdateCateringJobCommand command, CancellationToken ct = default) =>
         SendWrite<CateringJob, CateringJobWrite>(HttpMethod.Put, $"repo/catering/jobs/{id}", command, version, CateringJobWrite.Ok, CateringJobWrite.Stale, CateringJobWrite.Fail, ct);
 
+    public Task<CateringJobWrite> MoveJobAsync(Guid id, uint version, string status, CancellationToken ct = default) =>
+        SendWrite<CateringJob, CateringJobWrite>(
+            HttpMethod.Post,
+            $"repo/catering/jobs/{id}/production",
+            new MoveCateringJobCommand(status),
+            version,
+            CateringJobWrite.Ok,
+            CateringJobWrite.Stale,
+            CateringJobWrite.Fail,
+            ct);
+
     public Task<Result<IReadOnlyList<CateringQuoteSummary>>> ListQuotesAsync(CancellationToken ct = default) =>
         SendList<CateringQuoteSummary>(HttpMethod.Get, "repo/catering/quotes", null, null, ct);
 

@@ -1,0 +1,318 @@
+using GeekApplication.Interfaces.Catering;
+using GeekApplication.Models.Catering;
+using GeekApplication.Results;
+using GeekRepository.Data;
+using GeekRepository.Data.Entities.Catering;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace GeekRepository.Repositories.Catering;
+
+public sealed class CateringProductionRepository(CateringDbContext db, TimeProvider clock) : ICateringProductionStore
+{
+    public async Task<Result<IReadOnlyList<CateringStation>>> ListStationsAsync(Guid locationId, CancellationToken ct = default)
+    {
+        var rows = await db.Stations.AsNoTracking()
+            .Where(x => x.LocationId == locationId)
+            .OrderBy(x => x.SortOrder)
+            .ThenBy(x => x.Name)
+            .ToListAsync(ct);
+        return Result<IReadOnlyList<CateringStation>>.Success(rows.Select(MapStation).ToList());
+    }
+
+    public async Task<Result<CateringStation>> SaveStationAsync(SaveCateringStationCommand command, CancellationToken ct = default)
+    {
+        var name = command.Name?.Trim() ?? "";
+        if (name.Length == 0)
+            return Result<CateringStation>.Failure("A station needs a name.", CateringFailureCodes.InvalidRequest);
+        if (command.LocationId == Guid.Empty || !await db.Locations.AnyAsync(x => x.Id == command.LocationId, ct))
+            return Result<CateringStation>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
+        var taken = command.Id is Guid existingId && existingId != Guid.Empty
+            ? await db.Stations.AnyAsync(x => x.LocationId == command.LocationId && x.Name == name && x.Id != existingId, ct)
+            : await db.Stations.AnyAsync(x => x.LocationId == command.LocationId && x.Name == name, ct);
+        if (taken)
+            return Result<CateringStation>.Failure("That station already exists.", CateringFailureCodes.InvalidRequest);
+
+        CateringStationRow row;
+        if (command.Id is Guid id && id != Guid.Empty)
+        {
+            var found = await db.Stations.FirstOrDefaultAsync(x => x.Id == id, ct);
+            if (found is null)
+                return Result<CateringStation>.Failure("That station does not exist.", CateringFailureCodes.NotFound);
+            if (found.LocationId != command.LocationId)
+                return Result<CateringStation>.Failure("That station is not on this location.", CateringFailureCodes.InvalidRequest);
+            row = found;
+        }
+        else
+        {
+            row = new CateringStationRow
+            {
+                Id = Guid.NewGuid(),
+                LocationId = command.LocationId,
+                CreatedAt = clock.GetUtcNow().UtcDateTime,
+            };
+            db.Stations.Add(row);
+        }
+        row.Name = name;
+        row.SortOrder = command.SortOrder;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: "uq_stations_location_name",
+        })
+        {
+            return Result<CateringStation>.Failure("That station already exists.", CateringFailureCodes.InvalidRequest);
+        }
+        return Result<CateringStation>.Success(MapStation(row));
+    }
+
+    public async Task<Result<IReadOnlyList<CateringRecipe>>> ListRecipesAsync(Guid locationId, CancellationToken ct = default)
+    {
+        var recipes = await db.Recipes.AsNoTracking().Where(x => x.LocationId == locationId).OrderBy(x => x.Name).ToListAsync(ct);
+        return Result<IReadOnlyList<CateringRecipe>>.Success(await StitchAsync(recipes, ct));
+    }
+
+    public async Task<Result<CateringRecipe>> SaveRecipeAsync(SaveCateringRecipeCommand command, CancellationToken ct = default)
+    {
+        var name = command.Name?.Trim() ?? "";
+        if (name.Length == 0)
+            return Result<CateringRecipe>.Failure("A recipe needs a name.", CateringFailureCodes.InvalidRequest);
+        if (command.PrepItems is null || command.PrepItems.Count == 0)
+            return Result<CateringRecipe>.Failure("A recipe needs at least one prep item.", CateringFailureCodes.InvalidRequest);
+        var item = await db.Items.AsNoTracking().FirstOrDefaultAsync(x => x.Id == command.CateringItemId, ct);
+        if (item is null || item.LocationId != command.LocationId)
+            return Result<CateringRecipe>.Failure("That menu item is not on this location.", CateringFailureCodes.InvalidRequest);
+        var stations = await db.Stations.AsNoTracking().Where(x => x.LocationId == command.LocationId).ToListAsync(ct);
+        var stationById = stations.ToDictionary(x => x.Id);
+        var prep = new List<(SaveCateringPrepItem Source, CateringStationRow Station)>();
+        foreach (var source in command.PrepItems)
+        {
+            var prepName = source.Name?.Trim() ?? "";
+            var unit = source.Unit?.Trim() ?? "";
+            if (prepName.Length == 0 || unit.Length == 0)
+                return Result<CateringRecipe>.Failure("A prep item needs a name and a unit.", CateringFailureCodes.InvalidRequest);
+            if (source.QuantityPerUnit <= 0 || source.QuantityPerUnit != decimal.Round(source.QuantityPerUnit, 3))
+                return Result<CateringRecipe>.Failure("A prep quantity is greater than zero and has at most three decimal places.", CateringFailureCodes.InvalidRequest);
+            if (source.QuantityPerUnit >= 1_000_000_000m)
+                return Result<CateringRecipe>.Failure("A prep quantity is too large.", CateringFailureCodes.InvalidRequest);
+            if (!stationById.TryGetValue(source.StationId, out var station))
+                return Result<CateringRecipe>.Failure("That station is not on this location.", CateringFailureCodes.InvalidRequest);
+            prep.Add((source with { Name = prepName, Unit = unit }, station));
+        }
+
+        var row = await db.Recipes.FirstOrDefaultAsync(x => x.CateringItemId == command.CateringItemId, ct);
+        if (row is null)
+        {
+            row = new CateringRecipeRow
+            {
+                Id = Guid.NewGuid(),
+                LocationId = command.LocationId,
+                CateringItemId = command.CateringItemId,
+                CreatedAt = clock.GetUtcNow().UtcDateTime,
+            };
+            db.Recipes.Add(row);
+        }
+        else if (row.LocationId != command.LocationId)
+        {
+            return Result<CateringRecipe>.Failure("That recipe is not on this location.", CateringFailureCodes.InvalidRequest);
+        }
+        row.Name = name;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.SaveChangesAsync(ct);
+        var previous = await db.PrepItems.Where(x => x.RecipeId == row.Id).ToListAsync(ct);
+        db.PrepItems.RemoveRange(previous);
+        for (var i = 0; i < prep.Count; i++)
+        {
+            var (source, _) = prep[i];
+            db.PrepItems.Add(new CateringPrepItemRow
+            {
+                Id = Guid.NewGuid(),
+                RecipeId = row.Id,
+                StationId = source.StationId,
+                Name = source.Name,
+                QuantityPerUnit = source.QuantityPerUnit,
+                Unit = source.Unit,
+                SortOrder = i,
+            });
+        }
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        var stitched = await StitchAsync([row], ct);
+        return Result<CateringRecipe>.Success(stitched[0]);
+    }
+
+    public async Task<Result<IReadOnlyList<CateringKitchenStop>>> KitchenDayAsync(DateOnly day, CancellationToken ct = default)
+    {
+        if (day == default)
+            return Result<IReadOnlyList<CateringKitchenStop>>.Failure("A day is required.", CateringFailureCodes.InvalidRequest);
+        var (start, end) = Day(day);
+        var jobs = await db.Fulfillments.AsNoTracking()
+            .Where(x => x.KitchenReadyAt >= start && x.KitchenReadyAt < end && CateringJobStatuses.Operations.Contains(x.Status))
+            .OrderBy(x => x.KitchenReadyAt)
+            .ThenBy(x => x.Venue)
+            .ToListAsync(ct);
+        if (jobs.Count == 0)
+            return Result<IReadOnlyList<CateringKitchenStop>>.Success([]);
+        var lines = await LinesAsync(jobs.Select(x => x.Id).ToList(), ct);
+        var locationIds = jobs.Select(x => x.LocationId).Distinct().ToList();
+        var recipes = await StitchAsync(
+            await db.Recipes.AsNoTracking().Where(x => locationIds.Contains(x.LocationId)).ToListAsync(ct),
+            ct);
+        var stops = jobs.Select(job =>
+        {
+            var jobLines = lines.Where(x => x.FulfillmentId == job.Id).OrderBy(x => x.SortOrder).Select(MapLine).ToList();
+            var here = recipes.Where(x => x.LocationId == job.LocationId).ToList();
+            return new CateringKitchenStop(
+                job.Id,
+                job.Venue,
+                job.ServiceStyle,
+                job.GuestCount,
+                job.Status,
+                job.Revision,
+                job.Version,
+                job.KitchenReadyAt,
+                job.DeliverByAt,
+                job.DietaryNotes,
+                CateringProduction.Expand(jobLines, here));
+        }).ToList();
+        return Result<IReadOnlyList<CateringKitchenStop>>.Success(stops);
+    }
+
+    public async Task<Result<IReadOnlyList<CateringDriverStop>>> DriverDayAsync(DateOnly day, CancellationToken ct = default)
+    {
+        if (day == default)
+            return Result<IReadOnlyList<CateringDriverStop>>.Failure("A day is required.", CateringFailureCodes.InvalidRequest);
+        var (start, end) = Day(day);
+        var jobs = await db.Fulfillments.AsNoTracking()
+            .Where(x => x.DeliverByAt >= start && x.DeliverByAt < end && CateringJobStatuses.Operations.Contains(x.Status))
+            .ToListAsync(ct);
+        jobs = jobs.Where(x => CateringProduction.OnDriverRoute(x.ServiceStyle))
+            .OrderBy(x => x.DriverPickupAt)
+            .ThenBy(x => x.DeliverByAt)
+            .ThenBy(x => x.Venue)
+            .ToList();
+        if (jobs.Count == 0)
+            return Result<IReadOnlyList<CateringDriverStop>>.Success([]);
+        var ids = jobs.Select(x => x.Id).ToList();
+        var lines = await LinesAsync(ids, ct);
+        var proofs = await db.DeliveryProofs.AsNoTracking()
+            .Where(x => ids.Contains(x.FulfillmentId) && x.VoidedAt == null)
+            .ToListAsync(ct);
+        var stops = jobs.Select(job => new CateringDriverStop(
+            job.Id,
+            job.Venue,
+            job.ServiceStyle,
+            job.GuestCount,
+            job.Status,
+            job.Revision,
+            job.Version,
+            job.DriverPickupAt,
+            job.DeliverByAt,
+            job.DietaryNotes,
+            lines.Where(x => x.FulfillmentId == job.Id).OrderBy(x => x.SortOrder).Select(MapLine).ToList(),
+            proofs.Where(x => x.FulfillmentId == job.Id).Select(MapProof).FirstOrDefault())).ToList();
+        return Result<IReadOnlyList<CateringDriverStop>>.Success(stops);
+    }
+
+    public async Task<Result<CateringDeliveryProof>> RecordProofAsync(Guid fulfillmentId, RecordCateringProofCommand command, CancellationToken ct = default)
+    {
+        var received = command.ReceivedBy?.Trim() ?? "";
+        if (received.Length == 0)
+            return Result<CateringDeliveryProof>.Failure("Proof of delivery needs the name of the person who received it.", CateringFailureCodes.InvalidRequest);
+        var job = await db.Fulfillments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == fulfillmentId, ct);
+        if (job is null)
+            return Result<CateringDeliveryProof>.Failure("That job does not exist.", CateringFailureCodes.NotFound);
+        var refusal = CateringProduction.ProofRefusal(job.Status, job.ServiceStyle);
+        if (refusal is not null)
+            return Result<CateringDeliveryProof>.Failure(refusal, CateringFailureCodes.InvalidRequest);
+        if (await db.DeliveryProofs.AnyAsync(x => x.FulfillmentId == fulfillmentId && x.VoidedAt == null, ct))
+            return Result<CateringDeliveryProof>.Failure("That job already has a delivery proof. Void it before recording another.", CateringFailureCodes.InvalidRequest);
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        var row = new CateringDeliveryProofRow
+        {
+            Id = Guid.NewGuid(),
+            FulfillmentId = fulfillmentId,
+            ReceivedBy = received,
+            Note = Blank(command.Note),
+            DeliveredAt = now,
+            CreatedAt = now,
+        };
+        db.DeliveryProofs.Add(row);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: "uq_delivery_proofs_live",
+        })
+        {
+            return Result<CateringDeliveryProof>.Failure("That job already has a delivery proof. Void it before recording another.", CateringFailureCodes.InvalidRequest);
+        }
+        return Result<CateringDeliveryProof>.Success(MapProof(row));
+    }
+
+    public async Task<Result<CateringDeliveryProof>> VoidProofAsync(Guid proofId, VoidCateringProofCommand command, CancellationToken ct = default)
+    {
+        var reason = command.Reason?.Trim() ?? "";
+        if (reason.Length == 0)
+            return Result<CateringDeliveryProof>.Failure("A void reason is required.", CateringFailureCodes.InvalidRequest);
+        var row = await db.DeliveryProofs.FirstOrDefaultAsync(x => x.Id == proofId, ct);
+        if (row is null)
+            return Result<CateringDeliveryProof>.Failure("That proof does not exist.", CateringFailureCodes.NotFound);
+        if (row.VoidedAt is not null)
+            return Result<CateringDeliveryProof>.Failure("That proof is already voided.", CateringFailureCodes.InvalidRequest);
+        row.VoidedAt = clock.GetUtcNow().UtcDateTime;
+        row.VoidReason = reason;
+        await db.SaveChangesAsync(ct);
+        return Result<CateringDeliveryProof>.Success(MapProof(row));
+    }
+
+    private async Task<List<CateringRecipe>> StitchAsync(IReadOnlyList<CateringRecipeRow> recipes, CancellationToken ct)
+    {
+        var ids = recipes.Select(x => x.Id).ToList();
+        var prep = await db.PrepItems.AsNoTracking().Where(x => ids.Contains(x.RecipeId)).OrderBy(x => x.SortOrder).ToListAsync(ct);
+        var stationIds = prep.Select(x => x.StationId).Distinct().ToList();
+        var stations = await db.Stations.AsNoTracking().Where(x => stationIds.Contains(x.Id)).ToListAsync(ct);
+        var stationById = stations.ToDictionary(x => x.Id);
+        return recipes.Select(recipe => new CateringRecipe(
+            recipe.Id,
+            recipe.LocationId,
+            recipe.CateringItemId,
+            recipe.Name,
+            prep.Where(x => x.RecipeId == recipe.Id).Select(item =>
+            {
+                var station = stationById[item.StationId];
+                return new CateringPrepItem(item.Id, item.StationId, station.Name, station.SortOrder, item.Name, item.QuantityPerUnit, item.Unit, item.SortOrder);
+            }).ToList())).ToList();
+    }
+
+    private async Task<List<CateringFulfillmentLineRow>> LinesAsync(List<Guid> fulfillmentIds, CancellationToken ct) =>
+        await db.FulfillmentLines.AsNoTracking().Where(x => fulfillmentIds.Contains(x.FulfillmentId)).ToListAsync(ct);
+
+    private static (DateTime Start, DateTime End) Day(DateOnly date)
+    {
+        var start = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        return (start, start.AddDays(1));
+    }
+
+    private static CateringLine MapLine(CateringFulfillmentLineRow row) => new(
+        row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents);
+
+    private static CateringStation MapStation(CateringStationRow row) => new(row.Id, row.LocationId, row.Name, row.SortOrder);
+
+    private static CateringDeliveryProof MapProof(CateringDeliveryProofRow row) => new(
+        row.Id, row.FulfillmentId, row.ReceivedBy, row.Note, row.DeliveredAt, row.VoidedAt, row.VoidReason);
+
+    private static string? Blank(string? value)
+    {
+        var trimmed = value?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
+    }
+}

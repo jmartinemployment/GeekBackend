@@ -99,6 +99,146 @@ public class CateringJobTests
     }
 
     [Fact]
+    public void A_deposit_reduces_the_balance_and_a_void_does_not()
+    {
+        var lines = new[] { new CateringLine(Guid.NewGuid(), Guid.NewGuid(), "Box lunch", "per_person", 1, 10, 1800) };
+        var deposit = new CateringPayment(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 2500, "deposit", null, null, DateTime.UtcNow);
+        var voided = deposit with { VoidedAt = DateTime.UtcNow, VoidReason = "Recorded on the wrong job." };
+        Assert.Equal(18000, CateringBalances.Subtotal(lines));
+        Assert.Equal(2500, CateringBalances.Applied([deposit]));
+        Assert.Equal(15500, CateringBalances.Due(18000, CateringBalances.Applied([deposit])));
+        Assert.Equal(0, CateringBalances.Applied([voided]));
+    }
+
+    [Fact]
+    public void An_expired_certificate_does_not_apply()
+    {
+        var today = new DateOnly(2026, 12, 3);
+        Assert.True(CateringBalances.CertificateApplies(true, null, today));
+        Assert.True(CateringBalances.CertificateApplies(true, new DateOnly(2026, 12, 3), today));
+        Assert.False(CateringBalances.CertificateApplies(true, new DateOnly(2026, 12, 2), today));
+        Assert.False(CateringBalances.CertificateApplies(false, null, today));
+    }
+
+    [Fact]
+    public void A_later_revision_is_a_different_pdf_and_the_file_is_a_pdf()
+    {
+        var first = Page(1);
+        var second = Page(2);
+        Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(first[..5]));
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public void A_line_without_a_recipe_stays_on_the_board_as_unassigned()
+    {
+        var line = new CateringLine(Guid.NewGuid(), Guid.NewGuid(), "Cake", "fixed", null, 2, 4500);
+        var task = Assert.Single(CateringProduction.Expand([line], []));
+        Assert.Equal(CateringProduction.UnassignedStation, task.StationName);
+        Assert.Equal(2m, task.Quantity);
+        Assert.False(task.HasRecipe);
+    }
+
+    [Fact]
+    public void Prep_quantity_is_the_recipe_amount_times_the_line_quantity()
+    {
+        var itemId = Guid.NewGuid();
+        var line = new CateringLine(Guid.NewGuid(), itemId, "Box lunch", "per_person", 1, 10, 1800);
+        var recipe = new CateringRecipe(Guid.NewGuid(), Guid.NewGuid(), itemId, "Box lunch",
+        [
+            new CateringPrepItem(Guid.NewGuid(), Guid.NewGuid(), "Cold", 1, "Sandwich", 1.5m, "each", 0),
+        ]);
+        var task = Assert.Single(CateringProduction.Expand([line], [recipe]));
+        Assert.Equal("Cold", task.StationName);
+        Assert.Equal(15m, task.Quantity);
+        Assert.True(task.HasRecipe);
+    }
+
+    [Theory]
+    [InlineData("confirmed", "in_production", null)]
+    [InlineData("in_production", "out_for_delivery", null)]
+    [InlineData("confirmed", "out_for_delivery", "A job in confirmed cannot move to out_for_delivery.")]
+    [InlineData("draft", "in_production", "A job in draft cannot move to in_production.")]
+    [InlineData("cancelled", "in_production", "A job in cancelled cannot move to in_production.")]
+    public void Production_moves_only_one_step(string from, string to, string? expected)
+    {
+        Assert.Equal(expected, CateringProduction.Move(from, to));
+    }
+
+    [Fact]
+    public void Proof_is_refused_for_a_pickup_and_until_the_job_is_out_for_delivery()
+    {
+        Assert.Equal("A pickup has no delivery to prove.", CateringProduction.ProofRefusal("out_for_delivery", "pickup"));
+        Assert.Equal("Proof of delivery is recorded when the job is out for delivery.", CateringProduction.ProofRefusal("in_production", "drop_off"));
+        Assert.Null(CateringProduction.ProofRefusal("out_for_delivery", "drop_off"));
+        Assert.False(CateringProduction.OnDriverRoute("pickup"));
+        Assert.True(CateringProduction.OnDriverRoute("drop_off"));
+    }
+
+    [Fact]
+    public void A_label_is_a_pdf_and_a_different_revision_is_a_different_file()
+    {
+        var tasks = new[] { new CateringKitchenTask("Cold", 1, "Sandwich", 10m, "each", true) };
+        var first = GeekAPI.Services.Catering.CateringPdf.RenderLabels(1, "Hall", DateTime.UnixEpoch, null, tasks);
+        var second = GeekAPI.Services.Catering.CateringPdf.RenderLabels(2, "Hall", DateTime.UnixEpoch, null, tasks);
+        Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(first[..5]));
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public void The_production_script_stores_the_graph_and_a_voidable_proof()
+    {
+        var sql = Regex.Replace(
+            File.ReadAllText(Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0108_geek_catering_production.sql"))),
+            @"--[^\n]*",
+            string.Empty);
+        Assert.Contains("stations", sql, StringComparison.Ordinal);
+        Assert.Contains("recipes", sql, StringComparison.Ordinal);
+        Assert.Contains("prep_items", sql, StringComparison.Ordinal);
+        Assert.Contains("delivery_proofs", sql, StringComparison.Ordinal);
+        Assert.Contains("'label'", sql, StringComparison.Ordinal);
+        Assert.Contains("voided_at", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("xmin", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DELETE", sql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Documents_and_payments_are_stored_and_a_row_version_is_not_a_column()
+    {
+        var sql = Regex.Replace(
+            File.ReadAllText(Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0107_geek_catering_documents.sql"))),
+            @"--[^\n]*",
+            string.Empty);
+        Assert.Contains("payments", sql, StringComparison.Ordinal);
+        Assert.Contains("documents", sql, StringComparison.Ordinal);
+        Assert.Contains("tax_certificate", sql, StringComparison.Ordinal);
+        Assert.Contains("voided_at", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("xmin", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DELETE", sql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static byte[] Page(int revision) =>
+        GeekAPI.Services.Catering.CateringPdf.Render(new GeekAPI.Services.Catering.CateringPdfDocument(
+            "invoice",
+            revision,
+            "Invoice",
+            10,
+            "drop_off",
+            "Hall",
+            null,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            DateTime.UnixEpoch,
+            [],
+            18000,
+            revision == 1 ? 0 : 2500,
+            revision == 1 ? 18000 : 15500,
+            "No tax rate is set for this location."));
+
+    [Fact]
     public void Booking_proposal_and_fulfillment_versions_are_xmin_and_not_columns()
     {
         Assert.DoesNotContain("xmin", Sql, StringComparison.OrdinalIgnoreCase);

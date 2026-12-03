@@ -64,6 +64,25 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Ok(write.Job);
     }
 
+    [HttpPost("jobs/{id:guid}/production")]
+    public async Task<IActionResult> MoveJob(Guid id, [FromBody] MoveCateringJobCommand? command, CancellationToken ct)
+    {
+        if (command is null || string.IsNullOrWhiteSpace(command.Status))
+            return BadRequest("A production status is required.");
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the job version.");
+        var write = await store.MoveJobAsync(id, version, command.Status, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Job is not null)
+        {
+            SetEtag(write.Job.Version);
+            return Conflict(write.Job);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringJob>.Failure(write.Error ?? "The job was not moved.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Job!.Version);
+        return Ok(write.Job);
+    }
+
     [HttpGet("quotes")]
     public async Task<IActionResult> ListQuotes(CancellationToken ct) =>
         ToAction(await store.ListQuotesAsync(ct));

@@ -236,6 +236,15 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringJobStore
     new GeekAPI.HttpClients.HttpCateringJobStore(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringJobStore>>()));
+builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringLedgerStore>(sp =>
+    new GeekAPI.HttpClients.HttpCateringLedgerStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringLedgerStore>>()));
+builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringProductionStore>(sp =>
+    new GeekAPI.HttpClients.HttpCateringProductionStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringProductionStore>>()));
+builder.Services.AddScoped<GeekAPI.Services.Catering.CateringDocumentIssuer>();
 // The voice AI behind the consent step: GeekAPI's configured default LLM provider (LlmProviders__DefaultProvider), no default.
 builder.Services.AddReceptionistRelay();
 

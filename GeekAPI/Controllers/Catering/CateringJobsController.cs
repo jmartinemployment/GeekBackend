@@ -1,5 +1,6 @@
 using System.Globalization;
 using GeekAPI.Auth;
+using GeekAPI.Services.Catering;
 using GeekApplication.Interfaces.Catering;
 using GeekApplication.Models.Catering;
 using GeekApplication.Results;
@@ -12,7 +13,7 @@ namespace GeekAPI.Controllers.Catering;
 [ApiController]
 [Route("api/catering")]
 [Authorize(Policy = CateringAuthConstants.ManagePolicy)]
-public sealed class CateringJobsController(ICateringJobStore store) : ControllerBase
+public sealed class CateringJobsController(ICateringJobStore store, CateringDocumentIssuer documents) : ControllerBase
 {
     [HttpGet("jobs")]
     public async Task<IActionResult> ListJobs([FromQuery] string? status, CancellationToken ct) =>
@@ -33,7 +34,8 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         var result = await store.CreatePhoneJobAsync(command, ct);
         if (!result.IsSuccess) return ToAction(result);
         SetEtag(result.Value!.Version);
-        return Created($"/api/catering/jobs/{result.Value.Id}", result.Value);
+        var missing = await IssueJob(result.Value.Id, ct);
+        return missing ?? Created($"/api/catering/jobs/{result.Value.Id}", result.Value);
     }
 
     [HttpPut("jobs/{id:guid}")]
@@ -50,6 +52,26 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         }
         if (!write.IsSuccess)
             return ToAction(Result<CateringJob>.Failure(write.Error ?? "The job update failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Job!.Version);
+        var missing = await IssueJob(write.Job.Id, ct);
+        return missing ?? Ok(write.Job);
+    }
+
+    [HttpPost("jobs/{id:guid}/production")]
+    public async Task<IActionResult> MoveJob(Guid id, [FromBody] MoveCateringJobCommand? command, CancellationToken ct)
+    {
+        if (command is null || string.IsNullOrWhiteSpace(command.Status))
+            return BadRequest("A production status is required.");
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the job version.");
+        var write = await store.MoveJobAsync(id, version, command.Status, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Job is not null)
+        {
+            SetEtag(write.Job.Version);
+            return Conflict(write.Job);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringJob>.Failure(write.Error ?? "The job was not moved.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
         SetEtag(write.Job!.Version);
         return Ok(write.Job);
     }
@@ -73,7 +95,8 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         var result = await store.CreateQuoteAsync(command, ct);
         if (!result.IsSuccess) return ToAction(result);
         SetEtag(result.Value!.Current.Version);
-        return Created($"/api/catering/quotes/{result.Value.Id}", result.Value);
+        var missing = await IssueProposal(result.Value.Id, "The quote is saved.", ct);
+        return missing ?? Created($"/api/catering/quotes/{result.Value.Id}", result.Value);
     }
 
     [HttpPost("quotes/{id:guid}/versions")]
@@ -91,7 +114,8 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         if (!write.IsSuccess)
             return ToAction(Result<CateringQuote>.Failure(write.Error ?? "The quote revision failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
         SetEtag(write.Quote!.Current.Version);
-        return Ok(write.Quote);
+        var missing = await IssueProposal(id, "The quote is saved.", ct);
+        return missing ?? Ok(write.Quote);
     }
 
     [HttpPost("quotes/{id:guid}/confirm")]
@@ -108,14 +132,29 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         if (!write.IsSuccess)
             return ToAction(Result<CateringJob>.Failure(write.Error ?? "The quote confirmation failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
         SetEtag(write.Job!.Version);
-        return Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
+        var missing = await IssueJob(write.Job.Id, ct);
+        return missing ?? Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
     }
 
     [HttpPost("quotes/{id:guid}/send")]
     public async Task<IActionResult> SendQuote(Guid id, CancellationToken ct)
     {
         var result = await store.SendProposalLinkAsync(id, ct);
-        return result.IsSuccess ? Ok(result.Value) : ToAction(result);
+        if (!result.IsSuccess) return ToAction(result);
+        var missing = await IssueProposal(id, "The link was created.", ct);
+        return missing ?? Ok(result.Value);
+    }
+
+    private async Task<IActionResult?> IssueJob(Guid id, CancellationToken ct)
+    {
+        var issued = await documents.IssueFulfillmentAsync(id, ct);
+        return issued.IsSuccess ? null : StatusCode(StatusCodes.Status503ServiceUnavailable, $"The job is saved. The PDF was not stored. {issued.Error}");
+    }
+
+    private async Task<IActionResult?> IssueProposal(Guid leadId, string saved, CancellationToken ct)
+    {
+        var issued = await documents.IssueProposalAsync(leadId, ct);
+        return issued.IsSuccess ? null : StatusCode(StatusCodes.Status503ServiceUnavailable, $"{saved} The proposal PDF was not stored. {issued.Error}");
     }
 
     private bool TryIfMatch(out uint version)
