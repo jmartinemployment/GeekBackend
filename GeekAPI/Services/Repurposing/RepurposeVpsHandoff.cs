@@ -13,13 +13,15 @@ namespace GeekAPI.Services.Repurposing;
 /// sent, so the server's report can never arrive before the workflow is waiting for it. From the release on, this worker holds
 /// nothing: a job the server will not take is failed here exactly as the server's own failure report would fail it
 /// (<see cref="IRepurposeWorkflowStore.FailAfterVpsAsync"/>). Also the two reads a video run makes of what the server did: the
-/// transcript it reported, and whether the clips it cut are still on it.
+/// transcript it reported, and whether the clips it cut are still on it. Each wait is given to the watchdog
+/// (<see cref="RepurposeVpsWatchdog"/>), which fails the run if no report comes.
 /// </summary>
 public sealed class RepurposeVpsHandoff(
     IRepurposeWorkflowStore workflows,
     IWorkflowStepLogStore stepLogs,
     IVpsMediaClient media,
     IRepurposeProgressNotifier notifier,
+    IVpsWaitWatch watchdog,
     ILogger<RepurposeVpsHandoff> logger)
 {
     /// <summary>The step log's agent for a step the media server runs.</summary>
@@ -67,6 +69,7 @@ public sealed class RepurposeVpsHandoff(
         var waiting = await workflows.WaitForVpsAsync(workflow.Id, wait, ct).ConfigureAwait(false);
         if (!waiting.IsSuccess)
             throw new RepurposeStepException($"The workflow could not be handed to the media server: {waiting.Error}", waiting.ErrorCode == RepurposingFailureCodes.LockLost);
+        watchdog.Watch(new VpsWait(workflow.Id, workflow.TenantId, step, waiting.Value!.UpdatedAt));
 
         using var afterRelease = new CancellationTokenSource(AfterRelease);
         await notifier.WorkflowProgressAsync(workflow.TenantId, workflow.Id, waiting.Value!.Status, step, log.Value!.Seq, afterRelease.Token).ConfigureAwait(false);

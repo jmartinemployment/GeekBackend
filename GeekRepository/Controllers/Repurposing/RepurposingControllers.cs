@@ -98,6 +98,14 @@ public sealed class RepurposeWorkerController(IRepurposeWorkflowStore workflows,
     public async Task<IActionResult> Recoverable(CancellationToken ct) =>
         ToAction(this, await workflows.ListRecoverableAsync(ct));
 
+    [HttpGet("vps-waits")]
+    public async Task<IActionResult> VpsWaits(CancellationToken ct) =>
+        ToAction(this, await workflows.ListVpsWaitsAsync(ct));
+
+    [HttpPost("workflows/{workflowId:guid}/expire-vps-wait")]
+    public async Task<IActionResult> ExpireVpsWait(Guid workflowId, [FromBody] ExpireVpsWaitCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "The wait") : ToAction(this, await workflows.ExpireVpsWaitAsync(workflowId, command, ct));
+
     [HttpPost("workflows/{workflowId:guid}/claim")]
     public async Task<IActionResult> Claim(Guid workflowId, [FromBody] ClaimWorkflowCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "A claim") : ToAction(this, await workflows.ClaimAsync(workflowId, command, ct));

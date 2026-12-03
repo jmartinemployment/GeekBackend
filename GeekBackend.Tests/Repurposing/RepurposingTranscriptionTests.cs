@@ -34,9 +34,12 @@ public sealed class RepurposingTranscriptionTests
         public List<ResumeAfterVpsCommand> Resumes { get; } = [];
         public List<FailAfterVpsCommand> Failures { get; } = [];
 
-        private static RepurposeWorkflow Row(Guid id, string status, string step) => new(
+        /// <summary>When the wait began: the released row's last write.</summary>
+        public DateTimeOffset WaitedAt { get; } = DateTimeOffset.Parse("2026-12-02T09:30:00Z");
+
+        private RepurposeWorkflow Row(Guid id, string status, string step) => new(
             id, Tenant, RepurposeSourceTypes.Video, null, null, null, Media, null, "Talk", status, step,
-            null, null, null, null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
+            null, null, null, null, [], null, null, null, null, DateTimeOffset.UtcNow, WaitedAt, null);
 
         public Task<Result<RepurposeWorkflow>> WaitForVpsAsync(Guid workflowId, WaitForVpsCommand command, CancellationToken ct = default)
         {
@@ -64,6 +67,8 @@ public sealed class RepurposingTranscriptionTests
         public Task<Result<RepurposeWorkflow>> GetAsync(Guid tenantId, Guid workflowId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<RepurposeWorkflow>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RepurposeWorkflow>> ExpireVpsWaitAsync(Guid workflowId, ExpireVpsWaitCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<WorkflowLease>> RenewLockAsync(Guid workflowId, RenewWorkflowLockCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default) => throw new NotSupportedException();
@@ -103,9 +108,10 @@ public sealed class RepurposingTranscriptionTests
         var logs = new RecordedStepLogs();
         var server = new Server();
         var heard = new RepurposingMediaTests.Heard();
+        var watched = new WatchedWaits();
         var run = VideoRun();
 
-        await new RepurposeVpsHandoff(store, logs, server, heard, NullLogger<RepurposeVpsHandoff>.Instance).TranscribeAsync(run, "lock-1", CancellationToken.None);
+        await new RepurposeVpsHandoff(store, logs, server, heard, watched, NullLogger<RepurposeVpsHandoff>.Instance).TranscribeAsync(run, "lock-1", CancellationToken.None);
 
         var started = Assert.Single(logs.Started);
         Assert.Equal(RepurposeVpsHandoff.AgentName, started.AgentName);
@@ -117,6 +123,9 @@ public sealed class RepurposingTranscriptionTests
         Assert.NotEqual(Guid.Empty, queued.StepLog);
         Assert.Contains((run.Id, RepurposeWorkflowStatuses.WaitingForVps, RepurposeWorkflowSteps.VpsTranscription), heard.Progress);
         Assert.Empty(store.Failures);
+        var wait = Assert.Single(watched.Waits);
+        Assert.Equal((run.Id, Tenant, RepurposeWorkflowSteps.VpsTranscription), (wait.Id, wait.TenantId, wait.Step));
+        Assert.Equal(store.WaitedAt, wait.Since);
     }
 
     [Fact]
@@ -126,7 +135,7 @@ public sealed class RepurposingTranscriptionTests
         var heard = new RepurposingMediaTests.Heard();
         var run = VideoRun();
 
-        await new RepurposeVpsHandoff(store, new RecordedStepLogs(), new Server(RepurposingFailureCodes.MediaUnavailable), heard, NullLogger<RepurposeVpsHandoff>.Instance)
+        await new RepurposeVpsHandoff(store, new RecordedStepLogs(), new Server(RepurposingFailureCodes.MediaUnavailable), heard, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance)
             .TranscribeAsync(run, "lock-1", CancellationToken.None);
 
         var failure = Assert.Single(store.Failures);
@@ -140,7 +149,7 @@ public sealed class RepurposingTranscriptionTests
     {
         var server = new Server();
         var handoff = new RepurposeVpsHandoff(new VpsStore { WaitRefusal = RepurposingFailureCodes.LockLost }, new RecordedStepLogs(), server,
-            new RepurposingMediaTests.Heard(), NullLogger<RepurposeVpsHandoff>.Instance);
+            new RepurposingMediaTests.Heard(), new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance);
 
         var ex = await Assert.ThrowsAsync<RepurposeStepException>(() => handoff.TranscribeAsync(VideoRun(), "lock-1", CancellationToken.None));
 

@@ -188,6 +188,22 @@ public sealed class RepurposingRepositoryValidationTests
     public Task A_report_names_a_server_step_a_forward_step_the_open_log_and_its_output(ResumeAfterVpsCommand command) =>
         AssertInvalid(Workflows().ResumeAfterVpsAsync(Tenant, Workflow, command));
 
+    public static TheoryData<ExpireVpsWaitCommand> BadExpiries => new()
+    {
+        new ExpireVpsWaitCommand(RepurposeWorkflowSteps.IngestionAgent, DateTimeOffset.Parse("2026-12-01T09:00:00Z"), "Too long."),
+        new ExpireVpsWaitCommand(RepurposeWorkflowSteps.VpsTranscription, default, "Too long."),
+        new ExpireVpsWaitCommand(RepurposeWorkflowSteps.VpsFfmpegSlicing, DateTimeOffset.Parse("2026-12-01T09:00:00Z"), " "),
+    };
+
+    [Theory]
+    [MemberData(nameof(BadExpiries))]
+    public Task An_expiry_names_a_server_step_when_the_wait_began_and_why(ExpireVpsWaitCommand command) =>
+        AssertInvalid(Workflows().ExpireVpsWaitAsync(Workflow, command));
+
+    [Fact]
+    public Task An_expiry_names_a_workflow() =>
+        AssertInvalid(Workflows().ExpireVpsWaitAsync(Guid.Empty, new ExpireVpsWaitCommand(RepurposeWorkflowSteps.VpsTranscription, DateTimeOffset.Parse("2026-12-01T09:00:00Z"), "Too long.")));
+
     [Fact]
     public Task A_failure_report_says_what_failed() =>
         AssertInvalid(Workflows().FailAfterVpsAsync(Tenant, Workflow, new FailAfterVpsCommand(RepurposeWorkflowSteps.VpsTranscription, Guid.NewGuid(), " ")));

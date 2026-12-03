@@ -132,6 +132,18 @@ public sealed class RepurposeWorkflowRepository(IDbConnectionFactory db, ILogger
             rows.Select(r => new RecoverableWorkflow(r.Id, r.TenantId, r.Status, r.CurrentStep, Utc(r.LockedUntil))).ToList());
     }
 
+    public async Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(db, ct);
+        var rows = await conn.QueryAsync<VpsWaitRow>(new CommandDefinition("""
+            SELECT id AS Id, tenant_id AS TenantId, current_step AS CurrentStep, updated_at AS UpdatedAt
+              FROM geek_repurposing.repurpose_workflows
+             WHERE status = 'waiting_for_vps'
+             ORDER BY updated_at, id;
+            """, cancellationToken: ct));
+        return Result<IReadOnlyList<VpsWait>>.Success(rows.Select(r => new VpsWait(r.Id, r.TenantId, r.CurrentStep, Utc(r.UpdatedAt))).ToList());
+    }
+
     public async Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default)
     {
         if (workflowId == Guid.Empty) return Invalid<WorkflowClaim>("A workflow is required.");
@@ -582,6 +594,54 @@ public sealed class RepurposeWorkflowRepository(IDbConnectionFactory db, ILogger
             """, new { workflowId, tenantId }, tx, cancellationToken: ct));
 
     /// <summary>The refusal for a media server report that changed nothing.</summary>
+    public async Task<Result<RepurposeWorkflow>> ExpireVpsWaitAsync(Guid workflowId, ExpireVpsWaitCommand command, CancellationToken ct = default)
+    {
+        if (workflowId == Guid.Empty) return Invalid<RepurposeWorkflow>("A workflow is required.");
+        if (command is null) return Invalid<RepurposeWorkflow>("The wait is required.");
+        if (!VpsSteps.Contains(command.Step)) return Invalid<RepurposeWorkflow>("That step is not one the media server runs.");
+        if (command.Since == default) return Invalid<RepurposeWorkflow>("When the wait began is required.");
+        if (Blank(command.Error)) return Invalid<RepurposeWorkflow>("A failure says what failed.");
+
+        var error = command.Error.Trim();
+        var since = command.Since.ToUniversalTime();
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        var row = await conn.QuerySingleOrDefaultAsync<WorkflowRow>(new CommandDefinition($"""
+            UPDATE geek_repurposing.repurpose_workflows
+               SET status = 'failed',
+                   failure_step = @Step,
+                   error_message = @error
+             WHERE id = @workflowId
+               AND status = 'waiting_for_vps'
+               AND current_step = @Step
+               AND updated_at <= @since
+            RETURNING {Columns};
+            """, new { workflowId, command.Step, error, since }, tx, cancellationToken: ct));
+        if (row is null)
+        {
+            await tx.RollbackAsync(ct);
+            var state = await ReadStateAsync(conn, null, workflowId, null, ct);
+            return state is { Status: RepurposeWorkflowStatuses.WaitingForVps } && state.CurrentStep == command.Step
+                ? Conflict<RepurposeWorkflow>("The workflow was written after its wait began. Nothing was written.")
+                : NotWaiting<RepurposeWorkflow>(state, command.Step);
+        }
+
+        // Every open log of the step: the media server's, which its report would have closed. The workflow's failure is what counts, so
+        // a step with no open log still fails.
+        await conn.ExecuteAsync(new CommandDefinition("""
+            UPDATE geek_repurposing.workflow_step_logs
+               SET status = 'failed',
+                   error_details = @error,
+                   finished_at = now()
+             WHERE workflow_id = @workflowId
+               AND step = @Step
+               AND status = 'started';
+            """, new { workflowId, command.Step, error }, tx, cancellationToken: ct));
+
+        await tx.CommitAsync(ct);
+        return Result<RepurposeWorkflow>.Success(row.ToModel());
+    }
+
     private static Result<T> NotWaiting<T>(WorkflowState? state, string step)
     {
         if (state is null) return NotFound<T>("No workflow has that id.");
@@ -629,6 +689,14 @@ public sealed class RepurposeWorkflowRepository(IDbConnectionFactory db, ILogger
         public string Status { get; init; } = "";
         public DateTime? LockedUntil { get; init; }
         public bool Lapsed { get; init; }
+    }
+
+    private sealed class VpsWaitRow
+    {
+        public Guid Id { get; init; }
+        public Guid TenantId { get; init; }
+        public string CurrentStep { get; init; } = "";
+        public DateTime UpdatedAt { get; init; }
     }
 
     private sealed class RecoverableRow

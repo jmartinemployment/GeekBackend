@@ -27,6 +27,15 @@ public sealed record RepurposeWorkerSettings(int LeaseSeconds, TimeSpan RenewEve
     public static readonly TimeSpan DefaultRenewEvery = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// The longest a run waits for the media server before <see cref="RepurposeVpsWatchdog"/> fails it. The server runs one job at a
+    /// time and only while the RAG indexer does not hold the work-mode lock, so a job can queue for hours behind an index and a long
+    /// video's transcription; a day is past any of that.
+    /// </summary>
+    public static readonly TimeSpan DefaultMaxVpsWait = TimeSpan.FromHours(24);
+
+    public TimeSpan MaxVpsWait { get; init; } = DefaultMaxVpsWait;
+
+    /// <summary>
     /// Past the time an outgoing instance can still run after this one starts: Railway's overlap and draining (its own service
     /// variables, RAILWAY_DEPLOYMENT_OVERLAP_SECONDS and RAILWAY_DEPLOYMENT_DRAINING_SECONDS; unset counts as none), plus two leases, so a
     /// lock the outgoing instance held has lapsed too.

@@ -85,6 +85,8 @@ public class RepurposeWorkerTests
         public Task<Result<RepurposeWorkflow>> GetAsync(Guid tenantId, Guid workflowId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<RepurposeWorkflow>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RepurposeWorkflow>> ExpireVpsWaitAsync(Guid workflowId, ExpireVpsWaitCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public List<WaitForVpsCommand> Waits { get; } = [];
 
         public Task<Result<RepurposeWorkflow>> WaitForVpsAsync(Guid workflowId, WaitForVpsCommand command, CancellationToken ct = default)
@@ -178,7 +180,7 @@ public class RepurposeWorkerTests
         var processor = new RepurposeWorkflowProcessor(
             store, new Tenants(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
-            new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, NullLogger<RepurposeVpsHandoff>.Instance), notices,
+            new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
             new RepurposeWorkerSettings(90, TimeSpan.FromSeconds(30), TimeSpan.Zero, 1), TimeProvider.System, NullLogger<RepurposeWorkflowProcessor>.Instance);
         return (processor, notices);
     }

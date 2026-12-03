@@ -73,7 +73,11 @@ public sealed class RepurposeWorkflowStarter(
         {
             if (request.SourceMediaId is not { } mediaId || mediaId == Guid.Empty) return Invalid("A video is required.");
             var listed = await media.ListAsync(tenantId, ct).ConfigureAwait(false);
-            if (!listed.IsSuccess) return Result<RepurposeWorkflow>.Failure(listed.Error ?? "The media server could not be read.", listed.ErrorCode);
+            if (!listed.IsSuccess)
+            {
+                var error = listed.Error ?? "The media server could not be read.";
+                return listed.ErrorCode is { } code ? Result<RepurposeWorkflow>.Failure(error, code) : Result<RepurposeWorkflow>.Failure(error);
+            }
             var upload = listed.Value!.Media.FirstOrDefault(m => m.MediaId == mediaId && m.Kind == MediaKinds.Source);
             if (upload is null)
                 return Result<RepurposeWorkflow>.Failure("That video is not one of this workspace's uploads.", RepurposingFailureCodes.NotFound);

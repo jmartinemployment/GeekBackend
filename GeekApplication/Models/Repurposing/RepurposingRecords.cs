@@ -60,6 +60,18 @@ public sealed record CreateRepurposeWorkflowCommand(
 /// <summary>A workflow a worker should look at after a start: one to claim now, or one held by a lease that lapses at <see cref="LockedUntil"/>.</summary>
 public sealed record RecoverableWorkflow(Guid Id, Guid TenantId, string Status, string CurrentStep, DateTimeOffset? LockedUntil);
 
+/// <summary>
+/// A workflow waiting for the media server, at <see cref="Step"/>, unchanged since <see cref="Since"/> (its row's last write: the release
+/// that began the wait).
+/// </summary>
+public sealed record VpsWait(Guid Id, Guid TenantId, string Step, DateTimeOffset Since);
+
+/// <summary>
+/// The watchdog's failure of a wait that went on too long. It fails the workflow only while it is still waiting at <see cref="Step"/>
+/// and its row is unchanged since <see cref="Since"/>, so a report that arrived first always wins. <see cref="Error"/> says why.
+/// </summary>
+public sealed record ExpireVpsWaitCommand(string Step, DateTimeOffset Since, string Error);
+
 /// <summary>A worker asks to hold a workflow for <see cref="LeaseSeconds"/>. <see cref="LockId"/> is the worker's own id for this hold.</summary>
 public sealed record ClaimWorkflowCommand(string LockId, int LeaseSeconds);
 

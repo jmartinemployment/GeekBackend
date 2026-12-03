@@ -56,6 +56,15 @@ public interface IRepurposeWorkflowStore
 
     Task<Result<RepurposeWorkflow>> FailAfterVpsAsync(Guid tenantId, Guid workflowId, FailAfterVpsCommand command, CancellationToken ct = default);
 
+    /// <summary>Every workflow waiting for the media server, oldest wait first.</summary>
+    Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Fails a workflow whose wait for the media server went on too long, and closes the step's open logs as failed, in one transaction.
+    /// A workflow that has moved on (no longer waiting, at another step, or written since the wait began) is a conflict: nothing is written.
+    /// </summary>
+    Task<Result<RepurposeWorkflow>> ExpireVpsWaitAsync(Guid workflowId, ExpireVpsWaitCommand command, CancellationToken ct = default);
+
     /// <summary>Writes the drafts and completes the workflow in one transaction; answers the drafts written.</summary>
     Task<Result<IReadOnlyList<HeldPost>>> CompleteWithHeldPostsAsync(Guid workflowId, CompleteWorkflowCommand command, CancellationToken ct = default);
 

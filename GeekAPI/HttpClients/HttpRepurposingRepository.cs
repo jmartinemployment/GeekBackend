@@ -79,6 +79,12 @@ public sealed class HttpRepurposingRepository(HttpClient http, ILogger<HttpRepur
     public Task<Result<RepurposeWorkflow>> FailAfterVpsAsync(Guid tenantId, Guid workflowId, FailAfterVpsCommand command, CancellationToken ct = default) =>
         SendAsync<RepurposeWorkflow>(tenantId, HttpMethod.Post, $"repo/repurposing/workflows/{workflowId}/vps-failed", command, ct);
 
+    public async Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<VpsWait>>(null, HttpMethod.Get, "repo/repurposing/worker/vps-waits", null, ct).ConfigureAwait(false));
+
+    public Task<Result<RepurposeWorkflow>> ExpireVpsWaitAsync(Guid workflowId, ExpireVpsWaitCommand command, CancellationToken ct = default) =>
+        SendAsync<RepurposeWorkflow>(null, HttpMethod.Post, $"repo/repurposing/worker/workflows/{workflowId}/expire-vps-wait", command, ct);
+
     public async Task<Result<IReadOnlyList<HeldPost>>> CompleteWithHeldPostsAsync(Guid workflowId, CompleteWorkflowCommand command, CancellationToken ct = default) =>
         AsReadOnly(await SendAsync<List<HeldPost>>(null, HttpMethod.Post, $"repo/repurposing/worker/workflows/{workflowId}/complete", command, ct).ConfigureAwait(false));
 

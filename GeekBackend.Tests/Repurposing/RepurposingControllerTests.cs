@@ -42,6 +42,8 @@ public sealed class RepurposingControllerTests
         public Task<Result<RepurposeWorkflow>> CreateAsync(Guid tenantId, CreateRepurposeWorkflowCommand command, CancellationToken ct = default) => Task.FromResult(Answer<RepurposeWorkflow>());
         public Task<Result<IReadOnlyList<RepurposeWorkflow>>> ListAsync(Guid tenantId, int limit, CancellationToken ct = default) => Task.FromResult(Answer<IReadOnlyList<RepurposeWorkflow>>());
         public Task<Result<IReadOnlyList<RecoverableWorkflow>>> ListRecoverableAsync(CancellationToken ct = default) => Task.FromResult(Answer<IReadOnlyList<RecoverableWorkflow>>());
+        public Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default) => Task.FromResult(Answer<IReadOnlyList<VpsWait>>());
+        public Task<Result<RepurposeWorkflow>> ExpireVpsWaitAsync(Guid workflowId, ExpireVpsWaitCommand command, CancellationToken ct = default) => Task.FromResult(Answer<RepurposeWorkflow>());
         public Task<Result<WorkflowClaim>> ClaimAsync(Guid workflowId, ClaimWorkflowCommand command, CancellationToken ct = default) => Task.FromResult(Answer<WorkflowClaim>());
         public Task<Result<WorkflowLease>> RenewLockAsync(Guid workflowId, RenewWorkflowLockCommand command, CancellationToken ct = default) => Task.FromResult(Answer<WorkflowLease>());
         public Task<Result<RepurposeWorkflow>> AdvanceAsync(Guid workflowId, AdvanceWorkflowCommand command, CancellationToken ct = default) => Task.FromResult(Answer<RepurposeWorkflow>());

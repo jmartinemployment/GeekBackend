@@ -163,6 +163,25 @@ public class HttpRepurposingRepositoryTests
     }
 
     [Fact]
+    public async Task The_watchdog_reads_and_expires_waits_on_worker_routes_with_no_tenant()
+    {
+        var workflowId = Guid.NewGuid();
+        var (repo, handler, _) = Build(request => request.Method == HttpMethod.Get ? Json(Array.Empty<object>()) : Json(Workflow(workflowId)));
+
+        var waits = await repo.ListVpsWaitsAsync();
+        var expired = await repo.ExpireVpsWaitAsync(workflowId, new ExpireVpsWaitCommand(RepurposeWorkflowSteps.VpsTranscription, DateTimeOffset.Parse("2026-12-01T09:00:00Z"), "Too long."));
+
+        Assert.True(waits.IsSuccess);
+        Assert.True(expired.IsSuccess);
+        Assert.Equal(
+            [
+                (HttpMethod.Get, "/repo/repurposing/worker/vps-waits", (string?)null),
+                (HttpMethod.Post, $"/repo/repurposing/worker/workflows/{workflowId}/expire-vps-wait", (string?)null),
+            ],
+            handler.Requests);
+    }
+
+    [Fact]
     public async Task A_catch_up_read_asks_only_after_the_last_log_seen()
     {
         var workflowId = Guid.NewGuid();
