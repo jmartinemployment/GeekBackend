@@ -62,6 +62,8 @@ public class RepurposingOutputRoutesTests
         public Task<Result<IReadOnlyList<HeldPost>>> ListAsync(Guid tenantId, string? status, int limit, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<HeldPost>> UpdateDraftAsync(Guid tenantId, Guid heldPostId, UpdateHeldPostDraftCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<HeldPost>> ScheduleAsync(Guid tenantId, Guid heldPostId, ScheduleHeldPostCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<HeldPost>> UnscheduleAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private static RepurposingController Controller(RepurposeWorkflow? workflow = null, HeldPost? post = null)

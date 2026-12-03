@@ -223,10 +223,123 @@ public sealed record HeldPost(
     DateTimeOffset? PublishedAt,
     string? ErrorMessage,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    Guid? AccountId = null,
+    string? PlatformMediaId = null,
+    DateTimeOffset? PreparedAt = null,
+    string? PlatformPostId = null,
+    string? ClaimId = null,
+    DateTimeOffset? ClaimedUntil = null);
 
 /// <summary>A person's edit of a draft. Only a draft is edited; the slides are given only for a carousel.</summary>
 public sealed record UpdateHeldPostDraftCommand(string? Title, string BodyText, JsonElement? CarouselSlides, JsonElement? Hashtags = null);
+
+/// <summary>A draft or a scheduled post given its account and time. A post already scheduled is moved, and any preparation is undone.</summary>
+public sealed record ScheduleHeldPostCommand(Guid AccountId, DateTimeOffset ScheduledFor);
+
+/// <summary>A post the sender must look at after a start: waiting for its time, or being sent (with when its sender's hold lapses).</summary>
+public sealed record SenderHeldPost(
+    Guid Id,
+    Guid TenantId,
+    string Status,
+    string Platform,
+    string PostType,
+    DateTimeOffset ScheduledFor,
+    DateTimeOffset? PreparedAt,
+    DateTimeOffset? ClaimedUntil);
+
+/// <summary>
+/// A sender takes a scheduled post to send it, holding it for <see cref="ClaimSeconds"/>. Only the post still scheduled for
+/// <see cref="ScheduledFor"/> is taken, so a timer armed before a reschedule takes nothing.
+/// </summary>
+public sealed record ClaimHeldPostCommand(string ClaimId, DateTimeOffset ScheduledFor, int ClaimSeconds);
+
+/// <summary>A scheduled post read for preparing, only while it is still scheduled for <see cref="ScheduledFor"/>.</summary>
+public sealed record ReadScheduledHeldPostCommand(DateTimeOffset ScheduledFor);
+
+/// <summary>A sender keeps its hold on a post it is still sending.</summary>
+public sealed record RenewHeldPostClaimCommand(string ClaimId, int ClaimSeconds);
+
+/// <summary>A post and its account's tokens (ciphertext), as the sender needs them.</summary>
+public sealed record HeldPostForSending(HeldPost Post, SocialAccountTokens Account);
+
+/// <summary>Meta has been asked to prepare a scheduled Reel: its id, kept so a restart never asks again.</summary>
+public sealed record PrepareHeldPostCommand(DateTimeOffset ScheduledFor, string PlatformMediaId);
+
+/// <summary>
+/// The sender's outcome: <c>published</c>, with the platform's id for the post, or <c>failed</c>, with why. Only the sender holding
+/// the post writes it.
+/// </summary>
+public sealed record FinishHeldPostCommand(string ClaimId, string Status, string? PlatformPostId, string? Error);
+
+/// <summary>Posts whose sender's hold lapsed are failed with <see cref="Error"/>: they may have been sent, and are never sent again.</summary>
+public sealed record FailStaleHeldPostsCommand(string Error);
+
+// ----- Connected accounts -----
+
+/// <summary>One of a tenant's connected accounts, as the screens see it: never its tokens.</summary>
+public sealed record SocialAccount(
+    Guid Id,
+    Guid TenantId,
+    string Platform,
+    string PlatformAccountId,
+    string DisplayName,
+    bool CanRenew,
+    DateTimeOffset? AccessExpiresAt,
+    DateTimeOffset? RefreshExpiresAt,
+    string Status,
+    string? StatusReason,
+    DateTimeOffset ConnectedAt,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>
+/// An account's tokens, as ciphertext GeekAPI wrote and alone can read. <see cref="UpdatedAt"/> is what a renewal compares against,
+/// so two renewals never both write.
+/// </summary>
+public sealed record SocialAccountTokens(
+    Guid Id,
+    Guid TenantId,
+    string Platform,
+    string PlatformAccountId,
+    string DisplayName,
+    string AccessToken,
+    string? RefreshToken,
+    DateTimeOffset? AccessExpiresAt,
+    DateTimeOffset? RefreshExpiresAt,
+    string Status,
+    string? StatusReason,
+    DateTimeOffset ConnectedAt,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>
+/// An account as a connect leaves it: new, or the tenant's own connected again (its tokens replaced, its problem cleared). The
+/// tokens are ciphertext.
+/// </summary>
+public sealed record ConnectSocialAccountCommand(
+    string Platform,
+    string PlatformAccountId,
+    string DisplayName,
+    string AccessToken,
+    string? RefreshToken,
+    DateTimeOffset? AccessExpiresAt,
+    DateTimeOffset? RefreshExpiresAt);
+
+/// <summary>
+/// Renewed tokens (ciphertext), written only if the account is unchanged since <see cref="ReadAt"/> (its <c>UpdatedAt</c> when they
+/// were read). A refresh token left null keeps the one stored.
+/// </summary>
+public sealed record RenewSocialAccountCommand(
+    DateTimeOffset ReadAt,
+    string AccessToken,
+    string? RefreshToken,
+    DateTimeOffset? AccessExpiresAt,
+    DateTimeOffset? RefreshExpiresAt);
+
+/// <summary>Why an account must be connected again: a renewal the platform refused, or a token it no longer takes.</summary>
+public sealed record SocialAccountProblemCommand(string Reason);
+
+/// <summary>A disconnected account, and its scheduled posts moved back to draft with it.</summary>
+public sealed record DisconnectedSocialAccount(Guid AccountId, IReadOnlyList<Guid> UnscheduledPostIds);
 
 // ----- Media -----
 

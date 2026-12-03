@@ -114,6 +114,76 @@ public interface IHeldPostStore
     /// <summary>Conflict when the post is no longer a draft.</summary>
     Task<Result<HeldPost>> UpdateDraftAsync(Guid tenantId, Guid heldPostId, UpdateHeldPostDraftCommand command, CancellationToken ct = default);
 
+    /// <summary>
+    /// Schedules a draft, or moves a scheduled post, to one of the tenant's connected accounts of the post's network, at a time still
+    /// ahead. Only a kind that is published can be scheduled. A post already scheduled loses any preparation it had.
+    /// </summary>
+    Task<Result<HeldPost>> ScheduleAsync(Guid tenantId, Guid heldPostId, ScheduleHeldPostCommand command, CancellationToken ct = default);
+
+    /// <summary>Moves a scheduled post back to draft, without its account, time or preparation.</summary>
+    Task<Result<HeldPost>> UnscheduleAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default);
+
     /// <summary>Deletes a draft or a failed post; conflict for one that is scheduled, being published or published.</summary>
     Task<Result<bool>> DeleteAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default);
+}
+
+/// <summary>
+/// The sender's side of geek_repurposing.held_posts (GeekAPI's publish scheduler). Its calls name a post by id and carry no tenant:
+/// the sender serves every tenant and reads the tenant off the post. Every write is compare-and-set on the post's state, its time and
+/// the sender's claim, so a post is sent once.
+/// </summary>
+public interface IHeldPostSendingStore
+{
+    /// <summary>Every post waiting for its time or being sent, soonest first.</summary>
+    Task<Result<IReadOnlyList<SenderHeldPost>>> ListForSenderAsync(CancellationToken ct = default);
+
+    /// <summary>A scheduled post and its account's tokens, for preparing it before its time. Not found unless still scheduled for that time.</summary>
+    Task<Result<HeldPostForSending>> ReadScheduledAsync(Guid heldPostId, ReadScheduledHeldPostCommand command, CancellationToken ct = default);
+
+    /// <summary>Keeps Meta's id for a Reel it was asked to prepare. A conflict when the post moved or was prepared already.</summary>
+    Task<Result<HeldPost>> PrepareAsync(Guid heldPostId, PrepareHeldPostCommand command, CancellationToken ct = default);
+
+    /// <summary>One atomic move from scheduled to publishing; a conflict when the post is not scheduled for that time.</summary>
+    Task<Result<HeldPostForSending>> ClaimAsync(Guid heldPostId, ClaimHeldPostCommand command, CancellationToken ct = default);
+
+    Task<Result<HeldPost>> RenewClaimAsync(Guid heldPostId, RenewHeldPostClaimCommand command, CancellationToken ct = default);
+
+    /// <summary>Publishing to published or failed, by the sender holding the post; a conflict for any other.</summary>
+    Task<Result<HeldPost>> FinishAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct = default);
+
+    /// <summary>Fails every post whose sender's hold has lapsed; answers the posts failed.</summary>
+    Task<Result<IReadOnlyList<HeldPost>>> FailStaleAsync(FailStaleHeldPostsCommand command, CancellationToken ct = default);
+}
+
+/// <summary>
+/// geek_repurposing.social_accounts. Tenant calls list, connect and disconnect one tenant's accounts and never carry tokens back.
+/// The sender's calls read an account's tokens (ciphertext) by id, write renewed ones, and mark an account to be connected again.
+/// </summary>
+public interface ISocialAccountStore
+{
+    Task<Result<IReadOnlyList<SocialAccount>>> ListAsync(Guid tenantId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Stores a connected account, or connects the tenant's own again. A conflict when the platform account is another tenant's:
+    /// one platform account belongs to one tenant.
+    /// </summary>
+    Task<Result<SocialAccount>> ConnectAsync(Guid tenantId, ConnectSocialAccountCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Deletes the account and moves its scheduled posts back to draft, in one transaction. A conflict while one of its posts is being
+    /// sent.
+    /// </summary>
+    Task<Result<DisconnectedSocialAccount>> DisconnectAsync(Guid tenantId, Guid accountId, CancellationToken ct = default);
+
+    /// <summary>The tenant's account with its tokens (ciphertext), for revoking them at the platform before a disconnect.</summary>
+    Task<Result<SocialAccountTokens>> GetTokensAsync(Guid tenantId, Guid accountId, CancellationToken ct = default);
+
+    /// <summary>The account's tokens (ciphertext), by id, for the sender.</summary>
+    Task<Result<SocialAccountTokens>> GetTokensForSenderAsync(Guid accountId, CancellationToken ct = default);
+
+    /// <summary>Writes renewed tokens if the account is unchanged since they were read; a conflict otherwise.</summary>
+    Task<Result<SocialAccountTokens>> RenewAsync(Guid accountId, RenewSocialAccountCommand command, CancellationToken ct = default);
+
+    /// <summary>Marks the account to be connected again, saying why.</summary>
+    Task<Result<SocialAccount>> MarkNeedsReconnectAsync(Guid accountId, SocialAccountProblemCommand command, CancellationToken ct = default);
 }

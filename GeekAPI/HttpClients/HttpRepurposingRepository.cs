@@ -17,7 +17,8 @@ namespace GeekAPI.HttpClients;
 /// "nothing there". Logs carry the status and the route, never a body or a query string: a body is a person's text.
 /// </summary>
 public sealed class HttpRepurposingRepository(HttpClient http, ILogger<HttpRepurposingRepository> logger)
-    : IRepurposingTenantStore, IRepurposeWorkflowStore, IWorkflowStepLogStore, IRepurposingCtaStore, IHeldPostStore
+    : IRepurposingTenantStore, IRepurposeWorkflowStore, IWorkflowStepLogStore, IRepurposingCtaStore, IHeldPostStore, IHeldPostSendingStore,
+      ISocialAccountStore
 {
     /// <summary>The header every tenant-scoped call carries; GeekRepository refuses a tenant-scoped call without it.</summary>
     public const string TenantHeader = "X-Repurposing-Tenant-Id";
@@ -139,6 +140,58 @@ public sealed class HttpRepurposingRepository(HttpClient http, ILogger<HttpRepur
 
     Task<Result<bool>> IHeldPostStore.DeleteAsync(Guid tenantId, Guid heldPostId, CancellationToken ct) =>
         SendAsync<bool>(tenantId, HttpMethod.Delete, $"repo/repurposing/held-posts/{heldPostId}", null, ct);
+
+    Task<Result<HeldPost>> IHeldPostStore.ScheduleAsync(Guid tenantId, Guid heldPostId, ScheduleHeldPostCommand command, CancellationToken ct) =>
+        SendAsync<HeldPost>(tenantId, HttpMethod.Post, $"repo/repurposing/held-posts/{heldPostId}/schedule", command, ct);
+
+    Task<Result<HeldPost>> IHeldPostStore.UnscheduleAsync(Guid tenantId, Guid heldPostId, CancellationToken ct) =>
+        SendAsync<HeldPost>(tenantId, HttpMethod.Post, $"repo/repurposing/held-posts/{heldPostId}/unschedule", null, ct);
+
+    // ----- The sender -----
+
+    async Task<Result<IReadOnlyList<SenderHeldPost>>> IHeldPostSendingStore.ListForSenderAsync(CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<SenderHeldPost>>(null, HttpMethod.Get, "repo/repurposing/sender/held-posts", null, ct).ConfigureAwait(false));
+
+    Task<Result<HeldPostForSending>> IHeldPostSendingStore.ReadScheduledAsync(Guid heldPostId, ReadScheduledHeldPostCommand command, CancellationToken ct) =>
+        SendAsync<HeldPostForSending>(null, HttpMethod.Post, $"repo/repurposing/sender/held-posts/{heldPostId}/read", command, ct);
+
+    Task<Result<HeldPost>> IHeldPostSendingStore.PrepareAsync(Guid heldPostId, PrepareHeldPostCommand command, CancellationToken ct) =>
+        SendAsync<HeldPost>(null, HttpMethod.Post, $"repo/repurposing/sender/held-posts/{heldPostId}/prepare", command, ct);
+
+    Task<Result<HeldPostForSending>> IHeldPostSendingStore.ClaimAsync(Guid heldPostId, ClaimHeldPostCommand command, CancellationToken ct) =>
+        SendAsync<HeldPostForSending>(null, HttpMethod.Post, $"repo/repurposing/sender/held-posts/{heldPostId}/claim", command, ct);
+
+    Task<Result<HeldPost>> IHeldPostSendingStore.RenewClaimAsync(Guid heldPostId, RenewHeldPostClaimCommand command, CancellationToken ct) =>
+        SendAsync<HeldPost>(null, HttpMethod.Post, $"repo/repurposing/sender/held-posts/{heldPostId}/renew", command, ct);
+
+    Task<Result<HeldPost>> IHeldPostSendingStore.FinishAsync(Guid heldPostId, FinishHeldPostCommand command, CancellationToken ct) =>
+        SendAsync<HeldPost>(null, HttpMethod.Post, $"repo/repurposing/sender/held-posts/{heldPostId}/finish", command, ct);
+
+    async Task<Result<IReadOnlyList<HeldPost>>> IHeldPostSendingStore.FailStaleAsync(FailStaleHeldPostsCommand command, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<HeldPost>>(null, HttpMethod.Post, "repo/repurposing/sender/held-posts/fail-stale", command, ct).ConfigureAwait(false));
+
+    // ----- Connected accounts -----
+
+    async Task<Result<IReadOnlyList<SocialAccount>>> ISocialAccountStore.ListAsync(Guid tenantId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<SocialAccount>>(tenantId, HttpMethod.Get, "repo/repurposing/accounts", null, ct).ConfigureAwait(false));
+
+    Task<Result<SocialAccount>> ISocialAccountStore.ConnectAsync(Guid tenantId, ConnectSocialAccountCommand command, CancellationToken ct) =>
+        SendAsync<SocialAccount>(tenantId, HttpMethod.Post, "repo/repurposing/accounts", command, ct);
+
+    Task<Result<DisconnectedSocialAccount>> ISocialAccountStore.DisconnectAsync(Guid tenantId, Guid accountId, CancellationToken ct) =>
+        SendAsync<DisconnectedSocialAccount>(tenantId, HttpMethod.Delete, $"repo/repurposing/accounts/{accountId}", null, ct);
+
+    Task<Result<SocialAccountTokens>> ISocialAccountStore.GetTokensAsync(Guid tenantId, Guid accountId, CancellationToken ct) =>
+        SendAsync<SocialAccountTokens>(tenantId, HttpMethod.Get, $"repo/repurposing/accounts/{accountId}/tokens", null, ct);
+
+    Task<Result<SocialAccountTokens>> ISocialAccountStore.GetTokensForSenderAsync(Guid accountId, CancellationToken ct) =>
+        SendAsync<SocialAccountTokens>(null, HttpMethod.Get, $"repo/repurposing/sender/accounts/{accountId}/tokens", null, ct);
+
+    Task<Result<SocialAccountTokens>> ISocialAccountStore.RenewAsync(Guid accountId, RenewSocialAccountCommand command, CancellationToken ct) =>
+        SendAsync<SocialAccountTokens>(null, HttpMethod.Post, $"repo/repurposing/sender/accounts/{accountId}/renew", command, ct);
+
+    Task<Result<SocialAccount>> ISocialAccountStore.MarkNeedsReconnectAsync(Guid accountId, SocialAccountProblemCommand command, CancellationToken ct) =>
+        SendAsync<SocialAccount>(null, HttpMethod.Post, $"repo/repurposing/sender/accounts/{accountId}/needs-reconnect", command, ct);
 
     // ----- Transport -----
 

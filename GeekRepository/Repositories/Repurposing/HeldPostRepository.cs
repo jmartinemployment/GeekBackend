@@ -10,10 +10,10 @@ using static GeekRepository.Repositories.Repurposing.RepurposingDb;
 namespace GeekRepository.Repositories.Repurposing;
 
 /// <summary>
-/// geek_repurposing.held_posts over Dapper, one tenant at a time: the planner reads, edits and deletes drafts here. Drafts are
-/// written only by a workflow's completion (<see cref="RepurposeWorkflowRepository.CompleteWithHeldPostsAsync"/>), and a post moves
-/// past draft only through Step 6's scheduler. An edit or delete is compare-and-set on the post's state, so a post that was
-/// scheduled a moment ago is never edited or deleted under the scheduler.
+/// geek_repurposing.held_posts over Dapper, one tenant at a time: the planner reads, edits, deletes, schedules and unschedules posts
+/// here. Drafts are written only by a workflow's completion (<see cref="RepurposeWorkflowRepository.CompleteWithHeldPostsAsync"/>),
+/// and a scheduled post is sent only by the sender (<see cref="HeldPostSendingRepository"/>). An edit or delete is compare-and-set on
+/// the post's state, so a post that was scheduled a moment ago is never edited or deleted under the scheduler.
 /// </summary>
 public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPostRepository> logger) : IHeldPostStore
 {
@@ -33,7 +33,13 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
         published_at AS PublishedAt,
         error_message AS ErrorMessage,
         created_at AS CreatedAt,
-        updated_at AS UpdatedAt
+        updated_at AS UpdatedAt,
+        account_id AS AccountId,
+        platform_media_id AS PlatformMediaId,
+        prepared_at AS PreparedAt,
+        platform_post_id AS PlatformPostId,
+        claim_id AS ClaimId,
+        claimed_until AS ClaimedUntil
         """;
 
     public async Task<Result<IReadOnlyList<HeldPost>>> ListAsync(Guid tenantId, string? status, int limit, CancellationToken ct = default)
@@ -118,6 +124,80 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
         }
     }
 
+    public async Task<Result<HeldPost>> ScheduleAsync(Guid tenantId, Guid heldPostId, ScheduleHeldPostCommand command, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || heldPostId == Guid.Empty) return Invalid<HeldPost>("A tenant and a post are required.");
+        if (command is null || command.AccountId == Guid.Empty) return Invalid<HeldPost>("An account is required.");
+        if (command.ScheduledFor == default) return Invalid<HeldPost>("A time is required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        var post = await conn.QuerySingleOrDefaultAsync<HeldPostRow>(new CommandDefinition(
+            $"SELECT {Columns} FROM geek_repurposing.held_posts WHERE id = @heldPostId AND tenant_id = @tenantId FOR UPDATE;",
+            new { tenantId, heldPostId }, tx, cancellationToken: ct));
+        if (post is null) return NotFound<HeldPost>("No post has that id.");
+        if (!HeldPostTypes.Publishable.Contains(post.PostType))
+            return Invalid<HeldPost>($"A {post.PostType} is not published; it is copied from the planner.");
+        if (post.Status is not (HeldPostStatuses.Draft or HeldPostStatuses.Scheduled))
+            return Conflict<HeldPost>($"The post is {post.Status}; only a draft or a scheduled post is scheduled.");
+
+        // Shared, so a disconnect (which deletes the account) waits for this schedule or this schedule waits for it.
+        var account = await conn.QuerySingleOrDefaultAsync<AccountState>(new CommandDefinition("""
+            SELECT platform AS Platform, status AS Status, status_reason AS StatusReason
+              FROM geek_repurposing.social_accounts
+             WHERE id = @AccountId AND tenant_id = @tenantId
+               FOR SHARE;
+            """, new { tenantId, command.AccountId }, tx, cancellationToken: ct));
+        if (account is null) return NotFound<HeldPost>("No connected account has that id.");
+        if (account.Status != SocialAccountStatuses.Connected)
+            return Conflict<HeldPost>($"The account must be connected again: {account.StatusReason}");
+        if (SocialAccountPlatforms.Network(account.Platform) != post.Platform)
+            return Invalid<HeldPost>($"A {post.Platform} post is not sent through a {account.Platform} account.");
+
+        var row = await conn.QuerySingleOrDefaultAsync<HeldPostRow>(new CommandDefinition($"""
+            UPDATE geek_repurposing.held_posts
+               SET status = 'scheduled',
+                   account_id = @AccountId,
+                   scheduled_for = @ScheduledFor,
+                   platform_media_id = NULL,
+                   prepared_at = NULL,
+                   error_message = NULL
+             WHERE id = @heldPostId
+               AND tenant_id = @tenantId
+               AND @ScheduledFor > now()
+            RETURNING {Columns};
+            """, new { tenantId, heldPostId, command.AccountId, ScheduledFor = command.ScheduledFor.ToUniversalTime() }, tx, cancellationToken: ct));
+        if (row is null) return Invalid<HeldPost>("That time has passed.");
+
+        await tx.CommitAsync(ct);
+        return Result<HeldPost>.Success(row.ToModel());
+    }
+
+    public async Task<Result<HeldPost>> UnscheduleAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || heldPostId == Guid.Empty) return Invalid<HeldPost>("A tenant and a post are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<HeldPostRow>(new CommandDefinition($"""
+            UPDATE geek_repurposing.held_posts
+               SET status = 'draft',
+                   account_id = NULL,
+                   scheduled_for = NULL,
+                   platform_media_id = NULL,
+                   prepared_at = NULL
+             WHERE id = @heldPostId
+               AND tenant_id = @tenantId
+               AND status = 'scheduled'
+            RETURNING {Columns};
+            """, new { tenantId, heldPostId }, cancellationToken: ct));
+        if (row is not null) return Result<HeldPost>.Success(row.ToModel());
+
+        var current = await ReadAsync(conn, tenantId, heldPostId, ct);
+        return current is null
+            ? NotFound<HeldPost>("No post has that id.")
+            : Conflict<HeldPost>($"The post is {current.Status}; only a scheduled post is unscheduled.");
+    }
+
     public async Task<Result<bool>> DeleteAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default)
     {
         if (tenantId == Guid.Empty || heldPostId == Guid.Empty) return Invalid<bool>("A tenant and a post are required.");
@@ -191,9 +271,23 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
         public string? ErrorMessage { get; init; }
         public DateTime CreatedAt { get; init; }
         public DateTime UpdatedAt { get; init; }
+        public Guid? AccountId { get; init; }
+        public string? PlatformMediaId { get; init; }
+        public DateTime? PreparedAt { get; init; }
+        public string? PlatformPostId { get; init; }
+        public string? ClaimId { get; init; }
+        public DateTime? ClaimedUntil { get; init; }
 
         public HeldPost ToModel() => new(
             Id, TenantId, WorkflowId, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags), Status,
-            Utc(ScheduledFor), Utc(PublishedAt), ErrorMessage, Utc(CreatedAt), Utc(UpdatedAt));
+            Utc(ScheduledFor), Utc(PublishedAt), ErrorMessage, Utc(CreatedAt), Utc(UpdatedAt), AccountId, PlatformMediaId, Utc(PreparedAt),
+            PlatformPostId, ClaimId, Utc(ClaimedUntil));
+    }
+
+    private sealed class AccountState
+    {
+        public string Platform { get; init; } = "";
+        public string Status { get; init; } = "";
+        public string? StatusReason { get; init; }
     }
 }

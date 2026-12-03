@@ -95,6 +95,34 @@ public static class HeldPostStatuses
 }
 
 /// <summary>The network a held post is for.</summary>
+/// <summary>
+/// The accounts a tenant connects (geek_repurposing.social_accounts.platform). LinkedIn has two: a Page, and a person's own
+/// profile; a held post for <c>linkedin</c> goes to either.
+/// </summary>
+public static class SocialAccountPlatforms
+{
+    public const string YouTube = "youtube";
+    public const string Facebook = "facebook";
+    public const string Instagram = "instagram";
+    public const string LinkedInOrganization = "linkedin_organization";
+    public const string LinkedInMember = "linkedin_member";
+
+    public static readonly IReadOnlyList<string> All = [YouTube, Facebook, Instagram, LinkedInOrganization, LinkedInMember];
+
+    /// <summary>The network (<see cref="HeldPostPlatforms"/>) a post sent through an account of <paramref name="platform"/> goes to.</summary>
+    public static string Network(string platform) =>
+        platform is LinkedInOrganization or LinkedInMember ? HeldPostPlatforms.LinkedIn : platform;
+}
+
+/// <summary>A connected account's state. One that must be connected again says why.</summary>
+public static class SocialAccountStatuses
+{
+    public const string Connected = "connected";
+    public const string NeedsReconnect = "needs_reconnect";
+
+    public static readonly IReadOnlyList<string> All = [Connected, NeedsReconnect];
+}
+
 public static class HeldPostPlatforms
 {
     public const string LinkedIn = "linkedin";
@@ -148,6 +176,9 @@ public static class HeldPostTypes
     public const string ShortScript = "short_script";
 
     public static readonly IReadOnlyList<string> All = [Article, AuthorityPost, CarouselPdf, ShortVideo, ShortScript];
+
+    /// <summary>The kinds that are sent to a network. An article and a video script stay drafts (the migration checks the same).</summary>
+    public static readonly IReadOnlyList<string> Publishable = [AuthorityPost, CarouselPdf, ShortVideo];
 
     /// <summary>Whether a post of <paramref name="postType"/> may be held for <paramref name="platform"/>. The migration checks the same pairs.</summary>
     public static bool Fits(string postType, string platform) => postType switch

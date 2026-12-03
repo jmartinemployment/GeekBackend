@@ -15,13 +15,14 @@ namespace GeekBackend.Tests.Repurposing;
 /// </summary>
 public sealed class RepurposingSchemaParityTests
 {
-    private const string ScriptName = "0103_init_multi_agent_repurposing.sql";
+    /// <summary>The schema's scripts, in the order they run: 0103 creates it, 0105 adds the connected accounts and what sending needs.</summary>
+    private static readonly string[] ScriptNames = ["0103_init_multi_agent_repurposing.sql", "0105_repurposing_social_accounts.sql"];
 
-    private static string ScriptPath => Path.GetFullPath(Path.Combine(
-        AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", ScriptName));
+    private static string ScriptPath(string name) => Path.GetFullPath(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", name));
 
-    /// <summary>The script with its comments removed, so prose that names a rule cannot satisfy a test.</summary>
-    private static string Sql => Regex.Replace(File.ReadAllText(ScriptPath), @"--[^\n]*", string.Empty);
+    /// <summary>The scripts with their comments removed, so prose that names a rule cannot satisfy a test.</summary>
+    private static string Sql => Regex.Replace(string.Join("\n", ScriptNames.Select(n => File.ReadAllText(ScriptPath(n)))), @"--[^\n]*", string.Empty);
 
     private static string[] Sorted(IEnumerable<string> values) => values.OrderBy(v => v, StringComparer.Ordinal).ToArray();
 
@@ -35,13 +36,17 @@ public sealed class RepurposingSchemaParityTests
         return Quoted(match.Groups[1].Value);
     }
 
-    /// <summary>The column names of one table, read from its CREATE TABLE block: each line that starts with a name and a type.</summary>
+    /// <summary>
+    /// The column names of one table: each line of its CREATE TABLE block that starts with a name and a type, and each column a later
+    /// script adds to it.
+    /// </summary>
     private static HashSet<string> TableColumns(string table)
     {
         var match = Regex.Match(Sql, $@"CREATE TABLE IF NOT EXISTS geek_repurposing\.{table} \((.*?)\n\);", RegexOptions.Singleline);
         Assert.True(match.Success, $"geek_repurposing.{table} is not created in the script.");
         return Regex.Matches(match.Groups[1].Value, @"^\s{4}(\w+)\s+(uuid|text|varchar|bigint|int|smallint|jsonb|timestamptz|boolean)", RegexOptions.Multiline)
             .Select(m => m.Groups[1].Value)
+            .Concat(Regex.Matches(Sql, $@"ALTER TABLE geek_repurposing\.{table} ADD COLUMN IF NOT EXISTS (\w+)").Select(m => m.Groups[1].Value))
             .ToHashSet(StringComparer.Ordinal);
     }
 
@@ -67,6 +72,7 @@ public sealed class RepurposingSchemaParityTests
         { "held_posts", ConstantOf(typeof(HeldPostRepository), "Columns"), "HeldPostRow", typeof(HeldPostRepository) },
         { "tenants", ConstantOf(typeof(RepurposingTenantRepository), "Columns"), "TenantRow", typeof(RepurposingTenantRepository) },
         { "ctas", ConstantOf(typeof(RepurposingCtaRepository), "Columns"), "CtaRow", typeof(RepurposingCtaRepository) },
+        { "social_accounts", ConstantOf(typeof(SocialAccountRepository), "TokenColumns"), "TokenRow", typeof(SocialAccountRepository) },
         {
             "workflow_step_logs",
             (string)typeof(WorkflowStepLogRepository).GetMethod("Columns", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [""])!,
@@ -89,6 +95,7 @@ public sealed class RepurposingSchemaParityTests
     [InlineData(typeof(HeldPostRepository), "HeldPostRow", typeof(HeldPost))]
     [InlineData(typeof(RepurposingTenantRepository), "TenantRow", typeof(RepurposingTenant))]
     [InlineData(typeof(RepurposingCtaRepository), "CtaRow", typeof(RepurposingCta))]
+    [InlineData(typeof(SocialAccountRepository), "TokenRow", typeof(SocialAccountTokens))]
     [InlineData(typeof(WorkflowStepLogRepository), "StepLogRow", typeof(WorkflowStepLog))]
     public void Each_row_becomes_a_model_with_the_same_fields(Type owner, string row, Type model) =>
         Assert.Equal(Properties(model), Properties(NestedRow(owner, row)));
@@ -98,6 +105,8 @@ public sealed class RepurposingSchemaParityTests
     {
         Assert.Equal(Sorted(RepurposeSourceTypes.All), CheckList("ck_repurpose_workflows_source_type"));
         Assert.Equal(Sorted(RepurposeWorkflowStatuses.All), CheckList("ck_repurpose_workflows_status"));
+        Assert.Equal(Sorted(SocialAccountPlatforms.All), CheckList("ck_social_accounts_platform"));
+        Assert.Equal(Sorted(SocialAccountStatuses.All), CheckList("ck_social_accounts_status"));
         Assert.Equal(Sorted(RepurposeWorkflowSteps.All), CheckList("ck_repurpose_workflows_current_step"));
         Assert.Equal(Sorted(WorkflowStepLogStatuses.All), CheckList("ck_workflow_step_logs_status"));
         Assert.Equal(Sorted(RepurposeWorkflowSteps.All), CheckList("ck_workflow_step_logs_step"));

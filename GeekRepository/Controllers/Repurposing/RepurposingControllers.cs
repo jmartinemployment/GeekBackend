@@ -143,7 +143,7 @@ public sealed class RepurposeWorkerController(IRepurposeWorkflowStore workflows,
         command is null ? Missing(this, "A finish") : ToAction(this, await stepLogs.FinishAsync(workflowId, stepLogId, command, ct));
 }
 
-/// <summary>repo/repurposing/held-posts: one tenant's planner. Step 1 reads, edits and deletes drafts; Step 6 adds scheduling.</summary>
+/// <summary>repo/repurposing/held-posts: one tenant's planner: its drafts read, edited and deleted, and its posts scheduled and unscheduled.</summary>
 [ApiController]
 [Route("repo/repurposing/held-posts")]
 [Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
@@ -176,6 +176,107 @@ public sealed class RepurposingHeldPostsController(IHeldPostStore heldPosts) : C
         if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
         return ToAction(this, await heldPosts.DeleteAsync(tenantId, heldPostId, ct));
     }
+
+    [HttpPost("{heldPostId:guid}/schedule")]
+    public async Task<IActionResult> Schedule(Guid heldPostId, [FromBody] ScheduleHeldPostCommand? command, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "An account and a time") : ToAction(this, await heldPosts.ScheduleAsync(tenantId, heldPostId, command, ct));
+    }
+
+    [HttpPost("{heldPostId:guid}/unschedule")]
+    public async Task<IActionResult> Unschedule(Guid heldPostId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await heldPosts.UnscheduleAsync(tenantId, heldPostId, ct));
+    }
+}
+
+/// <summary>repo/repurposing/accounts: one tenant's connected accounts. A list never carries tokens; only GeekAPI's revoke reads them.</summary>
+[ApiController]
+[Route("repo/repurposing/accounts")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class RepurposingAccountsController(ISocialAccountStore accounts) : ControllerBase
+{
+    [HttpGet]
+    public async Task<IActionResult> List(CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await accounts.ListAsync(tenantId, ct));
+    }
+
+    /// <summary>409 when the platform account is another tenant's.</summary>
+    [HttpPost]
+    public async Task<IActionResult> Connect([FromBody] ConnectSocialAccountCommand? command, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "An account") : ToAction(this, await accounts.ConnectAsync(tenantId, command, ct));
+    }
+
+    [HttpGet("{accountId:guid}/tokens")]
+    public async Task<IActionResult> Tokens(Guid accountId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await accounts.GetTokensAsync(tenantId, accountId, ct));
+    }
+
+    /// <summary>The account deleted and its scheduled posts moved back to draft; 409 while one of its posts is being sent.</summary>
+    [HttpDelete("{accountId:guid}")]
+    public async Task<IActionResult> Disconnect(Guid accountId, CancellationToken ct)
+    {
+        if (!TryTenant(this, out var tenantId, out var refusal)) return refusal;
+        return ToAction(this, await accounts.DisconnectAsync(tenantId, accountId, ct));
+    }
+}
+
+/// <summary>
+/// repo/repurposing/sender: GeekAPI's publish scheduler. Its calls name a post or an account by id and carry no tenant, because the
+/// sender serves every tenant; every write is guarded by the post's state and time, or by the sender's claim.
+/// </summary>
+[ApiController]
+[Route("repo/repurposing/sender")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class RepurposingSenderController(IHeldPostSendingStore posts, ISocialAccountStore accounts) : ControllerBase
+{
+    [HttpGet("held-posts")]
+    public async Task<IActionResult> List(CancellationToken ct) =>
+        ToAction(this, await posts.ListForSenderAsync(ct));
+
+    [HttpPost("held-posts/{heldPostId:guid}/read")]
+    public async Task<IActionResult> Read(Guid heldPostId, [FromBody] ReadScheduledHeldPostCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "The post's time") : ToAction(this, await posts.ReadScheduledAsync(heldPostId, command, ct));
+
+    [HttpPost("held-posts/{heldPostId:guid}/prepare")]
+    public async Task<IActionResult> Prepare(Guid heldPostId, [FromBody] PrepareHeldPostCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "The preparation") : ToAction(this, await posts.PrepareAsync(heldPostId, command, ct));
+
+    [HttpPost("held-posts/{heldPostId:guid}/claim")]
+    public async Task<IActionResult> Claim(Guid heldPostId, [FromBody] ClaimHeldPostCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A claim") : ToAction(this, await posts.ClaimAsync(heldPostId, command, ct));
+
+    [HttpPost("held-posts/{heldPostId:guid}/renew")]
+    public async Task<IActionResult> Renew(Guid heldPostId, [FromBody] RenewHeldPostClaimCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A renewal") : ToAction(this, await posts.RenewClaimAsync(heldPostId, command, ct));
+
+    [HttpPost("held-posts/{heldPostId:guid}/finish")]
+    public async Task<IActionResult> Finish(Guid heldPostId, [FromBody] FinishHeldPostCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "An outcome") : ToAction(this, await posts.FinishAsync(heldPostId, command, ct));
+
+    [HttpPost("held-posts/fail-stale")]
+    public async Task<IActionResult> FailStale([FromBody] FailStaleHeldPostsCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A failure") : ToAction(this, await posts.FailStaleAsync(command, ct));
+
+    [HttpGet("accounts/{accountId:guid}/tokens")]
+    public async Task<IActionResult> Tokens(Guid accountId, CancellationToken ct) =>
+        ToAction(this, await accounts.GetTokensForSenderAsync(accountId, ct));
+
+    [HttpPost("accounts/{accountId:guid}/renew")]
+    public async Task<IActionResult> RenewTokens(Guid accountId, [FromBody] RenewSocialAccountCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "The renewed tokens") : ToAction(this, await accounts.RenewAsync(accountId, command, ct));
+
+    [HttpPost("accounts/{accountId:guid}/needs-reconnect")]
+    public async Task<IActionResult> NeedsReconnect(Guid accountId, [FromBody] SocialAccountProblemCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "Why") : ToAction(this, await accounts.MarkNeedsReconnectAsync(accountId, command, ct));
 }
 
 /// <summary>repo/repurposing/ctas: one tenant's CTA library, the addresses a long-form article may link to.</summary>

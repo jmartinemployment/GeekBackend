@@ -360,4 +360,135 @@ public sealed class RepurposingIntegrationTests
         Assert.Equal(PostgresErrorCodes.CheckViolation, refused.SqlState);
         Assert.Equal("ck_ctas_target_url", refused.ConstraintName);
     }
+
+    // ----- Step 6: accounts, scheduling and sending -----
+
+    private static HeldPostSendingRepository Sending() => new(Db());
+    private static SocialAccountRepository Accounts() => new(Db(), NullLogger<SocialAccountRepository>.Instance);
+
+    /// <summary>A completed text run's drafts, written as the planner step writes them.</summary>
+    private static async Task<IReadOnlyList<HeldPost>> DraftsAsync(Guid tenant, params NewHeldPost[] drafts)
+    {
+        var (workflow, lockId) = await ClaimedAsync(tenant);
+        Assert.True((await Workflows().AdvanceAsync(workflow.Id, new(lockId, RepurposeWorkflowSteps.IngestionAgent, RepurposeWorkflowSteps.ParallelGeneration, 90, null, null, null, null, null))).IsSuccess);
+        Assert.True((await Workflows().AdvanceAsync(workflow.Id, new(lockId, RepurposeWorkflowSteps.ParallelGeneration, RepurposeWorkflowSteps.PlannerInsertion, 90, null, null, null, null, null))).IsSuccess);
+        var posts = await Workflows().CompleteWithHeldPostsAsync(workflow.Id, new(lockId, drafts));
+        Assert.True(posts.IsSuccess, posts.Error);
+        return posts.Value!;
+    }
+
+    private static NewHeldPost LinkedInPost() =>
+        new(HeldPostPlatforms.LinkedIn, HeldPostTypes.AuthorityPost, null, "A post.", null, null, JsonDocument.Parse("""["accounting","close","finance"]""").RootElement);
+
+    private static async Task<SocialAccount> ConnectedAsync(Guid tenant, string platform, string? platformAccountId = null)
+    {
+        var account = await Accounts().ConnectAsync(tenant, new ConnectSocialAccountCommand(
+            platform, platformAccountId ?? Guid.NewGuid().ToString("N"), "An account", "cipher-access", "cipher-refresh", null, null));
+        Assert.True(account.IsSuccess, account.Error);
+        return account.Value!;
+    }
+
+    [Fact]
+    public async Task A_post_is_scheduled_through_its_networks_account_claimed_once_and_finished_by_its_sender()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await SqlMigrationTestHelper.ApplyAsync();
+        var tenant = await NewTenantAsync();
+        var posts = await DraftsAsync(tenant, LinkedInPost(),
+            new NewHeldPost(HeldPostPlatforms.LinkedIn, HeldPostTypes.Article, "An article", "The article.", null, null, null));
+        var post = posts.Single(p => p.PostType == HeldPostTypes.AuthorityPost);
+        var article = posts.Single(p => p.PostType == HeldPostTypes.Article);
+        var linkedIn = await ConnectedAsync(tenant, SocialAccountPlatforms.LinkedInMember);
+        var youTube = await ConnectedAsync(tenant, SocialAccountPlatforms.YouTube);
+        var at = DateTimeOffset.UtcNow.AddHours(1);
+
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, (await HeldPosts().ScheduleAsync(tenant, post.Id, new(youTube.Id, at))).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, (await HeldPosts().ScheduleAsync(tenant, article.Id, new(linkedIn.Id, at))).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, (await HeldPosts().ScheduleAsync(tenant, post.Id, new(linkedIn.Id, DateTimeOffset.UtcNow.AddMinutes(-1)))).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.NotFound, (await HeldPosts().ScheduleAsync(await NewTenantAsync(), post.Id, new(linkedIn.Id, at))).ErrorCode);
+
+        var scheduled = await HeldPosts().ScheduleAsync(tenant, post.Id, new(linkedIn.Id, at));
+        Assert.True(scheduled.IsSuccess, scheduled.Error);
+        Assert.Equal((HeldPostStatuses.Scheduled, (Guid?)linkedIn.Id), (scheduled.Value!.Status, scheduled.Value.AccountId));
+        var time = scheduled.Value.ScheduledFor!.Value;
+        var forSender = await Sending().ListForSenderAsync();
+        Assert.True(forSender.IsSuccess, forSender.Error);
+        Assert.Contains(forSender.Value!, p => p.Id == post.Id && p.Status == HeldPostStatuses.Scheduled);
+
+        Assert.Equal(RepurposingFailureCodes.Conflict, (await Sending().ClaimAsync(post.Id, new("sender-1", time.AddMinutes(5), 90))).ErrorCode);
+        var claimed = await Sending().ClaimAsync(post.Id, new("sender-1", time, 90));
+        Assert.True(claimed.IsSuccess, claimed.Error);
+        Assert.Equal(HeldPostStatuses.Publishing, claimed.Value!.Post.Status);
+        Assert.Equal(("cipher-access", "cipher-refresh"), (claimed.Value.Account.AccessToken, claimed.Value.Account.RefreshToken));
+        Assert.Equal(RepurposingFailureCodes.Conflict, (await Sending().ClaimAsync(post.Id, new("sender-2", time, 90))).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.LockLost, (await Sending().RenewClaimAsync(post.Id, new("sender-2", 90))).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.Conflict, (await HeldPosts().UnscheduleAsync(tenant, post.Id)).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.Conflict, (await Accounts().DisconnectAsync(tenant, linkedIn.Id)).ErrorCode);
+
+        var published = await Sending().FinishAsync(post.Id, new("sender-1", HeldPostStatuses.Published, "urn:li:share:7", null));
+        Assert.True(published.IsSuccess, published.Error);
+        Assert.Equal((HeldPostStatuses.Published, "urn:li:share:7"), (published.Value!.Status, published.Value.PlatformPostId));
+        Assert.NotNull(published.Value.PublishedAt);
+        Assert.Equal(RepurposingFailureCodes.LockLost, (await Sending().FinishAsync(post.Id, new("sender-1", HeldPostStatuses.Failed, null, "Again."))).ErrorCode);
+    }
+
+    [Fact]
+    public async Task A_platform_account_belongs_to_one_tenant_and_a_disconnect_returns_its_scheduled_posts_to_draft()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await SqlMigrationTestHelper.ApplyAsync();
+        var owner = await NewTenantAsync();
+        var stranger = await NewTenantAsync();
+        var page = "urn:li:organization:" + Guid.NewGuid().ToString("N");
+        var account = await ConnectedAsync(owner, SocialAccountPlatforms.LinkedInOrganization, page);
+
+        var taken = await Accounts().ConnectAsync(stranger, new(SocialAccountPlatforms.LinkedInOrganization, page, "Theirs", "cipher", null, null, null));
+        Assert.Equal(RepurposingFailureCodes.Conflict, taken.ErrorCode);
+        Assert.Empty((await Accounts().ListAsync(stranger)).Value!);
+
+        var marked = await Accounts().MarkNeedsReconnectAsync(account.Id, new("LinkedIn refused the renewal."));
+        Assert.Equal(SocialAccountStatuses.NeedsReconnect, marked.Value!.Status);
+        var again = await Accounts().ConnectAsync(owner, new(SocialAccountPlatforms.LinkedInOrganization, page, "Ours", "cipher-2", null, null, null));
+        Assert.Equal((account.Id, SocialAccountStatuses.Connected, "Ours", false), (again.Value!.Id, again.Value.Status, again.Value.DisplayName, again.Value.CanRenew));
+
+        var post = (await DraftsAsync(owner, LinkedInPost())).Single();
+        Assert.True((await HeldPosts().ScheduleAsync(owner, post.Id, new(account.Id, DateTimeOffset.UtcNow.AddHours(2)))).IsSuccess);
+
+        var gone = await Accounts().DisconnectAsync(owner, account.Id);
+        Assert.True(gone.IsSuccess, gone.Error);
+        Assert.Equal([post.Id], gone.Value!.UnscheduledPostIds);
+        var draft = (await HeldPosts().GetAsync(owner, post.Id)).Value!;
+        Assert.Equal((HeldPostStatuses.Draft, (Guid?)null, (DateTimeOffset?)null), (draft.Status, draft.AccountId, draft.ScheduledFor));
+        Assert.Equal(RepurposingFailureCodes.NotFound, (await Accounts().GetTokensAsync(owner, account.Id)).ErrorCode);
+    }
+
+    [Fact]
+    public async Task A_send_whose_hold_lapsed_is_failed_and_a_renewal_writes_once()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await SqlMigrationTestHelper.ApplyAsync();
+        var tenant = await NewTenantAsync();
+        var account = await ConnectedAsync(tenant, SocialAccountPlatforms.LinkedInMember);
+        var post = (await DraftsAsync(tenant, LinkedInPost())).Single();
+        var time = (await HeldPosts().ScheduleAsync(tenant, post.Id, new(account.Id, DateTimeOffset.UtcNow.AddHours(1)))).Value!.ScheduledFor!.Value;
+        Assert.True((await Sending().ClaimAsync(post.Id, new("sender-1", time, 15))).IsSuccess);
+
+        await using (var conn = new NpgsqlConnection(IntegrationTestConfig.DatabaseUrl))
+        {
+            await conn.OpenAsync();
+            await using var lapse = new NpgsqlCommand("UPDATE geek_repurposing.held_posts SET claimed_until = now() - interval '1 minute' WHERE id = @id", conn);
+            lapse.Parameters.AddWithValue("id", post.Id);
+            await lapse.ExecuteNonQueryAsync();
+        }
+
+        var failed = await Sending().FailStaleAsync(new("GeekAPI stopped while this was being sent. It may have been published."));
+        var stale = Assert.Single(failed.Value!, p => p.Id == post.Id);
+        Assert.Equal(HeldPostStatuses.Failed, stale.Status);
+
+        var tokens = (await Accounts().GetTokensForSenderAsync(account.Id)).Value!;
+        var renewed = await Accounts().RenewAsync(account.Id, new(tokens.UpdatedAt, "cipher-new", null, DateTimeOffset.UtcNow.AddHours(1), null));
+        Assert.True(renewed.IsSuccess, renewed.Error);
+        Assert.Equal(("cipher-new", "cipher-refresh"), (renewed.Value!.AccessToken, renewed.Value.RefreshToken));
+        Assert.Equal(RepurposingFailureCodes.Conflict, (await Accounts().RenewAsync(account.Id, new(tokens.UpdatedAt, "cipher-other", null, null, null))).ErrorCode);
+    }
 }

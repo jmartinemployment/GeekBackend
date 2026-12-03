@@ -27,6 +27,8 @@ public static class RepurposingServiceRegistration
         services.AddScoped<IWorkflowStepLogStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
         services.AddScoped<IRepurposingCtaStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
         services.AddScoped<IHeldPostStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
+        services.AddScoped<IHeldPostSendingStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
+        services.AddScoped<ISocialAccountStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
 
         services.AddSingleton(RepurposingRagAccess.From(readEnvironment));
         services.AddSingleton<RepurposeWorkQueue>();

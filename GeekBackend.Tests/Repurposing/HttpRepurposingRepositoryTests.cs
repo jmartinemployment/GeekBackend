@@ -182,6 +182,66 @@ public class HttpRepurposingRepositoryTests
     }
 
     [Fact]
+    public async Task Scheduling_and_accounts_carry_the_tenant_and_the_senders_calls_do_not()
+    {
+        var post = Guid.NewGuid();
+        var account = Guid.NewGuid();
+        var at = DateTimeOffset.Parse("2026-12-03T15:00:00Z");
+        var (repo, handler, _) = Build(_ => Json(new { }));
+
+        await ((IHeldPostStore)repo).ScheduleAsync(Tenant, post, new ScheduleHeldPostCommand(account, at));
+        await ((IHeldPostStore)repo).UnscheduleAsync(Tenant, post);
+        await ((ISocialAccountStore)repo).ConnectAsync(Tenant, new ConnectSocialAccountCommand(SocialAccountPlatforms.YouTube, "UC1", "A channel", "cipher", null, null, null));
+        await ((ISocialAccountStore)repo).GetTokensAsync(Tenant, account);
+        await ((ISocialAccountStore)repo).DisconnectAsync(Tenant, account);
+        await ((IHeldPostSendingStore)repo).ReadScheduledAsync(post, new ReadScheduledHeldPostCommand(at));
+        await ((IHeldPostSendingStore)repo).PrepareAsync(post, new PrepareHeldPostCommand(at, "17900000000000001"));
+        await ((IHeldPostSendingStore)repo).ClaimAsync(post, new ClaimHeldPostCommand("sender-1", at, 90));
+        await ((IHeldPostSendingStore)repo).RenewClaimAsync(post, new RenewHeldPostClaimCommand("sender-1", 90));
+        await ((IHeldPostSendingStore)repo).FinishAsync(post, new FinishHeldPostCommand("sender-1", HeldPostStatuses.Failed, null, "Refused."));
+        await ((ISocialAccountStore)repo).GetTokensForSenderAsync(account);
+        await ((ISocialAccountStore)repo).RenewAsync(account, new RenewSocialAccountCommand(at, "cipher", null, null, null));
+        await ((ISocialAccountStore)repo).MarkNeedsReconnectAsync(account, new SocialAccountProblemCommand("Refused."));
+
+        var tenant = (string?)Tenant.ToString();
+        Assert.Equal(
+            [
+                (HttpMethod.Post, $"/repo/repurposing/held-posts/{post}/schedule", tenant),
+                (HttpMethod.Post, $"/repo/repurposing/held-posts/{post}/unschedule", tenant),
+                (HttpMethod.Post, "/repo/repurposing/accounts", tenant),
+                (HttpMethod.Get, $"/repo/repurposing/accounts/{account}/tokens", tenant),
+                (HttpMethod.Delete, $"/repo/repurposing/accounts/{account}", tenant),
+                (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/read", (string?)null),
+                (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/prepare", (string?)null),
+                (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/claim", (string?)null),
+                (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/renew", (string?)null),
+                (HttpMethod.Post, $"/repo/repurposing/sender/held-posts/{post}/finish", (string?)null),
+                (HttpMethod.Get, $"/repo/repurposing/sender/accounts/{account}/tokens", (string?)null),
+                (HttpMethod.Post, $"/repo/repurposing/sender/accounts/{account}/renew", (string?)null),
+                (HttpMethod.Post, $"/repo/repurposing/sender/accounts/{account}/needs-reconnect", (string?)null),
+            ],
+            handler.Requests);
+    }
+
+    [Fact]
+    public async Task The_senders_lists_are_read_on_their_own_routes()
+    {
+        var (repo, handler, _) = Build(_ => Json(Array.Empty<object>()));
+
+        Assert.True((await ((IHeldPostSendingStore)repo).ListForSenderAsync()).IsSuccess);
+        Assert.True((await ((IHeldPostSendingStore)repo).FailStaleAsync(new FailStaleHeldPostsCommand("Stopped."))).IsSuccess);
+        Assert.True((await ((ISocialAccountStore)repo).ListAsync(Tenant)).IsSuccess);
+
+        Assert.Equal(
+            [
+                (HttpMethod.Get, "/repo/repurposing/sender/held-posts", (string?)null),
+                (HttpMethod.Post, "/repo/repurposing/sender/held-posts/fail-stale", (string?)null),
+                (HttpMethod.Get, "/repo/repurposing/accounts", (string?)Tenant.ToString()),
+            ],
+            handler.Requests);
+    }
+
+    [Fact]
     public async Task A_catch_up_read_asks_only_after_the_last_log_seen()
     {
         var workflowId = Guid.NewGuid();

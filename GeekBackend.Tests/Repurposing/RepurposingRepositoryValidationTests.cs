@@ -371,4 +371,92 @@ public sealed class RepurposingRepositoryValidationTests
         Assert.Null(problem);
         Assert.Equal(new SaveRepurposingCtaCommand("Audit", "Book the audit.", Assessment, false), stored);
     }
+
+    // ----- Scheduling, sending and accounts (Step 6) -----
+
+    private static HeldPostSendingRepository Sending() => new(new NoDatabase());
+    private static SocialAccountRepository Accounts() => new(new NoDatabase(), NullLogger<SocialAccountRepository>.Instance);
+    private static readonly DateTimeOffset Later = DateTimeOffset.Parse("2026-12-03T15:00:00Z");
+
+    [Fact]
+    public async Task A_schedule_names_an_account_and_a_time()
+    {
+        await AssertInvalid(HeldPosts().ScheduleAsync(Tenant, Workflow, new ScheduleHeldPostCommand(Guid.Empty, Later)));
+        await AssertInvalid(HeldPosts().ScheduleAsync(Tenant, Workflow, new ScheduleHeldPostCommand(Guid.NewGuid(), default)));
+        await AssertInvalid(HeldPosts().UnscheduleAsync(Guid.Empty, Workflow));
+    }
+
+    public static TheoryData<ClaimHeldPostCommand> BadClaims => new()
+    {
+        new ClaimHeldPostCommand(" ", Later, 90),
+        new ClaimHeldPostCommand(new string('c', 65), Later, 90),
+        new ClaimHeldPostCommand("sender-1", Later, 5),
+        new ClaimHeldPostCommand("sender-1", Later, 601),
+        new ClaimHeldPostCommand("sender-1", default, 90),
+    };
+
+    [Theory]
+    [MemberData(nameof(BadClaims))]
+    public Task A_claim_names_its_sender_a_lease_and_the_posts_time(ClaimHeldPostCommand command) =>
+        AssertInvalid(Sending().ClaimAsync(Workflow, command));
+
+    public static TheoryData<FinishHeldPostCommand> BadSendOutcomes => new()
+    {
+        new FinishHeldPostCommand("sender-1", HeldPostStatuses.Scheduled, null, null),
+        new FinishHeldPostCommand("sender-1", HeldPostStatuses.Published, "urn:li:share:1", "But it failed."),
+        new FinishHeldPostCommand("sender-1", HeldPostStatuses.Published, " ", null),
+        new FinishHeldPostCommand("sender-1", HeldPostStatuses.Failed, null, " "),
+        new FinishHeldPostCommand("sender-1", HeldPostStatuses.Failed, "urn:li:share:1", "LinkedIn refused it."),
+        new FinishHeldPostCommand("", HeldPostStatuses.Failed, null, "LinkedIn refused it."),
+    };
+
+    [Theory]
+    [MemberData(nameof(BadSendOutcomes))]
+    public Task A_sent_post_is_published_with_no_error_or_failed_with_one(FinishHeldPostCommand command) =>
+        AssertInvalid(Sending().FinishAsync(Workflow, command));
+
+    [Fact]
+    public async Task A_preparation_a_read_and_a_stale_sweep_say_what_they_need()
+    {
+        await AssertInvalid(Sending().PrepareAsync(Workflow, new PrepareHeldPostCommand(Later, " ")));
+        await AssertInvalid(Sending().PrepareAsync(Workflow, new PrepareHeldPostCommand(default, "17900000000000001")));
+        await AssertInvalid(Sending().ReadScheduledAsync(Workflow, new ReadScheduledHeldPostCommand(default)));
+        await AssertInvalid(Sending().RenewClaimAsync(Workflow, new RenewHeldPostClaimCommand("sender-1", 0)));
+        await AssertInvalid(Sending().FailStaleAsync(new FailStaleHeldPostsCommand(" ")));
+    }
+
+    public static TheoryData<ConnectSocialAccountCommand> BadConnects => new()
+    {
+        new ConnectSocialAccountCommand("linkedin", "123", "A Page", "cipher", null, null, null),
+        new ConnectSocialAccountCommand(SocialAccountPlatforms.YouTube, " ", "A channel", "cipher", null, null, null),
+        new ConnectSocialAccountCommand(SocialAccountPlatforms.YouTube, "UC1", " ", "cipher", null, null, null),
+        new ConnectSocialAccountCommand(SocialAccountPlatforms.YouTube, "UC1", "A channel\n", "cipher", null, null, null),
+        new ConnectSocialAccountCommand(SocialAccountPlatforms.YouTube, "UC1", "A channel", " ", null, null, null),
+        new ConnectSocialAccountCommand(SocialAccountPlatforms.YouTube, "UC1", "A channel", "cipher", " ", null, null),
+        new ConnectSocialAccountCommand(SocialAccountPlatforms.LinkedInMember, "abc", "A person", "cipher", null, null, Later),
+    };
+
+    [Theory]
+    [MemberData(nameof(BadConnects))]
+    public Task A_connect_names_a_platform_an_account_a_name_and_its_tokens(ConnectSocialAccountCommand command) =>
+        AssertInvalid(Accounts().ConnectAsync(Tenant, command));
+
+    [Fact]
+    public async Task A_renewal_and_a_problem_say_what_they_need()
+    {
+        await AssertInvalid(Accounts().RenewAsync(Workflow, new RenewSocialAccountCommand(default, "cipher", null, null, null)));
+        await AssertInvalid(Accounts().RenewAsync(Workflow, new RenewSocialAccountCommand(Later, " ", null, null, null)));
+        await AssertInvalid(Accounts().MarkNeedsReconnectAsync(Workflow, new SocialAccountProblemCommand(" ")));
+        await AssertInvalid(Accounts().DisconnectAsync(Tenant, Guid.Empty));
+    }
+
+    [Fact]
+    public void A_post_for_linkedin_goes_through_either_linkedin_account_and_each_other_network_through_its_own()
+    {
+        Assert.Equal(HeldPostPlatforms.LinkedIn, SocialAccountPlatforms.Network(SocialAccountPlatforms.LinkedInOrganization));
+        Assert.Equal(HeldPostPlatforms.LinkedIn, SocialAccountPlatforms.Network(SocialAccountPlatforms.LinkedInMember));
+        Assert.Equal(HeldPostPlatforms.Instagram, SocialAccountPlatforms.Network(SocialAccountPlatforms.Instagram));
+        Assert.DoesNotContain(HeldPostTypes.Article, HeldPostTypes.Publishable);
+        Assert.DoesNotContain(HeldPostTypes.ShortScript, HeldPostTypes.Publishable);
+    }
 }
