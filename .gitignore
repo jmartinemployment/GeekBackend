@@ -39,11 +39,22 @@ appsettings.*.json
 *.pem
 Thumbs.db
 
-# Environment
+# Environment — every dotenv file except the committed templates
 .env
-.env.local
-.env.*.local
+.env.*
 !.env.example
+!**/.env.example
+
+# Keys and credential files
+*.pfx
+*.p12
+*.key
+id_rsa
+id_rsa.*
+credentials.json
+client_secret*.json
+service-account*.json
+*.kdbx
 
 # IDE
 .idea/
