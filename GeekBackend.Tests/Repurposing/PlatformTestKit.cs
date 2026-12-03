@@ -1,0 +1,197 @@
+using System.Net;
+using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Meta;
+using GeekAPI.Services.Social.YouTube;
+using GeekApplication.Interfaces.Repurposing;
+using GeekApplication.Models.Repurposing;
+using GeekApplication.Results;
+using SocialAccount = GeekApplication.Models.Repurposing.SocialAccount;
+using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
+using ConnectSocialAccountCommand = GeekApplication.Models.Repurposing.ConnectSocialAccountCommand;
+
+namespace GeekBackend.Tests.Repurposing;
+
+/// <summary>Settings, a clock and an account store for the tests of connecting accounts.</summary>
+internal static class PlatformTestKit
+{
+    public static readonly byte[] KeyA = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+    public static readonly byte[] KeyB = Enumerable.Range(101, 32).Select(i => (byte)i).ToArray();
+    public static readonly byte[] StateKey = Enumerable.Range(7, 48).Select(i => (byte)i).ToArray();
+
+    public const string AppUrl = "https://geek-social-v2.site.test";
+
+    public const string MetaAppId = "META-APP";
+    public const string MetaSecret = "PRIVATE-META-SECRET";
+    public const string MetaConfig = "V2-CONFIG";
+    public const string LinkedInId = "LI-CLIENT";
+    public const string LinkedInSecret = "PRIVATE-LI-SECRET";
+    public const string LinkedInMemberId = "LI-MEMBER-CLIENT";
+    public const string LinkedInMemberSecret = "PRIVATE-LI-MEMBER-SECRET";
+    public const string GoogleId = "YT-CLIENT.apps.googleusercontent.com";
+    public const string GoogleSecret = "PRIVATE-YT-SECRET";
+
+    public static Func<string, string?> Env(params (string Name, string? Value)[] values) =>
+        name => values.LastOrDefault(v => v.Name == name).Value;
+
+    /// <summary>Every variable set: Geek-Social-v2's three, Meta's configuration, and GeekSocial's four apps.</summary>
+    public static (string Name, string? Value)[] Everything(string encryptionKey = "") =>
+    [
+        (RepurposingPlatformSettings.EncryptionKeyVariable, encryptionKey.Length > 0 ? encryptionKey : $"a:{Convert.ToBase64String(KeyA)}"),
+        (RepurposingPlatformSettings.StateKeyVariable, Convert.ToBase64String(StateKey)),
+        (RepurposingPlatformSettings.AppUrlVariable, AppUrl),
+        (RepurposingPlatformSettings.MetaLoginConfigVariable, MetaConfig),
+        (MetaOptions.AppIdVariable, MetaAppId),
+        (MetaOptions.AppSecretVariable, MetaSecret),
+        (LinkedInOptions.ClientIdVariable, LinkedInId),
+        (LinkedInOptions.ClientSecretVariable, LinkedInSecret),
+        (LinkedInMemberOptions.ClientIdVariable, LinkedInMemberId),
+        (LinkedInMemberOptions.ClientSecretVariable, LinkedInMemberSecret),
+        (YouTubeOptions.ClientIdVariable, GoogleId),
+        (YouTubeOptions.ClientSecretVariable, GoogleSecret),
+    ];
+
+    public static RepurposingPlatformSettings Configured(string encryptionKey = "") => RepurposingPlatformSettings.From(Env(Everything(encryptionKey)));
+
+    public static RepurposingPlatformSettings Unconfigured() => RepurposingPlatformSettings.From(_ => null);
+
+    public sealed class Clock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    /// <summary>An HTTP handler that records each call (method, address, body, Authorization) and answers what the test scripts.</summary>
+    public sealed class Recorder(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<(HttpMethod Method, string Address, string? Body, string? Auth)> Calls { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
+            Calls.Add((request.Method, request.RequestUri!.ToString(), body, request.Headers.Authorization?.ToString()));
+            return respond(request);
+        }
+
+        public static Recorder Never() => new(r => throw new InvalidOperationException($"No call expected: {r.RequestUri}"));
+    }
+
+    public static HttpResponseMessage Json(HttpStatusCode status, string body) =>
+        new(status) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+
+    /// <summary>
+    /// geek_repurposing.social_accounts in memory, as SocialAccountRepository behaves: one platform account per tenant (a second
+    /// tenant's connect is a conflict), a reconnect replaces the tokens and clears the problem, a renewal compares the time the tokens
+    /// were read at, and a disconnect can be scripted to meet a post being sent.
+    /// </summary>
+    public sealed class AccountStore(TimeProvider clock) : ISocialAccountStore
+    {
+        public List<SocialAccountTokens> Rows { get; } = [];
+        public List<(Guid AccountId, string Reason)> Marked { get; } = [];
+        public List<RenewSocialAccountCommand> Renewals { get; } = [];
+        public List<string> Calls { get; } = [];
+        public string? DisconnectConflict { get; set; }
+        public string? ListFailure { get; set; }
+        public Dictionary<Guid, IReadOnlyList<Guid>> Unscheduled { get; } = [];
+
+        /// <summary>Runs inside RenewAsync before the comparison, so a test can change the row as another writer would.</summary>
+        public Action<Guid>? BeforeRenew { get; set; }
+
+        private DateTimeOffset Tick() => clock.GetUtcNow().AddTicks(Rows.Count + Calls.Count);
+
+        public Task<Result<IReadOnlyList<SocialAccount>>> ListAsync(Guid tenantId, CancellationToken ct = default)
+        {
+            Calls.Add("list");
+            return Task.FromResult(ListFailure is { } failure
+                ? Result<IReadOnlyList<SocialAccount>>.Failure(failure, RepurposingFailureCodes.StoreUnavailable)
+                : Result<IReadOnlyList<SocialAccount>>.Success(Rows.Where(r => r.TenantId == tenantId).Select(View).ToList()));
+        }
+
+        public Task<Result<SocialAccount>> ConnectAsync(Guid tenantId, ConnectSocialAccountCommand command, CancellationToken ct = default)
+        {
+            Calls.Add($"connect {command.PlatformAccountId}");
+            var existing = Rows.FindIndex(r => r.Platform == command.Platform && r.PlatformAccountId == command.PlatformAccountId);
+            if (existing >= 0 && Rows[existing].TenantId != tenantId)
+                return Task.FromResult(Result<SocialAccount>.Failure("That account is connected to another workspace. Disconnect it there first.", RepurposingFailureCodes.Conflict));
+
+            var row = new SocialAccountTokens(
+                existing >= 0 ? Rows[existing].Id : Guid.NewGuid(), tenantId, command.Platform, command.PlatformAccountId, command.DisplayName,
+                command.AccessToken, command.RefreshToken, command.AccessExpiresAt, command.RefreshExpiresAt, SocialAccountStatuses.Connected, null,
+                Tick(), Tick());
+            if (existing >= 0) Rows[existing] = row;
+            else Rows.Add(row);
+            return Task.FromResult(Result<SocialAccount>.Success(View(row)));
+        }
+
+        public Task<Result<DisconnectedSocialAccount>> DisconnectAsync(Guid tenantId, Guid accountId, CancellationToken ct = default)
+        {
+            Calls.Add($"disconnect {accountId}");
+            if (DisconnectConflict is { } conflict)
+                return Task.FromResult(Result<DisconnectedSocialAccount>.Failure(conflict, RepurposingFailureCodes.Conflict));
+            var removed = Rows.RemoveAll(r => r.Id == accountId && r.TenantId == tenantId);
+            return Task.FromResult(removed == 0
+                ? Result<DisconnectedSocialAccount>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound)
+                : Result<DisconnectedSocialAccount>.Success(new DisconnectedSocialAccount(accountId, Unscheduled.GetValueOrDefault(accountId, []))));
+        }
+
+        public Task<Result<SocialAccountTokens>> GetTokensAsync(Guid tenantId, Guid accountId, CancellationToken ct = default)
+        {
+            Calls.Add($"tokens {accountId}");
+            var row = Rows.FirstOrDefault(r => r.Id == accountId && r.TenantId == tenantId);
+            return Task.FromResult(row is null
+                ? Result<SocialAccountTokens>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound)
+                : Result<SocialAccountTokens>.Success(row));
+        }
+
+        public Task<Result<SocialAccountTokens>> GetTokensForSenderAsync(Guid accountId, CancellationToken ct = default)
+        {
+            Calls.Add($"sender tokens {accountId}");
+            var row = Rows.FirstOrDefault(r => r.Id == accountId);
+            return Task.FromResult(row is null
+                ? Result<SocialAccountTokens>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound)
+                : Result<SocialAccountTokens>.Success(row));
+        }
+
+        public Task<Result<SocialAccountTokens>> RenewAsync(Guid accountId, RenewSocialAccountCommand command, CancellationToken ct = default)
+        {
+            Calls.Add($"renew {accountId}");
+            Renewals.Add(command);
+            BeforeRenew?.Invoke(accountId);
+            var index = Rows.FindIndex(r => r.Id == accountId);
+            if (index < 0)
+                return Task.FromResult(Result<SocialAccountTokens>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound));
+            var row = Rows[index];
+            if (row.Status != SocialAccountStatuses.Connected)
+                return Task.FromResult(Result<SocialAccountTokens>.Failure("The account must be connected again. Nothing was written.", RepurposingFailureCodes.Conflict));
+            if (row.UpdatedAt != command.ReadAt)
+                return Task.FromResult(Result<SocialAccountTokens>.Failure("The account's tokens changed since they were read. Nothing was written.", RepurposingFailureCodes.Conflict));
+
+            var renewed = row with
+            {
+                AccessToken = command.AccessToken,
+                AccessExpiresAt = command.AccessExpiresAt,
+                RefreshToken = command.RefreshToken ?? row.RefreshToken,
+                RefreshExpiresAt = command.RefreshToken is null ? row.RefreshExpiresAt : command.RefreshExpiresAt,
+                UpdatedAt = Tick(),
+            };
+            Rows[index] = renewed;
+            return Task.FromResult(Result<SocialAccountTokens>.Success(renewed));
+        }
+
+        public Task<Result<SocialAccount>> MarkNeedsReconnectAsync(Guid accountId, SocialAccountProblemCommand command, CancellationToken ct = default)
+        {
+            Calls.Add($"mark {accountId}");
+            Marked.Add((accountId, command.Reason));
+            var index = Rows.FindIndex(r => r.Id == accountId);
+            if (index < 0)
+                return Task.FromResult(Result<SocialAccount>.Failure("No connected account has that id.", RepurposingFailureCodes.NotFound));
+            Rows[index] = Rows[index] with { Status = SocialAccountStatuses.NeedsReconnect, StatusReason = command.Reason, UpdatedAt = Tick() };
+            return Task.FromResult(Result<SocialAccount>.Success(View(Rows[index])));
+        }
+
+        public static SocialAccount View(SocialAccountTokens row) => new(
+            row.Id, row.TenantId, row.Platform, row.PlatformAccountId, row.DisplayName, row.RefreshToken is not null, row.AccessExpiresAt,
+            row.RefreshExpiresAt, row.Status, row.StatusReason, row.ConnectedAt, row.UpdatedAt);
+    }
+}

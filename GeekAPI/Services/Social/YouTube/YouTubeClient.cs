@@ -66,19 +66,7 @@ public sealed partial class YouTubeClient
                 return Result<bool>.Success(true);
 
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            string? word = null;
-            try
-            {
-                using var document = JsonDocument.Parse(body);
-                word = ErrorWord(document.RootElement);
-            }
-            catch (JsonException)
-            {
-            }
-
-            var described = word is null
-                ? $"Google refused the call (HTTP {(int)response.StatusCode})."
-                : $"Google refused the call (HTTP {(int)response.StatusCode}, {word}).";
+            var (described, word) = Refusal(response, body);
             return Result<bool>.Failure(described, CodeFor(response.StatusCode, word));
         }
     }
@@ -147,19 +135,7 @@ public sealed partial class YouTubeClient
             if (response.StatusCode != HttpStatusCode.OK)
             {
                 var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                string? word = null;
-                try
-                {
-                    using var document = JsonDocument.Parse(body);
-                    word = ErrorWord(document.RootElement);
-                }
-                catch (JsonException)
-                {
-                }
-
-                var described = word is null
-                    ? $"Google refused the call (HTTP {(int)response.StatusCode})."
-                    : $"Google refused the call (HTTP {(int)response.StatusCode}, {word}).";
+                var (described, word) = Refusal(response, body);
                 return Result<Uri>.Failure(described, CodeFor(response.StatusCode, word));
             }
 
@@ -191,32 +167,49 @@ public sealed partial class YouTubeClient
         using (response)
         {
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            JsonElement root = default;
-            var parsed = false;
+            if (!response.IsSuccessStatusCode)
+            {
+                var (described, word) = Refusal(response, body);
+                return Result<JsonElement>.Failure(described, CodeFor(response.StatusCode, word));
+            }
+
             try
             {
                 using var document = JsonDocument.Parse(body);
-                root = document.RootElement.Clone();
-                parsed = true;
+                return Result<JsonElement>.Success(document.RootElement.Clone());
             }
             catch (JsonException)
             {
+                return Result<JsonElement>.Failure(
+                    $"Google answered HTTP {(int)response.StatusCode} with {AnswerOf(response, body)}, not JSON.", SocialFailureCodes.PlatformRejected);
             }
-
-            if (response.IsSuccessStatusCode)
-            {
-                return parsed
-                    ? Result<JsonElement>.Success(root)
-                    : Result<JsonElement>.Failure("Google answered with a body that is not JSON.", SocialFailureCodes.PlatformRejected);
-            }
-
-            var word = parsed ? ErrorWord(root) : null;
-            var described = word is null
-                ? $"Google refused the call (HTTP {(int)response.StatusCode})."
-                : $"Google refused the call (HTTP {(int)response.StatusCode}, {word}).";
-            return Result<JsonElement>.Failure(described, CodeFor(response.StatusCode, word));
         }
     }
+
+    /// <summary>
+    /// A refusal in words, and Google's fixed error word when its answer carries one: the status, then the word, or, when the answer
+    /// is not JSON, what the answer was instead (its media type and length, or that it was empty). Never the text Google wrote.
+    /// </summary>
+    private static (string Described, string? Word) Refusal(HttpResponseMessage response, string body)
+    {
+        var status = (int)response.StatusCode;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var word = ErrorWord(document.RootElement);
+            return (word is null ? $"Google refused the call (HTTP {status})." : $"Google refused the call (HTTP {status}, {word}).", word);
+        }
+        catch (JsonException)
+        {
+            return ($"Google refused the call (HTTP {status}) with {AnswerOf(response, body)}, not JSON.", null);
+        }
+    }
+
+    /// <summary>What an answer that is not JSON was: its media type and length, or that it was empty.</summary>
+    private static string AnswerOf(HttpResponseMessage response, string body) =>
+        body.Length == 0
+            ? "an empty body"
+            : $"{body.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)} characters of {response.Content.Headers.ContentType?.MediaType ?? "an unnamed type"}";
 
     /// <summary>
     /// The failure a status means, with the words that change it: <c>invalid_grant</c> (the grant is gone; reconnect),

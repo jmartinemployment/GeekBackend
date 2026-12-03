@@ -180,6 +180,13 @@ public static class HeldPostTypes
     /// <summary>The kinds that are sent to a network. An article and a video script stay drafts (the migration checks the same).</summary>
     public static readonly IReadOnlyList<string> Publishable = [AuthorityPost, CarouselPdf, ShortVideo];
 
+    /// <summary>How far ahead a Reel is scheduled at least: Meta is asked to fetch and prepare it this long before its time.</summary>
+    public static readonly TimeSpan ReelLead = TimeSpan.FromMinutes(30);
+
+    /// <summary>Whether the post is a Reel: a Short sent to Instagram or Facebook, which Meta prepares before it is published.</summary>
+    public static bool IsReel(string postType, string platform) =>
+        postType == ShortVideo && platform is HeldPostPlatforms.Instagram or HeldPostPlatforms.Facebook;
+
     /// <summary>Whether a post of <paramref name="postType"/> may be held for <paramref name="platform"/>. The migration checks the same pairs.</summary>
     public static bool Fits(string postType, string platform) => postType switch
     {

@@ -1,0 +1,290 @@
+using System.Text.RegularExpressions;
+using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Meta;
+using GeekAPI.Services.Social.YouTube;
+
+namespace GeekAPI.Services.Repurposing.Platforms;
+
+/// <summary>
+/// What Geek-Social-v2 needs to connect a tenant's own accounts, read once from the environment at start:
+/// <list type="bullet">
+/// <item><c>REPURPOSING_ENCRYPTION_KEY</c>: the keys the platforms' tokens are sealed with, as <c>id:base64</c> entries separated by
+/// commas, each key 32 bytes. The first seals every new token; every entry opens a token sealed with its id, so a key is rotated by
+/// putting the new one first and keeping the old one after it until every account has been connected or renewed again.</item>
+/// <item><c>REPURPOSING_STATE_KEY</c>: base64, at least 32 bytes. It signs the connect state, so a connect started before a restart
+/// still completes, and seals the accounts a login offers while the person chooses.</item>
+/// <item><c>GEEK_SOCIAL_V2_APP_URL</c>: the web app's address (https, or http to a loopback address while developing). Each
+/// platform returns to <c>{address}/accounts/callback/{platform}</c>.</item>
+/// </list>
+/// All three unset is a GeekAPI where nothing can be connected: the account routes answer not_configured. Some set and not others, or
+/// one that cannot be read, stops the service from starting, because a typo would otherwise read as "not set up".
+/// <para>
+/// The platforms' apps are GeekSocial's, read from GeekSocial's own variables (plan, "Platform apps"); only Meta's login configuration
+/// is Geek-Social-v2's (<c>REPURPOSING_META_LOGIN_CONFIG_ID</c>), because GeekSocial's issues a business's system-user token and this
+/// connect needs the person's own. A platform whose app is not set answers not_configured on its routes alone. Once the three above
+/// are set, an app with its id and not its secret (or the reverse), or Meta's configuration without Meta's app, stops the start.
+/// </para>
+/// </summary>
+public sealed partial class RepurposingPlatformSettings
+{
+    public const string EncryptionKeyVariable = "REPURPOSING_ENCRYPTION_KEY";
+    public const string StateKeyVariable = "REPURPOSING_STATE_KEY";
+    public const string AppUrlVariable = "GEEK_SOCIAL_V2_APP_URL";
+    public const string MetaLoginConfigVariable = "REPURPOSING_META_LOGIN_CONFIG_ID";
+
+    public const int EncryptionKeyBytes = 32;
+    public const int MinimumStateKeyBytes = 32;
+
+    /// <summary>The web app's address, or null when nothing can be connected.</summary>
+    public Uri? AppUrl { get; }
+
+    /// <summary>The token keys, the one that seals first. Empty when nothing can be connected.</summary>
+    public IReadOnlyList<SealingKey> EncryptionKeys { get; }
+
+    /// <summary>The state key's bytes, or null when nothing can be connected.</summary>
+    public byte[]? StateKey { get; }
+
+    /// <summary>GeekSocial's Meta app (its id and secret). Its webhook settings are GeekSocial's and are not used here.</summary>
+    public MetaOptions Meta { get; }
+
+    /// <summary>Geek-Social-v2's own Facebook Login for Business configuration, one that issues the person's user access token.</summary>
+    public string? MetaLoginConfigId { get; }
+
+    public LinkedInPagesApp LinkedInPages { get; }
+
+    public LinkedInProfileApp LinkedInProfile { get; }
+
+    public YouTubeOptions YouTube { get; }
+
+    public bool Configured => AppUrl is not null;
+
+    public static string Unconfigured =>
+        $"Connected accounts are not set up yet: GeekAPI needs {EncryptionKeyVariable}, {StateKeyVariable} and {AppUrlVariable}.";
+
+    private RepurposingPlatformSettings(
+        Uri? appUrl, IReadOnlyList<SealingKey> encryptionKeys, byte[]? stateKey, MetaOptions meta, string? metaLoginConfigId,
+        LinkedInPagesApp linkedInPages, LinkedInProfileApp linkedInProfile, YouTubeOptions youTube)
+    {
+        AppUrl = appUrl;
+        EncryptionKeys = encryptionKeys;
+        StateKey = stateKey;
+        Meta = meta;
+        MetaLoginConfigId = metaLoginConfigId;
+        LinkedInPages = linkedInPages;
+        LinkedInProfile = linkedInProfile;
+        YouTube = youTube;
+    }
+
+    /// <summary>Where <paramref name="platform"/> sends the person back to: the web app's callback page for it.</summary>
+    public Uri RedirectFor(string platform)
+    {
+        if (AppUrl is null)
+            throw new InvalidOperationException($"No callback address exists while {AppUrlVariable} is not set.");
+        return new Uri($"{AppUrl.AbsoluteUri.TrimEnd('/')}/accounts/callback/{platform}");
+    }
+
+    /// <summary>Why Meta's connect cannot start, naming the variables that are not set, or null when it can.</summary>
+    public string? MetaMissing()
+    {
+        var names = new List<string>();
+        if (Meta.AppId is null) names.Add(MetaOptions.AppIdVariable);
+        if (Meta.AppSecret is null) names.Add(MetaOptions.AppSecretVariable);
+        if (MetaLoginConfigId is null) names.Add(MetaLoginConfigVariable);
+        return names.Count == 0
+            ? null
+            : $"Meta is not set up for connecting accounts: {string.Join(", ", names)} {(names.Count == 1 ? "is" : "are")} not set on GeekAPI.";
+    }
+
+    public static RepurposingPlatformSettings From(Func<string, string?> readEnvironment)
+    {
+        string? Read(string name)
+        {
+            var value = readEnvironment(name);
+            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+
+        var meta = MetaOptions.From(readEnvironment);
+        var metaLoginConfig = Read(MetaLoginConfigVariable);
+        var linkedInPages = LinkedInPagesApp.From(readEnvironment);
+        var linkedInProfile = LinkedInProfileApp.From(readEnvironment);
+        var youTube = YouTubeOptions.From(readEnvironment);
+
+        var encryption = Read(EncryptionKeyVariable);
+        var state = Read(StateKeyVariable);
+        var url = Read(AppUrlVariable);
+        if (encryption is null && state is null && url is null)
+        {
+            if (metaLoginConfig is not null)
+            {
+                throw new InvalidOperationException(
+                    $"{MetaLoginConfigVariable} is set while {EncryptionKeyVariable}, {StateKeyVariable} and {AppUrlVariable} are not. "
+                    + "Set all three, or unset it.");
+            }
+
+            return new RepurposingPlatformSettings(null, [], null, meta, null, linkedInPages, linkedInProfile, youTube);
+        }
+
+        var missing = new[] { (EncryptionKeyVariable, encryption), (StateKeyVariable, state), (AppUrlVariable, url) }
+            .Where(setting => setting.Item2 is null)
+            .Select(setting => setting.Item1)
+            .ToList();
+        if (missing.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Connected accounts are half set up: {string.Join(" and ", missing)} {(missing.Count == 1 ? "is" : "are")} not set. "
+                + $"Set all of {EncryptionKeyVariable}, {StateKeyVariable} and {AppUrlVariable}, or none.");
+        }
+
+        var appUrl = AppUrlOf(url!);
+        var keys = EncryptionKeysOf(encryption!);
+        var stateKey = StateKeyOf(state!);
+
+        HalfSet(readEnvironment, MetaOptions.AppIdVariable, MetaOptions.AppSecretVariable);
+        HalfSet(readEnvironment, LinkedInOptions.ClientIdVariable, LinkedInOptions.ClientSecretVariable);
+        HalfSet(readEnvironment, LinkedInMemberOptions.ClientIdVariable, LinkedInMemberOptions.ClientSecretVariable);
+        HalfSet(readEnvironment, YouTubeOptions.ClientIdVariable, YouTubeOptions.ClientSecretVariable);
+        if (metaLoginConfig is not null && (meta.AppId is null || meta.AppSecret is null))
+        {
+            throw new InvalidOperationException(
+                $"{MetaLoginConfigVariable} is set while Meta's app is not ({MetaOptions.AppIdVariable} and {MetaOptions.AppSecretVariable}). "
+                + "Set Meta's app, or unset it.");
+        }
+
+        return new RepurposingPlatformSettings(appUrl, keys, stateKey, meta, metaLoginConfig, linkedInPages, linkedInProfile, youTube);
+    }
+
+    /// <summary>Stops the start when one of an app's two variables is set and the other is not.</summary>
+    private static void HalfSet(Func<string, string?> readEnvironment, string idVariable, string secretVariable)
+    {
+        var id = !string.IsNullOrWhiteSpace(readEnvironment(idVariable));
+        var secret = !string.IsNullOrWhiteSpace(readEnvironment(secretVariable));
+        if (id != secret)
+        {
+            throw new InvalidOperationException(
+                $"{(id ? idVariable : secretVariable)} is set and {(id ? secretVariable : idVariable)} is not. Set both, or neither.");
+        }
+    }
+
+    private static Uri AppUrlOf(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var address)
+            || !(address.Scheme == Uri.UriSchemeHttps || (address.Scheme == Uri.UriSchemeHttp && address.IsLoopback))
+            || address.Query.Length > 0
+            || address.Fragment.Length > 0
+            || address.UserInfo.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"{AppUrlVariable} is not the web app's https address (http only to a loopback address), with no query, fragment or user.");
+        }
+
+        return address;
+    }
+
+    private static List<SealingKey> EncryptionKeysOf(string text)
+    {
+        var keys = new List<SealingKey>();
+        foreach (var entry in text.Split(',', StringSplitOptions.TrimEntries))
+        {
+            var colon = entry.IndexOf(':', StringComparison.Ordinal);
+            var id = colon > 0 ? entry[..colon] : string.Empty;
+            if (!KeyId().IsMatch(id))
+            {
+                throw new InvalidOperationException(
+                    $"{EncryptionKeyVariable} holds an entry that is not id:base64, with an id of 1 to 32 letters, digits, - or _.");
+            }
+
+            byte[] key;
+            try
+            {
+                key = Convert.FromBase64String(entry[(colon + 1)..]);
+            }
+            catch (FormatException ex)
+            {
+                throw new InvalidOperationException($"{EncryptionKeyVariable}'s key {id} is not base64.", ex);
+            }
+
+            if (key.Length != EncryptionKeyBytes)
+                throw new InvalidOperationException($"{EncryptionKeyVariable}'s key {id} is {key.Length} bytes; each key is exactly {EncryptionKeyBytes}.");
+
+            if (keys.Any(k => k.Id == id))
+                throw new InvalidOperationException($"{EncryptionKeyVariable} names key {id} twice.");
+            keys.Add(new SealingKey(id, key));
+        }
+
+        return keys;
+    }
+
+    private static byte[] StateKeyOf(string text)
+    {
+        byte[] key;
+        try
+        {
+            key = Convert.FromBase64String(text);
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidOperationException($"{StateKeyVariable} is not base64.", ex);
+        }
+
+        if (key.Length < MinimumStateKeyBytes)
+            throw new InvalidOperationException($"{StateKeyVariable} is {key.Length} bytes; it is at least {MinimumStateKeyBytes}.");
+        return key;
+    }
+
+    /// <summary>A key id: written in front of every token it seals, so it is short and plain.</summary>
+    [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,32}\z")]
+    internal static partial Regex KeyId();
+}
+
+/// <summary>One token key and the id written in front of every token it seals.</summary>
+public sealed record SealingKey(string Id, byte[] Key)
+{
+    public override string ToString() => $"SealingKey {{ Id = {Id} }}";
+}
+
+/// <summary>
+/// Geek-Social-v2's sign-in for LinkedIn company Pages: GeekSocial's LinkedIn app and its credential variables, asking for publishing
+/// as the Page (<c>w_organization_social</c>) and for listing and naming the Pages the person administers (<c>rw_organization_admin</c>),
+/// and nothing else. GeekSocial's <see cref="LinkedInOptions"/> also asks for the comment scopes, which this connect drops.
+/// </summary>
+public sealed class LinkedInPagesApp : LinkedInApp
+{
+    public static readonly IReadOnlyList<string> Scopes = ["w_organization_social", "rw_organization_admin"];
+
+    public override IReadOnlyList<string> AskedScopes => Scopes;
+
+    protected override string Name => "LinkedIn Pages";
+
+    protected override string IdVariable => LinkedInOptions.ClientIdVariable;
+
+    protected override string SecretVariable => LinkedInOptions.ClientSecretVariable;
+
+    public static LinkedInPagesApp From(Func<string, string?> read) => new()
+    {
+        ClientId = Clean(read(LinkedInOptions.ClientIdVariable)),
+        ClientSecret = Clean(read(LinkedInOptions.ClientSecretVariable)),
+    };
+}
+
+/// <summary>
+/// Geek-Social-v2's sign-in for a person's own LinkedIn profile: GeekSocial's profile app and its credential variables, asking who
+/// the person is (<c>openid profile</c>, for the profile's id and name) and for posting as them (<c>w_member_social</c>).
+/// </summary>
+public sealed class LinkedInProfileApp : LinkedInApp
+{
+    public static readonly IReadOnlyList<string> Scopes = ["openid", "profile", LinkedInMemberOptions.PostScope];
+
+    public override IReadOnlyList<string> AskedScopes => Scopes;
+
+    protected override string Name => "LinkedIn profile sign-in";
+
+    protected override string IdVariable => LinkedInMemberOptions.ClientIdVariable;
+
+    protected override string SecretVariable => LinkedInMemberOptions.ClientSecretVariable;
+
+    public static LinkedInProfileApp From(Func<string, string?> read) => new()
+    {
+        ClientId = Clean(read(LinkedInMemberOptions.ClientIdVariable)),
+        ClientSecret = Clean(read(LinkedInMemberOptions.ClientSecretVariable)),
+    };
+}

@@ -1,0 +1,597 @@
+using System.Security.Claims;
+using System.Text.Json;
+using GeekAPI;
+using GeekAPI.Controllers.Repurposing;
+using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Meta;
+using GeekAPI.Services.Social.YouTube;
+using GeekApplication.Interfaces.Repurposing;
+using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.Social;
+using GeekApplication.Results;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using static GeekBackend.Tests.Repurposing.PlatformTestKit;
+using SocialAccountStatuses = GeekApplication.Models.Repurposing.SocialAccountStatuses;
+
+namespace GeekBackend.Tests.Repurposing;
+
+/// <summary>
+/// The account routes (api/repurposing/accounts): not_configured until the settings and the platform's app are there; a sign-in
+/// address whose state only this workspace can finish; a login with one account connected at once, sealed and bound to its owner;
+/// a login with several answered as a sealed choice and connected as chosen; a platform's refusal passed through with its words and
+/// code; a disconnect that reads the tokens first, deletes, then revokes, and says when the platform was not told; and no token in any
+/// answer.
+/// </summary>
+public sealed class RepurposingAccountsRoutesTests
+{
+    private static readonly Guid Owner = Guid.Parse("aaaaaaaa-0000-0000-0000-0000000000a1");
+    private static readonly Guid Tenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
+    private static readonly Guid OtherTenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b2");
+    private static readonly DateTimeOffset Now = new(2026, 12, 2, 18, 0, 0, TimeSpan.Zero);
+
+    private sealed class OneTenant(bool exists = true) : IRepurposingTenantStore
+    {
+        public Task<Result<RepurposingTenant>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
+            Task.FromResult(exists
+                ? Result<RepurposingTenant>.Success(new RepurposingTenant(Tenant, ownerUserId, "Geek", 1, Now))
+                : Result<RepurposingTenant>.Failure("No workspace.", RepurposingFailureCodes.NotFound));
+
+        public Task<Result<RepurposingTenant>> GetAsync(Guid tenantId, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<Result<RepurposingTenant>> CreateAsync(CreateRepurposingTenantCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    /// <summary>A platform's connector the test scripts: its address names the state and the challenge, and its exchange answers what the test says.</summary>
+    private sealed class Platform(string platform, bool pkce = false) : IPlatformConnector, IPlatformAccessRevoker
+    {
+        public string Name => platform;
+
+        public string? MissingText { get; set; }
+
+        public List<(string Code, Uri Redirect, string? Verifier)> Exchanges { get; } = [];
+
+        public List<string> Revoked { get; } = [];
+
+        public Result<bool>? RevokeAnswer { get; set; }
+
+        public Func<Result<ConnectOffers>> Exchange { get; set; } = () => throw new InvalidOperationException("No exchange scripted.");
+
+        string IPlatformConnector.Platform => platform;
+
+        string IPlatformAccessRevoker.Platform => platform;
+
+        public bool UsesPkce => pkce;
+
+        public string? Missing() => MissingText;
+
+        public Result<Uri> AuthorizationUrl(string state, Uri redirectUri, string? codeChallenge) => Result<Uri>.Success(new Uri(
+            $"https://platform.test/auth?state={Uri.EscapeDataString(state)}&redirect_uri={Uri.EscapeDataString(redirectUri.ToString())}&challenge={codeChallenge}"));
+
+        public Task<Result<ConnectOffers>> ExchangeAsync(string code, Uri redirectUri, string? codeVerifier, CancellationToken ct)
+        {
+            Exchanges.Add((code, redirectUri, codeVerifier));
+            return Task.FromResult(Exchange());
+        }
+
+        public Task<Result<bool>> RevokeAsync(SocialToken token, CancellationToken ct)
+        {
+            Revoked.Add(token.Reveal());
+            return Task.FromResult(RevokeAnswer ?? Result<bool>.Success(true));
+        }
+    }
+
+    private sealed class Rig
+    {
+        public Clock Clock { get; } = new(Now);
+        public RepurposingPlatformSettings Settings { get; init; } = Configured();
+        public AccountStore Store { get; }
+        public Platform YouTube { get; } = new(SocialAccountPlatforms.YouTube, pkce: true);
+        public Platform Facebook { get; } = new(SocialAccountPlatforms.Facebook);
+        public Platform LinkedIn { get; } = new(SocialAccountPlatforms.LinkedInOrganization);
+        public bool TenantExists { get; init; } = true;
+        public Guid ActingTenant { get; set; } = Tenant;
+
+        public Rig() => Store = new AccountStore(Clock);
+
+        public RepurposingTokenProtector Protector => new(Settings);
+
+        public AccountConnectService Service() => new(
+            Settings,
+            new PlatformConnectors([YouTube, Facebook, LinkedIn], [], [YouTube]),
+            new ConnectStateSigner(Settings, Clock),
+            new ConnectChoiceSealer(Settings, Clock),
+            Protector,
+            Store,
+            NullLogger<AccountConnectService>.Instance);
+
+        /// <summary>The posts whose timers the routes dropped.</summary>
+        public List<Guid> Forgotten { get; } = [];
+
+        private sealed class Timers(List<Guid> forgotten) : GeekAPI.Services.Repurposing.Publishing.IPublishSchedule
+        {
+            public bool Sends(string network, string postType) => true;
+
+            public void Watch(SenderHeldPost post) => throw new NotSupportedException();
+
+            public void Forget(Guid heldPostId) => forgotten.Add(heldPostId);
+        }
+
+        public RepurposingAccountsController Routes() => new(new OneTenant(TenantExists), Store, Service(), Settings, new Timers(Forgotten))
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", Owner.ToString())], "test")) },
+            },
+        };
+
+        public List<object?> Answers { get; } = [];
+
+        public async Task<(int Status, T Value)> Ok<T>(Task<IActionResult> call)
+        {
+            var answer = Assert.IsType<OkObjectResult>(await call);
+            Answers.Add(answer.Value);
+            return (answer.StatusCode ?? 200, Assert.IsType<T>(answer.Value));
+        }
+
+        public async Task<(int Status, string Error, string? Code)> Refused(Task<IActionResult> call)
+        {
+            var answer = Assert.IsAssignableFrom<ObjectResult>(await call);
+            Answers.Add(answer.Value);
+            var json = JsonSerializer.SerializeToElement(answer.Value);
+            return (answer.StatusCode!.Value, json.GetProperty("error").GetString()!, json.GetProperty("code").GetString());
+        }
+
+        /// <summary>Starts a connect and answers the state the platform would hand back.</summary>
+        public async Task<string> StartAsync(string platform)
+        {
+            var (_, view) = await Ok<RepurposingAccountsController.StartView>(Routes().Start(platform, default));
+            var query = new Uri(view.AuthorizationUrl).Query.TrimStart('?').Split('&').Select(p => p.Split('=')).ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]));
+            return query["state"];
+        }
+    }
+
+    private static ConnectOffer Offer(string platform, string id, string name, string access = "PRIVATE-ACCESS", string? refresh = null) =>
+        new(platform, id, name, new SocialToken(access, Now.UtcDateTime.AddHours(1)), refresh is null ? null : new SocialToken(refresh, Now.UtcDateTime.AddDays(365)));
+
+    // ----- not_configured -----
+
+    [Fact]
+    public async Task Without_the_account_settings_every_route_answers_not_configured_naming_them()
+    {
+        var rig = new Rig { Settings = Unconfigured() };
+        var routes = rig.Routes();
+
+        foreach (var call in new Func<Task<IActionResult>>[]
+        {
+            () => routes.List(default),
+            () => routes.Start(SocialAccountPlatforms.YouTube, default),
+            () => routes.Complete(SocialAccountPlatforms.YouTube, new("CODE", "STATE"), default),
+            () => routes.Choose(SocialAccountPlatforms.YouTube, new("TICKET", ["UC1"]), default),
+            () => routes.Disconnect(Guid.NewGuid(), default),
+        })
+        {
+            var (status, error, code) = await rig.Refused(call());
+            Assert.Equal(503, status);
+            Assert.Equal(RepurposingFailureCodes.NotConfigured, code);
+            Assert.Contains(RepurposingPlatformSettings.StateKeyVariable, error, StringComparison.Ordinal);
+        }
+
+        Assert.Empty(rig.Store.Calls);
+    }
+
+    [Fact]
+    public async Task A_platform_whose_app_is_not_set_up_answers_not_configured_and_the_list_says_which_and_why()
+    {
+        var rig = new Rig();
+        rig.LinkedIn.MissingText = "LinkedIn Pages is not configured: GEEK_SOCIAL_LINKEDIN_CLIENT_ID is not set.";
+
+        var (status, error, code) = await rig.Refused(rig.Routes().Start(SocialAccountPlatforms.LinkedInOrganization, default));
+        Assert.Equal((503, RepurposingFailureCodes.NotConfigured), (status, code));
+        Assert.Contains("GEEK_SOCIAL_LINKEDIN_CLIENT_ID", error, StringComparison.Ordinal);
+
+        var (_, listed) = await rig.Ok<RepurposingAccountsController.AccountsView>(rig.Routes().List(default));
+        var linkedIn = Assert.Single(listed.Platforms, p => p.Platform == SocialAccountPlatforms.LinkedInOrganization);
+        Assert.False(linkedIn.Configured);
+        Assert.Contains("GEEK_SOCIAL_LINKEDIN_CLIENT_ID", linkedIn.Problem, StringComparison.Ordinal);
+        Assert.True(Assert.Single(listed.Platforms, p => p.Platform == SocialAccountPlatforms.YouTube).Configured);
+        Assert.False(Assert.Single(listed.Platforms, p => p.Platform == SocialAccountPlatforms.LinkedInMember).Configured);
+    }
+
+    [Fact]
+    public async Task A_platform_Geek_Social_v2_does_not_connect_is_refused_and_one_without_a_workspace_is_forbidden()
+    {
+        var (status, _, code) = await new Rig().Refused(new Rig().Routes().Start("myspace", default));
+        Assert.Equal((400, RepurposingFailureCodes.InvalidRequest), (status, code));
+
+        var noWorkspace = new Rig { TenantExists = false };
+        var (forbidden, error, forbiddenCode) = await noWorkspace.Refused(noWorkspace.Routes().Start(SocialAccountPlatforms.YouTube, default));
+        Assert.Equal((403, RepurposingFailureCodes.Forbidden), (forbidden, forbiddenCode));
+        Assert.Contains("workspace first", error, StringComparison.Ordinal);
+    }
+
+    // ----- Connecting -----
+
+    [Fact]
+    public async Task Start_answers_the_platforms_address_returning_to_the_web_apps_callback_page_with_a_PKCE_challenge()
+    {
+        var rig = new Rig();
+
+        var (_, view) = await rig.Ok<RepurposingAccountsController.StartView>(rig.Routes().Start(SocialAccountPlatforms.YouTube, default));
+
+        Assert.StartsWith("https://platform.test/auth?state=", view.AuthorizationUrl, StringComparison.Ordinal);
+        Assert.Contains(Uri.EscapeDataString($"{AppUrl}/accounts/callback/youtube"), view.AuthorizationUrl, StringComparison.Ordinal);
+        Assert.Matches("challenge=[A-Za-z0-9_-]{43}$", view.AuthorizationUrl);
+    }
+
+    [Fact]
+    public async Task A_login_with_one_account_connects_it_with_its_tokens_sealed_for_this_workspace_and_account()
+    {
+        var rig = new Rig();
+        rig.YouTube.Exchange = () => Result<ConnectOffers>.Success(new([Offer(SocialAccountPlatforms.YouTube, "UC111", "Geek At Your Spot", refresh: "PRIVATE-REFRESH")], []));
+        var state = await rig.StartAsync(SocialAccountPlatforms.YouTube);
+
+        var (_, outcome) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.YouTube, new(" CODE1 ", state), default));
+
+        var connected = Assert.Single(outcome.Connected);
+        Assert.Equal(("UC111", "Geek At Your Spot", true), (connected.PlatformAccountId, connected.DisplayName, connected.CanRenew));
+        Assert.Empty(outcome.Choices);
+        Assert.Null(outcome.ChoiceToken);
+
+        var exchange = Assert.Single(rig.YouTube.Exchanges);
+        Assert.Equal("CODE1", exchange.Code);
+        Assert.Equal($"{AppUrl}/accounts/callback/youtube", exchange.Redirect.AbsoluteUri);
+        Assert.NotNull(exchange.Verifier);
+
+        var row = Assert.Single(rig.Store.Rows);
+        Assert.Equal(Tenant, row.TenantId);
+        Assert.DoesNotContain("PRIVATE", row.AccessToken, StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE", row.RefreshToken, StringComparison.Ordinal);
+        Assert.Equal(Now.AddHours(1), row.AccessExpiresAt);
+        Assert.Equal(Now.AddDays(365), row.RefreshExpiresAt);
+        var owner = TokenOwner.Of(row);
+        Assert.Equal("PRIVATE-ACCESS", rig.Protector.Open(row.AccessToken, owner, null).Value!.Reveal());
+        Assert.Equal("PRIVATE-REFRESH", rig.Protector.Open(row.RefreshToken, owner, null).Value!.Reveal());
+        Assert.False(rig.Protector.Open(row.AccessToken, owner with { TenantId = OtherTenant }, null).IsSuccess);
+    }
+
+    [Fact]
+    public async Task A_login_with_several_accounts_answers_them_to_choose_from_stores_nothing_and_connects_what_is_chosen()
+    {
+        var rig = new Rig();
+        rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
+            [
+                Offer(SocialAccountPlatforms.Facebook, "PAGE1", "One", "PRIVATE-PAGE-1"),
+                Offer(SocialAccountPlatforms.Facebook, "PAGE2", "Two", "PRIVATE-PAGE-2"),
+                Offer(SocialAccountPlatforms.Facebook, "PAGE3", "Three", "PRIVATE-PAGE-3"),
+            ],
+            ["You cannot create content on the Page Four, so it was left out."]));
+        var state = await rig.StartAsync(SocialAccountPlatforms.Facebook);
+
+        var (_, offered) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", state), default));
+
+        Assert.Empty(offered.Connected);
+        Assert.Equal(new[] { "PAGE1", "PAGE2", "PAGE3" }, offered.Choices.Select(c => c.PlatformAccountId));
+        Assert.NotNull(offered.ChoiceToken);
+        Assert.Equal(Now + ConnectChoiceSealer.Lifetime, offered.ChoiceExpiresAt);
+        Assert.Contains("Page Four", Assert.Single(offered.Notices), StringComparison.Ordinal);
+        Assert.Empty(rig.Store.Rows);
+
+        var (_, chosen) = await rig.Ok<ConnectOutcome>(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceToken, ["PAGE3", "PAGE1"]), default));
+
+        Assert.Equal(new[] { "PAGE1", "PAGE3" }, chosen.Connected.Select(a => a.PlatformAccountId));
+        Assert.Equal(new[] { "PAGE1", "PAGE3" }, rig.Store.Rows.Select(r => r.PlatformAccountId));
+        Assert.Equal("PRIVATE-PAGE-3", rig.Protector.Open(rig.Store.Rows[1].AccessToken, TokenOwner.Of(rig.Store.Rows[1]), null).Value!.Reveal());
+    }
+
+    [Fact]
+    public async Task A_choice_of_an_account_not_offered_or_from_another_workspace_or_with_nothing_chosen_connects_nothing()
+    {
+        var rig = new Rig();
+        rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
+            [Offer(SocialAccountPlatforms.Facebook, "PAGE1", "One"), Offer(SocialAccountPlatforms.Facebook, "PAGE2", "Two")], []));
+        var state = await rig.StartAsync(SocialAccountPlatforms.Facebook);
+        var (_, offered) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", state), default));
+        var otherWorkspace = new ConnectChoiceSealer(rig.Settings, rig.Clock)
+            .Seal(OtherTenant, SocialAccountPlatforms.Facebook, [Offer(SocialAccountPlatforms.Facebook, "PAGE9", "Theirs")]).Value!.Ticket;
+
+        foreach (var request in new RepurposingAccountsController.ChooseRequest[]
+        {
+            new(offered.ChoiceToken, ["PAGE1", "PAGE7"]),
+            new(otherWorkspace, ["PAGE9"]),
+            new(offered.ChoiceToken, []),
+            new(null, ["PAGE1"]),
+        })
+        {
+            var (status, _, code) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, request, default));
+            Assert.Equal((400, RepurposingFailureCodes.InvalidRequest), (status, code));
+        }
+
+        Assert.Empty(rig.Store.Rows);
+    }
+
+    [Fact]
+    public async Task An_altered_state_or_one_from_another_workspace_is_refused_before_the_code_is_traded()
+    {
+        var rig = new Rig();
+        var state = await rig.StartAsync(SocialAccountPlatforms.LinkedInOrganization);
+        var theirs = new ConnectStateSigner(rig.Settings, rig.Clock).Issue(OtherTenant, SocialAccountPlatforms.LinkedInOrganization, pkce: false).Value!.State;
+
+        var (altered, _, alteredCode) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.LinkedInOrganization, new("CODE1", state + "A"), default));
+        var (another, anotherError, anotherCode) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.LinkedInOrganization, new("CODE1", theirs), default));
+        var (noCode, _, _) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.LinkedInOrganization, new(" ", state), default));
+
+        Assert.Equal((400, RepurposingFailureCodes.InvalidRequest), (altered, alteredCode));
+        Assert.Equal((403, RepurposingFailureCodes.Forbidden), (another, anotherCode));
+        Assert.Contains("another workspace", anotherError, StringComparison.Ordinal);
+        Assert.Equal(400, noCode);
+        Assert.Empty(rig.LinkedIn.Exchanges);
+    }
+
+    [Theory]
+    [InlineData(SocialFailureCodes.PlatformRejected, 502)]
+    [InlineData(SocialFailureCodes.PlatformUnavailable, 502)]
+    [InlineData(SocialFailureCodes.TokenInvalid, 502)]
+    [InlineData(SocialFailureCodes.Forbidden, 403)]
+    [InlineData(SocialFailureCodes.RateLimited, 429)]
+    [InlineData(SocialFailureCodes.InvalidRequest, 400)]
+    public async Task A_platforms_refusal_is_passed_through_with_its_words_and_code(string code, int status)
+    {
+        var rig = new Rig();
+        rig.LinkedIn.Exchange = () => Result<ConnectOffers>.Failure("LinkedIn did not accept the sign-in. LinkedIn refused the call (HTTP 400, invalid_request).", code);
+        var state = await rig.StartAsync(SocialAccountPlatforms.LinkedInOrganization);
+
+        var refused = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.LinkedInOrganization, new("CODE1", state), default));
+
+        Assert.Equal((status, code), (refused.Status, refused.Code));
+        Assert.Equal("LinkedIn did not accept the sign-in. LinkedIn refused the call (HTTP 400, invalid_request).", refused.Error);
+        Assert.Empty(rig.Store.Rows);
+    }
+
+    [Fact]
+    public async Task An_account_another_workspace_holds_is_a_conflict_passed_through()
+    {
+        var rig = new Rig();
+        await rig.Store.ConnectAsync(OtherTenant, new(SocialAccountPlatforms.YouTube, "UC111", "Theirs", "sealed", null, null, null));
+        rig.YouTube.Exchange = () => Result<ConnectOffers>.Success(new([Offer(SocialAccountPlatforms.YouTube, "UC111", "Theirs")], []));
+        var state = await rig.StartAsync(SocialAccountPlatforms.YouTube);
+
+        var (status, error, code) = await rig.Refused(rig.Routes().Complete(SocialAccountPlatforms.YouTube, new("CODE1", state), default));
+
+        Assert.Equal((409, RepurposingFailureCodes.Conflict), (status, code));
+        Assert.Contains("another workspace", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_choice_stopped_partway_says_which_account_was_refused_how_many_were_connected_and_how_many_were_not_tried()
+    {
+        var rig = new Rig();
+        await rig.Store.ConnectAsync(OtherTenant, new(SocialAccountPlatforms.Facebook, "PAGE2", "Theirs", "sealed", null, null, null));
+        rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
+            [Offer(SocialAccountPlatforms.Facebook, "PAGE1", "One"), Offer(SocialAccountPlatforms.Facebook, "PAGE2", "Two"), Offer(SocialAccountPlatforms.Facebook, "PAGE3", "Three")], []));
+        var state = await rig.StartAsync(SocialAccountPlatforms.Facebook);
+        var (_, offered) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", state), default));
+
+        var (status, error, _) = await rig.Refused(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceToken, ["PAGE1", "PAGE2", "PAGE3"]), default));
+
+        Assert.Equal(409, status);
+        Assert.Contains("\"Two\" was not connected; 1 account(s) were connected before it and 1 after it were not tried.", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task No_answer_ever_carries_a_token()
+    {
+        var rig = new Rig();
+        rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
+            [Offer(SocialAccountPlatforms.Facebook, "PAGE1", "One", "PRIVATE-PAGE-1"), Offer(SocialAccountPlatforms.Facebook, "PAGE2", "Two", "PRIVATE-PAGE-2", "PRIVATE-REFRESH")], []));
+        rig.YouTube.Exchange = () => Result<ConnectOffers>.Success(new([Offer(SocialAccountPlatforms.YouTube, "UC1", "Channel", "PRIVATE-YT", "PRIVATE-YT-REFRESH")], []));
+
+        var (_, offered) = await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.Facebook, new("CODE1", await rig.StartAsync(SocialAccountPlatforms.Facebook)), default));
+        await rig.Ok<ConnectOutcome>(rig.Routes().Choose(SocialAccountPlatforms.Facebook, new(offered.ChoiceToken, ["PAGE1", "PAGE2"]), default));
+        await rig.Ok<ConnectOutcome>(rig.Routes().Complete(SocialAccountPlatforms.YouTube, new("CODE2", await rig.StartAsync(SocialAccountPlatforms.YouTube)), default));
+        await rig.Ok<RepurposingAccountsController.AccountsView>(rig.Routes().List(default));
+        await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(rig.Store.Rows.Single(r => r.Platform == SocialAccountPlatforms.YouTube).Id, default));
+
+        var json = JsonSerializer.Serialize(rig.Answers, GeekApiJsonOptions.ForBinding());
+        Assert.DoesNotContain("PRIVATE", json, StringComparison.Ordinal);
+        Assert.Contains("choiceToken", json, StringComparison.Ordinal);
+        Assert.Contains("accessExpiresAt", json, StringComparison.Ordinal);
+        Assert.DoesNotContain(rig.Store.Rows, row => json.Contains(row.AccessToken, StringComparison.Ordinal));
+    }
+
+    // ----- Disconnecting -----
+
+    private static async Task<SocialAccountTokens> ConnectedAsync(Rig rig, string platform, string id, string refresh = "PRIVATE-REFRESH")
+    {
+        var owner = new TokenOwner(Tenant, platform, id);
+        var connected = await rig.Store.ConnectAsync(Tenant, new(platform, id, $"Account {id}",
+            rig.Protector.Seal(new SocialToken("PRIVATE-ACCESS"), owner).Value!, rig.Protector.Seal(new SocialToken(refresh), owner).Value!, Now.AddHours(1), null));
+        return rig.Store.Rows.Single(r => r.Id == connected.Value!.Id);
+    }
+
+    [Fact]
+    public async Task A_disconnect_reads_the_tokens_then_deletes_then_revokes_at_Google_and_answers_the_posts_moved_back_to_draft()
+    {
+        var rig = new Rig();
+        var account = await ConnectedAsync(rig, SocialAccountPlatforms.YouTube, "UC111");
+        var post = Guid.NewGuid();
+        rig.Store.Unscheduled[account.Id] = [post];
+        rig.Store.Calls.Clear();
+
+        var (_, outcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(account.Id, default));
+
+        Assert.Equal(new[] { post }, outcome.UnscheduledPostIds);
+        Assert.Equal(new[] { post }, rig.Forgotten);
+        Assert.True(outcome.AccessRevoked);
+        Assert.Null(outcome.AccessNote);
+        Assert.Equal(new[] { $"tokens {account.Id}", $"disconnect {account.Id}", "list" }, rig.Store.Calls);
+        Assert.Equal(new[] { "PRIVATE-REFRESH" }, rig.YouTube.Revoked);
+        Assert.Empty(rig.Store.Rows);
+    }
+
+    [Fact]
+    public async Task A_disconnect_refused_while_a_post_is_being_sent_revokes_nothing()
+    {
+        var rig = new Rig();
+        var account = await ConnectedAsync(rig, SocialAccountPlatforms.YouTube, "UC111");
+        rig.Store.DisconnectConflict = "A post is being sent through this account. Disconnect it when the send has finished.";
+
+        var (status, error, code) = await rig.Refused(rig.Routes().Disconnect(account.Id, default));
+
+        Assert.Equal((409, RepurposingFailureCodes.Conflict), (status, code));
+        Assert.Contains("being sent", error, StringComparison.Ordinal);
+        Assert.Empty(rig.YouTube.Revoked);
+        Assert.Single(rig.Store.Rows);
+    }
+
+    [Fact]
+    public async Task A_revoke_Google_refuses_is_reported_so_the_screen_can_say_the_platform_was_not_told()
+    {
+        var rig = new Rig();
+        rig.YouTube.RevokeAnswer = Result<bool>.Failure("Google did not confirm Geek-Social-v2's access was withdrawn. Google could not be reached.", SocialFailureCodes.PlatformUnavailable);
+        var account = await ConnectedAsync(rig, SocialAccountPlatforms.YouTube, "UC111");
+
+        var (_, outcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(account.Id, default));
+
+        Assert.False(outcome.AccessRevoked);
+        Assert.Contains("Google could not be reached", outcome.AccessNote, StringComparison.Ordinal);
+        Assert.Empty(rig.Store.Rows);
+    }
+
+    [Fact]
+    public async Task A_platform_with_nothing_to_withdraw_answers_no_revoke_and_an_account_to_connect_again_is_not_revoked()
+    {
+        var rig = new Rig();
+        var page = await ConnectedAsync(rig, SocialAccountPlatforms.Facebook, "PAGE1");
+        var channel = await ConnectedAsync(rig, SocialAccountPlatforms.YouTube, "UC111");
+        await rig.Store.MarkNeedsReconnectAsync(channel.Id, new("Google refused the call (HTTP 400, invalid_grant)."));
+
+        var (_, pageOutcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(page.Id, default));
+        var (_, channelOutcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(channel.Id, default));
+
+        Assert.Null(pageOutcome.AccessRevoked);
+        Assert.False(channelOutcome.AccessRevoked);
+        Assert.Contains("own settings", channelOutcome.AccessNote, StringComparison.Ordinal);
+        Assert.Empty(rig.YouTube.Revoked);
+    }
+
+    [Fact]
+    public async Task A_channel_whose_sign_in_another_connected_channel_shares_keeps_its_access_and_names_that_channel()
+    {
+        var rig = new Rig();
+        var main = await ConnectedAsync(rig, SocialAccountPlatforms.YouTube, "UC111", "PRIVATE-SHARED");
+        await ConnectedAsync(rig, SocialAccountPlatforms.YouTube, "UC222", "PRIVATE-SHARED");
+
+        var (_, outcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(main.Id, default));
+
+        Assert.False(outcome.AccessRevoked);
+        Assert.Contains("Account UC222 uses the same sign-in", outcome.AccessNote, StringComparison.Ordinal);
+        Assert.Empty(rig.YouTube.Revoked);
+    }
+
+    [Fact]
+    public async Task Another_workspaces_account_is_not_found_and_nothing_is_deleted_or_revoked()
+    {
+        var rig = new Rig();
+        await rig.Store.ConnectAsync(OtherTenant, new(SocialAccountPlatforms.YouTube, "UC999", "Theirs", "sealed", null, null, null));
+
+        var (status, _, code) = await rig.Refused(rig.Routes().Disconnect(rig.Store.Rows[0].Id, default));
+
+        Assert.Equal((404, RepurposingFailureCodes.NotFound), (status, code));
+        Assert.Single(rig.Store.Rows);
+        Assert.Empty(rig.YouTube.Revoked);
+    }
+
+    [Fact]
+    public async Task The_list_shows_each_account_with_its_expiry_and_whether_it_renews_and_never_another_workspaces()
+    {
+        var rig = new Rig();
+        await ConnectedAsync(rig, SocialAccountPlatforms.LinkedInOrganization, "111");
+        await rig.Store.ConnectAsync(OtherTenant, new(SocialAccountPlatforms.YouTube, "UC999", "Theirs", "sealed", null, null, null));
+
+        var (_, listed) = await rig.Ok<RepurposingAccountsController.AccountsView>(rig.Routes().List(default));
+
+        var account = Assert.Single(listed.Accounts);
+        Assert.Equal(("111", true, Now.AddHours(1)), (account.PlatformAccountId, account.CanRenew, account.AccessExpiresAt));
+        Assert.Equal(SocialAccountStatuses.Connected, account.Status);
+        Assert.Equal(SocialAccountPlatforms.All, listed.Platforms.Select(p => p.Platform));
+    }
+
+    [Fact]
+    public void Every_account_route_needs_the_manage_policy()
+    {
+        var authorize = typeof(RepurposingAccountsController).GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), false)
+            .Cast<Microsoft.AspNetCore.Authorization.AuthorizeAttribute>()
+            .Single();
+
+        Assert.Equal(GeekAPI.Auth.RepurposingAuthConstants.ManagePolicy, authorize.Policy);
+        Assert.DoesNotContain(typeof(RepurposingAccountsController).GetMethods(),
+            m => m.GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AllowAnonymousAttribute), false).Length > 0);
+    }
+
+    // ----- Registration -----
+
+    private static ServiceProvider Registered(Func<string, string?> environment)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHttpClient<MetaGraphClient>(client => client.BaseAddress = new Uri("https://graph.facebook.com/"));
+        services.AddHttpClient<LinkedInClient>(client => client.BaseAddress = new Uri("https://api.linkedin.com/"));
+        services.AddHttpClient<YouTubeClient>(client => client.BaseAddress = new Uri("https://www.googleapis.com/"));
+        services.AddScoped<ISocialAccountStore>(_ => new AccountStore(TimeProvider.System));
+        PlatformsServiceRegistration.AddRepurposingPlatforms(services, environment);
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+    }
+
+    [Fact]
+    public void Every_platform_is_registered_with_one_connector_and_renewal_where_its_tokens_expire_and_revoking_at_Google_only()
+    {
+        using var provider = Registered(Env(Everything()));
+        using var scope = provider.CreateScope();
+
+        var connectors = scope.ServiceProvider.GetRequiredService<PlatformConnectors>();
+        Assert.Equal(SocialAccountPlatforms.All.OrderBy(p => p, StringComparer.Ordinal), connectors.All.Select(c => c.Platform).OrderBy(p => p, StringComparer.Ordinal));
+        Assert.All(SocialAccountPlatforms.All, platform => Assert.Null(connectors.For(platform)!.Missing()));
+        Assert.Equal(
+            new[] { SocialAccountPlatforms.LinkedInMember, SocialAccountPlatforms.LinkedInOrganization, SocialAccountPlatforms.YouTube },
+            SocialAccountPlatforms.All.Where(p => connectors.RenewerFor(p) is not null).OrderBy(p => p, StringComparer.Ordinal));
+        Assert.Equal(new[] { SocialAccountPlatforms.YouTube }, SocialAccountPlatforms.All.Where(p => connectors.RevokerFor(p) is not null));
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<AccountConnectService>());
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<AccountTokenProvider>());
+        Assert.Same(provider.GetRequiredService<AccountRenewalLocks>(), provider.GetRequiredService<AccountRenewalLocks>());
+    }
+
+    [Fact]
+    public void Unset_the_registration_still_starts_and_every_platform_answers_not_configured()
+    {
+        using var provider = Registered(_ => null);
+        using var scope = provider.CreateScope();
+
+        var connect = scope.ServiceProvider.GetRequiredService<AccountConnectService>();
+        Assert.All(SocialAccountPlatforms.All, platform => Assert.Equal(RepurposingFailureCodes.NotConfigured, connect.Unavailable(platform)!.Value.Code));
+    }
+
+    [Fact]
+    public void Half_set_the_registration_stops_the_start()
+    {
+        Assert.Throws<InvalidOperationException>(() => Registered(Env([.. Everything(), (RepurposingPlatformSettings.StateKeyVariable, null)])));
+    }
+
+    [Fact]
+    public void Only_the_platforms_own_codes_and_GeekAPIs_map_to_statuses_and_a_code_nobody_named_is_503()
+    {
+        Assert.Equal(502, RepurposingAccountsController.StatusFor(SocialFailureCodes.OutcomeUnknown));
+        Assert.Equal(503, RepurposingAccountsController.StatusFor(SocialFailureCodes.EncryptionUnavailable));
+        Assert.Equal(503, RepurposingAccountsController.StatusFor("something_new"));
+        Assert.Equal(409, RepurposingAccountsController.StatusFor(RepurposingFailureCodes.Conflict));
+    }
+
+    [Fact]
+    public void YouTubes_scope_is_GeekSocials_proven_one()
+    {
+        Assert.Equal("https://www.googleapis.com/auth/youtube.force-ssl", YouTubeOptions.Scope);
+    }
+}

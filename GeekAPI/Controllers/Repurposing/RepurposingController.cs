@@ -5,6 +5,7 @@ using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.Repurposing;
 using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.Repurposing.Publishing;
 using GeekAPI.Services.Workflow.Services;
 using GeekAPI.Services.Workflow.Services.Export;
 using GeekApplication.Interfaces.ContentCreator;
@@ -34,7 +35,8 @@ public sealed class RepurposingController(
     IHeldPostStore heldPosts,
     RepurposeWorkflowStarter starter,
     RepurposingRagAccess rag,
-    IOptions<CompanyProfileOptions> company) : ControllerBase
+    IOptions<CompanyProfileOptions> company,
+    IPublishSchedule publishing) : ControllerBase
 {
     // ----- Tenant -----
 
@@ -209,6 +211,43 @@ public sealed class RepurposingController(
         var title = string.IsNullOrWhiteSpace(post.Value.Title) ? slides[0].Heading : post.Value.Title.Trim();
         var pdf = GccLinkedInDocumentPdfRenderer.Render(CarouselDeckFitter.DeckOf(new CarouselOutput(title, slides)), company.Value);
         return File(pdf, "application/pdf", $"carousel-{heldPostId:N}.pdf");
+    }
+
+    public sealed record ScheduleHeldPostRequest(Guid? AccountId, DateTimeOffset? ScheduledFor);
+
+    /// <summary>
+    /// Schedules a draft, or moves a scheduled post, to be sent through one of the tenant's connected accounts of its network at a
+    /// time still ahead (a Reel at least half an hour ahead), and arms its timer on this instance. Every rule is GeekRepository's,
+    /// checked with the post and the account locked.
+    /// </summary>
+    [HttpPost("held-posts/{heldPostId:guid}/schedule")]
+    public async Task<IActionResult> ScheduleHeldPost(Guid heldPostId, [FromBody] ScheduleHeldPostRequest? request, CancellationToken ct)
+    {
+        var (tenantId, _, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+        if (request is not { AccountId: { } accountId, ScheduledFor: { } scheduledFor } || accountId == Guid.Empty)
+            return Failure("An account and a time are required.", RepurposingFailureCodes.InvalidRequest);
+
+        // Refused now, not at its time: a post nothing can send would otherwise wait for its time only to fail.
+        var post = await heldPosts.GetAsync(tenantId, heldPostId, ct);
+        if (!post.IsSuccess) return Failure(post.Error, post.ErrorCode);
+        if (HeldPostTypes.Publishable.Contains(post.Value!.PostType) && !publishing.Sends(post.Value.Platform, post.Value.PostType))
+            return Failure($"GeekAPI cannot publish a {post.Value.PostType} to {post.Value.Platform} yet.", RepurposingFailureCodes.InvalidRequest);
+
+        var scheduled = await heldPosts.ScheduleAsync(tenantId, heldPostId, new ScheduleHeldPostCommand(accountId, scheduledFor), ct);
+        if (scheduled.IsSuccess) publishing.Watch(RepurposingPublishScheduler.SenderOf(scheduled.Value!));
+        return Answer(scheduled);
+    }
+
+    /// <summary>Returns a scheduled post to the drafts. A post already being sent is not stopped: 409.</summary>
+    [HttpPost("held-posts/{heldPostId:guid}/unschedule")]
+    public async Task<IActionResult> UnscheduleHeldPost(Guid heldPostId, CancellationToken ct)
+    {
+        var (tenantId, _, refusal) = await TenantAsync(ct);
+        if (refusal is not null) return refusal;
+        var draft = await heldPosts.UnscheduleAsync(tenantId, heldPostId, ct);
+        if (draft.IsSuccess) publishing.Forget(heldPostId);
+        return Answer(draft);
     }
 
     [HttpDelete("held-posts/{heldPostId:guid}")]

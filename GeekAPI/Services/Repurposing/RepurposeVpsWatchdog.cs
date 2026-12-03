@@ -121,10 +121,12 @@ public sealed class RepurposeVpsWatchdog(
         lock (_gate)
         {
             if (_timers.Remove(wait.Id, out var previous)) previous.Timer.Dispose();
-            // The generation, not the timer, names this arming: a timer due at once can fire before CreateTimer has returned it.
+            // The generation, not the timer, names this arming. The timer is stored before it is started, so one due at once, which a
+            // clock may fire on this very thread, finds itself armed.
             var generation = ++_generation;
-            var timer = clock.CreateTimer(_ => Fire(wait, generation), null, due, Timeout.InfiniteTimeSpan);
+            var timer = clock.CreateTimer(_ => Fire(wait, generation), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             _timers[wait.Id] = (timer, generation);
+            timer.Change(due, Timeout.InfiniteTimeSpan);
         }
     }
 

@@ -44,12 +44,28 @@ public static class MediaUploadToken
 public sealed record SignedUploadToken(string Token, DateTimeOffset ExpiresAt);
 
 /// <summary>
-/// Signs upload tokens with GeekAPI's media key. The signer is built at every start; when the media server is not set up it holds no
-/// key and refuses to sign, and the media routes answer not_configured before they reach it.
+/// The fetch token's contract with the media server (<c>geek-social-vps/media/token.js</c>, <c>verifyFetchToken</c>): ES256, issuer
+/// <c>geek-api</c>, audience <c>geek-social-media-fetch</c>, valid for an hour, for reading one file of one tenant at
+/// <c>{media server}/m/{token}</c>. Meta fetches a Reel from that address while it prepares it. The audience is not the upload token's,
+/// so neither token can be used as the other.
+/// </summary>
+public static class MediaFetchToken
+{
+    public const string Audience = "geek-social-media-fetch";
+    public static readonly TimeSpan Lifetime = TimeSpan.FromHours(1);
+}
+
+/// <summary>The address a file can be read at, and when the address stops working.</summary>
+public sealed record MediaFetchAddress(Uri Address, DateTimeOffset ExpiresAt);
+
+/// <summary>
+/// Signs upload and fetch tokens with GeekAPI's media key. The signer is built at every start; when the media server is not set up it
+/// holds no key and refuses to sign, and the media routes answer not_configured before they reach it.
 /// </summary>
 public sealed class MediaUploadTokenSigner
 {
     private readonly SigningCredentials? _credentials;
+    private readonly Uri? _mediaServer;
     private readonly JsonWebTokenHandler _handler = new();
     private readonly TimeProvider _time;
     private readonly object _signLock = new();
@@ -59,6 +75,41 @@ public sealed class MediaUploadTokenSigner
         ArgumentNullException.ThrowIfNull(settings);
         _time = time;
         _credentials = settings.SigningKey is { } key ? new SigningCredentials(new ECDsaSecurityKey(key), MediaUploadToken.Algorithm) : null;
+        _mediaServer = settings.BaseUrl;
+    }
+
+    /// <summary>The address one file of one tenant can be read at for an hour: <c>{media server}/m/{fetch token}</c>.</summary>
+    public MediaFetchAddress CreateFetchAddress(Guid tenantId, Guid mediaId)
+    {
+        var credentials = _credentials ?? throw new InvalidOperationException(RepurposingMediaSettings.Unconfigured);
+        var mediaServer = _mediaServer ?? throw new InvalidOperationException(RepurposingMediaSettings.Unconfigured);
+        if (tenantId == Guid.Empty || mediaId == Guid.Empty) throw new ArgumentException("A fetch token names a tenant and a file.");
+
+        var now = _time.GetUtcNow();
+        var expires = now + MediaFetchToken.Lifetime;
+        var descriptor = new SecurityTokenDescriptor
+        {
+            Issuer = MediaUploadToken.Issuer,
+            Audience = MediaFetchToken.Audience,
+            IssuedAt = now.UtcDateTime,
+            NotBefore = now.UtcDateTime,
+            Expires = expires.UtcDateTime,
+            Claims = new Dictionary<string, object>
+            {
+                [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString("N"),
+                [MediaUploadToken.TenantClaim] = tenantId.ToString("D"),
+                [MediaUploadToken.MediaClaim] = mediaId.ToString("D"),
+            },
+            SigningCredentials = credentials,
+        };
+
+        string token;
+        lock (_signLock)
+        {
+            token = _handler.CreateToken(descriptor);
+        }
+
+        return new MediaFetchAddress(new Uri(mediaServer, $"m/{token}"), DateTimeOffset.FromUnixTimeSeconds(expires.ToUnixTimeSeconds()));
     }
 
     public SignedUploadToken Create(Guid tenantId, Guid mediaId, string contentType, long maxBytes, long quotaBytes, string name)

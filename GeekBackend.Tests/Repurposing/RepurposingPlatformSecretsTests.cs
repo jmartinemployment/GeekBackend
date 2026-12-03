@@ -1,0 +1,401 @@
+using System.Buffers.Text;
+using System.Text;
+using GeekAPI.Services.Repurposing.Platforms;
+using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Meta;
+using GeekAPI.Services.Social.YouTube;
+using GeekApplication.Models.Repurposing;
+using GeekApplication.Models.Social;
+using static GeekBackend.Tests.Repurposing.PlatformTestKit;
+
+namespace GeekBackend.Tests.Repurposing;
+
+/// <summary>
+/// What keeps a connected account's secrets: settings that refuse to start half set or unreadable; a token protector whose ciphertext
+/// opens only for its own workspace and account, refuses an altered one, and names a key it does not hold; a connect state that only
+/// GeekAPI can sign, that expires, that only its own workspace and platform can finish, and that never carries the PKCE verifier; and
+/// a sealed choice of accounts that no other workspace can open.
+/// </summary>
+public sealed class RepurposingPlatformSecretsTests
+{
+    private static readonly Guid Tenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b1");
+    private static readonly Guid OtherTenant = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b2");
+    private static readonly DateTimeOffset Now = new(2026, 12, 2, 20, 0, 0, TimeSpan.Zero);
+
+    // ----- Settings -----
+
+    [Fact]
+    public void Nothing_set_is_a_GeekAPI_where_nothing_can_be_connected()
+    {
+        var settings = Unconfigured();
+
+        Assert.False(settings.Configured);
+        Assert.Empty(settings.EncryptionKeys);
+        Assert.Null(settings.StateKey);
+    }
+
+    [Fact]
+    public void Everything_set_is_read_with_each_platforms_callback_on_the_web_app()
+    {
+        var settings = Configured();
+
+        Assert.True(settings.Configured);
+        Assert.Equal("a", Assert.Single(settings.EncryptionKeys).Id);
+        Assert.Equal($"{AppUrl}/accounts/callback/youtube", settings.RedirectFor(SocialAccountPlatforms.YouTube).AbsoluteUri);
+        Assert.Equal($"{AppUrl}/accounts/callback/linkedin_organization", settings.RedirectFor(SocialAccountPlatforms.LinkedInOrganization).AbsoluteUri);
+        Assert.Null(settings.MetaMissing());
+    }
+
+    [Theory]
+    [InlineData(RepurposingPlatformSettings.EncryptionKeyVariable)]
+    [InlineData(RepurposingPlatformSettings.StateKeyVariable)]
+    [InlineData(RepurposingPlatformSettings.AppUrlVariable)]
+    public void Half_set_stops_the_start_and_names_what_is_missing(string unset)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => RepurposingPlatformSettings.From(Env([.. Everything(), (unset, null)])));
+
+        Assert.Contains(unset, ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToBase64String(KeyA), ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("not-an-address")]
+    [InlineData("http://geek-social-v2.site.test")]
+    [InlineData("https://geek-social-v2.site.test/?x=1")]
+    [InlineData("https://user:pass@geek-social-v2.site.test")]
+    public void An_app_address_that_is_not_the_web_apps_https_address_stops_the_start(string url)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            RepurposingPlatformSettings.From(Env([.. Everything(), (RepurposingPlatformSettings.AppUrlVariable, url)])));
+        Assert.Contains(RepurposingPlatformSettings.AppUrlVariable, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Plain_http_is_allowed_only_to_a_loopback_address_while_developing()
+    {
+        var settings = RepurposingPlatformSettings.From(Env([.. Everything(), (RepurposingPlatformSettings.AppUrlVariable, "http://localhost:3008")]));
+
+        Assert.Equal("http://localhost:3008/accounts/callback/facebook", settings.RedirectFor(SocialAccountPlatforms.Facebook).AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("no-colon-here")]
+    [InlineData("a:not base64!")]
+    [InlineData("a:AAAA")]
+    [InlineData("bad id:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")]
+    [InlineData("a:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=,a:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=")]
+    public void An_encryption_key_that_cannot_be_read_stops_the_start_without_repeating_it(string keys)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => Configured(keys));
+
+        Assert.Contains(RepurposingPlatformSettings.EncryptionKeyVariable, ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("AQIDBAUG", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_state_key_shorter_than_32_bytes_stops_the_start()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => RepurposingPlatformSettings.From(
+            Env([.. Everything(), (RepurposingPlatformSettings.StateKeyVariable, Convert.ToBase64String(new byte[16]))])));
+
+        Assert.Contains(RepurposingPlatformSettings.StateKeyVariable, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(MetaOptions.AppSecretVariable)]
+    [InlineData(LinkedInOptions.ClientIdVariable)]
+    [InlineData(LinkedInMemberOptions.ClientSecretVariable)]
+    [InlineData(YouTubeOptions.ClientIdVariable)]
+    public void A_platform_app_with_only_one_of_its_two_variables_stops_the_start(string unset)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => RepurposingPlatformSettings.From(Env([.. Everything(), (unset, null)])));
+
+        Assert.Contains(unset, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_platform_with_neither_variable_is_only_not_set_up_and_its_variables_are_named()
+    {
+        var settings = RepurposingPlatformSettings.From(Env([.. Everything(), (YouTubeOptions.ClientIdVariable, null), (YouTubeOptions.ClientSecretVariable, null)]));
+
+        Assert.True(settings.Configured);
+        Assert.Contains(YouTubeOptions.ClientIdVariable, settings.YouTube.Missing(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Metas_own_configuration_unset_leaves_Meta_not_set_up_and_set_without_Metas_app_stops_the_start()
+    {
+        var withoutConfig = RepurposingPlatformSettings.From(Env([.. Everything(), (RepurposingPlatformSettings.MetaLoginConfigVariable, null)]));
+        Assert.Contains(RepurposingPlatformSettings.MetaLoginConfigVariable, withoutConfig.MetaMissing(), StringComparison.Ordinal);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => RepurposingPlatformSettings.From(
+            Env([.. Everything(), (MetaOptions.AppIdVariable, null), (MetaOptions.AppSecretVariable, null)])));
+        Assert.Contains(RepurposingPlatformSettings.MetaLoginConfigVariable, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GeekSocials_half_set_apps_do_not_stop_a_start_where_nothing_can_be_connected()
+    {
+        var settings = RepurposingPlatformSettings.From(Env((LinkedInOptions.ClientIdVariable, LinkedInId)));
+
+        Assert.False(settings.Configured);
+    }
+
+    // ----- The token protector -----
+
+    private static readonly TokenOwner Owner = new(Tenant, SocialAccountPlatforms.YouTube, "UC111");
+
+    [Fact]
+    public void A_token_round_trips_with_its_expiry_and_its_ciphertext_names_its_key_and_holds_no_token()
+    {
+        var protector = new RepurposingTokenProtector(Configured());
+        var expires = Now.AddHours(1);
+
+        var sealedText = protector.Seal(new SocialToken("PRIVATE-ACCESS"), Owner);
+        Assert.True(sealedText.IsSuccess, sealedText.Error);
+        Assert.StartsWith("a.", sealedText.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE", sealedText.Value, StringComparison.Ordinal);
+
+        var opened = protector.Open(sealedText.Value, Owner, expires);
+        Assert.True(opened.IsSuccess, opened.Error);
+        Assert.Equal("PRIVATE-ACCESS", opened.Value!.Reveal());
+        Assert.Equal(expires.UtcDateTime, opened.Value.ExpiresAt);
+
+        Assert.NotEqual(sealedText.Value, protector.Seal(new SocialToken("PRIVATE-ACCESS"), Owner).Value);
+    }
+
+    [Theory]
+    [InlineData("bbbbbbbb-0000-0000-0000-0000000000b2", "youtube", "UC111")]
+    [InlineData("bbbbbbbb-0000-0000-0000-0000000000b1", "youtube", "UC222")]
+    [InlineData("bbbbbbbb-0000-0000-0000-0000000000b1", "linkedin_member", "UC111")]
+    public void A_token_moved_to_another_workspace_or_account_does_not_open(string tenant, string platform, string accountId)
+    {
+        var protector = new RepurposingTokenProtector(Configured());
+        var sealedText = protector.Seal(new SocialToken("PRIVATE-ACCESS"), Owner).Value!;
+
+        var opened = protector.Open(sealedText, new TokenOwner(Guid.Parse(tenant), platform, accountId), null);
+
+        Assert.False(opened.IsSuccess);
+        Assert.Equal(SocialFailureCodes.EncryptionUnavailable, opened.ErrorCode);
+        Assert.Contains("another", opened.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE", opened.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_altered_ciphertext_does_not_open()
+    {
+        var protector = new RepurposingTokenProtector(Configured());
+        var sealedText = protector.Seal(new SocialToken("PRIVATE-ACCESS"), Owner).Value!;
+        var bytes = Base64Url.DecodeFromChars(sealedText.AsSpan(2));
+        bytes[^1] ^= 0x01;
+
+        var opened = protector.Open($"a.{Base64Url.EncodeToString(bytes)}", Owner, null);
+
+        Assert.Equal(SocialFailureCodes.EncryptionUnavailable, opened.ErrorCode);
+        Assert.Contains("altered", opened.Error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("no-dot")]
+    [InlineData("a.not*base64url")]
+    [InlineData("a.AAAA")]
+    public void Text_that_is_not_a_sealed_token_does_not_open(string text)
+    {
+        var opened = new RepurposingTokenProtector(Configured()).Open(text, Owner, null);
+
+        Assert.Equal(SocialFailureCodes.EncryptionUnavailable, opened.ErrorCode);
+    }
+
+    [Fact]
+    public void A_key_id_the_settings_do_not_hold_fails_naming_the_key_and_what_to_do()
+    {
+        var sealedText = new RepurposingTokenProtector(Configured($"old:{Convert.ToBase64String(KeyB)}")).Seal(new SocialToken("PRIVATE-ACCESS"), Owner).Value!;
+
+        var opened = new RepurposingTokenProtector(Configured()).Open(sealedText, Owner, null);
+
+        Assert.Equal(SocialFailureCodes.EncryptionUnavailable, opened.ErrorCode);
+        Assert.Contains("key old", opened.Error, StringComparison.Ordinal);
+        Assert.Contains(RepurposingPlatformSettings.EncryptionKeyVariable, opened.Error, StringComparison.Ordinal);
+        Assert.Contains("connect the account again", opened.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_rotated_key_seals_new_tokens_while_the_old_one_still_opens_what_it_sealed()
+    {
+        var before = new RepurposingTokenProtector(Configured($"old:{Convert.ToBase64String(KeyB)}"));
+        var oldSealed = before.Seal(new SocialToken("PRIVATE-OLD"), Owner).Value!;
+
+        var after = new RepurposingTokenProtector(Configured($"new:{Convert.ToBase64String(KeyA)},old:{Convert.ToBase64String(KeyB)}"));
+
+        Assert.Equal("PRIVATE-OLD", after.Open(oldSealed, Owner, null).Value!.Reveal());
+        var newSealed = after.Seal(new SocialToken("PRIVATE-NEW"), Owner).Value!;
+        Assert.StartsWith("new.", newSealed, StringComparison.Ordinal);
+        Assert.Equal("PRIVATE-NEW", after.Open(newSealed, Owner, null).Value!.Reveal());
+    }
+
+    [Fact]
+    public void Without_keys_nothing_is_sealed_or_opened_and_the_settings_are_named()
+    {
+        var protector = new RepurposingTokenProtector(Unconfigured());
+
+        Assert.Equal(RepurposingFailureCodes.NotConfigured, protector.Seal(new SocialToken("PRIVATE"), Owner).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.NotConfigured, protector.Open("a.AAAA", Owner, null).ErrorCode);
+    }
+
+    // ----- The connect state -----
+
+    private static ConnectStateSigner Signer(Clock clock, RepurposingPlatformSettings? settings = null) => new(settings ?? Configured(), clock);
+
+    [Fact]
+    public void A_state_opens_for_its_own_workspace_and_platform_and_gives_the_verifier_whose_challenge_was_sent()
+    {
+        var clock = new Clock(Now);
+        var issued = Signer(clock).Issue(Tenant, SocialAccountPlatforms.YouTube, pkce: true).Value!;
+
+        var verifier = Signer(clock).Open(issued.State, Tenant, SocialAccountPlatforms.YouTube, pkce: true);
+
+        Assert.True(verifier.IsSuccess, verifier.Error);
+        Assert.Equal(43, verifier.Value!.Length);
+        Assert.Equal(issued.CodeChallenge, ConnectStateSigner.ChallengeOf(verifier.Value));
+        Assert.DoesNotContain(verifier.Value, issued.State, StringComparison.Ordinal);
+        Assert.DoesNotContain(verifier.Value, Encoding.UTF8.GetString(Base64Url.DecodeFromChars(issued.State.Split('.')[0])), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_state_started_before_a_restart_still_opens_because_it_is_signed_with_the_configured_key()
+    {
+        var clock = new Clock(Now);
+        var issued = new ConnectStateSigner(Configured(), clock).Issue(Tenant, SocialAccountPlatforms.Facebook, pkce: false).Value!;
+
+        var reopened = new ConnectStateSigner(Configured(), clock).Open(issued.State, Tenant, SocialAccountPlatforms.Facebook, pkce: false);
+
+        Assert.True(reopened.IsSuccess, reopened.Error);
+        Assert.Null(reopened.Value);
+        Assert.Null(issued.CodeChallenge);
+    }
+
+    [Fact]
+    public void An_altered_state_or_one_signed_with_another_key_is_refused_as_not_GeekAPIs()
+    {
+        var clock = new Clock(Now);
+        var issued = Signer(clock).Issue(Tenant, SocialAccountPlatforms.YouTube, pkce: true).Value!.State;
+        var otherKey = RepurposingPlatformSettings.From(Env([.. Everything(), (RepurposingPlatformSettings.StateKeyVariable, Convert.ToBase64String(KeyB))]));
+        var body = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(issued.Split('.')[0])).Replace(Tenant.ToString(), OtherTenant.ToString(), StringComparison.Ordinal);
+        var forged = $"{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(body))}.{issued.Split('.')[1]}";
+
+        foreach (var state in new[] { forged, issued + "x", "nonsense", "", issued.Split('.')[0] })
+        {
+            var opened = Signer(clock).Open(state, Tenant, SocialAccountPlatforms.YouTube, pkce: true);
+            Assert.Equal(RepurposingFailureCodes.InvalidRequest, opened.ErrorCode);
+            Assert.Contains("not one GeekAPI started", opened.Error, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, Signer(clock, otherKey).Open(issued, Tenant, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
+    }
+
+    [Fact]
+    public void A_state_past_its_fifteen_minutes_is_refused_as_expired()
+    {
+        var clock = new Clock(Now);
+        var issued = Signer(clock).Issue(Tenant, SocialAccountPlatforms.LinkedInMember, pkce: false).Value!.State;
+        clock.Now = Now + ConnectStateSigner.Lifetime + TimeSpan.FromSeconds(1);
+
+        var opened = Signer(clock).Open(issued, Tenant, SocialAccountPlatforms.LinkedInMember, pkce: false);
+
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, opened.ErrorCode);
+        Assert.Contains("expired", opened.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_state_started_from_another_workspace_is_refused_and_says_so()
+    {
+        var clock = new Clock(Now);
+        var issued = Signer(clock).Issue(OtherTenant, SocialAccountPlatforms.YouTube, pkce: true).Value!.State;
+
+        var opened = Signer(clock).Open(issued, Tenant, SocialAccountPlatforms.YouTube, pkce: true);
+
+        Assert.Equal(RepurposingFailureCodes.Forbidden, opened.ErrorCode);
+        Assert.Contains("another workspace", opened.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_state_started_for_another_platform_is_refused_and_names_it()
+    {
+        var clock = new Clock(Now);
+        var issued = Signer(clock).Issue(Tenant, SocialAccountPlatforms.Facebook, pkce: false).Value!.State;
+
+        var opened = Signer(clock).Open(issued, Tenant, SocialAccountPlatforms.Instagram, pkce: false);
+
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, opened.ErrorCode);
+        Assert.Contains("started for facebook", opened.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Without_the_state_key_no_state_is_issued_or_read()
+    {
+        var signer = Signer(new Clock(Now), Unconfigured());
+
+        Assert.Equal(RepurposingFailureCodes.NotConfigured, signer.Issue(Tenant, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.NotConfigured, signer.Open("x.y", Tenant, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
+    }
+
+    // ----- The sealed choice -----
+
+    private static readonly IReadOnlyList<ConnectOffer> TwoPages =
+    [
+        new(SocialAccountPlatforms.Facebook, "PAGE1", "Page One", new SocialToken("PRIVATE-PAGE-1"), null),
+        new(SocialAccountPlatforms.Facebook, "PAGE2", "Page Two", new SocialToken("PRIVATE-PAGE-2", Now.UtcDateTime.AddDays(60)),
+            new SocialToken("PRIVATE-REFRESH-2", Now.UtcDateTime.AddDays(365))),
+    ];
+
+    [Fact]
+    public void A_choice_opens_for_its_workspace_and_platform_with_every_offer_and_token_and_holds_no_token_in_the_clear()
+    {
+        var clock = new Clock(Now);
+        var sealedChoice = new ConnectChoiceSealer(Configured(), clock).Seal(Tenant, SocialAccountPlatforms.Facebook, TwoPages).Value!;
+
+        Assert.Equal(Now + ConnectChoiceSealer.Lifetime, sealedChoice.ExpiresAt);
+        Assert.DoesNotContain("PRIVATE", sealedChoice.Ticket, StringComparison.Ordinal);
+
+        var opened = new ConnectChoiceSealer(Configured(), clock).Open(sealedChoice.Ticket, Tenant, SocialAccountPlatforms.Facebook);
+        Assert.True(opened.IsSuccess, opened.Error);
+        Assert.Equal(new[] { "PAGE1", "PAGE2" }, opened.Value!.Select(o => o.PlatformAccountId));
+        Assert.Equal("PRIVATE-PAGE-1", opened.Value[0].AccessToken.Reveal());
+        Assert.Null(opened.Value[0].AccessToken.ExpiresAt);
+        Assert.Null(opened.Value[0].RefreshToken);
+        Assert.Equal(Now.UtcDateTime.AddDays(60), opened.Value[1].AccessToken.ExpiresAt);
+        Assert.Equal("PRIVATE-REFRESH-2", opened.Value[1].RefreshToken!.Reveal());
+        Assert.Equal(Now.UtcDateTime.AddDays(365), opened.Value[1].RefreshToken!.ExpiresAt);
+    }
+
+    [Fact]
+    public void A_choice_sealed_for_another_workspace_or_platform_or_altered_does_not_open()
+    {
+        var clock = new Clock(Now);
+        var sealer = new ConnectChoiceSealer(Configured(), clock);
+        var ticket = sealer.Seal(OtherTenant, SocialAccountPlatforms.Facebook, TwoPages).Value!.Ticket;
+        var bytes = Base64Url.DecodeFromChars(ticket);
+        bytes[20] ^= 0x01;
+
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, sealer.Open(ticket, Tenant, SocialAccountPlatforms.Facebook).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, sealer.Open(ticket, OtherTenant, SocialAccountPlatforms.Instagram).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, sealer.Open(Base64Url.EncodeToString(bytes), OtherTenant, SocialAccountPlatforms.Facebook).ErrorCode);
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, sealer.Open("not-a-ticket", OtherTenant, SocialAccountPlatforms.Facebook).ErrorCode);
+        Assert.True(sealer.Open(ticket, OtherTenant, SocialAccountPlatforms.Facebook).IsSuccess);
+    }
+
+    [Fact]
+    public void A_choice_made_after_fifteen_minutes_is_refused_as_expired()
+    {
+        var clock = new Clock(Now);
+        var sealer = new ConnectChoiceSealer(Configured(), clock);
+        var ticket = sealer.Seal(Tenant, SocialAccountPlatforms.Facebook, TwoPages).Value!.Ticket;
+        clock.Now = Now + ConnectChoiceSealer.Lifetime + TimeSpan.FromSeconds(1);
+
+        var opened = sealer.Open(ticket, Tenant, SocialAccountPlatforms.Facebook);
+
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, opened.ErrorCode);
+        Assert.Contains("expired", opened.Error, StringComparison.Ordinal);
+    }
+}

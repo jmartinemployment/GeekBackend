@@ -170,6 +170,38 @@ public sealed class RepurposingMediaTests
     {
         var signer = new MediaUploadTokenSigner(Unconfigured(), TimeProvider.System);
         Assert.Throws<InvalidOperationException>(() => signer.Create(Tenant, Guid.NewGuid(), "video/mp4", 10, Quota, "a.mp4"));
+        Assert.Throws<InvalidOperationException>(() => signer.CreateFetchAddress(Tenant, Guid.NewGuid()));
+    }
+
+    [Fact]
+    public async Task A_fetch_address_reads_one_file_for_an_hour_and_its_token_is_not_an_upload_token()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 2, 20, 0, 0, TimeSpan.Zero));
+        var media = Guid.NewGuid();
+        var fetch = new MediaUploadTokenSigner(Configured("https://media.site.test/"), time).CreateFetchAddress(Tenant, media);
+
+        Assert.Equal(new DateTimeOffset(2026, 12, 2, 21, 0, 0, TimeSpan.Zero), fetch.ExpiresAt);
+        Assert.StartsWith("https://media.site.test/m/", fetch.Address.AbsoluteUri, StringComparison.Ordinal);
+        var token = fetch.Address.AbsolutePath["/m/".Length..];
+        Assert.Equal(3, token.Split('.').Length);
+
+        var asUpload = await ValidateAsync(token, Key, time.GetUtcNow());
+        Assert.False(asUpload.IsValid);
+        var result = await new JsonWebTokenHandler { MapInboundClaims = false }.ValidateTokenAsync(token, new TokenValidationParameters
+        {
+            ValidIssuer = MediaUploadToken.Issuer,
+            ValidAudience = MediaFetchToken.Audience,
+            IssuerSigningKey = new ECDsaSecurityKey(ECDsa.Create(Key.ExportParameters(false))),
+            ValidAlgorithms = [MediaUploadToken.Algorithm],
+            ClockSkew = TimeSpan.Zero,
+            LifetimeValidator = (notBefore, expires, _, _) => notBefore <= time.GetUtcNow().UtcDateTime && time.GetUtcNow().UtcDateTime < expires,
+        });
+        Assert.True(result.IsValid, result.Exception?.Message);
+        var jwt = (JsonWebToken)result.SecurityToken;
+        Assert.Equal(Tenant.ToString("D"), jwt.GetClaim(MediaUploadToken.TenantClaim).Value);
+        Assert.Equal(media.ToString("D"), jwt.GetClaim(MediaUploadToken.MediaClaim).Value);
+        Assert.Equal(3600, jwt.GetPayloadValue<long>("exp") - jwt.GetPayloadValue<long>("iat"));
+        Assert.False(jwt.TryGetPayloadValue<string>(MediaUploadToken.ContentTypeClaim, out _));
     }
 
     // ----- The routes -----
@@ -417,7 +449,14 @@ public sealed class RepurposingMediaTests
             return Task.CompletedTask;
         }
 
-        public Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct) => throw new NotSupportedException();
+        /// <summary>Each held post change the screen was told of, in order; told from timer threads, so kept under a lock.</summary>
+        public List<(Guid Post, string Status)> Posts { get; } = [];
+
+        public Task HeldPostUpdatedAsync(Guid tenantId, Guid heldPostId, string status, CancellationToken ct)
+        {
+            lock (Posts) Posts.Add((heldPostId, status));
+            return Task.CompletedTask;
+        }
     }
 
     private static RepurposingMediaInternalController Internal(string? caller, Heard heard, References? references = null, bool tenantExists = true)

@@ -29,6 +29,7 @@ public static class RepurposingServiceRegistration
         services.AddScoped<IHeldPostStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
         services.AddScoped<IHeldPostSendingStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
         services.AddScoped<ISocialAccountStore>(sp => sp.GetRequiredService<HttpRepurposingRepository>());
+        Platforms.PlatformsServiceRegistration.AddRepurposingPlatforms(services, readEnvironment);
 
         services.AddSingleton(RepurposingRagAccess.From(readEnvironment));
         services.AddSingleton<RepurposeWorkQueue>();
@@ -48,6 +49,10 @@ public static class RepurposingServiceRegistration
         services.AddSingleton<RepurposeVpsWatchdog>();
         services.AddSingleton<IVpsWaitWatch>(sp => sp.GetRequiredService<RepurposeVpsWatchdog>());
         services.AddHostedService(sp => sp.GetRequiredService<RepurposeVpsWatchdog>());
+        services.AddSingleton(sp => Publishing.PublishSchedulerSettings.From(sp.GetRequiredService<RepurposeWorkerSettings>()));
+        services.AddSingleton<Publishing.RepurposingPublishScheduler>();
+        services.AddSingleton<Publishing.IPublishSchedule>(sp => sp.GetRequiredService<Publishing.RepurposingPublishScheduler>());
+        services.AddHostedService(sp => sp.GetRequiredService<Publishing.RepurposingPublishScheduler>());
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();

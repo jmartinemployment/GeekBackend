@@ -143,7 +143,8 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
 
         // Shared, so a disconnect (which deletes the account) waits for this schedule or this schedule waits for it.
         var account = await conn.QuerySingleOrDefaultAsync<AccountState>(new CommandDefinition("""
-            SELECT platform AS Platform, status AS Status, status_reason AS StatusReason
+            SELECT platform AS Platform, status AS Status, status_reason AS StatusReason,
+                   refresh_token IS NOT NULL AS Renewable, access_expires_at AS AccessExpiresAt
               FROM geek_repurposing.social_accounts
              WHERE id = @AccountId AND tenant_id = @tenantId
                FOR SHARE;
@@ -153,6 +154,12 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
             return Conflict<HeldPost>($"The account must be connected again: {account.StatusReason}");
         if (SocialAccountPlatforms.Network(account.Platform) != post.Platform)
             return Invalid<HeldPost>($"A {post.Platform} post is not sent through a {account.Platform} account.");
+        var scheduledFor = command.ScheduledFor.ToUniversalTime();
+        if (!account.Renewable && Utc(account.AccessExpiresAt) is { } accessEnds && scheduledFor >= accessEnds)
+            return Invalid<HeldPost>(
+                $"The account's access ends {accessEnds:yyyy-MM-dd HH:mm} UTC and {post.Platform} gave no way to renew it. Schedule the post before then, or connect the account again.");
+        var reel = HeldPostTypes.IsReel(post.PostType, post.Platform);
+        var lead = reel ? HeldPostTypes.ReelLead : TimeSpan.Zero;
 
         var row = await conn.QuerySingleOrDefaultAsync<HeldPostRow>(new CommandDefinition($"""
             UPDATE geek_repurposing.held_posts
@@ -164,10 +171,13 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
                    error_message = NULL
              WHERE id = @heldPostId
                AND tenant_id = @tenantId
-               AND @ScheduledFor > now()
+               AND @ScheduledFor > now() + @lead
             RETURNING {Columns};
-            """, new { tenantId, heldPostId, command.AccountId, ScheduledFor = command.ScheduledFor.ToUniversalTime() }, tx, cancellationToken: ct));
-        if (row is null) return Invalid<HeldPost>("That time has passed.");
+            """, new { tenantId, heldPostId, command.AccountId, ScheduledFor = scheduledFor, lead }, tx, cancellationToken: ct));
+        if (row is null)
+            return Invalid<HeldPost>(reel
+                ? $"A Reel is scheduled at least {HeldPostTypes.ReelLead.TotalMinutes:0} minutes ahead, so Meta has time to prepare it."
+                : "That time has passed.");
 
         await tx.CommitAsync(ct);
         return Result<HeldPost>.Success(row.ToModel());
@@ -289,5 +299,7 @@ public sealed class HeldPostRepository(IDbConnectionFactory db, ILogger<HeldPost
         public string Platform { get; init; } = "";
         public string Status { get; init; } = "";
         public string? StatusReason { get; init; }
+        public bool Renewable { get; init; }
+        public DateTime? AccessExpiresAt { get; init; }
     }
 }

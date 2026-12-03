@@ -198,28 +198,32 @@ public sealed partial class LinkedInClient
         using (response)
         {
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            JsonElement root = default;
-            var parsed = false;
+
+            // A refusal is named by its status and whichever fixed words its body carries (Describe reads them, and says the
+            // status alone when the body has none). Only a success has a body that must be read.
+            if (!response.IsSuccessStatusCode)
+                return Result<JsonElement>.Failure(Describe(response.StatusCode, body), CodeFor(response.StatusCode));
+
             try
             {
                 using var document = JsonDocument.Parse(body);
-                root = document.RootElement.Clone();
-                parsed = true;
+                return Result<JsonElement>.Success(document.RootElement.Clone());
             }
             catch (JsonException)
             {
+                return Result<JsonElement>.Failure(Unreadable(response, body), SocialFailureCodes.PlatformRejected);
             }
-
-            if (response.IsSuccessStatusCode)
-            {
-                return parsed
-                    ? Result<JsonElement>.Success(root)
-                    : Result<JsonElement>.Failure("LinkedIn answered with a body that is not JSON.", SocialFailureCodes.PlatformRejected);
-            }
-
-            return Result<JsonElement>.Failure(Describe(response.StatusCode, body), CodeFor(response.StatusCode));
         }
     }
+
+    /// <summary>
+    /// A success whose body is not JSON, named by what it was: its status, and its media type and length, or that it was empty. Never
+    /// its text, which can carry a person's name.
+    /// </summary>
+    private static string Unreadable(HttpResponseMessage response, string body) =>
+        body.Length == 0
+            ? $"LinkedIn answered HTTP {(int)response.StatusCode} with an empty body, not JSON."
+            : $"LinkedIn answered HTTP {(int)response.StatusCode} with {body.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)} characters of {response.Content.Headers.ContentType?.MediaType ?? "an unnamed type"}, not JSON.";
 
     /// <summary>The failure a status means. LinkedIn's Posts API lists 401 for a missing or bad token, 403 ACCESS_DENIED, 404, 429 and 5xx.</summary>
     public static string CodeFor(HttpStatusCode status) => status switch

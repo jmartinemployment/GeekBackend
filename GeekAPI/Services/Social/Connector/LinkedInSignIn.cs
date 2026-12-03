@@ -5,8 +5,12 @@ using GeekApplication.Results;
 
 namespace GeekAPI.Services.Social.Connector;
 
-/// <summary>What LinkedIn gave for a sign-in's code: the person's token, and the scopes granted (null when LinkedIn named none).</summary>
-public sealed record LinkedInGrant(SocialToken Token, IReadOnlyList<string>? Scopes);
+/// <summary>
+/// What LinkedIn gave for a sign-in's code: the person's token, the scopes granted (null when LinkedIn named none), and the refresh
+/// token LinkedIn returns to an app it has enabled for programmatic refresh (null when it returned none), with the expiry LinkedIn gave
+/// it in <c>refresh_token_expires_in</c>, or none when it gave none. GeekSocial does not keep the refresh token; Geek-Social-v2 does.
+/// </summary>
+public sealed record LinkedInGrant(SocialToken Token, IReadOnlyList<string>? Scopes, SocialToken? RefreshToken = null);
 
 /// <summary>
 /// LinkedIn's sign-in, the same for a company Page and for a profile: its own screen at
@@ -75,8 +79,26 @@ public sealed class LinkedInSignIn
 
         var scopes = StringOf(exchanged.Value, "scope")
             ?.Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var now = _clock.GetUtcNow().UtcDateTime;
         return Result<LinkedInGrant>.Success(
-            new LinkedInGrant(new SocialToken(accessToken, _clock.GetUtcNow().UtcDateTime.AddSeconds(seconds)), scopes));
+            new LinkedInGrant(new SocialToken(accessToken, now.AddSeconds(seconds)), scopes, RefreshTokenOf(exchanged.Value, now)));
+    }
+
+    /// <summary>
+    /// The refresh token in a token answer, or null when there is none. Its expiry is <c>refresh_token_expires_in</c> seconds from
+    /// <paramref name="now"/> when LinkedIn gives that as a positive number, and none otherwise: a refresh token is never refused for
+    /// a lifetime LinkedIn left out, because the access token beside it is the grant and stands on its own.
+    /// </summary>
+    public static SocialToken? RefreshTokenOf(JsonElement answer, DateTime now)
+    {
+        if (StringOf(answer, "refresh_token") is not { } refreshToken)
+            return null;
+
+        DateTime? expiresAt = answer.TryGetProperty("refresh_token_expires_in", out var lifetime) && lifetime.ValueKind == JsonValueKind.Number
+            && lifetime.TryGetInt64(out var seconds) && seconds > 0
+                ? now.AddSeconds(seconds)
+                : null;
+        return new SocialToken(refreshToken, expiresAt);
     }
 
     /// <summary>A property that is a string with something in it, or null.</summary>

@@ -3,6 +3,7 @@ using System.Text.Json;
 using GeekAPI.Controllers.Repurposing;
 using GeekAPI.Services.Repurposing;
 using GeekAPI.Services.Repurposing.Agents;
+using GeekAPI.Services.Repurposing.Publishing;
 using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Interfaces.Repurposing;
 using GeekApplication.Models.Repurposing;
@@ -16,7 +17,8 @@ namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
 /// The article is rendered by the one renderer, with its CTA as a closing link once the run has passed; a run from a published page
-/// writes none. A carousel draft comes back as the PDF the deck renderer makes; any other post is refused.
+/// writes none. A carousel draft comes back as the PDF the deck renderer makes; any other post is refused. A post scheduled is armed
+/// with the publish scheduler and one unscheduled is disarmed; a refusal arms nothing.
 /// </summary>
 public class RepurposingOutputRoutesTests
 {
@@ -53,8 +55,25 @@ public class RepurposingOutputRoutesTests
         public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid tenantId, Guid mediaId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
+    /// <summary>What the routes asked of the publish scheduler.</summary>
+    private sealed class Publishing : IPublishSchedule
+    {
+        public List<SenderHeldPost> Watched { get; } = [];
+        public List<Guid> Forgotten { get; } = [];
+        public bool SendsAll { get; set; } = true;
+
+        public bool Sends(string network, string postType) => SendsAll;
+
+        public void Watch(SenderHeldPost post) => Watched.Add(post);
+
+        public void Forget(Guid heldPostId) => Forgotten.Add(heldPostId);
+    }
+
     private sealed class OnePost(HeldPost post) : IHeldPostStore
     {
+        public Result<HeldPost>? ScheduleAnswer { get; set; }
+        public List<ScheduleHeldPostCommand> Scheduled { get; } = [];
+
         public Task<Result<HeldPost>> GetAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default) =>
             Task.FromResult(tenantId == post.TenantId && heldPostId == post.Id
                 ? Result<HeldPost>.Success(post)
@@ -62,15 +81,25 @@ public class RepurposingOutputRoutesTests
         public Task<Result<IReadOnlyList<HeldPost>>> ListAsync(Guid tenantId, string? status, int limit, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<HeldPost>> UpdateDraftAsync(Guid tenantId, Guid heldPostId, UpdateHeldPostDraftCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<HeldPost>> ScheduleAsync(Guid tenantId, Guid heldPostId, ScheduleHeldPostCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<HeldPost>> UnscheduleAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<HeldPost>> ScheduleAsync(Guid tenantId, Guid heldPostId, ScheduleHeldPostCommand command, CancellationToken ct = default)
+        {
+            Scheduled.Add(command);
+            return Task.FromResult(ScheduleAnswer ?? (tenantId == post.TenantId && heldPostId == post.Id
+                ? Result<HeldPost>.Success(post with { Status = HeldPostStatuses.Scheduled, AccountId = command.AccountId, ScheduledFor = command.ScheduledFor })
+                : Result<HeldPost>.Failure("No post has that id.", RepurposingFailureCodes.NotFound)));
+        }
+
+        public Task<Result<HeldPost>> UnscheduleAsync(Guid tenantId, Guid heldPostId, CancellationToken ct = default) =>
+            Task.FromResult(tenantId == post.TenantId && heldPostId == post.Id
+                ? Result<HeldPost>.Success(post with { Status = HeldPostStatuses.Draft })
+                : Result<HeldPost>.Failure("No post has that id.", RepurposingFailureCodes.NotFound));
     }
 
-    private static RepurposingController Controller(RepurposeWorkflow? workflow = null, HeldPost? post = null)
+    private static RepurposingController Controller(RepurposeWorkflow? workflow = null, HeldPost? post = null, OnePost? posts = null, Publishing? publishing = null)
     {
         var controller = new RepurposingController(
-            new OneTenant(), new OneWorkflow(workflow ?? Workflow(RepurposeOutputs())), null!, null!, new OnePost(post ?? Carousel()), null!,
-            RepurposingRagAccess.From(_ => null), Options.Create(new CompanyProfileOptions()));
+            new OneTenant(), new OneWorkflow(workflow ?? Workflow(RepurposeOutputs())), null!, null!, posts ?? new OnePost(post ?? Carousel()), null!,
+            RepurposingRagAccess.From(_ => null), Options.Create(new CompanyProfileOptions()), publishing ?? new Publishing());
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", Owner.ToString())], "test")) },
@@ -145,5 +174,37 @@ public class RepurposingOutputRoutesTests
 
         var post = Carousel(HeldPostTypes.AuthorityPost);
         Assert.Equal(400, StatusOf(await Controller(post: post).CarouselPdf(post.Id, default)));
+    }
+
+    [Fact]
+    public async Task A_scheduled_post_is_armed_one_unscheduled_is_disarmed_and_a_refusal_arms_nothing()
+    {
+        var carousel = Carousel();
+        var posts = new OnePost(carousel);
+        var publishing = new Publishing();
+        var account = Guid.NewGuid();
+        var at = DateTimeOffset.UtcNow.AddHours(3);
+        var controller = Controller(posts: posts, publishing: publishing);
+
+        Assert.IsType<OkObjectResult>(await controller.ScheduleHeldPost(carousel.Id, new(account, at), default));
+        var watched = Assert.Single(publishing.Watched);
+        Assert.Equal((carousel.Id, HeldPostStatuses.Scheduled, at), (watched.Id, watched.Status, watched.ScheduledFor));
+        Assert.Equal(new ScheduleHeldPostCommand(account, at), Assert.Single(posts.Scheduled));
+
+        Assert.IsType<OkObjectResult>(await controller.UnscheduleHeldPost(carousel.Id, default));
+        Assert.Equal([carousel.Id], publishing.Forgotten);
+
+        Assert.Equal(400, StatusOf(await controller.ScheduleHeldPost(carousel.Id, new(null, at), default)));
+        Assert.Equal(400, StatusOf(await controller.ScheduleHeldPost(carousel.Id, new(account, null), default)));
+        posts.ScheduleAnswer = Result<HeldPost>.Failure("A Reel is scheduled at least 30 minutes ahead, so Meta has time to prepare it.", RepurposingFailureCodes.InvalidRequest);
+        Assert.Equal(400, StatusOf(await controller.ScheduleHeldPost(carousel.Id, new(account, at), default)));
+        posts.ScheduleAnswer = null;
+        Assert.Equal(404, StatusOf(await controller.ScheduleHeldPost(Guid.NewGuid(), new(account, at), default)));
+        publishing.SendsAll = false;
+        Assert.Equal(400, StatusOf(await controller.ScheduleHeldPost(carousel.Id, new(account, at), default)));
+        Assert.Equal(2, posts.Scheduled.Count);
+        Assert.Equal(404, StatusOf(await controller.UnscheduleHeldPost(Guid.NewGuid(), default)));
+        Assert.Single(publishing.Watched);
+        Assert.Single(publishing.Forgotten);
     }
 }

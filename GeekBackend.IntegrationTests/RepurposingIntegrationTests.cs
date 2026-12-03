@@ -433,6 +433,33 @@ public sealed class RepurposingIntegrationTests
     }
 
     [Fact]
+    public async Task A_reel_is_scheduled_half_an_hour_ahead_and_an_account_that_cannot_renew_only_before_its_access_ends()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await SqlMigrationTestHelper.ApplyAsync();
+        var tenant = await NewTenantAsync();
+        var posts = await DraftsAsync(tenant, LinkedInPost(),
+            new NewHeldPost(HeldPostPlatforms.Instagram, HeldPostTypes.ShortVideo, null, "A Reel.", Guid.NewGuid(), null, null));
+        var post = posts.Single(p => p.Platform == HeldPostPlatforms.LinkedIn);
+        var reel = posts.Single(p => p.Platform == HeldPostPlatforms.Instagram);
+        var instagram = await ConnectedAsync(tenant, SocialAccountPlatforms.Instagram);
+        var accessEnds = DateTimeOffset.UtcNow.AddHours(2);
+        var linkedIn = await Accounts().ConnectAsync(tenant, new ConnectSocialAccountCommand(
+            SocialAccountPlatforms.LinkedInMember, Guid.NewGuid().ToString("N"), "No renewal", "cipher-access", null, accessEnds, null));
+        Assert.True(linkedIn.IsSuccess, linkedIn.Error);
+
+        var soon = await HeldPosts().ScheduleAsync(tenant, reel.Id, new(instagram.Id, DateTimeOffset.UtcNow.AddMinutes(20)));
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, soon.ErrorCode);
+        Assert.StartsWith("A Reel is scheduled at least 30 minutes ahead", soon.Error, StringComparison.Ordinal);
+        Assert.True((await HeldPosts().ScheduleAsync(tenant, reel.Id, new(instagram.Id, DateTimeOffset.UtcNow.AddMinutes(40)))).IsSuccess);
+
+        var late = await HeldPosts().ScheduleAsync(tenant, post.Id, new(linkedIn.Value!.Id, accessEnds.AddMinutes(1)));
+        Assert.Equal(RepurposingFailureCodes.InvalidRequest, late.ErrorCode);
+        Assert.StartsWith("The account's access ends", late.Error, StringComparison.Ordinal);
+        Assert.True((await HeldPosts().ScheduleAsync(tenant, post.Id, new(linkedIn.Value.Id, accessEnds.AddMinutes(-10)))).IsSuccess);
+    }
+
+    [Fact]
     public async Task A_platform_account_belongs_to_one_tenant_and_a_disconnect_returns_its_scheduled_posts_to_draft()
     {
         if (!IntegrationTestConfig.IsDatabaseConfigured) return;
