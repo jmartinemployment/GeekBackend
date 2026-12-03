@@ -53,7 +53,13 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             : Result<CateringJob>.Success(job);
     }
 
-    public async Task<Result<CateringJob>> CreatePhoneJobAsync(CateringEventCommand command, CancellationToken ct = default)
+    public Task<Result<CateringJob>> CreatePhoneJobAsync(CateringEventCommand command, CancellationToken ct = default) =>
+        CreateFulfillmentAsync(command, CateringChannels.Phone, "Phone order.", ct);
+
+    public Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default) =>
+        CreateFulfillmentAsync(command, CateringChannels.Storefront, "Storefront order.", ct);
+
+    private async Task<Result<CateringJob>> CreateFulfillmentAsync(CateringEventCommand command, string channel, string summary, CancellationToken ct)
     {
         var error = ValidateEvent(command, requireContact: false);
         if (error is not null)
@@ -79,7 +85,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             BookingId = booking.Id,
             AccountId = people.AccountId,
             ContactId = people.ContactId,
-            Channel = CateringChannels.Phone,
+            Channel = channel,
             ServiceStyle = command.ServiceStyle,
             GuestCount = command.GuestCount,
             Venue = command.Venue.Trim(),
@@ -100,7 +106,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             Id = Guid.NewGuid(),
             FulfillmentId = fulfillment.Id,
             Revision = 1,
-            Summary = "Phone order.",
+            Summary = summary,
             CreatedAt = now,
         });
         await db.SaveChangesAsync(ct);
@@ -363,6 +369,150 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         }
 
         return CateringConfirmWrite.Ok((await LoadJobAsync(fulfillment.Id, ct))!);
+    }
+
+    public async Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CancellationToken ct = default)
+    {
+        var lead = await db.Leads.AsNoTracking().FirstOrDefaultAsync(x => x.Id == leadId, ct);
+        if (lead is null)
+            return Result<CateringProposalLink>.Failure("That quote does not exist.", CateringFailureCodes.NotFound);
+        var draft = await db.ProposalVersions.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.BookingId == lead.BookingId && x.Status == CateringProposalStatuses.Draft, ct);
+        if (draft is null)
+            return Result<CateringProposalLink>.Failure("This quote has no draft to send.", CateringFailureCodes.InvalidRequest);
+
+        var token = CateringProposalLinks.NewToken();
+        var now = DateTime.UtcNow;
+        var open = await db.ProposalLinks
+            .Where(x => x.ProposalVersionId == draft.Id && x.RevokedAt == null)
+            .ToListAsync(ct);
+        foreach (var row in open)
+            row.RevokedAt = now;
+        db.ProposalLinks.Add(new CateringProposalLinkRow
+        {
+            Id = Guid.NewGuid(),
+            ProposalVersionId = draft.Id,
+            TokenHash = CateringProposalLinks.Hash(token),
+            CreatedAt = now,
+        });
+        await db.SaveChangesAsync(ct);
+        return Result<CateringProposalLink>.Success(new CateringProposalLink(token, draft.Id, draft.VersionNumber));
+    }
+
+    public async Task<Result<CateringPublicProposal>> OpenProposalAsync(string token, CancellationToken ct = default)
+    {
+        var proposal = await LoadPublicAsync(token, ct);
+        return proposal is null
+            ? Result<CateringPublicProposal>.Failure("That link does not exist.", CateringFailureCodes.NotFound)
+            : Result<CateringPublicProposal>.Success(proposal);
+    }
+
+    public async Task<CateringAcceptWrite> AcceptProposalAsync(string token, uint bookingVersion, CancellationToken ct = default)
+    {
+        var hash = CateringProposalLinks.Hash(token);
+        var link = await db.ProposalLinks.AsNoTracking().FirstOrDefaultAsync(x => x.TokenHash == hash, ct);
+        if (link is null)
+            return CateringAcceptWrite.Fail("That link does not exist.", CateringFailureCodes.NotFound);
+        var draft = await db.ProposalVersions.FirstOrDefaultAsync(x => x.Id == link.ProposalVersionId, ct);
+        if (draft is null)
+            return CateringAcceptWrite.Fail("That link does not exist.", CateringFailureCodes.NotFound);
+        var refusal = CateringProposalLinks.Refusal(link.RevokedAt is not null, draft.Status);
+        if (refusal is not null)
+            return CateringAcceptWrite.Fail(refusal, CateringFailureCodes.InvalidRequest);
+
+        var booking = await db.Bookings.FirstAsync(x => x.Id == draft.BookingId, ct);
+        var lines = await db.ProposalLines.AsNoTracking().Where(x => x.ProposalVersionId == draft.Id).OrderBy(x => x.SortOrder).ToListAsync(ct);
+        db.Entry(booking).Property(x => x.Version).OriginalValue = bookingVersion;
+        draft.Status = CateringProposalStatuses.Confirmed;
+        var now = DateTime.UtcNow;
+        var fulfillment = new CateringFulfillmentRow
+        {
+            Id = Guid.NewGuid(),
+            LocationId = booking.LocationId,
+            BookingId = booking.Id,
+            AccountId = booking.AccountId,
+            ContactId = booking.ContactId,
+            SourceProposalVersionId = draft.Id,
+            Channel = CateringChannels.Proposal,
+            ServiceStyle = draft.ServiceStyle,
+            GuestCount = draft.GuestCount,
+            Venue = draft.Venue,
+            DietaryNotes = draft.DietaryNotes,
+            KitchenReadyAt = draft.KitchenReadyAt,
+            DriverPickupAt = draft.DriverPickupAt,
+            DeliverByAt = draft.DeliverByAt,
+            ServeEndAt = draft.ServeEndAt,
+            Status = CateringJobStatuses.Confirmed,
+            Revision = 1,
+            CreatedAt = now,
+        };
+        db.Fulfillments.Add(fulfillment);
+        foreach (var line in lines)
+        {
+            db.FulfillmentLines.Add(new CateringFulfillmentLineRow
+            {
+                Id = Guid.NewGuid(),
+                FulfillmentId = fulfillment.Id,
+                CateringItemId = line.CateringItemId,
+                Name = line.Name,
+                PricingMode = line.PricingMode,
+                Servings = line.Servings,
+                Quantity = line.Quantity,
+                UnitPriceCents = line.UnitPriceCents,
+                SortOrder = line.SortOrder,
+            });
+        }
+        db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
+        {
+            Id = Guid.NewGuid(),
+            FulfillmentId = fulfillment.Id,
+            Revision = 1,
+            Summary = $"Accepted from proposal version {draft.VersionNumber}.",
+            CreatedAt = now,
+        });
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await LoadPublicAsync(token, ct);
+            return current is null
+                ? CateringAcceptWrite.Fail("That link does not exist.", CateringFailureCodes.NotFound)
+                : CateringAcceptWrite.Stale(current);
+        }
+
+        return CateringAcceptWrite.Ok((await LoadJobAsync(fulfillment.Id, ct))!);
+    }
+
+    private async Task<CateringPublicProposal?> LoadPublicAsync(string token, CancellationToken ct)
+    {
+        var hash = CateringProposalLinks.Hash(token);
+        var link = await db.ProposalLinks.AsNoTracking().FirstOrDefaultAsync(x => x.TokenHash == hash, ct);
+        if (link is null) return null;
+        var version = await db.ProposalVersions.AsNoTracking().FirstOrDefaultAsync(x => x.Id == link.ProposalVersionId, ct);
+        if (version is null) return null;
+        var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == version.BookingId, ct);
+        var lines = await db.ProposalLines.AsNoTracking()
+            .Where(x => x.ProposalVersionId == version.Id)
+            .OrderBy(x => x.SortOrder)
+            .ToListAsync(ct);
+        return new CateringPublicProposal(
+            version.Id,
+            version.VersionNumber,
+            version.Status,
+            CateringProposalLinks.Refusal(link.RevokedAt is not null, version.Status),
+            version.GuestCount,
+            version.ServiceStyle,
+            version.Venue,
+            version.DietaryNotes,
+            version.KitchenReadyAt,
+            version.DriverPickupAt,
+            version.DeliverByAt,
+            version.ServeEndAt,
+            booking.Version,
+            lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList());
     }
 
     private async Task<CateringJob?> LoadJobAsync(Guid id, CancellationToken ct)

@@ -15,6 +15,9 @@ public interface ICateringJobStore
 
     Task<Result<CateringJob>> CreatePhoneJobAsync(CateringEventCommand command, CancellationToken ct = default);
 
+    /// <summary>A guest checkout. Same fulfillment as a phone order, with channel storefront, and no account required.</summary>
+    Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default);
+
     Task<CateringJobWrite> UpdateJobAsync(Guid id, uint version, UpdateCateringJobCommand command, CancellationToken ct = default);
 
     Task<Result<IReadOnlyList<CateringQuoteSummary>>> ListQuotesAsync(CancellationToken ct = default);
@@ -27,4 +30,12 @@ public interface ICateringJobStore
 
     /// <summary>Turns the current draft into a fulfillment. The lead stays off the default jobs board until this succeeds.</summary>
     Task<CateringConfirmWrite> ConfirmQuoteAsync(Guid leadId, uint version, CancellationToken ct = default);
+
+    /// <summary>Mints a 256-bit token for the current draft and revokes any earlier link for that version.</summary>
+    Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CancellationToken ct = default);
+
+    Task<Result<CateringPublicProposal>> OpenProposalAsync(string token, CancellationToken ct = default);
+
+    /// <summary><paramref name="bookingVersion"/> is the booking xmin. A stale value returns the current proposal.</summary>
+    Task<CateringAcceptWrite> AcceptProposalAsync(string token, uint bookingVersion, CancellationToken ct = default);
 }

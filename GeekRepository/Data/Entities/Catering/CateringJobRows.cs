@@ -24,6 +24,15 @@ public sealed class CateringAccountContactRow
     public Guid ContactId { get; set; }
 }
 
+public sealed class CateringProposalLinkRow
+{
+    public Guid Id { get; set; }
+    public Guid ProposalVersionId { get; set; }
+    public byte[] TokenHash { get; set; } = [];
+    public DateTime? RevokedAt { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
 public sealed class CateringBookingRow
 {
     public Guid Id { get; set; }

@@ -36,6 +36,16 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Created($"/repo/catering/jobs/{result.Value.Id}", result.Value);
     }
 
+    [HttpPost("jobs/storefront")]
+    public async Task<IActionResult> CreateStorefrontJob([FromBody] CateringEventCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("An order is required.");
+        var result = await store.CreateStorefrontJobAsync(command, ct);
+        if (!result.IsSuccess) return ToAction(result);
+        SetEtag(result.Value!.Version);
+        return Created($"/repo/catering/jobs/{result.Value.Id}", result.Value);
+    }
+
     [HttpPut("jobs/{id:guid}")]
     public async Task<IActionResult> UpdateJob(Guid id, [FromBody] UpdateCateringJobCommand? command, CancellationToken ct)
     {
@@ -107,6 +117,38 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         }
         if (!write.IsSuccess)
             return ToAction(Result<CateringJob>.Failure(write.Error ?? "The quote confirmation failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Job!.Version);
+        return Created($"/repo/catering/jobs/{write.Job.Id}", write.Job);
+    }
+
+    [HttpPost("quotes/{id:guid}/links")]
+    public async Task<IActionResult> SendLink(Guid id, CancellationToken ct)
+    {
+        var result = await store.SendProposalLinkAsync(id, ct);
+        return result.IsSuccess ? Ok(result.Value) : ToAction(result);
+    }
+
+    [HttpPost("proposals/open")]
+    public async Task<IActionResult> OpenProposal([FromBody] CateringOpenCommand? command, CancellationToken ct)
+    {
+        if (command is null || string.IsNullOrWhiteSpace(command.Token)) return BadRequest("A link is required.");
+        var result = await store.OpenProposalAsync(command.Token, ct);
+        if (result.IsSuccess) SetEtag(result.Value!.BookingVersion);
+        return ToAction(result);
+    }
+
+    [HttpPost("proposals/accept")]
+    public async Task<IActionResult> AcceptProposal([FromBody] CateringAcceptCommand? command, CancellationToken ct)
+    {
+        if (command is null || string.IsNullOrWhiteSpace(command.Token)) return BadRequest("A link is required.");
+        var write = await store.AcceptProposalAsync(command.Token, command.BookingVersion, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Current is not null)
+        {
+            SetEtag(write.Current.BookingVersion);
+            return Conflict(write.Current);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringJob>.Failure(write.Error ?? "The proposal was not accepted.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
         SetEtag(write.Job!.Version);
         return Created($"/repo/catering/jobs/{write.Job.Id}", write.Job);
     }

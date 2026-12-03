@@ -6,7 +6,7 @@ namespace GeekRepository.Data;
 
 /// <summary>
 /// The geek_catering schema, served to GeekAPI through repo/catering/*.
-/// No EF migrations: Migrations/Sql/0103 and 0104 create it, like geek_crm.
+/// No EF migrations: Migrations/Sql/0103, 0104, and 0106 create it, like geek_crm.
 /// </summary>
 public sealed class CateringDbContext(DbContextOptions<CateringDbContext> options) : DbContext(options)
 {
@@ -24,6 +24,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringFulfillmentRow> Fulfillments => Set<CateringFulfillmentRow>();
     public DbSet<CateringFulfillmentLineRow> FulfillmentLines => Set<CateringFulfillmentLineRow>();
     public DbSet<CateringFulfillmentRevisionRow> FulfillmentRevisions => Set<CateringFulfillmentRevisionRow>();
+    public DbSet<CateringProposalLinkRow> ProposalLinks => Set<CateringProposalLinkRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -94,6 +95,12 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.ToTable("fulfillment_revisions", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.FulfillmentId, x.Revision }).IsUnique();
+        });
+        modelBuilder.Entity<CateringProposalLinkRow>(e =>
+        {
+            e.ToTable("proposal_links", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.TokenHash).IsUnique();
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

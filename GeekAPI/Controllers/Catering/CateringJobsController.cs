@@ -111,6 +111,13 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
     }
 
+    [HttpPost("quotes/{id:guid}/send")]
+    public async Task<IActionResult> SendQuote(Guid id, CancellationToken ct)
+    {
+        var result = await store.SendProposalLinkAsync(id, ct);
+        return result.IsSuccess ? Ok(result.Value) : ToAction(result);
+    }
+
     private bool TryIfMatch(out uint version)
     {
         version = 0;

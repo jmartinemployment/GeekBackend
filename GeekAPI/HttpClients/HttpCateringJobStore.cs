@@ -31,6 +31,9 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringJob>> CreatePhoneJobAsync(CateringEventCommand command, CancellationToken ct = default) =>
         Send<CateringJob>(HttpMethod.Post, "repo/catering/jobs", command, null, ct);
 
+    public Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default) =>
+        Send<CateringJob>(HttpMethod.Post, "repo/catering/jobs/storefront", command, null, ct);
+
     public Task<CateringJobWrite> UpdateJobAsync(Guid id, uint version, UpdateCateringJobCommand command, CancellationToken ct = default) =>
         SendWrite<CateringJob, CateringJobWrite>(HttpMethod.Put, $"repo/catering/jobs/{id}", command, version, CateringJobWrite.Ok, CateringJobWrite.Stale, CateringJobWrite.Fail, ct);
 
@@ -60,6 +63,28 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
         return TryDeserialize<CateringJob>(response.Body, out var job) && job is not null
             ? CateringConfirmWrite.Ok(job)
             : CateringConfirmWrite.Fail("GeekRepository answered a body that did not parse.", CateringFailureCodes.StoreUnavailable);
+    }
+
+    public Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CancellationToken ct = default) =>
+        Send<CateringProposalLink>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/links", null, null, ct);
+
+    public Task<Result<CateringPublicProposal>> OpenProposalAsync(string token, CancellationToken ct = default) =>
+        Send<CateringPublicProposal>(HttpMethod.Post, "repo/catering/proposals/open", new CateringOpenCommand(token), null, ct);
+
+    public async Task<CateringAcceptWrite> AcceptProposalAsync(string token, uint bookingVersion, CancellationToken ct = default)
+    {
+        var response = await SendRaw(HttpMethod.Post, "repo/catering/proposals/accept", new CateringAcceptCommand(token, bookingVersion), null, ct);
+        if (response.Error is not null)
+            return CateringAcceptWrite.Fail(response.Error, response.Code ?? CateringFailureCodes.StoreUnavailable);
+        if (response.Status == HttpStatusCode.Conflict)
+        {
+            return TryDeserialize<CateringPublicProposal>(response.Body, out var current) && current is not null
+                ? CateringAcceptWrite.Stale(current)
+                : CateringAcceptWrite.Fail("The booking changed. Reload the link and try again.", CateringFailureCodes.Conflict);
+        }
+        return TryDeserialize<CateringJob>(response.Body, out var job) && job is not null
+            ? CateringAcceptWrite.Ok(job)
+            : CateringAcceptWrite.Fail("GeekRepository answered a body that did not parse.", CateringFailureCodes.StoreUnavailable);
     }
 
     private async Task<Result<T>> Send<T>(HttpMethod method, string path, object? body, uint? version, CancellationToken ct)

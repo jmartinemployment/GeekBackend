@@ -42,7 +42,7 @@ public class ApiKeyMiddleware
     public async Task InvokeAsync(HttpContext context)
     {
         var normalizedPath = NormalizePath(context.Request.Path.Value);
-        if (PublicPaths.Contains(normalizedPath) || IsPublicBlogRead(context))
+        if (PublicPaths.Contains(normalizedPath) || IsPublicBlogRead(context) || IsPublicCatering(normalizedPath))
         {
             await _next(context);
             return;
@@ -250,6 +250,9 @@ public class ApiKeyMiddleware
             context.User = new ClaimsPrincipal(identity);
         }
     }
+
+    private static bool IsPublicCatering(string path) =>
+        path.StartsWith("/api/catering/public/", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsPublicBlogRead(HttpContext context)
     {

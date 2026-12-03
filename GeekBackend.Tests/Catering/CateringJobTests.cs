@@ -64,6 +64,40 @@ public class CateringJobTests
         Assert.Equal(CateringProposalStatuses.All, Listed("ck_proposal_versions_status"));
     }
 
+    [Theory]
+    [InlineData(true, "draft", "This link has been revoked.")]
+    [InlineData(false, "superseded", "This link is for an older version.")]
+    [InlineData(false, "confirmed", "This link can no longer be accepted.")]
+    [InlineData(false, "cancelled", "This link can no longer be accepted.")]
+    public void A_link_is_refused_when_it_is_revoked_or_the_version_was_not_sent(bool revoked, string status, string expected)
+    {
+        Assert.Equal(expected, CateringProposalLinks.Refusal(revoked, status));
+    }
+
+    [Fact]
+    public void A_draft_link_can_be_accepted_and_the_token_is_256_bits()
+    {
+        Assert.Null(CateringProposalLinks.Refusal(false, CateringProposalStatuses.Draft));
+        var token = CateringProposalLinks.NewToken();
+        Assert.Equal(43, token.Length);
+        Assert.Equal(32, CateringProposalLinks.Hash(token).Length);
+        Assert.DoesNotContain('+', token);
+        Assert.DoesNotContain('/', token);
+    }
+
+    [Fact]
+    public void Proposal_links_store_a_hash_and_not_a_row_version_column()
+    {
+        var sql = Regex.Replace(
+            File.ReadAllText(Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0106_geek_catering_proposal_links.sql"))),
+            @"--[^\n]*",
+            string.Empty);
+        Assert.Contains("proposal_links", sql, StringComparison.Ordinal);
+        Assert.Contains("token_hash", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("xmin", sql, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void Booking_proposal_and_fulfillment_versions_are_xmin_and_not_columns()
     {
