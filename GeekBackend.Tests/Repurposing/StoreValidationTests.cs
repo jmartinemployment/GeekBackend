@@ -229,6 +229,7 @@ public sealed class StoreValidationTests
         Post(PostPlatforms.LinkedIn, PostTypes.ShortScript),
         Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf),
         Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, slides: EmptyObject),
+        Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, slides: EmptyArray),
         Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, slides: EmptyArray),
         Post(PostPlatforms.YouTube, PostTypes.ShortVideo),
         Post(PostPlatforms.YouTube, PostTypes.ShortVideo, media: Guid.Empty),
@@ -330,6 +331,14 @@ public sealed class StoreValidationTests
     [Fact]
     public Task An_edit_gives_slides_as_an_array() =>
         AssertInvalid(Drafts().UpdateAsync(Workspace, Guid.NewGuid(), new UpdateDraftCommand(null, "Text.", EmptyObject)));
+
+    [Fact]
+    public Task An_edit_names_no_empty_pdf() =>
+        AssertInvalid(Drafts().UpdateAsync(Workspace, Guid.NewGuid(), new UpdateDraftCommand(null, "Text.", EmptyArray, PdfMediaId: Guid.Empty)));
+
+    [Fact]
+    public Task An_edit_names_a_new_pdf_only_with_the_slides_it_was_drawn_from() =>
+        AssertInvalid(Drafts().UpdateAsync(Workspace, Guid.NewGuid(), new UpdateDraftCommand(null, "Text.", null, PdfMediaId: Media)));
 
     [Fact]
     public Task An_edits_title_is_at_most_255_characters() =>
@@ -452,6 +461,7 @@ public sealed class StoreValidationTests
         LinkedInPost() with { CarouselSlides = EmptyArray },
         LinkedInPost() with { PostType = PostTypes.CarouselPdf },
         LinkedInPost() with { PostType = PostTypes.CarouselPdf, CarouselSlides = EmptyObject },
+        LinkedInPost() with { PostType = PostTypes.CarouselPdf, CarouselSlides = EmptyArray },
         LinkedInPost() with { Hashtags = AString },
         LinkedInPost() with { MediaId = Guid.Empty },
         Short(new YouTubeSettings(YouTubePrivacies.Public, false, false)) with { MediaId = null },
@@ -689,9 +699,29 @@ public sealed class StoreValidationTests
     public Task Files_ai_made_are_recorded_one_to_fifty_at_a_time_each_named_once_and_plainly(RecordMadeMediaCommand command) =>
         AssertInvalid(Staged().RecordMadeAsync(Workspace, command));
 
+    public static TheoryData<RecordDrawnMediaCommand> BadDrawn => new()
+    {
+        new RecordDrawnMediaCommand(Guid.Empty, Workflow, MediaFileKinds.Pdf, "Shorter close.pdf", "application/pdf"),
+        new RecordDrawnMediaCommand(Media, Guid.Empty, MediaFileKinds.Pdf, "Shorter close.pdf", "application/pdf"),
+        new RecordDrawnMediaCommand(Media, Workflow, "deck", "Shorter close.pdf", "application/pdf"),
+        new RecordDrawnMediaCommand(Media, Workflow, MediaFileKinds.Pdf, " ", "application/pdf"),
+        new RecordDrawnMediaCommand(Media, Workflow, MediaFileKinds.Pdf, "Shorter\u0001close.pdf", "application/pdf"),
+        new RecordDrawnMediaCommand(Media, Workflow, MediaFileKinds.Pdf, "Shorter close.pdf", " "),
+    };
+
+    [Theory]
+    [MemberData(nameof(BadDrawn))]
+    public Task A_file_geekapi_drew_is_recorded_only_with_its_id_a_run_if_any_its_kind_and_a_plain_name_and_type(RecordDrawnMediaCommand command) =>
+        AssertInvalid(Staged().RecordDrawnAsync(Workspace, command));
+
     [Fact]
     public async Task Each_call_on_one_staged_file_names_its_workspace_and_the_file()
     {
+        await AssertInvalid(Staged().RecordDrawnAsync(Guid.Empty, new RecordDrawnMediaCommand(Media, null, MediaFileKinds.Pdf, "Shorter close.pdf", "application/pdf")));
+        await AssertInvalid(Staged().RecordDrawnAsync(Workspace, null!));
+        await AssertInvalid(Staged().DiscardDrawnAsync(Guid.Empty, Media));
+        await AssertInvalid(Staged().DiscardDrawnAsync(Workspace, Guid.Empty));
+
         foreach (var (workspace, media) in new[] { (Guid.Empty, Media), (Workspace, Guid.Empty) })
         {
             await AssertInvalid(Staged().GetAsync(workspace, media));

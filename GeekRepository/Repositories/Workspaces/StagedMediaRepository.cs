@@ -132,15 +132,69 @@ public sealed partial class StagedMediaRepository(IDbConnectionFactory db, ILogg
         }
     }
 
-    public async Task<Result<StagedMedia>> MarkStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default)
+    public async Task<Result<StagedMedia>> RecordDrawnAsync(Guid workspaceId, RecordDrawnMediaCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<StagedMedia>("A workspace is required.");
+        if (command is null) return Invalid<StagedMedia>("A file is required.");
+        if (command.MediaId == Guid.Empty) return Invalid<StagedMedia>("A file's id is required.");
+        if (command.RunId == Guid.Empty) return Invalid<StagedMedia>("A run's id cannot be empty.");
+        if (FileProblem(command.Kind, command.Name, command.ContentType) is { } problem) return Invalid<StagedMedia>(problem);
+
+        try
+        {
+            await using var conn = await OpenAsync(db, ct);
+            var row = await conn.QuerySingleAsync<MediaRow>(new CommandDefinition($"""
+                INSERT INTO content_creator.media (id, workspace_id, kind, origin, run_id, name, content_type)
+                VALUES (@MediaId, @workspaceId, @Kind, 'ai', @RunId, @Name, @ContentType)
+                RETURNING {Columns};
+                """,
+                new { workspaceId, command.MediaId, command.RunId, command.Kind, command.Name, command.ContentType }, cancellationToken: ct));
+            return Result<StagedMedia>.Success(row.ToModel());
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            LogAlreadyRecorded(command.MediaId, workspaceId);
+            return Conflict<StagedMedia>("A file with that id is already recorded.");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+        {
+            return NotFound<StagedMedia>("No workspace, or no run of this workspace, has that id.");
+        }
+    }
+
+    public async Task<Result<StagedMedia>> DiscardDrawnAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default)
     {
         if (workspaceId == Guid.Empty || mediaId == Guid.Empty) return Invalid<StagedMedia>("A workspace and a file are required.");
 
         await using var conn = await OpenAsync(db, ct);
         var row = await conn.QuerySingleOrDefaultAsync<MediaRow>(new CommandDefinition($"""
+            DELETE FROM content_creator.media AS m
+             WHERE m.workspace_id = @workspaceId AND m.id = @mediaId
+               AND m.origin = 'ai'
+               AND m.stored_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM content_creator.agent_run_drafts d WHERE d.workspace_id = m.workspace_id AND d.media_id = m.id)
+               AND NOT EXISTS (SELECT 1 FROM geek_publishing.posts p WHERE p.workspace_id = m.workspace_id AND p.media_id = m.id)
+            RETURNING {Columns};
+            """, new { workspaceId, mediaId }, cancellationToken: ct));
+        if (row is not null) return Result<StagedMedia>.Success(row.ToModel());
+
+        var existing = await ReadAsync(conn, workspaceId, mediaId, ct);
+        if (existing is null) return Missing();
+        LogDrawnKept(mediaId, workspaceId);
+        return Conflict<StagedMedia>("That file is stored, a person's, or named by a draft or a post, so its record is kept.");
+    }
+
+    public async Task<Result<StagedMedia>> MarkStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || mediaId == Guid.Empty) return Invalid<StagedMedia>("A workspace and a file are required.");
+
+        // Only a person's file: GeekAPI marks a file it drew stored itself, in the write that has its draft name it, so the media
+        // server's report of that upload finds the row and changes nothing.
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<MediaRow>(new CommandDefinition($"""
             UPDATE content_creator.media
                SET stored_at = now()
-             WHERE workspace_id = @workspaceId AND id = @mediaId AND stored_at IS NULL
+             WHERE workspace_id = @workspaceId AND id = @mediaId AND origin = 'person' AND stored_at IS NULL
             RETURNING {Columns};
             """, new { workspaceId, mediaId }, cancellationToken: ct));
         if (row is not null) return Result<StagedMedia>.Success(row.ToModel());
@@ -248,6 +302,9 @@ public sealed partial class StagedMediaRepository(IDbConnectionFactory db, ILogg
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "AI-made files were not recorded for workspace {WorkspaceId}: an id is already another file's.")]
     private partial void LogMadeIdTaken(Guid workspaceId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "File {MediaId} of workspace {WorkspaceId} was not discarded: it is stored, a person's, or named by a draft or a post.")]
+    private partial void LogDrawnKept(Guid mediaId, Guid workspaceId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "File {MediaId} of workspace {WorkspaceId} was reported saved under a second name; the first is kept.")]
     private partial void LogSecondName(Guid mediaId, Guid workspaceId);

@@ -1,23 +1,25 @@
 using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Social.LinkedIn;
-using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using static GeekBackend.Tests.Repurposing.PublisherTestKit;
 
 namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
 /// The LinkedIn publishers, adapted from GeekSocial's LinkedIn publisher tests: a text post goes to /rest/posts as the Page or the
-/// person, its text escaped and its tags written as LinkedIn's hashtag template; a carousel is rendered to a PDF, uploaded through the
-/// Documents API and posted with its title; LinkedIn's refusal is a failure in LinkedIn's words with nothing published, an answer that
+/// person, its text escaped and its tags written as LinkedIn's hashtag template; a carousel's PDF is the file its post names, fetched
+/// from the media server through its signed address and uploaded byte for byte through the Documents API, then posted with its title
+/// (nothing draws one at send time); LinkedIn's refusal is a failure in LinkedIn's words with nothing published, an answer that
 /// proves nothing may have been published, and no token reaches a failure or a log line.
 /// </summary>
 public sealed class LinkedInPublishersTests
@@ -26,29 +28,48 @@ public sealed class LinkedInPublishersTests
     private const string UploadAddress = "https://www.linkedin.com/dms-uploads/D5510AQHX/ads-uploadedDocument/0?ca=vector_ads&ut=PRIVATE-SIGNED";
     private static readonly JsonElement Tags = JsonDocument.Parse("""["accounting","close","finance"]""").RootElement;
 
+    /// <summary>The carousel's PDF as the media server holds it: bytes no renderer makes, so the test can tell them from a drawn PDF.</summary>
+    private static readonly byte[] StoredPdf = Encoding.ASCII.GetBytes("%PDF-1.7 the carousel as it was staged, page by page");
+
+    private static readonly Guid Pdf = Guid.Parse("eeeeeeee-0000-0000-0000-0000000000e1");
+
     private sealed class Setup
     {
         public Rig Rig { get; } = new();
         public Network LinkedIn { get; }
         public Network Uploads { get; }
+        public Network Media { get; }
         public ServiceProvider Provider { get; }
 
-        public Setup(Func<Seen, HttpResponseMessage> linkedIn, Func<Seen, HttpResponseMessage>? uploads = null)
+        public Setup(Func<Seen, HttpResponseMessage> linkedIn, Func<Seen, HttpResponseMessage>? uploads = null, Func<Seen, HttpResponseMessage>? media = null)
         {
             LinkedIn = new Network(linkedIn);
             Uploads = new Network(uploads ?? (seen => throw new InvalidOperationException($"No upload expected: {seen.Address}")));
+            Media = new Network(media ?? Stored);
+            var settings = PublisherTestKit.Media();
             Provider = Rig.Services(services =>
             {
                 services.AddTransient(_ => new LinkedInClient(new HttpClient(LinkedIn) { BaseAddress = new Uri("https://api.linkedin.com/") }));
                 services.AddTransient(sp => new LinkedInDocumentUploader(sp.GetRequiredService<LinkedInClient>(), new HttpClient(Uploads)));
+                services.AddTransient<IVpsMediaClient>(sp => new VpsMediaClient(
+                    new HttpClient(Media) { BaseAddress = settings.BaseUrl }, settings, new MediaUploadTokenSigner(settings, Rig.Clock),
+                    sp.GetRequiredService<ILogger<VpsMediaClient>>()));
             });
         }
 
         public LinkedInPostPublisher Posts() => new(Provider.GetRequiredService<IServiceScopeFactory>());
 
-        public LinkedInCarouselPublisher Carousels() => new(
-            Provider.GetRequiredService<IServiceScopeFactory>(), Options.Create(new CompanyProfileOptions()),
-            Provider.GetRequiredService<ILogger<LinkedInCarouselPublisher>>());
+        public LinkedInCarouselPublisher Carousels() => new(Provider.GetRequiredService<IServiceScopeFactory>());
+    }
+
+    /// <summary>The media server answering a fetch of its one file, through a signed address only.</summary>
+    private static HttpResponseMessage Stored(Seen seen)
+    {
+        if (seen.Method != HttpMethod.Get || !seen.Address.StartsWith(MediaServer + "m/", StringComparison.Ordinal))
+            throw new InvalidOperationException($"No media call expected: {seen.Method} {seen.Address}");
+        var content = new ByteArrayContent(StoredPdf);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
     }
 
     private static HttpResponseMessage Created(string urn)
@@ -61,7 +82,7 @@ public sealed class LinkedInPublishersTests
     private static Post TextPost(string body = "Close #faster @ 50% (really)", JsonElement? tags = null) =>
         Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, null, body, hashtags: tags ?? Tags);
 
-    private static Post CarouselPost() => Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, "Shorter close", "Shorter close",
+    private static Post CarouselPost() => Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, "Shorter close", "Shorter close", Pdf,
         slides: JsonSerializer.SerializeToElement(new[] { new CarouselSlide("Close in three days", "Reconcile daily."), new CarouselSlide("Why", "Less rework.") }, Web));
 
     [Fact]
@@ -165,7 +186,7 @@ public sealed class LinkedInPublishersTests
     }
 
     [Fact]
-    public async Task A_carousel_is_rendered_uploaded_through_the_documents_api_and_posted_with_its_title()
+    public async Task A_carousel_sends_the_bytes_the_media_server_holds_through_the_documents_api_and_is_posted_with_its_title()
     {
         var setup = new Setup(
             seen => seen.Address.EndsWith("/rest/documents?action=initializeUpload", StringComparison.Ordinal)
@@ -180,16 +201,69 @@ public sealed class LinkedInPublishersTests
         Assert.Equal(["https://api.linkedin.com/rest/documents?action=initializeUpload", "https://api.linkedin.com/rest/posts"], setup.LinkedIn.Calls.Select(c => c.Address));
         Assert.Equal("urn:li:organization:" + PageId, setup.LinkedIn.Calls[0].Json().GetProperty("initializeUploadRequest").GetProperty("owner").GetString());
 
+        var fetch = Assert.Single(setup.Media.Calls);
+        Assert.StartsWith(MediaServer + "m/", fetch.Address, StringComparison.Ordinal);
         var upload = Assert.Single(setup.Uploads.Calls);
         Assert.Equal((HttpMethod.Put, UploadAddress, $"Bearer {AccessToken}"), (upload.Method, upload.Address, upload.Header("Authorization")));
-        Assert.StartsWith("%PDF", upload.Body, StringComparison.Ordinal);
+        Assert.Equal(Encoding.ASCII.GetString(StoredPdf), upload.Body);
+        Assert.Equal(StoredPdf.Length.ToString(System.Globalization.CultureInfo.InvariantCulture), upload.Header("Content-Length"));
 
         var post = setup.LinkedIn.Calls[1].Json();
         Assert.Equal(("Shorter close", "urn:li:document:D5510AQ", "Shorter close"),
             (post.GetProperty("content").GetProperty("media").GetProperty("title").GetString(),
              post.GetProperty("content").GetProperty("media").GetProperty("id").GetString(),
              post.GetProperty("commentary").GetString()));
-        setup.Rig.AssertNothingCarries([], UploadAddress, "PRIVATE-SIGNED");
+        var fetchToken = fetch.Address[(MediaServer.Length + 2)..];
+        setup.Rig.AssertNothingCarries([], UploadAddress, "PRIVATE-SIGNED", fetchToken);
+    }
+
+    [Fact]
+    public async Task A_carousel_whose_pdf_cannot_be_fetched_fails_with_the_reason_and_nothing_reaches_linkedin()
+    {
+        var setup = new Setup(
+            seen => throw new InvalidOperationException($"Nothing goes to LinkedIn: {seen.Address}"),
+            media: _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        var page = setup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
+
+        var outcome = await setup.Carousels().PublishAsync(Sending(CarouselPost(), page), default);
+
+        Assert.Equal(
+            "The carousel's PDF could not be fetched from the media server: The media server could not be reached just now. Nothing was changed. Nothing was published.",
+            outcome.Error);
+        Assert.Single(setup.Media.Calls);
+        Assert.Empty(setup.LinkedIn.Calls);
+        Assert.Empty(setup.Uploads.Calls);
+    }
+
+    [Fact]
+    public async Task A_carousel_whose_pdf_is_gone_from_the_media_server_fails_in_those_words()
+    {
+        var setup = new Setup(
+            seen => throw new InvalidOperationException($"Nothing goes to LinkedIn: {seen.Address}"),
+            media: _ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        var page = setup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
+
+        var outcome = await setup.Carousels().PublishAsync(Sending(CarouselPost(), page), default);
+
+        Assert.Equal("The carousel's PDF could not be fetched from the media server: The file is no longer on the media server. Nothing was published.", outcome.Error);
+        Assert.Empty(setup.LinkedIn.Calls);
+    }
+
+    [Fact]
+    public async Task A_carousel_that_names_no_pdf_is_never_drawn_at_send_time()
+    {
+        var setup = new Setup(
+            seen => throw new InvalidOperationException($"Nothing goes to LinkedIn: {seen.Address}"),
+            media: seen => throw new InvalidOperationException($"Nothing is fetched: {seen.Address}"));
+        var page = setup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
+
+        var outcome = await setup.Carousels().PublishAsync(Sending(CarouselPost() with { MediaId = null }, page), default);
+
+        Assert.Equal(
+            "The carousel names no PDF on the media server. Edit its draft's slides to draw one, then schedule it again. Nothing was published.",
+            outcome.Error);
+        Assert.Empty(setup.Media.Calls);
+        Assert.Empty(setup.LinkedIn.Calls);
     }
 
     [Fact]
@@ -222,16 +296,19 @@ public sealed class LinkedInPublishersTests
     }
 
     [Fact]
-    public async Task A_carousel_whose_slides_do_not_read_sends_nothing()
+    public async Task A_carousel_with_no_title_and_no_slide_to_take_one_from_sends_nothing()
     {
-        var setup = new Setup(seen => throw new InvalidOperationException($"No call expected: {seen.Address}"));
+        var setup = new Setup(
+            seen => throw new InvalidOperationException($"No call expected: {seen.Address}"),
+            media: seen => throw new InvalidOperationException($"Nothing is fetched: {seen.Address}"));
         var page = setup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
-        var broken = CarouselPost() with { CarouselSlides = JsonDocument.Parse("[]").RootElement };
+        var broken = CarouselPost() with { Title = null, CarouselSlides = JsonDocument.Parse("[]").RootElement };
 
         var outcome = await setup.Carousels().PublishAsync(Sending(broken, page), default);
 
-        Assert.Equal("The carousel has no slides. Nothing was published.", outcome.Error);
+        Assert.Equal("The carousel has no title and no first slide to take one from. Nothing was published.", outcome.Error);
         Assert.Empty(setup.LinkedIn.Calls);
+        Assert.Empty(setup.Media.Calls);
     }
 
     [Fact]

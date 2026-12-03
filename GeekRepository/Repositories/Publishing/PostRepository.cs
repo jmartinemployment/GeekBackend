@@ -229,6 +229,9 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         }
         if (post.MediaId == Guid.Empty) return "A media id cannot be empty.";
         if (post.PostType == PostTypes.ShortVideo && post.MediaId is null) return "A Short names its file on the media server.";
+        // A carousel is sent as the PDF its draft names; nothing draws one at send time. A draft from before PDFs were staged gets one when
+        // its slides are next edited.
+        if (isCarousel && post.MediaId is null) return "A carousel names its PDF on the media server. Edit its slides to draw one, then schedule it.";
         return null;
     }
 

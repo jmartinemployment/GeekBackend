@@ -52,7 +52,11 @@ public sealed class MediaServerInternalController(
         string? Error = null,
         IReadOnlyList<Guid>? DerivedMediaIds = null);
 
-    /// <summary>An upload finished and is on disk under its workspace. Its record, written as its token was issued, is marked stored.</summary>
+    /// <summary>
+    /// An upload finished and is on disk under its workspace. A person's file, recorded as its token was issued, is marked stored. A file
+    /// GeekAPI uploaded itself (a carousel's PDF) is accepted and changes nothing: GeekAPI marks it stored in the write that has its draft
+    /// name it, so a report that arrives first, or after, never makes it a file the app may save.
+    /// </summary>
     public const string MediaStoredEvent = "media_stored";
 
     /// <summary>A transcription the worker handed to the server: waiting for the work-mode lock, started, completed or failed.</summary>
@@ -88,6 +92,7 @@ public sealed class MediaServerInternalController(
                 if (report.MediaId is not { } mediaId || mediaId == Guid.Empty) return Invalid("A stored file names its id.");
 
                 // A file with no record (no token GeekAPI issued for it in this workspace) is 404, and the server sets the report aside.
+                // The store marks only a person's file stored; one GeekAPI drew comes back as it was, and nobody is told anything.
                 var stored = await staged.MarkStoredAsync(workspaceId, mediaId, ct);
                 if (!stored.IsSuccess)
                 {
@@ -96,7 +101,7 @@ public sealed class MediaServerInternalController(
                     return Refuse(StoreAnswers.StatusFor(stored.ErrorCode), stored.Error ?? "The file's record could not be written.", stored.ErrorCode);
                 }
 
-                await notifier.MediaStoredAsync(workspaceId, mediaId, ct);
+                if (stored.Value!.Origin == MediaOrigins.Person) await notifier.MediaStoredAsync(workspaceId, mediaId, ct);
                 return Accepted();
             }
             case TranscriptionEvent:

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using GeekApplication.Models.ContentCreator.MultiAgent;
@@ -55,20 +56,49 @@ public interface IVpsMediaClient
     /// True once the server has taken it (202).
     /// </summary>
     Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Puts a file GeekAPI made (a carousel's PDF) on the media server as the workspace's file <paramref name="mediaId"/>, through
+    /// <c>POST /upload</c> as a person's app puts theirs: with an upload token GeekAPI signs for this one file, its content type and its
+    /// exact length. True once the server has stored every byte (201). A file that would take the workspace past its quota is a conflict
+    /// in the server's words; any other refusal, or no answer, is media_unavailable.
+    /// </summary>
+    Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct);
+
+    /// <summary>
+    /// One of the workspace's files, read whole through its signed one-hour address (<c>GET /m/{token}</c>), refused above
+    /// <paramref name="maxBytes"/>. not_found when the server no longer has it; a server that cannot be reached, or that answers anything
+    /// but the whole file, is media_unavailable.
+    /// </summary>
+    Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct);
 }
 
 /// <summary>
 /// <c>GET</c> and <c>DELETE /internal/media/{workspaceId}[/{mediaId}]</c>, and <c>POST /internal/transcriptions</c>, <c>/internal/slices</c>
-/// and <c>/internal/geekapi-ready</c>, on the media server, with <c>X-API-Key</c>. A server that cannot
-/// be reached, answers late, answers a status it should not, or answers a body that does not read is media_unavailable and logged with
-/// the status and the route, never the body. Nothing here turns a failure into an empty list.
+/// and <c>/internal/geekapi-ready</c>, on the media server, with <c>X-API-Key</c>; and the two routes a file GeekAPI made goes through,
+/// <c>POST /upload</c> with an upload token and <c>GET /m/{token}</c>, each token signed here for one file and never logged (this
+/// client's loggers are removed at its registration, since the fetch token is the address). A server that cannot be reached, answers
+/// late, answers a status it should not, or answers a body that does not read is media_unavailable and logged with the status and the
+/// route, never the body. Nothing here turns a failure into an empty list.
 /// </summary>
-public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings settings, ILogger<VpsMediaClient> logger) : IVpsMediaClient
+public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings settings, MediaUploadTokenSigner signer, ILogger<VpsMediaClient> logger)
+    : IVpsMediaClient
 {
     public const string ApiKeyHeader = "X-API-Key";
 
-    /// <summary>How long one call to the server may take. Its internal routes read sidecars and delete files; none streams media.</summary>
+    /// <summary>
+    /// How long one call to the server may take. Its internal routes read sidecars and delete files; the only files moved through this
+    /// client are carousels' PDFs, a few hundred kilobytes each.
+    /// </summary>
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+    public const string UploadRoute = "upload";
+
+    /// <summary>How the fetch route is named in a log line: the token is the address, so it is never written.</summary>
+    private const string FetchRoute = "m/{token}";
+
+    /// <summary>The most of a refusal's body read for its words.</summary>
+    private const int MaxRefusalBytes = 4_096;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -141,6 +171,78 @@ public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings set
         }
     }
 
+    private sealed record Refusal(string? Error, string? Code);
+
+    public async Task<Result<bool>> UploadAsync(
+        Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct)
+    {
+        if (!settings.Configured) return NotConfigured<bool>();
+        ArgumentNullException.ThrowIfNull(bytes);
+        var token = signer.Create(workspaceId, mediaId, contentType, bytes.Length, quotaBytes, name);
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, UploadRoute) { Content = new ByteArrayContent(bytes) };
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+            using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.Created) return Result<bool>.Success(true);
+
+            var refusal = await RefusalOfAsync(response, ct).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.Conflict && refusal?.Code == "quota" && !string.IsNullOrWhiteSpace(refusal.Error))
+                return Result<bool>.Failure(refusal.Error, StoreFailureCodes.Conflict);
+
+            logger.LogError("The media server refused an upload on {Route}: it answered {Status} ({Code}).",
+                UploadRoute, (int)response.StatusCode, refusal?.Code ?? "no code");
+            var words = string.IsNullOrWhiteSpace(refusal?.Error) ? "" : $": {refusal.Error}";
+            return Result<bool>.Failure($"The media server did not store the file (HTTP {(int)response.StatusCode}{words}).", StoreFailureCodes.MediaUnavailable);
+        }
+        catch (Exception ex) when (IsTransportFailure(ex, ct))
+        {
+            return Unavailable<bool>(UploadRoute, ex.GetType().Name);
+        }
+    }
+
+    public async Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct)
+    {
+        if (!settings.Configured) return NotConfigured<byte[]>();
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        var address = signer.CreateFetchAddress(workspaceId, mediaId);
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, address.Address);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                return Result<byte[]>.Failure("The file is no longer on the media server.", StoreFailureCodes.NotFound);
+            if (response.StatusCode != HttpStatusCode.OK) return Unavailable<byte[]>(FetchRoute, $"answered {(int)response.StatusCode}");
+            if (response.Content.Headers.ContentLength is not { } length || length <= 0 || length > maxBytes)
+                return Unavailable<byte[]>(FetchRoute, "answered a file of no stated size, or one larger than it may be");
+
+            var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            return bytes.LongLength == length
+                ? Result<byte[]>.Success(bytes)
+                : Unavailable<byte[]>(FetchRoute, $"answered {bytes.LongLength} of the {length} bytes it stated");
+        }
+        catch (Exception ex) when (IsTransportFailure(ex, ct))
+        {
+            return Unavailable<byte[]>(FetchRoute, ex.GetType().Name);
+        }
+    }
+
+    /// <summary>The words and code of a refusal the server answered in its own shape, or null when its body is not that shape.</summary>
+    private static async Task<Refusal?> RefusalOfAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentLength is not { } length || length <= 0 || length > MaxRefusalBytes) return null;
+        if (response.Content.Headers.ContentType?.MediaType != "application/json") return null;
+        try
+        {
+            return await response.Content.ReadFromJsonAsync<Refusal>(Json, ct).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>A job for the server's queue: 202 is taken, 404 is an upload the workspace no longer has, anything else is media_unavailable.</summary>
     private async Task<Result<bool>> QueueAsync(string route, object job, CancellationToken ct)
     {
@@ -172,7 +274,7 @@ public sealed class VpsMediaClient(HttpClient http, RepurposingMediaSettings set
 
     /// <summary>The failures that mean the server's answer is unknown. The caller's own cancellation is not one of them and is raised.</summary>
     private static bool IsTransportFailure(Exception ex, CancellationToken ct) =>
-        ex is HttpRequestException or JsonException or NotSupportedException
+        ex is HttpRequestException or JsonException or NotSupportedException or IOException
         || (ex is TaskCanceledException && !ct.IsCancellationRequested);
 
     private Result<T> Unavailable<T>(string route, string what)

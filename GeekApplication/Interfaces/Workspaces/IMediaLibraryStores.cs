@@ -38,6 +38,18 @@ public interface IStagedMediaStore
     /// </summary>
     Task<Result<IReadOnlyList<StagedMedia>>> RecordMadeAsync(Guid workspaceId, RecordMadeMediaCommand command, CancellationToken ct = default);
 
+    /// <summary>
+    /// Records a file GeekAPI drew, AI-made and not yet stored, before GeekAPI uploads it. A conflict when the id is already recorded;
+    /// not_found when the workspace, or the run named, does not exist.
+    /// </summary>
+    Task<Result<StagedMedia>> RecordDrawnAsync(Guid workspaceId, RecordDrawnMediaCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Removes the record of a file GeekAPI drew whose draft was never written: only one that is AI-made, not yet stored, and named by
+    /// no draft and no post. A conflict for any other file; not_found with no row.
+    /// </summary>
+    Task<Result<StagedMedia>> DiscardDrawnAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default);
+
     /// <summary>Sets when the media server had the whole file; a file already stored keeps its first time. not_found with no row.</summary>
     Task<Result<StagedMedia>> MarkStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default);
 

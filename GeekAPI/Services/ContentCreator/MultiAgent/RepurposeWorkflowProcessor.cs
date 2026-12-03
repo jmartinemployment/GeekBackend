@@ -109,6 +109,7 @@ public sealed class RepurposeWorkflowProcessor(
     RepurposeVpsHandoff vps,
     IAgentRunNotifier notifier,
     IMediaStaging staging,
+    CarouselPdfs carouselPdfs,
     RepurposeWorkerSettings settings,
     TimeProvider clock,
     IStopGeekApi stop,
@@ -253,8 +254,35 @@ public sealed class RepurposeWorkflowProcessor(
             {
                 if (workflow.SourceType == AgentRunSourceTypes.Video)
                     await vps.CheckClipsAsync(workflow, (outputs.Shorts ?? throw new RepurposeStepException("The run has no Shorts to hold.")).Cuts.Count, ct).ConfigureAwait(false);
-                var completed = await workflows.CompleteWithDraftsAsync(workflow.Id, new CompleteAgentRunCommand(lockId, DraftsOf(workflow, outputs)), ct).ConfigureAwait(false);
-                if (!completed.IsSuccess) throw Unwritten("Its drafts", completed);
+                // The carousel's PDF is drawn once, here (media-library.md, 1b): recorded not yet stored, and put on the media server. One
+                // that cannot be drawn or uploaded fails the step; nothing draws one later.
+                var carousel = outputs.Carousel ?? throw new RepurposeStepException("The run has no carousel to hold.");
+                var pdf = await carouselPdfs.StageAsync(workflow.WorkspaceId, workflow.Id, carousel.Title, carousel.Slides, ct).ConfigureAwait(false);
+                if (!pdf.IsSuccess) throw new RepurposeStepException(pdf.Error!);
+                var pdfId = pdf.Value;
+
+                // The drafts, the carousel's naming its PDF, and the PDF marked stored: one write. Short of it the PDF is taken back; a
+                // write whose answer was lost keeps it, since its draft names it.
+                Result<IReadOnlyList<AgentRunDraft>> completed;
+                try
+                {
+                    completed = await workflows.CompleteWithDraftsAsync(workflow.Id, new CompleteAgentRunCommand(lockId, DraftsOf(workflow, outputs, pdfId)), ct)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    await carouselPdfs.AbandonAsync(workflow.WorkspaceId, pdfId, CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
+
+                if (!completed.IsSuccess)
+                {
+                    await carouselPdfs.AbandonAsync(workflow.WorkspaceId, pdfId, CancellationToken.None).ConfigureAwait(false);
+                    throw Unwritten("Its drafts", completed);
+                }
+
+                // Only now, with its draft naming it and the row stored, is the PDF announced: the app saves it into Documents.
+                await notifier.MediaMadeAsync(workflow.WorkspaceId, pdfId, MediaFileKinds.Pdf, MediaOrigins.Ai, ct).ConfigureAwait(false);
                 await notifier.RunProgressAsync(workflow.WorkspaceId, workflow.Id, AgentRunStatuses.Completed, AgentRunSteps.Done, null, ct).ConfigureAwait(false);
                 // The run has finished: its source, and any clip no draft holds, may go from staging. The rule never fails the run.
                 await staging.ClearRunAsync(workflow, CancellationToken.None).ConfigureAwait(false);
@@ -339,7 +367,7 @@ public sealed class RepurposeWorkflowProcessor(
     /// run passed), the post with its hashtags, the carousel and its slides, and the script to record, or a video run's Shorts, each
     /// with its clip.
     /// </summary>
-    internal static IReadOnlyList<NewAgentRunDraft> DraftsOf(AgentRun workflow, RepurposeOutputs outputs)
+    internal static IReadOnlyList<NewAgentRunDraft> DraftsOf(AgentRun workflow, RepurposeOutputs outputs, Guid carouselPdf)
     {
         var drafts = new List<NewAgentRunDraft>();
         if (outputs.Article is { } article)
@@ -355,7 +383,7 @@ public sealed class RepurposeWorkflowProcessor(
             JsonSerializer.SerializeToElement(post.Hashtags, Web)));
 
         var carousel = outputs.Carousel ?? throw new RepurposeStepException("The run has no carousel to hold.");
-        drafts.Add(new NewAgentRunDraft(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, carousel.Title, carousel.Title, null,
+        drafts.Add(new NewAgentRunDraft(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, carousel.Title, carousel.Title, carouselPdf,
             JsonSerializer.SerializeToElement(carousel.Slides, Web)));
 
         if (workflow.SourceType == AgentRunSourceTypes.Video)

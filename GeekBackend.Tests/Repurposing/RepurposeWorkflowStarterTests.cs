@@ -123,6 +123,8 @@ public class RepurposeWorkflowStarterTests
     private sealed class Uploads(IReadOnlyList<MediaItem> media, string? failure = null) : IVpsMediaClient
     {
         public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) =>
             Task.FromResult(failure is null
                 ? Result<WorkspaceMedia>.Success(new WorkspaceMedia(media, media.Sum(m => m.Bytes)))

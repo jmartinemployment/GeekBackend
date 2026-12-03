@@ -41,6 +41,13 @@ public sealed record RecordMadeMediaCommand(Guid? RunId, IReadOnlyList<MadeMedia
 /// <summary>One AI-made file: its id on the media server, its kind, and its name and content type as the media server lists them.</summary>
 public sealed record MadeMedia(Guid MediaId, string Kind, string Name, string ContentType);
 
+/// <summary>
+/// A file GeekAPI drew itself (a carousel's PDF), recorded before GeekAPI uploads it and not yet stored: it is marked stored only in the
+/// same write that has its draft name it, so the app never saves, and the staging rule never clears, a file no draft names yet.
+/// <see cref="RunId"/> is the run it was drawn for, null for a draft whose run no longer exists.
+/// </summary>
+public sealed record RecordDrawnMediaCommand(Guid MediaId, Guid? RunId, string Kind, string Name, string ContentType);
+
 /// <summary>The app saved the file into the library under <see cref="LibraryName"/>, a path relative to the library's location.</summary>
 public sealed record MarkSavedCommand(string? LibraryName);
 

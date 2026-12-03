@@ -49,6 +49,22 @@ public sealed class MediaLibraryStoreController(IMediaLibraryStore libraries, IS
         return command is null ? Missing(this, "The files") : ToAction(this, await media.RecordMadeAsync(workspaceId, command, ct));
     }
 
+    /// <summary>A file GeekAPI drew, recorded before GeekAPI uploads it, not yet stored; 409 when the id is already recorded.</summary>
+    [HttpPost("drawn")]
+    public async Task<IActionResult> RecordDrawn([FromBody] RecordDrawnMediaCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A file") : ToAction(this, await media.RecordDrawnAsync(workspaceId, command, ct));
+    }
+
+    /// <summary>The record of a drawn file no draft came to name; 409 for a file stored, a person's, or named by a draft or a post.</summary>
+    [HttpDelete("drawn/{mediaId:guid}")]
+    public async Task<IActionResult> DiscardDrawn(Guid mediaId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await media.DiscardDrawnAsync(workspaceId, mediaId, ct));
+    }
+
     [HttpGet("unsaved")]
     public async Task<IActionResult> Unsaved(CancellationToken ct)
     {
@@ -68,7 +84,7 @@ public sealed class MediaLibraryStoreController(IMediaLibraryStore libraries, IS
         return ToAction(this, await media.GetAsync(workspaceId, mediaId, ct));
     }
 
-    /// <summary>404 for a file with no record.</summary>
+    /// <summary>404 for a file with no record. A file GeekAPI drew is answered as it is: GeekAPI marks it stored itself.</summary>
     [HttpPost("{mediaId:guid}/stored")]
     public async Task<IActionResult> Stored(Guid mediaId, CancellationToken ct)
     {

@@ -244,6 +244,8 @@ public sealed class RepurposingMediaTests
     private sealed class Server(long used = 0, string? failure = null) : IVpsMediaClient
     {
         public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct) => throw new NotSupportedException();
         public List<(Guid Workspace, Guid Media)> Deleted { get; } = [];
         public List<Guid> Listed { get; } = [];
 
@@ -614,7 +616,7 @@ public sealed class RepurposingMediaTests
     {
         settings ??= Configured();
         var http = new HttpClient(handler) { BaseAddress = settings.BaseUrl ?? new Uri("https://unused.test/") };
-        return new VpsMediaClient(http, settings, NullLogger<VpsMediaClient>.Instance);
+        return new VpsMediaClient(http, settings, new MediaUploadTokenSigner(settings, TimeProvider.System), NullLogger<VpsMediaClient>.Instance);
     }
 
     [Fact]
@@ -687,8 +689,134 @@ public sealed class RepurposingMediaTests
         var handler = new Answering(HttpStatusCode.OK, "{}");
 
         var listed = await Client(handler, Unconfigured()).ListAsync(Workspace, CancellationToken.None);
+        var uploaded = await Client(handler, Unconfigured()).UploadAsync(Workspace, Guid.NewGuid(), "application/pdf", [1], 10, "a.pdf", CancellationToken.None);
+        var fetched = await Client(handler, Unconfigured()).FetchAsync(Workspace, Guid.NewGuid(), 10, CancellationToken.None);
 
         Assert.Equal(StoreFailureCodes.NotConfigured, listed.ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotConfigured, uploaded.ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotConfigured, fetched.ErrorCode);
         Assert.Empty(handler.Requests);
+    }
+
+    // ----- A file GeekAPI made: its upload and its fetch -----
+
+    /// <summary>One request as the media server saw it, its body read before the client let go of it.</summary>
+    private sealed record Sent(HttpMethod Method, Uri Address, string? Authorization, string? ContentType, long? Length, byte[] Body);
+
+    private sealed class Capturing(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        public List<Sent> Seen { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken);
+            Seen.Add(new Sent(request.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), request.Content?.Headers.ContentType?.MediaType,
+                request.Content?.Headers.ContentLength, body));
+            return answer(request);
+        }
+    }
+
+    private static VpsMediaClient Client(Capturing handler, LoggedLines<VpsMediaClient>? logged = null)
+    {
+        var settings = Configured();
+        return new VpsMediaClient(new HttpClient(handler) { BaseAddress = settings.BaseUrl }, settings, new MediaUploadTokenSigner(settings, TimeProvider.System),
+            (Microsoft.Extensions.Logging.ILogger<VpsMediaClient>?)logged ?? NullLogger<VpsMediaClient>.Instance);
+    }
+
+    private static HttpResponseMessage Refused(HttpStatusCode status, string error, string code) =>
+        new(status) { Content = new StringContent($$"""{"error":"{{error}}","code":"{{code}}"}""", Encoding.UTF8, "application/json") };
+
+    private static readonly byte[] Pdf = Encoding.ASCII.GetBytes("%PDF-1.7 a carousel GeekAPI drew");
+
+    [Fact]
+    public async Task GeekAPIs_own_upload_sends_the_file_whole_with_a_token_signed_for_that_file_alone()
+    {
+        var media = Guid.NewGuid();
+        var handler = new Capturing(_ => new HttpResponseMessage(HttpStatusCode.Created));
+
+        var uploaded = await Client(handler).UploadAsync(Workspace, media, "application/pdf", Pdf, 5_000, "Shorter close.pdf", CancellationToken.None);
+
+        Assert.True(uploaded.IsSuccess, uploaded.Error);
+        var sent = Assert.Single(handler.Seen);
+        Assert.Equal((HttpMethod.Post, "https://media.site.test/upload", "application/pdf", (long?)Pdf.Length),
+            (sent.Method, sent.Address.AbsoluteUri, sent.ContentType, sent.Length));
+        Assert.Equal(Pdf, sent.Body);
+        Assert.StartsWith("Bearer ", sent.Authorization, StringComparison.Ordinal);
+        var token = new JsonWebToken(sent.Authorization!["Bearer ".Length..]);
+        Assert.Equal(MediaUploadToken.Audience, Assert.Single(token.Audiences));
+        Assert.Equal(
+            (Workspace.ToString("D"), media.ToString("D"), "application/pdf", Pdf.Length.ToString(System.Globalization.CultureInfo.InvariantCulture), "5000", "Shorter close.pdf"),
+            (token.GetClaim(MediaUploadToken.WorkspaceClaim).Value, token.GetClaim(MediaUploadToken.MediaClaim).Value,
+             token.GetClaim(MediaUploadToken.ContentTypeClaim).Value, token.GetClaim(MediaUploadToken.MaxBytesClaim).Value,
+             token.GetClaim(MediaUploadToken.QuotaClaim).Value, token.GetClaim(MediaUploadToken.NameClaim).Value));
+    }
+
+    [Fact]
+    public async Task An_upload_past_the_quota_is_a_conflict_in_the_servers_words()
+    {
+        const string words = "This file would take the workspace past its storage quota. Delete files you no longer need, then try again.";
+        var handler = new Capturing(_ => Refused(HttpStatusCode.Conflict, words, "quota"));
+
+        var uploaded = await Client(handler).UploadAsync(Workspace, Guid.NewGuid(), "application/pdf", Pdf, 5_000, "a.pdf", CancellationToken.None);
+
+        Assert.Equal((words, StoreFailureCodes.Conflict), (uploaded.Error, uploaded.ErrorCode));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, "conflict")]
+    [InlineData(HttpStatusCode.Unauthorized, "unauthorized")]
+    [InlineData(HttpStatusCode.RequestEntityTooLarge, "invalid_request")]
+    [InlineData(HttpStatusCode.InsufficientStorage, "disk_full")]
+    [InlineData(HttpStatusCode.InternalServerError, "failed")]
+    public async Task Any_other_refused_upload_is_media_unavailable_with_the_status_and_the_servers_words(HttpStatusCode status, string code)
+    {
+        var logged = new LoggedLines<VpsMediaClient>();
+        var handler = new Capturing(_ => Refused(status, "Nothing was stored.", code));
+
+        var uploaded = await Client(handler, logged).UploadAsync(Workspace, Guid.NewGuid(), "application/pdf", Pdf, 5_000, "a.pdf", CancellationToken.None);
+
+        Assert.Equal(StoreFailureCodes.MediaUnavailable, uploaded.ErrorCode);
+        Assert.Equal($"The media server did not store the file (HTTP {(int)status}: Nothing was stored.).", uploaded.Error);
+        var token = handler.Seen.Single().Authorization!["Bearer ".Length..];
+        var line = Assert.Single(logged.Lines);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Error, line.Level);
+        Assert.DoesNotContain(token, line.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_fetch_reads_the_whole_file_through_its_signed_one_hour_address()
+    {
+        var media = Guid.NewGuid();
+        var handler = new Capturing(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Pdf) });
+
+        var fetched = await Client(handler).FetchAsync(Workspace, media, 1_000, CancellationToken.None);
+
+        Assert.Equal(Pdf, fetched.Value);
+        var sent = Assert.Single(handler.Seen);
+        Assert.Equal(HttpMethod.Get, sent.Method);
+        Assert.StartsWith("https://media.site.test/m/", sent.Address.AbsoluteUri, StringComparison.Ordinal);
+        var token = new JsonWebToken(sent.Address.Segments[^1]);
+        Assert.Equal(MediaFetchToken.Audience, Assert.Single(token.Audiences));
+        Assert.Equal((Workspace.ToString("D"), media.ToString("D")),
+            (token.GetClaim(MediaUploadToken.WorkspaceClaim).Value, token.GetClaim(MediaUploadToken.MediaClaim).Value));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, 10, StoreFailureCodes.NotFound)]
+    [InlineData(HttpStatusCode.Unauthorized, 10, StoreFailureCodes.MediaUnavailable)]
+    [InlineData(HttpStatusCode.InternalServerError, 10, StoreFailureCodes.MediaUnavailable)]
+    [InlineData(HttpStatusCode.OK, 0, StoreFailureCodes.MediaUnavailable)]
+    [InlineData(HttpStatusCode.OK, 2_000, StoreFailureCodes.MediaUnavailable)]
+    public async Task A_fetch_that_is_not_the_whole_file_within_its_limit_is_a_failure_never_bytes(HttpStatusCode status, int bytes, string code)
+    {
+        var logged = new LoggedLines<VpsMediaClient>();
+        var handler = new Capturing(_ => new HttpResponseMessage(status) { Content = new ByteArrayContent(new byte[bytes]) });
+
+        var fetched = await Client(handler, logged).FetchAsync(Workspace, Guid.NewGuid(), 1_000, CancellationToken.None);
+
+        Assert.Equal(code, fetched.ErrorCode);
+        Assert.Null(fetched.Value);
+        var token = handler.Seen.Single().Address.Segments[^1];
+        Assert.DoesNotContain(logged.Lines, line => line.Text.Contains(token, StringComparison.Ordinal));
     }
 }

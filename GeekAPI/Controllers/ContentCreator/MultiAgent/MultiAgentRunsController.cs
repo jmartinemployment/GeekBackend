@@ -2,7 +2,6 @@ using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Social;
 using GeekAPI.HttpClients;
-using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
@@ -14,9 +13,9 @@ using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
+using GeekApplication.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Options;
 
 using static GeekAPI.Controllers.Workspaces.StoreAnswers;
 
@@ -38,10 +37,18 @@ public sealed class MultiAgentRunsController(
     IAgentRunDraftStore drafts,
     ICtaStore ctas,
     RepurposeWorkflowStarter starter,
-    IOptions<CompanyProfileOptions> company,
+    CarouselPdfs carouselPdfs,
     IAgentRunNotifier notifier,
     IMediaStaging staging) : ControllerBase
 {
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// A person's edit of a draft: its title and text, a carousel's slides, a LinkedIn post's hashtags. A carousel's PDF is never taken
+    /// from the request; GeekAPI draws it from the slides.
+    /// </summary>
+    public sealed record DraftEdit(string? Title, string BodyText, JsonElement? CarouselSlides, JsonElement? Hashtags = null);
+
     // ----- Runs -----
 
     /// <summary>Starts a repurpose run: queued at its first step, its worker woken.</summary>
@@ -123,15 +130,73 @@ public sealed class MultiAgentRunsController(
         return Answer(this, await drafts.GetAsync(workspace!.Id, draftId, ct));
     }
 
-    /// <summary>Edits a draft. A post already scheduled from it keeps the copy it was scheduled with.</summary>
+    /// <summary>
+    /// Edits a draft. A post already scheduled from it keeps the copy it was scheduled with. When a carousel's slides change (or it has
+    /// no PDF yet), a new PDF is drawn from them and staged before the edit is written (<see cref="CarouselPdfs"/>), and the edit names it;
+    /// a PDF that cannot be drawn or put on the media server refuses the edit with the reason, and nothing is changed. After the edit,
+    /// the new PDF is announced and the staging rule runs for the one it replaced.
+    /// </summary>
     [HttpPatch("drafts/{draftId:guid}")]
-    public async Task<IActionResult> UpdateDraft(Guid draftId, [FromBody] UpdateDraftCommand? command, CancellationToken ct)
+    public async Task<IActionResult> UpdateDraft(Guid draftId, [FromBody] DraftEdit? edit, CancellationToken ct)
     {
         var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
         if (refusal is not null) return refusal;
-        if (command is null) return Failure(this, "A draft is required.", StoreFailureCodes.InvalidRequest);
-        var updated = await drafts.UpdateAsync(workspace!.Id, draftId, command, ct);
-        if (updated.IsSuccess) await notifier.DraftUpdatedAsync(workspace.Id, draftId, ct);
+        if (edit is null) return Failure(this, "A draft is required.", StoreFailureCodes.InvalidRequest);
+        var workspaceId = workspace!.Id;
+        var command = new UpdateDraftCommand(edit.Title, edit.BodyText, edit.CarouselSlides, edit.Hashtags);
+
+        Guid? drawn = null;
+        Guid? replaced = null;
+        if (edit.CarouselSlides is { ValueKind: JsonValueKind.Array } sent)
+        {
+            var current = await drafts.GetAsync(workspaceId, draftId, ct);
+            if (!current.IsSuccess) return Failure(this, current.Error, current.ErrorCode);
+            var draft = current.Value!;
+            if (draft.PostType == PostTypes.CarouselPdf
+                && (draft.MediaId is null || draft.CarouselSlides is not { } stored || !JsonElement.DeepEquals(stored, sent)))
+            {
+                List<CarouselSlide> slides;
+                try
+                {
+                    slides = sent.Deserialize<List<CarouselSlide>>(Web) ?? [];
+                }
+                catch (JsonException ex)
+                {
+                    return Failure(this, $"The carousel's slides do not read as slides ({ex.Message}).", StoreFailureCodes.InvalidRequest);
+                }
+
+                var title = !string.IsNullOrWhiteSpace(edit.Title) ? edit.Title.Trim() : slides.FirstOrDefault()?.Heading ?? "";
+                var staged = await carouselPdfs.StageAsync(workspaceId, draft.RunId, title, slides, ct);
+                if (!staged.IsSuccess) return Failure(this, staged.Error, staged.ErrorCode);
+                (drawn, replaced) = (staged.Value, draft.MediaId);
+                command = command with { PdfMediaId = drawn };
+            }
+        }
+
+        Result<AgentRunDraft> updated;
+        try
+        {
+            updated = await drafts.UpdateAsync(workspaceId, draftId, command, ct);
+        }
+        catch (Exception)
+        {
+            if (drawn is { } begun) await carouselPdfs.AbandonAsync(workspaceId, begun, CancellationToken.None);
+            throw;
+        }
+
+        if (!updated.IsSuccess)
+        {
+            if (drawn is { } unnamed) await carouselPdfs.AbandonAsync(workspaceId, unnamed, CancellationToken.None);
+            return Answer(this, updated);
+        }
+
+        await notifier.DraftUpdatedAsync(workspaceId, draftId, ct);
+        if (drawn is { } made)
+        {
+            await notifier.MediaMadeAsync(workspaceId, made, MediaFileKinds.Pdf, MediaOrigins.Ai, ct);
+            if (replaced is { } old) await staging.ClearIfDoneAsync(workspaceId, old, ct);
+        }
+
         return Answer(this, updated);
     }
 
@@ -155,8 +220,9 @@ public sealed class MultiAgentRunsController(
     }
 
     /// <summary>
-    /// A carousel draft as the PDF LinkedIn takes, made in memory by the deck renderer that the judge measured it with. 400 for a draft
-    /// that is not a carousel. Slides that cannot be read are a fault and are not answered as an empty deck.
+    /// A carousel draft's PDF: the file its draft names, as the media server holds it, the very bytes its post will send. Nothing is
+    /// drawn here. 400 for a draft that is not a carousel; 404 for a carousel with no PDF (one written before PDFs were staged: editing
+    /// its slides draws one) or whose PDF is no longer on the media server; a server that cannot be reached is answered as such.
     /// </summary>
     [HttpGet("drafts/{draftId:guid}/carousel.pdf")]
     public async Task<IActionResult> CarouselPdf(Guid draftId, CancellationToken ct)
@@ -165,15 +231,13 @@ public sealed class MultiAgentRunsController(
         if (refusal is not null) return refusal;
         var draft = await drafts.GetAsync(workspace!.Id, draftId, ct);
         if (!draft.IsSuccess) return Failure(this, draft.Error, draft.ErrorCode);
-        if (draft.Value!.PostType != PostTypes.CarouselPdf || draft.Value.CarouselSlides is not { ValueKind: JsonValueKind.Array } stored)
-            return Failure(this, "That draft is not a carousel.", StoreFailureCodes.InvalidRequest);
+        if (draft.Value!.PostType != PostTypes.CarouselPdf) return Failure(this, "That draft is not a carousel.", StoreFailureCodes.InvalidRequest);
+        if (draft.Value.MediaId is not { } mediaId)
+            return Failure(this, "This carousel has no PDF on the media server. Edit its slides to draw one.", StoreFailureCodes.NotFound);
 
-        var slides = stored.Deserialize<List<CarouselSlide>>(new JsonSerializerOptions(JsonSerializerDefaults.Web))
-            ?? throw new JsonException($"Draft {draftId}'s slides read as nothing.");
-        if (slides.Count == 0) return Failure(this, "The carousel has no slides.", StoreFailureCodes.InvalidRequest);
-        var title = string.IsNullOrWhiteSpace(draft.Value.Title) ? slides[0].Heading : draft.Value.Title.Trim();
-        var pdf = GccLinkedInDocumentPdfRenderer.Render(CarouselDeckFitter.DeckOf(new CarouselOutput(title, slides)), company.Value);
-        return File(pdf, "application/pdf", $"carousel-{draftId:N}.pdf");
+        var pdf = await carouselPdfs.ReadAsync(workspace.Id, mediaId, ct);
+        if (!pdf.IsSuccess) return Failure(this, $"The carousel's PDF could not be read from the media server: {pdf.Error}", pdf.ErrorCode);
+        return File(pdf.Value!, CarouselPdfs.ContentType, $"carousel-{draftId:N}.pdf");
     }
 
     // ----- CTA library -----

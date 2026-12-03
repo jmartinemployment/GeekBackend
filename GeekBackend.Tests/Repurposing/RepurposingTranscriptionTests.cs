@@ -84,6 +84,8 @@ public sealed class RepurposingTranscriptionTests
     private sealed class Server(string? failure = null) : IVpsMediaClient
     {
         public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct) => throw new NotSupportedException();
         public List<(Guid Workspace, Guid Workflow, Guid StepLog, Guid Media)> Queued { get; } = [];
 
         public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct)
@@ -191,7 +193,7 @@ public sealed class RepurposingTranscriptionTests
                 _ => null,
             },
             () => [RepurposingMediaSettings.Caller]);
-        return new VpsMediaClient(new HttpClient(handler) { BaseAddress = settings.BaseUrl }, settings, NullLogger<VpsMediaClient>.Instance);
+        return new VpsMediaClient(new HttpClient(handler) { BaseAddress = settings.BaseUrl }, settings, new MediaUploadTokenSigner(settings, TimeProvider.System), NullLogger<VpsMediaClient>.Instance);
     }
 
     [Theory]

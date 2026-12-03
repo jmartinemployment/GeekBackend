@@ -22,7 +22,8 @@ namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
 /// The seam between a run and Publishing. A run's article is rendered by the one renderer, with its CTA as a closing link once the run
-/// has passed; a run from a published page writes none. A carousel draft comes back as the PDF the deck renderer makes. Scheduling copies
+/// has passed; a run from a published page writes none. A carousel draft comes back as the PDF the media server holds for it, and an edit
+/// of its slides draws and stages a new one, or is refused with nothing left behind. Scheduling copies
 /// a draft into a post, so a later edit to the draft leaves the post as it was scheduled; an article or a script is never a post. A post
 /// scheduled is armed and one deleted is disarmed; every change is announced to the workspace, and a refusal arms and announces nothing.
 /// </summary>
@@ -59,11 +60,17 @@ public class DraftsAndPostsRoutesTests
         public Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    /// <summary>One workspace's draft, edited in place, and the answer a delete gets.</summary>
+    /// <summary>
+    /// One workspace's draft, edited in place, and the answer a delete or an edit gets. An edit naming a new PDF marks it stored in
+    /// <see cref="Staged"/> as the repository's one write does, and is refused, changing nothing, when no such PDF is waiting.
+    /// </summary>
     private sealed class OneDraft(AgentRunDraft draft) : IAgentRunDraftStore
     {
         public AgentRunDraft Current { get; private set; } = draft;
         public Result<AgentRunDraft>? DeleteAnswer { get; set; }
+        public Result<AgentRunDraft>? UpdateAnswer { get; set; }
+        public StagedFiles Staged { get; init; } = new();
+        public List<UpdateDraftCommand> Edits { get; } = [];
 
         private bool Mine(Guid workspaceId, Guid draftId) => workspaceId == Current.WorkspaceId && draftId == Current.Id;
 
@@ -74,8 +81,18 @@ public class DraftsAndPostsRoutesTests
 
         public Task<Result<AgentRunDraft>> UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default)
         {
+            Edits.Add(command);
+            if (UpdateAnswer is { } answer) return Task.FromResult(answer);
             if (!Mine(workspaceId, draftId)) return Task.FromResult(Result<AgentRunDraft>.Failure("No draft has that id.", StoreFailureCodes.NotFound));
-            Current = Current with { Title = command.Title, BodyText = command.BodyText };
+            if (command.PdfMediaId is { } pdf && !Staged.MarkDrawnStored(workspaceId, pdf, Current.RunId))
+                return Task.FromResult(Result<AgentRunDraft>.Failure("The carousel's PDF is not one drawn for this draft and waiting for it.", StoreFailureCodes.Conflict));
+            Current = Current with
+            {
+                Title = command.Title,
+                BodyText = command.BodyText,
+                CarouselSlides = command.CarouselSlides ?? Current.CarouselSlides,
+                MediaId = command.PdfMediaId ?? Current.MediaId,
+            };
             return Task.FromResult(Result<AgentRunDraft>.Success(Current));
         }
 
@@ -139,9 +156,11 @@ public class DraftsAndPostsRoutesTests
     };
 
     private static MultiAgentRunsController Runs(
-        AgentRun? run = null, OneDraft? drafts = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null) =>
+        AgentRun? run = null, OneDraft? drafts = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null,
+        StagingServer? server = null) =>
         new(new OneWorkspace(), new OneRun(run ?? Run(RepurposeOutputs())), null!, drafts ?? new OneDraft(Carousel()), null!, null!,
-            Options.Create(new CompanyProfileOptions()), heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls())
+            CarouselPdfKit.Pdfs(drafts?.Staged ?? new StagedFiles(), server ?? new StagingServer()), heard ?? new RepurposingMediaTests.Heard(),
+            staging ?? new StagingCalls())
         {
             ControllerContext = SignedIn(),
         };
@@ -167,8 +186,8 @@ public class DraftsAndPostsRoutesTests
         outputs.Post is null && outputs.Article is null ? null : outputs.EditorialJson(), null, null,
         [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
 
-    private static AgentRunDraft Carousel(string type = PostTypes.CarouselPdf) => new(
-        Guid.NewGuid(), WorkspaceId, Guid.NewGuid(), AgentRunMethods.Repurpose, PostPlatforms.LinkedIn, type, "Shorter close", "Shorter close", null,
+    private static AgentRunDraft Carousel(string type = PostTypes.CarouselPdf, Guid? pdf = null) => new(
+        Guid.NewGuid(), WorkspaceId, Guid.NewGuid(), AgentRunMethods.Repurpose, PostPlatforms.LinkedIn, type, "Shorter close", "Shorter close", pdf,
         type == PostTypes.CarouselPdf ? JsonSerializer.SerializeToElement(Written().Carousel!.Slides, new JsonSerializerOptions(JsonSerializerDefaults.Web)) : null,
         null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
 
@@ -225,17 +244,201 @@ public class DraftsAndPostsRoutesTests
         Assert.Equal(404, StatusOf(await Runs(fromPage).Article(Guid.NewGuid(), default)));
     }
 
+    /// <summary>Bytes no renderer makes, so a test can tell the stored file from one drawn on the spot.</summary>
+    private static readonly byte[] StoredPdf = "%PDF-1.7 the carousel as it was staged"u8.ToArray();
+
     [Fact]
-    public async Task A_carousel_draft_comes_back_as_its_pdf_and_any_other_draft_is_refused()
+    public async Task A_carousel_draft_comes_back_as_the_pdf_the_media_server_holds_and_any_other_draft_is_refused()
     {
-        var carousel = Carousel();
-        var file = Assert.IsType<FileContentResult>(await Runs(drafts: new OneDraft(carousel)).CarouselPdf(carousel.Id, default));
+        var pdf = Guid.NewGuid();
+        var carousel = Carousel(pdf: pdf);
+        var server = new StagingServer();
+        server.Hold(pdf, StoredPdf);
+
+        var file = Assert.IsType<FileContentResult>(await Runs(drafts: new OneDraft(carousel), server: server).CarouselPdf(carousel.Id, default));
 
         Assert.Equal("application/pdf", file.ContentType);
-        Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(file.FileContents, 0, 4));
+        Assert.Equal(StoredPdf, file.FileContents);
+        Assert.Equal([(WorkspaceId, pdf)], server.Fetched);
 
         var post = Carousel(PostTypes.AuthorityPost);
         Assert.Equal(400, StatusOf(await Runs(drafts: new OneDraft(post)).CarouselPdf(post.Id, default)));
+    }
+
+    [Fact]
+    public async Task A_carousel_preview_draws_nothing_when_its_pdf_is_missing_or_cannot_be_read()
+    {
+        var unstaged = Carousel();
+        var none = await Runs(drafts: new OneDraft(unstaged)).CarouselPdf(unstaged.Id, default);
+        Assert.Equal((404, "This carousel has no PDF on the media server. Edit its slides to draw one."), (StatusOf(none), ErrorOf(none)));
+
+        var gone = Carousel(pdf: Guid.NewGuid());
+        Assert.Equal(404, StatusOf(await Runs(drafts: new OneDraft(gone)).CarouselPdf(gone.Id, default)));
+
+        var down = new StagingServer { FetchFailure = StoreFailureCodes.MediaUnavailable };
+        var unreachable = await Runs(drafts: new OneDraft(gone), server: down).CarouselPdf(gone.Id, default);
+        Assert.Equal(503, StatusOf(unreachable));
+        Assert.StartsWith("The carousel's PDF could not be read from the media server:", ErrorOf(unreachable), StringComparison.Ordinal);
+    }
+
+    private static readonly JsonSerializerOptions SlideJson = new(JsonSerializerDefaults.Web);
+
+    private static JsonElement Slides(params (string Heading, string Body)[] slides) =>
+        JsonSerializer.SerializeToElement(slides.Select(s => new CarouselSlide(s.Heading, s.Body)), SlideJson);
+
+    [Fact]
+    public async Task An_edit_of_the_slides_draws_a_new_pdf_names_it_and_puts_the_old_one_to_the_staging_rule()
+    {
+        var old = Guid.NewGuid();
+        var carousel = Carousel(pdf: old);
+        var drafts = new OneDraft(carousel);
+        var server = new StagingServer();
+        var heard = new RepurposingMediaTests.Heard();
+        var staging = new StagingCalls();
+        var order = new List<string>();
+        drafts.Staged.Timeline = order.Add;
+        server.Timeline = order.Add;
+        var slides = Slides(("Close in three days", "Reconcile every day."), ("Why it works", "Less rework at month end."));
+
+        var answer = await Runs(drafts: drafts, heard: heard, staging: staging, server: server)
+            .UpdateDraft(carousel.Id, new MultiAgentRunsController.DraftEdit("Shorter close", "New words.", slides), default);
+
+        var edited = Assert.IsType<AgentRunDraft>(Assert.IsType<OkObjectResult>(answer).Value);
+        var drawn = edited.MediaId!.Value;
+        Assert.NotEqual(old, drawn);
+        Assert.Equal(["record-drawn", "upload", "drawn-stored"], order);
+
+        var row = drafts.Staged.Row(drawn)!;
+        Assert.Equal((MediaFileKinds.Pdf, MediaOrigins.Ai, carousel.RunId, "Shorter close.pdf", "application/pdf"),
+            (row.Kind, row.Origin, row.RunId, row.Name, row.ContentType));
+        Assert.NotNull(row.StoredAt);
+        Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(server.Bytes(drawn)!, 0, 4), StringComparison.Ordinal);
+        Assert.Equal([(WorkspaceId, drawn, "application/pdf", "Shorter close.pdf", StoreLimits.DefaultStorageQuotaBytes)], server.Uploads);
+
+        Assert.Equal([(WorkspaceId, drawn, MediaFileKinds.Pdf, MediaOrigins.Ai)], heard.Made);
+        Assert.Equal([(carousel.Id, false)], heard.Drafts);
+        Assert.Equal([(WorkspaceId, old)], staging.Asked);
+    }
+
+    [Fact]
+    public async Task An_edit_that_leaves_the_slides_as_they_were_draws_nothing()
+    {
+        var pdf = Guid.NewGuid();
+        var carousel = Carousel(pdf: pdf);
+        var drafts = new OneDraft(carousel);
+        var server = new StagingServer();
+        var staging = new StagingCalls();
+
+        Assert.IsType<OkObjectResult>(await Runs(drafts: drafts, staging: staging, server: server)
+            .UpdateDraft(carousel.Id, new MultiAgentRunsController.DraftEdit("A new title", "New words.", carousel.CarouselSlides), default));
+
+        Assert.Empty(server.Uploads);
+        Assert.Empty(drafts.Staged.Rows);
+        Assert.Null(Assert.Single(drafts.Edits).PdfMediaId);
+        Assert.Equal(pdf, drafts.Current.MediaId);
+        Assert.Empty(staging.Asked);
+    }
+
+    [Fact]
+    public async Task A_carousel_written_before_pdfs_were_staged_gets_one_at_its_next_slide_edit()
+    {
+        var carousel = Carousel();
+        var drafts = new OneDraft(carousel);
+        var staging = new StagingCalls();
+
+        Assert.IsType<OkObjectResult>(await Runs(drafts: drafts, staging: staging)
+            .UpdateDraft(carousel.Id, new MultiAgentRunsController.DraftEdit(null, "Same words.", carousel.CarouselSlides), default));
+
+        Assert.NotNull(drafts.Current.MediaId);
+        Assert.NotNull(drafts.Staged.Row(drafts.Current.MediaId!.Value)!.StoredAt);
+        Assert.Empty(staging.Asked);
+    }
+
+    [Fact]
+    public async Task Slides_that_cannot_be_drawn_refuse_the_edit_with_the_reason_and_leave_nothing()
+    {
+        var old = Guid.NewGuid();
+        var carousel = Carousel(pdf: old);
+        var drafts = new OneDraft(carousel);
+        var server = new StagingServer();
+        var heard = new RepurposingMediaTests.Heard();
+
+        var answer = await Runs(drafts: drafts, heard: heard, server: server)
+            .UpdateDraft(carousel.Id, new MultiAgentRunsController.DraftEdit(null, "New words.", JsonDocument.Parse("[]").RootElement), default);
+
+        Assert.Equal(400, StatusOf(answer));
+        Assert.StartsWith("The carousel's PDF could not be drawn (ArgumentException: A carousel has slides.", ErrorOf(answer), StringComparison.Ordinal);
+        Assert.Empty(drafts.Edits);
+        Assert.Empty(drafts.Staged.Rows);
+        Assert.Empty(server.Uploads);
+        Assert.Equal(old, drafts.Current.MediaId);
+        Assert.Empty(heard.Made);
+        Assert.Empty(heard.Drafts);
+    }
+
+    [Fact]
+    public async Task A_pdf_the_media_server_will_not_take_refuses_the_edit_and_takes_its_record_back()
+    {
+        var old = Guid.NewGuid();
+        var carousel = Carousel(pdf: old);
+        var drafts = new OneDraft(carousel);
+        var server = new StagingServer { UploadFailure = StoreFailureCodes.MediaUnavailable };
+        var heard = new RepurposingMediaTests.Heard();
+        var staging = new StagingCalls();
+        var slides = Slides(("Close in three days", "Reconcile every day."));
+
+        var answer = await Runs(drafts: drafts, heard: heard, staging: staging, server: server)
+            .UpdateDraft(carousel.Id, new MultiAgentRunsController.DraftEdit(null, "New words.", slides), default);
+
+        Assert.Equal(503, StatusOf(answer));
+        Assert.Equal("The carousel's PDF could not be put on the media server: The media server did not store the file (HTTP 507).", ErrorOf(answer));
+        Assert.Equal(["record-drawn", "discard-drawn"], drafts.Staged.Calls);
+        Assert.Empty(drafts.Staged.Rows);
+        Assert.Equal([(WorkspaceId, Assert.Single(server.Uploads).Media)], server.Deleted);
+        Assert.Empty(drafts.Edits);
+        Assert.Equal(old, drafts.Current.MediaId);
+        Assert.Empty(heard.Made);
+        Assert.Empty(staging.Asked);
+    }
+
+    [Fact]
+    public async Task An_edit_the_store_refuses_after_the_pdf_was_staged_takes_the_pdf_back_and_announces_nothing()
+    {
+        var old = Guid.NewGuid();
+        var carousel = Carousel(pdf: old);
+        var drafts = new OneDraft(carousel)
+        {
+            UpdateAnswer = Result<AgentRunDraft>.Failure("GeekRepository did not answer.", StoreFailureCodes.StoreUnavailable),
+        };
+        var server = new StagingServer();
+        var heard = new RepurposingMediaTests.Heard();
+        var staging = new StagingCalls();
+
+        var answer = await Runs(drafts: drafts, heard: heard, staging: staging, server: server)
+            .UpdateDraft(carousel.Id, new MultiAgentRunsController.DraftEdit(null, "New words.", Slides(("Close", "Faster."))), default);
+
+        Assert.Equal(503, StatusOf(answer));
+        var drawn = Assert.Single(server.Uploads).Media;
+        Assert.Equal(drawn, Assert.Single(drafts.Edits).PdfMediaId);
+        Assert.Empty(drafts.Staged.Rows);
+        Assert.Null(server.Bytes(drawn));
+        Assert.Equal(old, drafts.Current.MediaId);
+        Assert.Empty(heard.Made);
+        Assert.Empty(heard.Drafts);
+        Assert.Empty(staging.Asked);
+    }
+
+    [Fact]
+    public async Task A_post_scheduled_from_a_carousel_carries_its_pdf()
+    {
+        var pdf = Guid.NewGuid();
+        var carousel = Carousel(pdf: pdf);
+        var posts = new Posts();
+
+        Assert.IsType<OkObjectResult>(await PostRoutes(new OneDraft(carousel), posts).Schedule(Request(carousel.Id, Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3)), default));
+
+        Assert.Equal(pdf, Assert.Single(posts.Created).MediaId);
+        Assert.Equal(pdf, Assert.Single(posts.Stored).MediaId);
     }
 
     [Fact]
@@ -246,11 +449,11 @@ public class DraftsAndPostsRoutesTests
         var heard = new RepurposingMediaTests.Heard();
         var routes = Runs(drafts: drafts, heard: heard);
 
-        Assert.IsType<OkObjectResult>(await routes.UpdateDraft(carousel.Id, new UpdateDraftCommand(null, "Edited.", null), default));
+        Assert.IsType<OkObjectResult>(await routes.UpdateDraft(carousel.Id, new MultiAgentRunsController.DraftEdit(null, "Edited.", null), default));
         Assert.IsType<OkObjectResult>(await routes.DeleteDraft(carousel.Id, default));
         Assert.Equal([(carousel.Id, false), (carousel.Id, true)], heard.Drafts);
 
-        Assert.Equal(404, StatusOf(await routes.UpdateDraft(Guid.NewGuid(), new UpdateDraftCommand(null, "Edited.", null), default)));
+        Assert.Equal(404, StatusOf(await routes.UpdateDraft(Guid.NewGuid(), new MultiAgentRunsController.DraftEdit(null, "Edited.", null), default)));
         drafts.DeleteAnswer = Result<AgentRunDraft>.Failure("A post from this draft is scheduled or being sent.", StoreFailureCodes.Conflict);
         Assert.Equal(409, StatusOf(await routes.DeleteDraft(carousel.Id, default)));
         Assert.Equal(2, heard.Drafts.Count);
@@ -347,7 +550,7 @@ public class DraftsAndPostsRoutesTests
         var posts = new Posts();
 
         Assert.IsType<OkObjectResult>(await PostRoutes(drafts, posts).Schedule(Request(carousel.Id, Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3)), default));
-        Assert.IsType<OkObjectResult>(await Runs(drafts: drafts).UpdateDraft(carousel.Id, new UpdateDraftCommand("A new title", "New words.", null), default));
+        Assert.IsType<OkObjectResult>(await Runs(drafts: drafts).UpdateDraft(carousel.Id, new MultiAgentRunsController.DraftEdit("A new title", "New words.", null), default));
 
         Assert.Equal("New words.", drafts.Current.BodyText);
         Assert.Equal(("Shorter close", "Shorter close"), (Assert.Single(posts.Stored).Title, posts.Stored[0].BodyText));

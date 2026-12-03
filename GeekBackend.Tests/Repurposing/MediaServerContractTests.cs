@@ -212,7 +212,7 @@ public sealed class MediaServerContractTests
     private static VpsMediaClient Client(Answering handler, RepurposingMediaSettings settings)
     {
         var http = new HttpClient(handler) { BaseAddress = settings.BaseUrl ?? new Uri("https://unused.test/") };
-        return new VpsMediaClient(http, settings, NullLogger<VpsMediaClient>.Instance);
+        return new VpsMediaClient(http, settings, new MediaUploadTokenSigner(settings, TimeProvider.System), NullLogger<VpsMediaClient>.Instance);
     }
 
     [Fact]
@@ -287,6 +287,8 @@ public sealed class MediaServerContractTests
 
         public Task<Result<WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> QueueSliceAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) => throw new NotSupportedException();
     }

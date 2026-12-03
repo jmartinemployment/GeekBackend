@@ -70,16 +70,21 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             return Invalid<AgentRunDraft>("A carousel's slides are a JSON array.");
         if (command.Hashtags is { } tags && IsJson(tags) && PostHashtags.Problem(tags) is { } tagProblem)
             return Invalid<AgentRunDraft>(tagProblem);
+        if (command.PdfMediaId == Guid.Empty) return Invalid<AgentRunDraft>("A PDF's id cannot be empty.");
+        if (command.PdfMediaId is not null && !(command.CarouselSlides is { } drawnFrom && IsJsonArray(drawnFrom)))
+            return Invalid<AgentRunDraft>("A carousel's PDF is drawn from its slides, so it comes with them.");
 
         try
         {
             await using var conn = await OpenAsync(db, ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
             var row = await conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition($"""
                 UPDATE content_creator.agent_run_drafts
                    SET title = @Title,
                        body_text = @BodyText,
                        carousel_slides = COALESCE(@CarouselSlides::jsonb, carousel_slides),
-                       hashtags = COALESCE(@Hashtags::jsonb, hashtags)
+                       hashtags = COALESCE(@Hashtags::jsonb, hashtags),
+                       media_id = COALESCE(@PdfMediaId::uuid, media_id)
                  WHERE id = @draftId
                    AND workspace_id = @workspaceId
                    AND (@CarouselSlides::jsonb IS NULL OR post_type = 'carousel_pdf')
@@ -94,13 +99,26 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                     command.BodyText,
                     CarouselSlides = JsonText(command.CarouselSlides),
                     Hashtags = JsonText(command.Hashtags),
+                    command.PdfMediaId,
                 },
-                cancellationToken: ct));
-            if (row is not null) return Result<AgentRunDraft>.Success(row.ToModel());
+                tx, cancellationToken: ct));
+            if (row is null)
+            {
+                await tx.RollbackAsync(ct);
+                var current = await ReadAsync(conn, null, workspaceId, draftId, lockRow: false, ct);
+                if (current is null) return NotFound<AgentRunDraft>("No draft has that id.");
+                return Invalid<AgentRunDraft>(command.CarouselSlides is { } sent && IsJson(sent) ? "Only a carousel has slides." : "Only a LinkedIn post has hashtags.");
+            }
 
-            var current = await ReadAsync(conn, null, workspaceId, draftId, lockRow: false, ct);
-            if (current is null) return NotFound<AgentRunDraft>("No draft has that id.");
-            return Invalid<AgentRunDraft>(command.CarouselSlides is { } sent && IsJson(sent) ? "Only a carousel has slides." : "Only a LinkedIn post has hashtags.");
+            // The PDF GeekAPI drew from the edited slides is marked stored in the write that has the draft name it (media-library.md, 1b).
+            if (command.PdfMediaId is { } pdf && !await MarkDrawnPdfStoredAsync(conn, tx, workspaceId, pdf, row.RunId, ct))
+            {
+                await tx.RollbackAsync(ct);
+                return Conflict<AgentRunDraft>("The carousel's PDF is not one drawn for this draft and waiting for it. Nothing was written.");
+            }
+
+            await tx.CommitAsync(ct);
+            return Result<AgentRunDraft>.Success(row.ToModel());
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
         {
@@ -139,6 +157,23 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         return Result<AgentRunDraft>.Success(draft.ToModel());
     }
 
+    /// <summary>
+    /// Marks a carousel's PDF stored, inside the transaction that writes the draft naming it: only a PDF GeekAPI drew (origin ai, kind
+    /// pdf) for the draft's run (or for none, when the run is gone), recorded and not yet stored. False when no such row is waiting; the
+    /// caller then rolls the draft back.
+    /// </summary>
+    internal static async Task<bool> MarkDrawnPdfStoredAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Guid workspaceId, Guid mediaId, Guid? runId, CancellationToken ct) =>
+        await conn.ExecuteAsync(new CommandDefinition("""
+            UPDATE content_creator.media
+               SET stored_at = now()
+             WHERE workspace_id = @workspaceId
+               AND id = @mediaId
+               AND origin = 'ai'
+               AND kind = 'pdf'
+               AND stored_at IS NULL
+               AND run_id IS NOT DISTINCT FROM @runId::uuid;
+            """, new { workspaceId, mediaId, runId }, tx, cancellationToken: ct)) == 1;
+
     private static Task<DraftRow?> ReadAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, Guid workspaceId, Guid draftId, bool lockRow, CancellationToken ct) =>
         conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition(
             $"SELECT {Columns} FROM content_creator.agent_run_drafts WHERE id = @draftId AND workspace_id = @workspaceId{(lockRow ? " FOR UPDATE" : "")};",
@@ -164,6 +199,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         }
         if (draft.MediaId == Guid.Empty) return "A media id cannot be empty.";
         if (draft.PostType == PostTypes.ShortVideo && draft.MediaId is null) return "A Short names its file on the media server.";
+        if (draft.PostType == PostTypes.CarouselPdf && draft.MediaId is null) return "A carousel names its PDF on the media server.";
         return null;
     }
 

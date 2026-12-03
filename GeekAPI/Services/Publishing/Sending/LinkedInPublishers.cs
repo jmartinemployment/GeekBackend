@@ -4,18 +4,16 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.Connector;
 using GeekAPI.Services.Social.LinkedIn;
-using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
-using Microsoft.Extensions.Options;
 using Post = GeekApplication.Models.Publishing.Post;
 
 namespace GeekAPI.Services.Publishing.Sending;
@@ -175,18 +173,19 @@ public sealed class LinkedInPostPublisher(IServiceScopeFactory scopes) : IPostPu
 }
 
 /// <summary>
-/// A <c>carousel_pdf</c> through a LinkedIn Page or profile (plan, Step 6): the PDF is made in memory exactly as the carousel route makes
-/// it (<see cref="CarouselDeckFitter.DeckOf"/> and <see cref="GccLinkedInDocumentPdfRenderer"/>, with the company profile), uploaded
-/// through LinkedIn's Documents API (<see cref="LinkedInDocumentUploader"/>), and posted with the document and its title. The post's
-/// own text is its commentary. Nothing is posted unless the upload finished.
+/// A <c>carousel_pdf</c> through a LinkedIn Page or profile (plan, Step 6): the PDF is the file the post names (<c>media_id</c>), drawn
+/// once when its draft was made or its slides edited and staged on the media server (Geek-Social-v2/plans/media-library.md, 1b). It is
+/// fetched from the media server through its signed address (<see cref="IVpsMediaClient.FetchAsync"/>), and exactly those bytes are uploaded
+/// through LinkedIn's Documents API (<see cref="LinkedInDocumentUploader"/>) and posted with the document and its title. The post's own
+/// text is its commentary. Nothing is drawn here: a post with no PDF, or a PDF that cannot be fetched, fails the send with the reason.
+/// Nothing is posted unless the upload finished.
 /// </summary>
 /// <remarks>
 /// Not proven against LinkedIn: LinkedIn's Documents page names no wait between the upload and the post, so the post is sent right after
 /// the upload and LinkedIn's answer is reported as it is (a document still processing, if LinkedIn refuses one, is a refusal in its words).
 /// That the app's Community Management access includes the Documents API is settled by the first carousel (plan, "Risks").
 /// </remarks>
-public sealed class LinkedInCarouselPublisher(
-    IServiceScopeFactory scopes, IOptions<CompanyProfileOptions> company, ILogger<LinkedInCarouselPublisher> logger) : IPostPublisher
+public sealed class LinkedInCarouselPublisher(IServiceScopeFactory scopes) : IPostPublisher
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
@@ -199,11 +198,17 @@ public sealed class LinkedInCarouselPublisher(
 
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
-        var made = Pdf(post.Post);
-        if (made.Failure is { } notMade) return notMade;
-        var (title, pdf) = (made.Title!, made.Bytes!);
+        if (string.IsNullOrWhiteSpace(post.Post.BodyText)) return PublishFailures.NotSent("The carousel has no text to post with it.");
+        if (post.Post.MediaId is not { } mediaId)
+            return PublishFailures.NotSent("The carousel names no PDF on the media server. Edit its draft's slides to draw one, then schedule it again.");
+        var title = TitleOf(post.Post);
+        if (title.Failure is { } untitled) return untitled;
 
         await using var scope = scopes.CreateAsyncScope();
+        var pdf = await scope.ServiceProvider.GetRequiredService<IVpsMediaClient>().FetchAsync(post.Post.WorkspaceId, mediaId, CarouselPdfs.MaxBytes, ct)
+            .ConfigureAwait(false);
+        if (!pdf.IsSuccess) return PublishFailures.NotSent($"The carousel's PDF could not be fetched from the media server: {pdf.Error}");
+
         var usable = await scope.ServiceProvider.GetRequiredService<AccountTokenProvider>().GetAsync(post.Account.Id, ct).ConfigureAwait(false);
         if (!usable.IsSuccess) return PublishFailures.NotSent($"The LinkedIn account's sign-in could not be used: {usable.Error}");
 
@@ -211,25 +216,25 @@ public sealed class LinkedInCarouselPublisher(
         if (!author.IsSuccess) return PublishFailures.NotSent(author.Error!);
 
         var uploaded = await scope.ServiceProvider.GetRequiredService<LinkedInDocumentUploader>()
-            .UploadAsync(author.Value!, pdf, usable.Value.AccessToken, ct).ConfigureAwait(false);
+            .UploadAsync(author.Value!, pdf.Value!, usable.Value.AccessToken, ct).ConfigureAwait(false);
         if (!uploaded.IsSuccess) return PublishFailures.NotSent(uploaded.Error!);
 
-        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, []), uploaded.Value!, title);
+        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, []), uploaded.Value!, title.Title!);
         return await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "carousel", ct)
             .ConfigureAwait(false);
     }
 
-    private sealed record MadePdf(string? Title, byte[]? Bytes, PublishOutcome? Failure);
+    private sealed record DocumentTitle(string? Title, PublishOutcome? Failure);
 
     /// <summary>
-    /// The carousel's title and PDF, made before anything is sent, as <c>RepurposingController.CarouselPdf</c> makes them. Slides that do
-    /// not read, or a deck the renderer cannot draw, fail the send in words (the renderer's failure logged with its trace): nothing was sent.
+    /// The document's title on LinkedIn: the post's title, or, with none, its first slide's heading, as the PDF was drawn with. Slides
+    /// that do not read fail the send in words: nothing was sent.
     /// </summary>
-    private MadePdf Pdf(Post post)
+    private static DocumentTitle TitleOf(Post post)
     {
-        if (string.IsNullOrWhiteSpace(post.BodyText)) return new MadePdf(null, null, PublishFailures.NotSent("The carousel has no text to post with it."));
+        if (!string.IsNullOrWhiteSpace(post.Title)) return new DocumentTitle(post.Title.Trim(), null);
         if (post.CarouselSlides is not { ValueKind: JsonValueKind.Array } stored)
-            return new MadePdf(null, null, PublishFailures.NotSent("The carousel has no slides."));
+            return new DocumentTitle(null, PublishFailures.NotSent("The carousel has no slides."));
 
         List<CarouselSlide> slides;
         try
@@ -238,20 +243,12 @@ public sealed class LinkedInCarouselPublisher(
         }
         catch (JsonException ex)
         {
-            return new MadePdf(null, null, PublishFailures.NotSent($"The carousel's slides do not read as slides ({ex.Message})."));
+            return new DocumentTitle(null, PublishFailures.NotSent($"The carousel's slides do not read as slides ({ex.Message})."));
         }
 
-        if (slides.Count == 0) return new MadePdf(null, null, PublishFailures.NotSent("The carousel has no slides."));
-        var title = string.IsNullOrWhiteSpace(post.Title) ? slides[0].Heading : post.Title.Trim();
-        try
-        {
-            return new MadePdf(title, GccLinkedInDocumentPdfRenderer.Render(CarouselDeckFitter.DeckOf(new CarouselOutput(title, slides)), company.Value), null);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogError(ex, "Post {PostId}'s carousel PDF could not be made.", post.Id);
-            return new MadePdf(null, null, PublishFailures.NotSent($"The carousel's PDF could not be made ({ex.GetType().Name}: {ex.Message})."));
-        }
+        return slides.Count == 0 || string.IsNullOrWhiteSpace(slides[0].Heading)
+            ? new DocumentTitle(null, PublishFailures.NotSent("The carousel has no title and no first slide to take one from."))
+            : new DocumentTitle(slides[0].Heading.Trim(), null);
     }
 }
 

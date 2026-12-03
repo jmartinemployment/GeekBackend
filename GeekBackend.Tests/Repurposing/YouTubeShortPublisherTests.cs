@@ -71,7 +71,7 @@ public sealed class YouTubeShortPublisherTests
             Provider = Rig.Services(services =>
             {
                 services.AddTransient(_ => new YouTubeClient(new HttpClient(Google) { BaseAddress = new Uri("https://www.googleapis.com/") }));
-                services.AddTransient<IVpsMediaClient>(sp => new VpsMediaClient(MediaClient(media), media, sp.GetRequiredService<ILogger<VpsMediaClient>>()));
+                services.AddTransient<IVpsMediaClient>(sp => new VpsMediaClient(MediaClient(media), media, new MediaUploadTokenSigner(media, TimeProvider.System), sp.GetRequiredService<ILogger<VpsMediaClient>>()));
                 services.AddTransient(sp => new VpsMediaPushClient(MediaClient(media), media, sp.GetRequiredService<ILogger<VpsMediaPushClient>>()));
             });
         }

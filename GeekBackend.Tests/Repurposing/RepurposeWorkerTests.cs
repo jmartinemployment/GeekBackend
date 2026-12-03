@@ -48,6 +48,11 @@ public class RepurposeWorkerTests
         public List<ReleaseAgentRunCommand> Releases { get; } = [];
         public CompleteAgentRunCommand? Completed { get; private set; }
 
+        /// <summary>The media records the completion's one write marks a carousel's PDF stored in, as the repository's transaction does.</summary>
+        public StagedFiles Staged { get; init; } = new();
+        public string? CompleteRefusal { get; init; }
+        public Action<string>? Timeline { get; init; }
+
         public Task<Result<AgentRunClaim>> ClaimAsync(Guid runId, ClaimAgentRunCommand command, CancellationToken ct = default)
         {
             Claims.Add(command);
@@ -88,6 +93,14 @@ public class RepurposeWorkerTests
 
         public Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default)
         {
+            Timeline?.Invoke("complete");
+            if (CompleteRefusal is { } refusal) return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Failure("Refused.", refusal));
+            foreach (var pdf in command.Drafts.Where(d => d.PostType == PostTypes.CarouselPdf).Select(d => d.MediaId))
+            {
+                if (pdf is not { } named || !Staged.MarkDrawnStored(Workflow.WorkspaceId, named, runId))
+                    return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Failure("The carousel's PDF is not waiting for its draft.", StoreFailureCodes.Conflict));
+            }
+
             Completed = command;
             return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Success(command.Drafts.Select(d => new AgentRunDraft(
                 Guid.NewGuid(), Workflow.WorkspaceId, runId, Workflow.Method, d.Platform, d.PostType, d.Title, d.BodyText, d.MediaId, d.CarouselSlides,
@@ -142,6 +155,8 @@ public class RepurposeWorkerTests
     private sealed class NoMediaServer : GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient
     {
         public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<GeekAPI.Services.ContentCreator.MultiAgent.Media.WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
@@ -152,6 +167,8 @@ public class RepurposeWorkerTests
     private sealed class TakingMediaServer : GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient
     {
         public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct) => throw new NotSupportedException();
         public List<Guid> Queued { get; } = [];
         public Task<Result<GeekAPI.Services.ContentCreator.MultiAgent.Media.WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => throw new NotSupportedException();
@@ -172,8 +189,15 @@ public class RepurposeWorkerTests
             lock (Progress) Progress.Add((status, currentStep));
             return Task.CompletedTask;
         }
+        public List<(Guid Media, string Kind, string Origin)> Made { get; } = [];
+        public Action<string>? Timeline { get; set; }
         public Task MediaStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => Task.CompletedTask;
-        public Task MediaMadeAsync(Guid workspaceId, Guid mediaId, string kind, string origin, CancellationToken ct) => throw new NotSupportedException();
+        public Task MediaMadeAsync(Guid workspaceId, Guid mediaId, string kind, string origin, CancellationToken ct)
+        {
+            Timeline?.Invoke("media-made");
+            lock (Made) Made.Add((mediaId, kind, origin));
+            return Task.CompletedTask;
+        }
         public Task DraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
         public Task DraftRemovedAsync(Guid workspaceId, Guid draftId, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -187,7 +211,8 @@ public class RepurposeWorkerTests
     private static readonly RepurposeWorkerSettings Settings = new(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1);
 
     private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(
-        Store store, RoutedModel model, GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient? media = null, TimeProvider? clock = null, Stops? stops = null)
+        Store store, RoutedModel model, GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient? media = null, TimeProvider? clock = null, Stops? stops = null,
+        StagingServer? pdfServer = null)
     {
         var (orchestrator, _) = Build(model);
         var notices = new Notices();
@@ -195,7 +220,9 @@ public class RepurposeWorkerTests
             store, new Workspaces(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), new StagingCalls(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
-            new StagingCalls(), Settings, clock ?? TimeProvider.System, stops ?? new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
+            new StagingCalls(), CarouselPdfKit.Pdfs(store.Staged, pdfServer ?? new StagingServer()), Settings, clock ?? TimeProvider.System, stops ?? new Stops(),
+            NullLogger<RepurposeWorkflowProcessor>.Instance);
+        notices.Timeline = store.Timeline;
         return (processor, notices);
     }
 
@@ -239,6 +266,116 @@ public class RepurposeWorkerTests
         Assert.Equal((AgentRunStatuses.Completed, AgentRunSteps.Done), notices.Progress[^1]);
     }
 
+    // ----- The carousel's PDF, drawn once at the last step (media-library.md, 1b) -----
+
+    /// <summary>The media server's report route, as the media server calls it.</summary>
+    private static GeekAPI.Controllers.ContentCreator.MultiAgent.MediaServerInternalController Reports(StagedFiles staged, RepurposingMediaTests.Heard heard)
+    {
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Items[GeekAPI.Auth.ApiCallerKeys.CallerItem] = GeekAPI.Services.ContentCreator.MultiAgent.Media.RepurposingMediaSettings.Caller;
+        return new GeekAPI.Controllers.ContentCreator.MultiAgent.MediaServerInternalController(
+            staged, null!, heard, new RepurposeWorkQueue(), new StagingServer(), new StagingCalls(),
+            NullLogger<GeekAPI.Controllers.ContentCreator.MultiAgent.MediaServerInternalController>.Instance)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = context },
+        };
+    }
+
+    [Fact]
+    public async Task A_runs_carousel_pdf_is_recorded_and_uploaded_and_only_once_its_draft_names_it_is_it_stored_and_announced()
+    {
+        var order = new List<string>();
+        var staged = new StagedFiles { Timeline = order.Add };
+        var heard = new RepurposingMediaTests.Heard();
+        Microsoft.AspNetCore.Mvc.IActionResult? reported = null;
+        StagedMedia? asReported = null;
+        var server = new StagingServer { Timeline = order.Add };
+        // The media server's own media_stored report, sent as it stores the upload: before the draft is written.
+        server.Stored = async (workspace, media) =>
+        {
+            reported = await Reports(staged, heard).MediaEvents(
+                new(GeekAPI.Controllers.ContentCreator.MultiAgent.MediaServerInternalController.MediaStoredEvent, workspace, media), default);
+            asReported = staged.Row(media);
+        };
+        var store = new Store(TextWorkflow(AgentRunSteps.PlannerInsertion, Written())) { Staged = staged, Timeline = order.Add };
+        var (processor, notices) = Processor(store, new RoutedModel(), pdfServer: server);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Empty(store.Fails);
+        Assert.Equal(["record-drawn", "upload", "stored", "complete", "drawn-stored", "media-made"], order);
+
+        // The report was accepted and changed nothing: the row was not yet stored, and nobody was told of it.
+        Assert.Equal(202, Assert.IsType<Microsoft.AspNetCore.Mvc.AcceptedResult>(reported).StatusCode);
+        Assert.Null(asReported!.StoredAt);
+        Assert.Empty(heard.Stored);
+
+        var pdf = Assert.Single(staged.Rows);
+        Assert.Equal((MediaFileKinds.Pdf, MediaOrigins.Ai, (Guid?)store.Workflow.Id, "application/pdf"), (pdf.Kind, pdf.Origin, pdf.RunId, pdf.ContentType));
+        Assert.NotNull(pdf.StoredAt);
+        Assert.Equal(pdf.Id, store.Completed!.Drafts.Single(d => d.PostType == PostTypes.CarouselPdf).MediaId);
+        Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(server.Bytes(pdf.Id)!, 0, 4));
+        Assert.Equal([(pdf.Id, MediaFileKinds.Pdf, MediaOrigins.Ai)], notices.Made);
+        Assert.Equal((AgentRunStatuses.Completed, AgentRunSteps.Done), notices.Progress[^1]);
+    }
+
+    [Fact]
+    public async Task A_carousel_pdf_the_media_server_will_not_take_fails_the_step_and_leaves_nothing_written()
+    {
+        var server = new StagingServer { UploadFailure = StoreFailureCodes.MediaUnavailable };
+        var store = new Store(TextWorkflow(AgentRunSteps.PlannerInsertion, Written()));
+        var (processor, notices) = Processor(store, new RoutedModel(), pdfServer: server);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        var fail = Assert.Single(store.Fails);
+        Assert.Equal(AgentRunSteps.PlannerInsertion, fail.FailureStep);
+        Assert.Equal("The carousel's PDF could not be put on the media server: The media server did not store the file (HTTP 507).", fail.Error);
+        Assert.Null(store.Completed);
+        Assert.Equal(["record-drawn", "discard-drawn"], store.Staged.Calls);
+        Assert.Empty(store.Staged.Rows);
+        Assert.Equal(Assert.Single(server.Uploads).Media, Assert.Single(server.Deleted).Media);
+        Assert.Empty(notices.Made);
+        Assert.Equal(AgentRunStatuses.Failed, notices.Progress[^1].Status);
+    }
+
+    [Fact]
+    public async Task A_carousel_pdf_that_cannot_be_drawn_fails_the_step_before_anything_is_recorded()
+    {
+        var written = Written();
+        written.Carousel = written.Carousel! with { Slides = [] };
+        var server = new StagingServer();
+        var store = new Store(TextWorkflow(AgentRunSteps.PlannerInsertion, written));
+        var (processor, notices) = Processor(store, new RoutedModel(), pdfServer: server);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        var fail = Assert.Single(store.Fails);
+        Assert.StartsWith("The carousel's PDF could not be drawn (ArgumentException: A carousel has slides.", fail.Error, StringComparison.Ordinal);
+        Assert.Null(store.Completed);
+        Assert.Empty(store.Staged.Calls);
+        Assert.Empty(server.Uploads);
+        Assert.Empty(notices.Made);
+    }
+
+    [Fact]
+    public async Task Drafts_the_store_will_not_write_take_the_staged_pdf_back_and_announce_nothing()
+    {
+        var server = new StagingServer();
+        var store = new Store(TextWorkflow(AgentRunSteps.PlannerInsertion, Written())) { CompleteRefusal = StoreFailureCodes.StoreUnavailable };
+        var (processor, notices) = Processor(store, new RoutedModel(), pdfServer: server);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.StartsWith("Its drafts could not be stored:", Assert.Single(store.Fails).Error, StringComparison.Ordinal);
+        var upload = Assert.Single(server.Uploads);
+        Assert.Equal(["record-drawn", "discard-drawn"], store.Staged.Calls);
+        Assert.Empty(store.Staged.Rows);
+        Assert.Equal([(WorkspaceId, upload.Media)], server.Deleted);
+        Assert.Null(server.Bytes(upload.Media));
+        Assert.Empty(notices.Made);
+    }
+
     [Fact]
     public void The_cta_frozen_at_qa_is_what_the_article_draft_closes_on()
     {
@@ -246,7 +383,7 @@ public class RepurposeWorkerTests
         stored.Cta = new ChosenCta(CtaId.ToString(), "Book the close review", "https://site.test/review");
         var workflow = TextWorkflow(AgentRunSteps.PlannerInsertion, stored);
 
-        var posts = RepurposeWorkflowProcessor.DraftsOf(workflow, RepurposeOutputs.From(workflow));
+        var posts = RepurposeWorkflowProcessor.DraftsOf(workflow, RepurposeOutputs.From(workflow), Guid.NewGuid());
 
         Assert.EndsWith("Book the close review", posts[0].BodyText, StringComparison.Ordinal);
     }

@@ -90,6 +90,9 @@ public sealed class RepurposingVideoRunTests
         public List<string> Failures { get; } = [];
         public CompleteAgentRunCommand? Completed { get; private set; }
 
+        /// <summary>The media records the completion's one write marks the carousel's PDF stored in, as the repository's transaction does.</summary>
+        public StagedFiles? Staged { get; set; }
+
         public Task<Result<AgentRunClaim>> ClaimAsync(Guid runId, ClaimAgentRunCommand command, CancellationToken ct = default)
         {
             if (Workflow.Status != AgentRunStatuses.Queued)
@@ -162,6 +165,12 @@ public sealed class RepurposingVideoRunTests
 
         public Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default)
         {
+            foreach (var pdf in command.Drafts.Where(d => d.PostType == PostTypes.CarouselPdf).Select(d => d.MediaId))
+            {
+                if (pdf is not { } named || Staged?.MarkDrawnStored(Workflow.WorkspaceId, named, runId) != true)
+                    return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Failure("The carousel's PDF is not waiting for its draft.", StoreFailureCodes.Conflict));
+            }
+
             Completed = command;
             Workflow = Workflow with { Status = AgentRunStatuses.Completed, CurrentStep = AgentRunSteps.Done };
             return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Success(command.Drafts.Select(d => new AgentRunDraft(
@@ -184,6 +193,8 @@ public sealed class RepurposingVideoRunTests
     private sealed class MediaServer : IVpsMediaClient
     {
         public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct) => throw new NotSupportedException();
         public List<(Guid StepLog, Guid Media)> Transcriptions { get; } = [];
         public List<(Guid StepLog, IReadOnlyList<ClipCut> Cuts)> Slices { get; } = [];
         public List<MediaItem> Files { get; } = [new(Upload, MediaKinds.Source, "video/mp4", 1_000, "Talk.mp4", DateTimeOffset.UtcNow)];
@@ -283,12 +294,14 @@ public sealed class RepurposingVideoRunTests
         var notices = new Notices();
         var queue = new RepurposeWorkQueue();
         var records = new StagedFiles();
+        store.Staged = records;
         var staging = new StagingCalls();
         var (orchestrator, _) = RepurposeOrchestratorTests.Build(model);
         var processor = new RepurposeWorkflowProcessor(
             store, new Workspaces(), new Ctas(), RepurposingRagAccess.From(_ => null), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, logs, media, notices, new WatchedWaits(), staging, NullLogger<RepurposeVpsHandoff>.Instance), notices, staging,
+            CarouselPdfKit.Pdfs(records, new StagingServer()),
             new RepurposeWorkerSettings(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1), TimeProvider.System, new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
 
         var context = new DefaultHttpContext();
@@ -381,7 +394,11 @@ public sealed class RepurposingVideoRunTests
             Assert.NotNull(clip.Row.StoredAt);
             Assert.Null(clip.Row.SavedToLibraryAt);
         });
-        Assert.Equal(clips.Select(id => (id, MediaFileKinds.Video, MediaOrigins.Ai)), h.Notices.Made);
+        // The carousel's PDF, drawn for the run and named by its draft, is stored and announced last, after the drafts are written.
+        var pdf = posts.Single(p => p.PostType == PostTypes.CarouselPdf).MediaId!.Value;
+        Assert.Equal((MediaFileKinds.Pdf, MediaOrigins.Ai, (Guid?)h.Store.Workflow.Id), (h.Records.Row(pdf)!.Kind, h.Records.Row(pdf)!.Origin, h.Records.Row(pdf)!.RunId));
+        Assert.NotNull(h.Records.Row(pdf)!.StoredAt);
+        Assert.Equal(clips.Select(id => (id, MediaFileKinds.Video, MediaOrigins.Ai)).Append((pdf, MediaFileKinds.Pdf, MediaOrigins.Ai)), h.Notices.Made);
 
         // The finished run puts its source and its clips to the staging rule.
         Assert.Equal(clips.Prepend(Upload).Select(id => (RepurposeOrchestratorTests.WorkspaceId, id)), h.Staging.Asked);

@@ -263,6 +263,8 @@ public class HttpStoreClientsTests
         Assert.Equal(media, (await staged.GetAsync(Workspace, media)).Value!.Id);
         Assert.True((await staged.RecordUploadAsync(Workspace, new RecordUploadCommand(media, MediaFileKinds.Video, "talk.mp4", "video/mp4", null))).IsSuccess);
         Assert.Equal(run, Assert.Single((await staged.RecordMadeAsync(Workspace, new RecordMadeMediaCommand(run, [new MadeMedia(media, MediaFileKinds.Video, "Talk.mp4 (clip 1)", "video/mp4")]))).Value!).RunId);
+        Assert.True((await staged.RecordDrawnAsync(Workspace, new RecordDrawnMediaCommand(media, run, MediaFileKinds.Pdf, "Shorter close.pdf", "application/pdf"))).IsSuccess);
+        Assert.True((await staged.DiscardDrawnAsync(Workspace, media)).IsSuccess);
         Assert.True((await staged.MarkStoredAsync(Workspace, media)).IsSuccess);
         Assert.True((await staged.MarkSavedAsync(Workspace, media, new MarkSavedCommand("video/shorts/Talk.mp4 (clip 1)"))).IsSuccess);
         Assert.True((await staged.MarkStagingDeletedAsync(Workspace, media)).IsSuccess);
@@ -277,6 +279,8 @@ public class HttpStoreClientsTests
                 (HttpMethod.Get, $"/repo/media/{media}", workspace),
                 (HttpMethod.Post, "/repo/media/uploads", workspace),
                 (HttpMethod.Post, "/repo/media/made", workspace),
+                (HttpMethod.Post, "/repo/media/drawn", workspace),
+                (HttpMethod.Delete, $"/repo/media/drawn/{media}", workspace),
                 (HttpMethod.Post, $"/repo/media/{media}/stored", workspace),
                 (HttpMethod.Post, $"/repo/media/{media}/saved", workspace),
                 (HttpMethod.Post, $"/repo/media/{media}/staging-deleted", workspace),

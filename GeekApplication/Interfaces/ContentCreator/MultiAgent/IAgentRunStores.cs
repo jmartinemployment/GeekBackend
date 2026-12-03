@@ -50,7 +50,11 @@ public interface IAgentRunStore
     /// </summary>
     Task<Result<AgentRun>> ExpireVpsWaitAsync(Guid runId, ExpireVpsWaitCommand command, CancellationToken ct = default);
 
-    /// <summary>Writes the drafts and completes the run in one transaction; answers the drafts written.</summary>
+    /// <summary>
+    /// Writes the drafts and completes the run in one transaction; answers the drafts written. A carousel's draft names its PDF, which
+    /// GeekAPI drew and recorded not yet stored for this run; the same transaction marks it stored, and a PDF not waiting so is a conflict
+    /// with nothing written.
+    /// </summary>
     Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default);
 }
 
@@ -76,7 +80,11 @@ public interface IAgentRunDraftStore
 
     Task<Result<AgentRunDraft>> GetAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default);
 
-    /// <summary>Edits the draft. A post already scheduled from it keeps the copy it was scheduled with.</summary>
+    /// <summary>
+    /// Edits the draft. A post already scheduled from it keeps the copy it was scheduled with. An edit carrying a new PDF (a carousel's,
+    /// drawn by GeekAPI from the edited slides and recorded not yet stored) names it and marks it stored in one transaction; a PDF not
+    /// waiting so is a conflict with nothing written.
+    /// </summary>
     Task<Result<AgentRunDraft>> UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default);
 
     /// <summary>

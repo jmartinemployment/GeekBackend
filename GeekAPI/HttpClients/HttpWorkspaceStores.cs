@@ -42,6 +42,12 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
     async Task<Result<IReadOnlyList<StagedMedia>>> IStagedMediaStore.RecordMadeAsync(Guid workspaceId, RecordMadeMediaCommand command, CancellationToken ct) =>
         AsReadOnly(await SendAsync<List<StagedMedia>>(workspaceId, HttpMethod.Post, "repo/media/made", command, ct).ConfigureAwait(false));
 
+    Task<Result<StagedMedia>> IStagedMediaStore.RecordDrawnAsync(Guid workspaceId, RecordDrawnMediaCommand command, CancellationToken ct) =>
+        SendAsync<StagedMedia>(workspaceId, HttpMethod.Post, "repo/media/drawn", command, ct);
+
+    Task<Result<StagedMedia>> IStagedMediaStore.DiscardDrawnAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) =>
+        SendAsync<StagedMedia>(workspaceId, HttpMethod.Delete, $"repo/media/drawn/{mediaId}", null, ct);
+
     Task<Result<StagedMedia>> IStagedMediaStore.MarkStoredAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) =>
         SendAsync<StagedMedia>(workspaceId, HttpMethod.Post, $"repo/media/{mediaId}/stored", null, ct);
 

@@ -140,6 +140,8 @@ public sealed class StoreControllerTests
         yield return c => c.SetLibrary(new SetMediaLibraryCommand("/Volumes/Seagate/library", "vol"), CancellationToken.None);
         yield return c => c.RecordUpload(new RecordUploadCommand(media, MediaFileKinds.Video, "talk.mp4", "video/mp4", null), CancellationToken.None);
         yield return c => c.RecordMade(new RecordMadeMediaCommand(Run, [new MadeMedia(media, MediaFileKinds.Video, "clip.mp4", "video/mp4")]), CancellationToken.None);
+        yield return c => c.RecordDrawn(new RecordDrawnMediaCommand(media, Run, MediaFileKinds.Pdf, "Shorter close.pdf", "application/pdf"), CancellationToken.None);
+        yield return c => c.DiscardDrawn(media, CancellationToken.None);
         yield return c => c.Unsaved(CancellationToken.None);
         yield return c => c.Get(media, CancellationToken.None);
         yield return c => c.Stored(media, CancellationToken.None);
@@ -176,6 +178,7 @@ public sealed class StoreControllerTests
         Assert.IsType<BadRequestObjectResult>(await routes.SetLibrary(null, CancellationToken.None));
         Assert.IsType<BadRequestObjectResult>(await routes.RecordUpload(null, CancellationToken.None));
         Assert.IsType<BadRequestObjectResult>(await routes.RecordMade(null, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await routes.RecordDrawn(null, CancellationToken.None));
         Assert.IsType<BadRequestObjectResult>(await routes.Saved(Guid.NewGuid(), null, CancellationToken.None));
 
         Assert.Equal(0, libraries.Sets);
@@ -203,5 +206,30 @@ public sealed class StoreControllerTests
         Assert.Equal(StatusCodes.Status404NotFound, Assert.IsAssignableFrom<ObjectResult>(await routes.Stored(Guid.NewGuid(), CancellationToken.None)).StatusCode);
         Assert.Equal(StatusCodes.Status409Conflict,
             Assert.IsAssignableFrom<ObjectResult>(await routes.Saved(saved, new MarkSavedCommand("video/other.mp4"), CancellationToken.None)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_drawn_file_is_recorded_unstored_and_only_one_still_unstored_is_discarded()
+    {
+        var files = new StagedFiles();
+        var routes = MediaRoutes(new Libraries(), files, Workspace.ToString());
+        var drawn = Guid.NewGuid();
+
+        var recorded = Assert.IsType<StagedMedia>(Assert.IsType<OkObjectResult>(await routes.RecordDrawn(
+            new RecordDrawnMediaCommand(drawn, Run, MediaFileKinds.Pdf, "Shorter close.pdf", "application/pdf"), CancellationToken.None)).Value);
+        Assert.Equal((MediaOrigins.Ai, (Guid?)Run, (DateTimeOffset?)null), (recorded.Origin, recorded.RunId, recorded.StoredAt));
+        Assert.Equal(StatusCodes.Status409Conflict, Assert.IsAssignableFrom<ObjectResult>(await routes.RecordDrawn(
+            new RecordDrawnMediaCommand(drawn, Run, MediaFileKinds.Pdf, "Shorter close.pdf", "application/pdf"), CancellationToken.None)).StatusCode);
+
+        // The media server's report of a file GeekAPI drew changes nothing.
+        Assert.Null(Assert.IsType<StagedMedia>(Assert.IsType<OkObjectResult>(await routes.Stored(drawn, CancellationToken.None)).Value).StoredAt);
+
+        Assert.IsType<OkObjectResult>(await routes.DiscardDrawn(drawn, CancellationToken.None));
+        Assert.Null(files.Row(drawn));
+        Assert.Equal(StatusCodes.Status404NotFound, Assert.IsAssignableFrom<ObjectResult>(await routes.DiscardDrawn(drawn, CancellationToken.None)).StatusCode);
+
+        var persons = files.Put(StagedFiles.File(Workspace, stored: false)).Id;
+        Assert.Equal(StatusCodes.Status409Conflict, Assert.IsAssignableFrom<ObjectResult>(await routes.DiscardDrawn(persons, CancellationToken.None)).StatusCode);
+        Assert.NotNull(files.Row(persons));
     }
 }

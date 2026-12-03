@@ -55,17 +55,20 @@ public static class MultiAgentServiceRegistration
         var media = RepurposingMediaSettings.From(readEnvironment);
         services.AddSingleton(media);
         services.AddSingleton<MediaUploadTokenSigner>();
+        // Its loggers are removed: a file's signed fetch address (/m/{token}) is a one-hour credential, and the client logs its own failures.
         services.AddHttpClient<IVpsMediaClient, VpsMediaClient>(client =>
         {
             client.Timeout = VpsMediaClient.Timeout;
             if (!media.Configured) return;
             client.BaseAddress = media.BaseUrl;
             client.DefaultRequestHeaders.Add(VpsMediaClient.ApiKeyHeader, media.ApiKey);
-        });
+        }).RemoveAllLoggers();
         // Once GeekAPI has started, the media server is told so, once: it then sends the reports it held for GeekAPI.
         services.AddHostedService<MediaServerReadyAnnouncement>();
         // The staging rule, run at each event that can clear a staged file, and once over every saved file at GeekAPI's start.
         services.AddScoped<IMediaStaging, MediaStagingRule>();
+        // A carousel's PDF, drawn once when its draft is made or its slides are edited, and staged on the media server like any file.
+        services.AddScoped<CarouselPdfs>();
         services.AddHostedService<MediaStagingStartPass>();
 
         // The push to YouTube lasts as long as the upload, so it has a client of its own with no HttpClient timeout; each push is held

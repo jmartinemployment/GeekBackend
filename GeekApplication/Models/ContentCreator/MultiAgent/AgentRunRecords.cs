@@ -211,8 +211,12 @@ public sealed record AgentRunDraft(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
 
-/// <summary>A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.</summary>
-public sealed record UpdateDraftCommand(string? Title, string BodyText, JsonElement? CarouselSlides, JsonElement? Hashtags = null);
+/// <summary>
+/// A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.
+/// <see cref="PdfMediaId"/> is set by GeekAPI alone, never taken from the person: the PDF it drew from the edited slides and put on the
+/// media server, recorded and not yet stored. The draft names it, and it is marked stored, in the one write.
+/// </summary>
+public sealed record UpdateDraftCommand(string? Title, string BodyText, JsonElement? CarouselSlides, JsonElement? Hashtags = null, Guid? PdfMediaId = null);
 
 // ----- CTA library -----
 

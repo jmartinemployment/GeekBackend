@@ -2,6 +2,7 @@ using System.Data;
 using Dapper;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using GeekRepository.Infrastructure;
@@ -493,8 +494,9 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
         }
 
         var drafts = new List<AgentRunDraft>(command.Drafts.Count);
-        foreach (var draft in command.Drafts)
+        for (var i = 0; i < command.Drafts.Count; i++)
         {
+            var draft = command.Drafts[i];
             var row = await conn.QuerySingleAsync<AgentRunDraftRepository.DraftRow>(new CommandDefinition($"""
                 INSERT INTO content_creator.agent_run_drafts
                     (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, carousel_slides, hashtags)
@@ -516,6 +518,16 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
                 },
                 tx, cancellationToken: ct));
             drafts.Add(row.ToModel());
+
+            // A carousel's PDF, drawn and uploaded for this run, is marked stored only here, in the write that has its draft name it:
+            // until then the app cannot save it, so the staging rule can never clear a PDF no draft names.
+            if (draft.PostType == PostTypes.CarouselPdf
+                && !await AgentRunDraftRepository.MarkDrawnPdfStoredAsync(conn, tx, row.WorkspaceId, row.MediaId!.Value, runId, ct))
+            {
+                await tx.RollbackAsync(ct);
+                return Conflict<IReadOnlyList<AgentRunDraft>>(
+                    $"Draft {i + 1}'s PDF is not one drawn for this run and waiting for its draft. Nothing was written.");
+            }
         }
 
         await conn.ExecuteAsync(new CommandDefinition("""
