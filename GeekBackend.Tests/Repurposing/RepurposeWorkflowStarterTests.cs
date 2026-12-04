@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using GeekAPI.Controllers.ContentCreator.MultiAgent;
@@ -166,7 +167,7 @@ public class RepurposeWorkflowStarterTests
 
     private static Harness Build(
         Guid? ragOwner = null, GccArtifactDto? page = null, string? address = "https://www.geekatyourspot.com/cloud-costs", bool storeFails = false,
-        string? agentProvider = "OpenAi", string? mediaFailure = null)
+        string? agentProvider = "OpenAi", string? mediaFailure = null, bool mediaServer = true)
     {
         var records = TheRecords();
         var workflows = new RecordingWorkflows();
@@ -179,9 +180,25 @@ public class RepurposeWorkflowStarterTests
             NullLogger<HttpGccRepository>.Instance);
         var agents = GeekAPI.Services.ContentCreator.MultiAgent.Agents.RepurposingAgentSettings.From(_ => agentProvider);
         var starter = new RepurposeWorkflowStarter(
-            workflows, rag, agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), records, queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance);
+            workflows, rag, agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), records, MediaServer(mediaServer), queue, notifier,
+            NullLogger<RepurposeWorkflowStarter>.Instance);
         return new Harness(starter, workflows, projects, addresses, queue, notifier, records);
     }
+
+    private static readonly ECDsa MediaSigningKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+    /// <summary>The media server's three settings, all set; or none, a GeekAPI with no media server.</summary>
+    private static RepurposingMediaSettings MediaServer(bool setUp) => setUp
+        ? RepurposingMediaSettings.From(
+            name => name switch
+            {
+                RepurposingMediaSettings.UrlVariable => "https://media.site.test",
+                RepurposingMediaSettings.ApiKeyVariable => "media-key",
+                RepurposingMediaSettings.SigningKeyVariable => Convert.ToBase64String(MediaSigningKey.ExportPkcs8PrivateKey()),
+                _ => null,
+            },
+            () => [RepurposingMediaSettings.Caller])
+        : RepurposingMediaSettings.From(_ => null, () => []);
 
     private static StartRepurposeRequest Rag(Guid? page = null) => new(AgentRunSourceTypes.RagProject, Project, "For accountants", page, null, null, null);
 
@@ -217,6 +234,33 @@ public class RepurposeWorkflowStarterTests
         Assert.Equal(StoreFailureCodes.NotConfigured, result.ErrorCode);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(result.ErrorCode));
         AssertNothingStarted(h);
+    }
+
+    /// <summary>
+    /// Every run ends by putting its carousel's PDF on the media server. Without one, a run would spend every agent's work and fail at its
+    /// last step with no drafts, so none is started: text, a project or a video, each is refused before anything is written.
+    /// </summary>
+    [Fact]
+    public async Task With_no_media_server_no_run_is_started()
+    {
+        StartRepurposeRequest[] requests =
+        [
+            new(AgentRunSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine"),
+            Rag(),
+            Video(Upload),
+        ];
+        foreach (var request in requests)
+        {
+            var h = Build(ragOwner: Jeff, mediaServer: false);
+
+            var result = await h.Starter.StartAsync(Workspace, Jeff, request, default);
+
+            Assert.Equal(StoreFailureCodes.NotConfigured, result.ErrorCode);
+            Assert.Equal(RepurposingMediaSettings.Unconfigured, result.Error);
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(result.ErrorCode));
+            AssertNothingStarted(h);
+            Assert.Equal(0, h.Projects.Reads);
+        }
     }
 
     private static StartRepurposeRequest Video(Guid? media, string? title = null) => new(AgentRunSourceTypes.Video, null, null, null, media, null, title);

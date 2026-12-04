@@ -31,6 +31,8 @@ public sealed record StartRepurposeRequest(
 /// Starts a run for the signed-in person's workspace, after every check that can be made before a row exists, so a run that cannot
 /// succeed is refused here rather than failing later in the worker:
 /// <list type="bullet">
+/// <item>the media server is set up. Every run ends by putting its carousel's PDF there (<see cref="CarouselPdfs"/>, at planner
+/// insertion), so a run started without it would spend every agent's work and then fail at its last step with no drafts;</item>
 /// <item>the source type is one whose whole run is built and tested from end to end, by the house practice that a new type gets a
 /// whole-run test before its gate opens;</item>
 /// <item>a video is one of the workspace's own uploads on the media server, an upload and not a clip cut from one, and its record in
@@ -53,6 +55,7 @@ public sealed class RepurposeWorkflowStarter(
     IContentPageAddress addresses,
     IVpsMediaClient media,
     IStagedMediaStore staged,
+    RepurposingMediaSettings mediaServer,
     RepurposeWorkQueue queue,
     IAgentRunNotifier notifier,
     ILogger<RepurposeWorkflowStarter> logger)
@@ -68,6 +71,7 @@ public sealed class RepurposeWorkflowStarter(
     public async Task<Result<AgentRun>> StartAsync(Guid workspaceId, Guid ownerUserId, StartRepurposeRequest? request, CancellationToken ct)
     {
         if (agents.Provider is null) return Result<AgentRun>.Failure(agents.Unconfigured, StoreFailureCodes.NotConfigured);
+        if (!mediaServer.Configured) return Result<AgentRun>.Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
         if (request is null) return Invalid("A run is required.");
         if (string.IsNullOrWhiteSpace(request.SourceType) || !AgentRunSourceTypes.All.Contains(request.SourceType))
             return Invalid($"The source type is one of {string.Join(", ", AgentRunSourceTypes.All)}.");
