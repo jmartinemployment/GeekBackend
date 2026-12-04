@@ -3,16 +3,21 @@ namespace GeekApplication.Models.Workspaces;
 /// <summary>
 /// One workspace per GeekOAuth user: <see cref="OwnerUserId"/> is the token's sub. GeekAPI finds the workspace from the signed-in user
 /// and sends its id with every workspace-scoped call; GeekOAuth tokens carry no workspace claim. Content Creator's runs and Publishing's
-/// posts both belong to a workspace.
+/// posts both belong to a workspace. <see cref="Demo"/> is the demo account's workspace (<c>demo@geekatyourspot.com</c>): its posts are
+/// never sent, it holds demo connections only, and it may start project runs. GeekAPI records it from the sign-in, because the sender
+/// and the run worker, which have no sign-in, read it from here.
 /// </summary>
-public sealed record Workspace(Guid Id, Guid OwnerUserId, string Name, long StorageQuotaBytes, DateTimeOffset CreatedAt);
+public sealed record Workspace(Guid Id, Guid OwnerUserId, string Name, long StorageQuotaBytes, DateTimeOffset CreatedAt, bool Demo);
 
-/// <summary>An explicit sign-up. A workspace is never made by reading; a second one for the same owner is a conflict.</summary>
-public sealed record CreateWorkspaceCommand(Guid OwnerUserId, string Name);
+/// <summary>
+/// An explicit sign-up. A workspace is never made by reading; a second one for the same owner is a conflict. <see cref="Demo"/> is
+/// whether the sign-in making it is the demo account's.
+/// </summary>
+public sealed record CreateWorkspaceCommand(Guid OwnerUserId, string Name, bool Demo);
 
 /// <summary>
 /// Whether a media file is still needed (<see cref="Referenced"/>): by a run that has not finished, by a draft none of whose posts has
-/// been published, or by a post that has not been published. And whether it has ever been used (<see cref="Used"/>): named by a run as
+/// been published or gone unsent (a demo post), or by a post that is scheduled, being sent or failed. And whether it has ever been used (<see cref="Used"/>): named by a run as
 /// its source or among its clips, or by a draft or a post, whatever their state. A file staged and never used is not cleared from
 /// staging.
 /// </summary>

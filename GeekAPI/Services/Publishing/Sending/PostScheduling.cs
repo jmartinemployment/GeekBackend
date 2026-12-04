@@ -125,7 +125,10 @@ public sealed class PublishSchedule(IScheduler scheduler, PostPublishers publish
 /// A post's send at its time. Taken by one atomic claim on its state and its time (a reschedule moves the time, so an old timer takes
 /// nothing), held for <see cref="PublishTimes.Hold"/>, and finished by this sender alone: published, or failed with the reason. A post
 /// more than <see cref="PublishTimes.LateLimit"/> late is failed as having missed its time. Nothing is retried: a failed post says why,
-/// and a person schedules it again. Every change is told to the screen, and a published post's file is put to the staging rule.
+/// and a person schedules it again. A post in the demo account's workspace is never sent: before anything else its workspace is read,
+/// and a demo one ends <see cref="PostStatuses.NotSent"/> with no token read, no publisher asked and nothing sent anywhere; a workspace
+/// that cannot be read fails the post with why. Every change is told to the screen, and a published or not sent post's file is put to
+/// the staging rule.
 /// </summary>
 public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers publishers, ILogger<PostSendWork> logger) : IScheduledWork
 {
@@ -199,7 +202,10 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
         }
     }
 
-    /// <summary>A post this sender holds.</summary>
+    /// <summary>
+    /// A post this sender holds. Its run decides whether it is a demo post, and its finish writes that; the scheduler calls the two once
+    /// each, in that order.
+    /// </summary>
     private sealed class ClaimedPost(
         AsyncServiceScope scope,
         IPostSendingStore store,
@@ -209,9 +215,20 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
         string claimId,
         ILogger logger) : IClaimedItem
     {
+        private bool _notSent;
+
         public async Task<ScheduledOutcome> RunAsync(CancellationToken ct)
         {
             var post = claimed.Post;
+            var demo = await DemoPost.IsAsync(scope.ServiceProvider, post.WorkspaceId, ct).ConfigureAwait(false);
+            if (!demo.IsSuccess)
+                return ScheduledOutcome.Failed($"Whether this post is the demo account's could not be read, so it was not sent: {demo.Error}");
+            if (demo.Value)
+            {
+                _notSent = true;
+                return ScheduledOutcome.Succeeded(null);
+            }
+
             if (claimed.Account.Status != SocialAccountStatuses.Connected)
                 return ScheduledOutcome.Failed($"The account must be connected again: {claimed.Account.StatusReason}");
             var publisher = publishers.For(claimed.Account.Platform, post.PostType);
@@ -237,22 +254,25 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
         public async Task FinishAsync(ScheduledOutcome outcome, CancellationToken ct)
         {
             var post = claimed.Post;
+            var notSent = _notSent && outcome.Done;
+            var status = notSent ? PostStatuses.NotSent : outcome.Done ? PostStatuses.Published : PostStatuses.Failed;
             var finished = await store.FinishAsync(post.Id, new FinishPostCommand(
-                claimId, outcome.Done ? PostStatuses.Published : PostStatuses.Failed, outcome.Done ? outcome.Result : null,
-                outcome.Done ? null : outcome.Error), ct).ConfigureAwait(false);
+                claimId, status, outcome.Done && !notSent ? outcome.Result : null, outcome.Done ? null : outcome.Error), ct).ConfigureAwait(false);
             if (!finished.IsSuccess)
             {
                 logger.LogCritical(
                     "Post {PostId} was {Outcome} but that could not be written: {Error}. The post stays publishing until its hold lapses, then fails as possibly published.",
-                    post.Id, outcome.Done ? "published" : $"failed ({outcome.Error})", finished.Error);
+                    post.Id, outcome.Done ? status : $"failed ({outcome.Error})", finished.Error);
                 return;
             }
 
-            if (outcome.Done) logger.LogInformation("Post {PostId} was published as {PlatformPostId}.", post.Id, outcome.Result);
+            if (notSent) logger.LogInformation("Post {PostId} is the demo account's: its time came and it was not sent.", post.Id);
+            else if (outcome.Done) logger.LogInformation("Post {PostId} was published as {PlatformPostId}.", post.Id, outcome.Result);
             else logger.LogWarning("Post {PostId} failed: {Error}", post.Id, outcome.Error);
             await notifier.PostUpdatedAsync(post.WorkspaceId, post.Id, finished.Value!.Status, ct).ConfigureAwait(false);
 
-            // A published post no longer needs its file: the staging rule clears it once it is in the library and nothing else needs it.
+            // A published or not sent post no longer needs its file: the staging rule clears it once it is in the library and nothing else
+            // needs it.
             if (outcome.Done && post.MediaId is { } mediaId)
                 await scope.ServiceProvider.GetRequiredService<IMediaStaging>().ClearIfDoneAsync(post.WorkspaceId, mediaId, ct).ConfigureAwait(false);
         }
@@ -265,7 +285,8 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
 /// A Reel's preparation, <see cref="PublishTimes.PrepareLead"/> before its time: Meta is asked to fetch and prepare it, and Meta's id is
 /// kept. Taken only while the post is still scheduled for the time it was armed for; one moved, unscheduled or deleted since finishes
 /// as nothing to do. Kept only while the post is still scheduled for that time and unprepared, so a preparation that finishes after a
-/// reschedule keeps nothing. A preparation that fails is said, and the send prepares the Reel at its time instead.
+/// reschedule keeps nothing. A preparation that fails is said, and the send prepares the Reel at its time instead. A Reel in the demo
+/// account's workspace is never prepared: Meta is not asked anything, and its send ends it not sent.
 /// </summary>
 public sealed class ReelPrepareWork(IServiceScopeFactory scopes, PostPublishers publishers, ILogger<ReelPrepareWork> logger) : IScheduledWork
 {
@@ -327,6 +348,12 @@ public sealed class ReelPrepareWork(IServiceScopeFactory scopes, PostPublishers 
         {
             var publisher = publishers.For(post.Account.Platform, post.Post.PostType);
             if (publisher is not { NeedsPreparation: true }) return ScheduledOutcome.Succeeded(null);
+
+            var demo = await DemoPost.IsAsync(scope.ServiceProvider, post.Post.WorkspaceId, ct).ConfigureAwait(false);
+            if (!demo.IsSuccess)
+                return ScheduledOutcome.Failed($"Whether this Reel is the demo account's could not be read, so Meta was not asked to prepare it: {demo.Error}");
+            if (demo.Value) return ScheduledOutcome.Succeeded(null);
+
             try
             {
                 return ScheduledOutcome.Succeeded(await publisher.PrepareAsync(post, ct).ConfigureAwait(false));
@@ -361,5 +388,20 @@ public sealed class ReelPrepareWork(IServiceScopeFactory scopes, PostPublishers 
         }
 
         public ValueTask DisposeAsync() => scope.DisposeAsync();
+    }
+}
+
+/// <summary>
+/// Whether a post is the demo account's: its workspace is read and <c>Workspace.Demo</c> answered. A workspace that cannot be read is a
+/// failure, never "not the demo".
+/// </summary>
+internal static class DemoPost
+{
+    public static async Task<Result<bool>> IsAsync(IServiceProvider services, Guid workspaceId, CancellationToken ct)
+    {
+        var workspace = await services.GetRequiredService<IWorkspaceStore>().GetAsync(workspaceId, ct).ConfigureAwait(false);
+        return workspace.IsSuccess
+            ? Result<bool>.Success(workspace.Value!.Demo)
+            : Result<bool>.Failure(workspace.Error ?? "The workspace could not be read.", workspace.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
     }
 }

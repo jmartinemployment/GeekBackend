@@ -14,6 +14,8 @@ namespace GeekRepository.Repositories.Publishing;
 /// geek_publishing.social_accounts over Dapper. The tokens are ciphertext GeekAPI wrote; this store keeps them and
 /// hands them back only to GeekAPI's calls that send or revoke, never in a list. One platform account belongs to one workspace: a
 /// connect by a second workspace is refused, and a workspace connecting its own account again replaces its tokens and clears its problem.
+/// A demo connection is the demo account's workspace's alone: it holds no tokens, and its platform id is <c>demo-</c> and a new uuid,
+/// which no network's id can be.
 /// </summary>
 public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<SocialAccountRepository> logger) : ISocialAccountStore
 {
@@ -23,6 +25,7 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         platform AS Platform,
         platform_account_id AS PlatformAccountId,
         display_name AS DisplayName,
+        demo AS Demo,
         (refresh_token IS NOT NULL) AS CanRenew,
         access_expires_at AS AccessExpiresAt,
         refresh_expires_at AS RefreshExpiresAt,
@@ -38,6 +41,7 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         platform AS Platform,
         platform_account_id AS PlatformAccountId,
         display_name AS DisplayName,
+        demo AS Demo,
         access_token AS AccessToken,
         refresh_token AS RefreshToken,
         access_expires_at AS AccessExpiresAt,
@@ -100,6 +104,29 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         return row is null
             ? Conflict<SocialAccount>("That account is connected to another workspace. Disconnect it there first.")
             : Result<SocialAccount>.Success(row.ToModel());
+    }
+
+    public async Task<Result<SocialAccount>> ConnectDemoAsync(Guid workspaceId, ConnectDemoAccountCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<SocialAccount>("A workspace is required.");
+        if (DemoProblem(command) is { } problem) return Invalid<SocialAccount>(problem);
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<ViewRow>(new CommandDefinition($"""
+            INSERT INTO geek_publishing.social_accounts (workspace_id, platform, platform_account_id, display_name, demo)
+            SELECT w.id, @Platform, @PlatformAccountId, @DisplayName, true
+              FROM geek_workspaces.workspaces w
+             WHERE w.id = @workspaceId
+               AND w.demo
+            RETURNING {ViewColumns};
+            """,
+            new { workspaceId, command.Platform, PlatformAccountId = $"demo-{Guid.NewGuid()}", DisplayName = command.DisplayName.Trim() },
+            cancellationToken: ct));
+        if (row is not null) return Result<SocialAccount>.Success(row.ToModel());
+
+        // GeekAPI refuses this before asking; this is the store's own guard, so a demo connection can never land in a real workspace.
+        logger.LogWarning("A demo connection was refused: workspace {WorkspaceId} is not the demo account's.", workspaceId);
+        return Conflict<SocialAccount>("Only the demo account's workspace takes demo connections.");
     }
 
     public async Task<Result<DisconnectedSocialAccount>> DisconnectAsync(Guid workspaceId, Guid accountId, CancellationToken ct = default)
@@ -237,12 +264,27 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         if (command is null) return "An account is required.";
         if (!SocialAccountPlatforms.All.Contains(command.Platform)) return $"A platform is one of {string.Join(", ", SocialAccountPlatforms.All)}.";
         if (PostSendingRepository.PlatformIdProblem(command.PlatformAccountId, "The platform's id for the account") is { } idProblem) return idProblem;
-        if (Blank(command.DisplayName)) return "An account's name is required.";
-        if (command.DisplayName.Trim().Length > 255) return "An account's name is at most 255 characters.";
-        if (HasControl(command.DisplayName)) return "An account's name cannot hold control characters.";
+        if (NameProblem(command.DisplayName) is { } nameProblem) return nameProblem;
         if (Blank(command.AccessToken)) return "An access token is required.";
         if (command.RefreshToken is not null && Blank(command.RefreshToken)) return "A refresh token, when given, is not blank.";
         if (command.RefreshExpiresAt is not null && command.RefreshToken is null) return "A refresh token's expiry comes with the refresh token.";
+        return null;
+    }
+
+    /// <summary>A demo connection as GeekAPI sends it, checked here before the database's own checks see it.</summary>
+    internal static string? DemoProblem(ConnectDemoAccountCommand? command)
+    {
+        if (command is null) return "A demo connection is required.";
+        if (!SocialAccountPlatforms.All.Contains(command.Platform)) return $"A platform is one of {string.Join(", ", SocialAccountPlatforms.All)}.";
+        return NameProblem(command.DisplayName);
+    }
+
+    /// <summary>An account's name: 1 to 255 characters once trimmed, with no control characters.</summary>
+    internal static string? NameProblem(string? displayName)
+    {
+        if (Blank(displayName)) return "An account's name is required.";
+        if (displayName!.Trim().Length > 255) return "An account's name is at most 255 characters.";
+        if (HasControl(displayName)) return "An account's name cannot hold control characters.";
         return null;
     }
 
@@ -253,6 +295,7 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         public string Platform { get; init; } = "";
         public string PlatformAccountId { get; init; } = "";
         public string DisplayName { get; init; } = "";
+        public bool Demo { get; init; }
         public bool CanRenew { get; init; }
         public DateTime? AccessExpiresAt { get; init; }
         public DateTime? RefreshExpiresAt { get; init; }
@@ -262,8 +305,8 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         public DateTime UpdatedAt { get; init; }
 
         public SocialAccount ToModel() => new(
-            Id, WorkspaceId, Platform, PlatformAccountId, DisplayName, CanRenew, Utc(AccessExpiresAt), Utc(RefreshExpiresAt), Status, StatusReason,
-            Utc(ConnectedAt), Utc(UpdatedAt));
+            Id, WorkspaceId, Platform, PlatformAccountId, DisplayName, Demo, CanRenew, Utc(AccessExpiresAt), Utc(RefreshExpiresAt), Status,
+            StatusReason, Utc(ConnectedAt), Utc(UpdatedAt));
     }
 
     private sealed class TokenRow
@@ -273,7 +316,8 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         public string Platform { get; init; } = "";
         public string PlatformAccountId { get; init; } = "";
         public string DisplayName { get; init; } = "";
-        public string AccessToken { get; init; } = "";
+        public bool Demo { get; init; }
+        public string? AccessToken { get; init; }
         public string? RefreshToken { get; init; }
         public DateTime? AccessExpiresAt { get; init; }
         public DateTime? RefreshExpiresAt { get; init; }
@@ -283,7 +327,7 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         public DateTime UpdatedAt { get; init; }
 
         public SocialAccountTokens ToModel() => new(
-            Id, WorkspaceId, Platform, PlatformAccountId, DisplayName, AccessToken, RefreshToken, Utc(AccessExpiresAt), Utc(RefreshExpiresAt),
-            Status, StatusReason, Utc(ConnectedAt), Utc(UpdatedAt));
+            Id, WorkspaceId, Platform, PlatformAccountId, DisplayName, Demo, AccessToken, RefreshToken, Utc(AccessExpiresAt),
+            Utc(RefreshExpiresAt), Status, StatusReason, Utc(ConnectedAt), Utc(UpdatedAt));
     }
 }

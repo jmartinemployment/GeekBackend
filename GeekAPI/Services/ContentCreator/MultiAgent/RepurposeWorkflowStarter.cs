@@ -38,7 +38,8 @@ public sealed record StartRepurposeRequest(
 /// <item>a video is one of the workspace's own uploads on the media server, an upload and not a clip cut from one, and its record in
 /// the Media Library says it is a video (staging holds images and PDFs too); with no title given, the run is called by the file's
 /// name;</item>
-/// <item>an indexed project is RAG, which only the RAG owner's workspace may use (<see cref="RepurposingRagAccess"/>);</item>
+/// <item>an indexed project is RAG, which only the RAG owner's workspace (<see cref="RepurposingRagAccess"/>) and the demo account's
+/// may use;</item>
 /// <item>the project is the person's own (<see cref="IGccOwnProjectRepository"/>; another person's answers not found, as one that
 /// does not exist does), and its Content Creator brief is finished (<see cref="ProjectBrief.FinishOf"/>, the unfinished fields named);</item>
 /// <item>a page to start from is one of the project's own long-form pages, and the crawl of the person's site holds the one page
@@ -68,7 +69,8 @@ public sealed class RepurposeWorkflowStarter(
         AgentRunSourceTypes.Video,
     };
 
-    public async Task<Result<AgentRun>> StartAsync(Guid workspaceId, Guid ownerUserId, StartRepurposeRequest? request, CancellationToken ct)
+    /// <param name="demo">Whether the workspace is the demo account's (<c>Workspace.Demo</c>), which may start project runs.</param>
+    public async Task<Result<AgentRun>> StartAsync(Guid workspaceId, Guid ownerUserId, bool demo, StartRepurposeRequest? request, CancellationToken ct)
     {
         if (agents.Provider is null) return Result<AgentRun>.Failure(agents.Unconfigured, StoreFailureCodes.NotConfigured);
         if (!mediaServer.Configured) return Result<AgentRun>.Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
@@ -105,7 +107,7 @@ public sealed class RepurposeWorkflowStarter(
 
         if (request.SourceType == AgentRunSourceTypes.RagProject)
         {
-            if (!rag.Allows(ownerUserId))
+            if (!rag.Allows(ownerUserId) && !demo)
                 return Result<AgentRun>.Failure("The RAG library is not available to this workspace.", StoreFailureCodes.Forbidden);
             if (request.RagProjectId is not { } projectId || projectId == Guid.Empty)
                 return Invalid("An indexed project is required.");

@@ -126,7 +126,7 @@ internal static class PublisherTestKit
         {
             var owner = new TokenOwner(WorkspaceId, platform, platformAccountId);
             var row = new SocialAccountTokens(
-                Guid.NewGuid(), WorkspaceId, platform, platformAccountId, "The account",
+                Guid.NewGuid(), WorkspaceId, platform, platformAccountId, "The account", false,
                 Protector.Seal(new SocialToken(AccessToken), owner).Value!, null, expires, null, status,
                 status == SocialAccountStatuses.Connected ? null : "The platform refused the renewal.", Now.AddDays(-30), Now.AddDays(-1));
             Store.Rows.Add(row);

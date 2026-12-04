@@ -518,10 +518,11 @@ public sealed class MediaLibraryTests
     private sealed class OwnWorkspace : IWorkspaceStore
     {
         public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
-            Task.FromResult(Result<Workspace>.Success(new Workspace(Workspace, ownerUserId, "Geek", Quota, DateTimeOffset.UtcNow)));
+            Task.FromResult(Result<Workspace>.Success(new Workspace(Workspace, ownerUserId, "Geek", Quota, DateTimeOffset.UtcNow, false)));
 
         public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private static ControllerContext SignedIn() => new()

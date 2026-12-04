@@ -228,16 +228,18 @@ public class HttpStoreClientsTests
         var media = Guid.NewGuid();
         var rig = Build(request => request.RequestUri!.AbsolutePath.EndsWith("/referenced", StringComparison.Ordinal)
             ? Json(new MediaReference(media, true, true))
-            : Json(new Workspace(Workspace, owner, "Geek", 1, DateTimeOffset.UtcNow)));
+            : Json(new Workspace(Workspace, owner, "Geek", 1, DateTimeOffset.UtcNow, false)));
 
         var found = await rig.Workspaces.GetByOwnerAsync(owner);
         var referenced = await rig.Workspaces.IsMediaReferencedAsync(Workspace, media);
+        await rig.Workspaces.MarkDemoAsync(Workspace);
 
         Assert.Equal((Workspace, true, true), (found.Value!.Id, referenced.Value!.Referenced, referenced.Value.Used));
         Assert.Equal(
             [
                 (HttpMethod.Get, $"/repo/workspaces/by-owner/{owner}", (string?)null),
                 (HttpMethod.Get, $"/repo/media/{media}/referenced", (string?)Workspace.ToString()),
+                (HttpMethod.Post, $"/repo/workspaces/{Workspace}/demo", (string?)null),
             ],
             rig.Handler.Requests);
     }
@@ -316,6 +318,7 @@ public class HttpStoreClientsTests
             Guid.NewGuid(), PostPlatforms.LinkedIn, PostTypes.AuthorityPost, null, "Words.", null, null, null, account, at));
         await ((IPostStore)store).DeleteAsync(Workspace, post);
         await ((ISocialAccountStore)store).ConnectAsync(Workspace, new ConnectSocialAccountCommand(SocialAccountPlatforms.YouTube, "UC1", "A channel", "cipher", null, null, null));
+        await ((ISocialAccountStore)store).ConnectDemoAsync(Workspace, new ConnectDemoAccountCommand(SocialAccountPlatforms.Facebook, "Juniper Ledger"));
         await ((ISocialAccountStore)store).GetTokensAsync(Workspace, account);
         await ((ISocialAccountStore)store).DisconnectAsync(Workspace, account);
         await ((IPostSendingStore)store).ReadScheduledAsync(post, new ReadScheduledPostCommand(at));
@@ -332,6 +335,7 @@ public class HttpStoreClientsTests
                 (HttpMethod.Post, "/repo/publishing/posts", workspace),
                 (HttpMethod.Delete, $"/repo/publishing/posts/{post}", workspace),
                 (HttpMethod.Post, "/repo/publishing/accounts", workspace),
+                (HttpMethod.Post, "/repo/publishing/accounts/demo", workspace),
                 (HttpMethod.Get, $"/repo/publishing/accounts/{account}/tokens", workspace),
                 (HttpMethod.Delete, $"/repo/publishing/accounts/{account}", workspace),
                 (HttpMethod.Post, $"/repo/publishing/sender/posts/{post}/read", (string?)null),

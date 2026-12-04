@@ -91,8 +91,8 @@ public sealed record PostForSending(Post Post, SocialAccountTokens Account);
 public sealed record PreparePostCommand(DateTimeOffset ScheduledFor, string PlatformMediaId);
 
 /// <summary>
-/// The sender's outcome: <c>published</c>, with the platform's id for the post, or <c>failed</c>, with why. Only the sender holding the
-/// post writes it.
+/// The sender's outcome: <c>published</c>, with the platform's id for the post; <c>failed</c>, with why; or <c>not_sent</c>, a demo
+/// post, with neither. Only the sender holding the post writes it.
 /// </summary>
 public sealed record FinishPostCommand(string ClaimId, string Status, string? PlatformPostId, string? Error);
 
@@ -101,13 +101,17 @@ public sealed record FailStalePostsCommand(string Error);
 
 // ----- Connected accounts -----
 
-/// <summary>One of a workspace's connected accounts, as the screens see it: never its tokens.</summary>
+/// <summary>
+/// One of a workspace's connected accounts, as the screens see it: never its tokens. A <see cref="Demo"/> connection is the demo
+/// account's: it has no sign-in and nothing is ever sent through it.
+/// </summary>
 public sealed record SocialAccount(
     Guid Id,
     Guid WorkspaceId,
     string Platform,
     string PlatformAccountId,
     string DisplayName,
+    bool Demo,
     bool CanRenew,
     DateTimeOffset? AccessExpiresAt,
     DateTimeOffset? RefreshExpiresAt,
@@ -118,7 +122,8 @@ public sealed record SocialAccount(
 
 /// <summary>
 /// An account's tokens, as ciphertext GeekAPI wrote and alone can read. <see cref="UpdatedAt"/> is what a renewal compares against, so
-/// two renewals never both write.
+/// two renewals never both write. A <see cref="Demo"/> connection has no tokens at all; every other account has an access token, which
+/// the database's own check holds to.
 /// </summary>
 public sealed record SocialAccountTokens(
     Guid Id,
@@ -126,7 +131,8 @@ public sealed record SocialAccountTokens(
     string Platform,
     string PlatformAccountId,
     string DisplayName,
-    string AccessToken,
+    bool Demo,
+    string? AccessToken,
     string? RefreshToken,
     DateTimeOffset? AccessExpiresAt,
     DateTimeOffset? RefreshExpiresAt,
@@ -158,6 +164,12 @@ public sealed record RenewSocialAccountCommand(
     string? RefreshToken,
     DateTimeOffset? AccessExpiresAt,
     DateTimeOffset? RefreshExpiresAt);
+
+/// <summary>
+/// A demo connection for the demo account's workspace: a network and the name it is shown by. There is no sign-in, so it carries no
+/// tokens, and the store gives it a platform id of its own (<c>demo-</c> and a new uuid), so it can never hold a real account.
+/// </summary>
+public sealed record ConnectDemoAccountCommand(string Platform, string DisplayName);
 
 /// <summary>Why an account must be connected again: a renewal the platform refused, or a token it no longer takes.</summary>
 public sealed record SocialAccountProblemCommand(string Reason);

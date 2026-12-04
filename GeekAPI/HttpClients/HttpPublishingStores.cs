@@ -56,6 +56,9 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
     Task<Result<SocialAccount>> ISocialAccountStore.ConnectAsync(Guid workspaceId, ConnectSocialAccountCommand command, CancellationToken ct) =>
         SendAsync<SocialAccount>(workspaceId, HttpMethod.Post, "repo/publishing/accounts", command, ct);
 
+    Task<Result<SocialAccount>> ISocialAccountStore.ConnectDemoAsync(Guid workspaceId, ConnectDemoAccountCommand command, CancellationToken ct) =>
+        SendAsync<SocialAccount>(workspaceId, HttpMethod.Post, "repo/publishing/accounts/demo", command, ct);
+
     Task<Result<DisconnectedSocialAccount>> ISocialAccountStore.DisconnectAsync(Guid workspaceId, Guid accountId, CancellationToken ct) =>
         SendAsync<DisconnectedSocialAccount>(workspaceId, HttpMethod.Delete, $"repo/publishing/accounts/{accountId}", null, ct);
 

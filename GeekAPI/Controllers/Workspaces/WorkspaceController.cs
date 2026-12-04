@@ -12,7 +12,8 @@ namespace GeekAPI.Controllers.Workspaces;
 /// <summary>
 /// api/workspace: the signed-in person's workspace, which Content Creator's runs and Publishing's posts both belong to, and where its
 /// Media Library is (<c>library</c>). Content Creator's scope or Geek-Social-v2's. A workspace is made only by the explicit sign-up,
-/// never on the way past a read.
+/// never on the way past a read. Whether it is the demo account's (<see cref="DemoSignIn"/>) is recorded on it from the sign-in: at the
+/// sign-up, or, for a workspace made before GeekAPI recorded it, the first time the demo reads it. Nothing unmarks it.
 /// </summary>
 [ApiController]
 [Route("api/workspace")]
@@ -26,13 +27,24 @@ public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibrar
 
     public sealed record MediaLibraryView(string Location, string VolumeId, DateTimeOffset SetAt);
 
-    /// <summary>The person's workspace and whether it may use the RAG library; 404 not_found before the sign-up.</summary>
+    /// <summary>
+    /// The person's workspace (with whether it is the demo account's) and whether it may start project runs; 404 not_found before the
+    /// sign-up, 403 for a token that carries no email.
+    /// </summary>
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken ct)
     {
         if (OwnerId(User) is not { } owner) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
+        if (DemoSignIn.Of(User) is not { } demo) return Failure(this, DemoSignIn.NoEmail, StoreFailureCodes.Forbidden);
         var workspace = await workspaces.GetByOwnerAsync(owner, ct);
-        return workspace.IsSuccess ? Ok(new { workspace = workspace.Value, ragAccess = rag.Allows(owner) }) : Failure(this, workspace.Error, workspace.ErrorCode);
+        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        if (demo && !workspace.Value!.Demo)
+        {
+            workspace = await workspaces.MarkDemoAsync(workspace.Value.Id, ct);
+            if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        }
+
+        return Ok(Answer(workspace.Value!, owner));
     }
 
     /// <summary>Where the workspace's Media Library is; 404 not_found when no location is set.</summary>
@@ -65,12 +77,19 @@ public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibrar
 
     private static MediaLibraryView ViewOf(MediaLibrary library) => new(library.Location, library.VolumeId, library.SetAt);
 
-    /// <summary>The sign-up: makes the person's one workspace. 409 conflict when they already have one.</summary>
+    /// <summary>
+    /// The sign-up: makes the person's one workspace, recorded as the demo account's when the sign-in is. 409 conflict when they already
+    /// have one, 403 for a token that carries no email.
+    /// </summary>
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateWorkspaceRequest? request, CancellationToken ct)
     {
         if (OwnerId(User) is not { } owner) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
-        var created = await workspaces.CreateAsync(new CreateWorkspaceCommand(owner, request?.Name ?? ""), ct);
-        return created.IsSuccess ? Ok(new { workspace = created.Value, ragAccess = rag.Allows(owner) }) : Failure(this, created.Error, created.ErrorCode);
+        if (DemoSignIn.Of(User) is not { } demo) return Failure(this, DemoSignIn.NoEmail, StoreFailureCodes.Forbidden);
+        var created = await workspaces.CreateAsync(new CreateWorkspaceCommand(owner, request?.Name ?? "", demo), ct);
+        return created.IsSuccess ? Ok(Answer(created.Value!, owner)) : Failure(this, created.Error, created.ErrorCode);
     }
+
+    /// <summary>The workspace, and whether it may start project runs: the RAG owner's may, and so may the demo account's.</summary>
+    private object Answer(Workspace workspace, Guid owner) => new { workspace, ragAccess = rag.Allows(owner) || workspace.Demo };
 }

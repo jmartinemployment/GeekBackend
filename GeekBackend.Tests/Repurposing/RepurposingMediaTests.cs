@@ -216,14 +216,16 @@ public sealed class RepurposingMediaTests
         public bool Exists { get; init; } = true;
 
         public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
-            Task.FromResult(Result<Workspace>.Success(new Workspace(Workspace, ownerUserId, "Geek", quota, DateTimeOffset.UtcNow)));
+            Task.FromResult(Result<Workspace>.Success(new Workspace(Workspace, ownerUserId, "Geek", quota, DateTimeOffset.UtcNow, false)));
 
         public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) =>
             Task.FromResult(Exists && workspaceId == Workspace
-                ? Result<Workspace>.Success(new Workspace(Workspace, Owner, "Geek", quota, DateTimeOffset.UtcNow))
+                ? Result<Workspace>.Success(new Workspace(Workspace, Owner, "Geek", quota, DateTimeOffset.UtcNow, false))
                 : Result<Workspace>.Failure("No workspace has that id.", StoreFailureCodes.NotFound));
 
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>Answers whether a file is used: yes, no, or a failure.</summary>

@@ -10,8 +10,9 @@ namespace GeekRepository.Repositories.Workspaces;
 
 /// <summary>
 /// Whether a file on the media server is still needed, asked before its clean-up deletes it. A file is needed while an unfinished run
-/// has it as its source or made it; while a draft names it and none of that draft's posts has been published; and while a post names
-/// it that is scheduled, being sent or failed (and so may be scheduled again). A published post's file is not kept for it. The same
+/// has it as its source or made it; while a draft names it and none of that draft's posts has been published or, in the demo
+/// account's workspace, reached its time unsent; and while a post names it that is scheduled, being sent or failed (and so may be
+/// scheduled again). A published or not sent post's file is not kept for it. The same
 /// query answers whether the file has been used at all: named by any run as its source or among its cuts, or by any draft or post,
 /// whatever their state; the staging rule clears only a file that has been.
 /// </summary>
@@ -38,7 +39,7 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
                                   SELECT 1
                                     FROM geek_publishing.posts p
                                    WHERE p.draft_id = d.id
-                                     AND p.status = 'published'))
+                                     AND p.status IN ('published', 'not_sent')))
                 OR EXISTS (
                        SELECT 1
                          FROM geek_publishing.posts

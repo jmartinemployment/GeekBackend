@@ -30,6 +30,11 @@ public sealed class WorkspacesController(IWorkspaceStore workspaces) : Controlle
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateWorkspaceCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "A workspace") : ToAction(this, await workspaces.CreateAsync(command, ct));
+
+    /// <summary>Records the workspace as the demo account's; 404 when there is no such workspace.</summary>
+    [HttpPost("{workspaceId:guid}/demo")]
+    public async Task<IActionResult> MarkDemo(Guid workspaceId, CancellationToken ct) =>
+        ToAction(this, await workspaces.MarkDemoAsync(workspaceId, ct));
 }
 
 /// <summary>repo/media: whether a file on the media server is still needed, asked before its clean-up deletes it.</summary>

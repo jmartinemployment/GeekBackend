@@ -15,6 +15,12 @@ public interface IWorkspaceStore
 
     /// <summary>Conflict when the owner already has a workspace.</summary>
     Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Records the workspace as the demo account's, for one made before GeekAPI recorded it at sign-up; one already recorded stays as it
+    /// is. Nothing ever unmarks a workspace.
+    /// </summary>
+    Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default);
 }
 
 /// <summary>

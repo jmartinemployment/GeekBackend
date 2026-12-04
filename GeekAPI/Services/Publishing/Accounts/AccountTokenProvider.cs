@@ -39,7 +39,9 @@ public sealed record UsableAccount(SocialAccountTokens Account, SocialToken Acce
 /// What each outcome does: no expiry (a Meta Page token) is used as stored; a platform that refuses the renewal (token_invalid or
 /// forbidden) marks the account <c>needs_reconnect</c> with the platform's reason, and the request fails with it; a platform that is down,
 /// throttling or not set up fails the request without marking the account, because nothing says the grant is gone. A key problem is
-/// the operator's to fix and never marks an account. There is no timer: a token nobody asks for is never renewed.
+/// the operator's to fix and never marks an account. There is no timer: a token nobody asks for is never renewed. A demo connection has
+/// no sign-in at all, and asking for one is refused loudly: the sender ends a demo post not sent before it would ever ask, so this is
+/// only a second guard.
 /// </summary>
 public sealed class AccountTokenProvider(
     ISocialAccountStore accounts,
@@ -93,13 +95,27 @@ public sealed class AccountTokenProvider(
 
     private async Task<Assessment> AssessAsync(SocialAccountTokens account, CancellationToken ct)
     {
+        if (account.Demo)
+        {
+            logger.LogError("A sign-in was asked for demo connection {AccountId}, which has none; nothing is sent through a demo connection.", account.Id);
+            return new Assessment(null, Result<UsableAccount>.Failure(
+                "This is a demo connection: it has no sign-in, and nothing is ever sent through it.", StoreFailureCodes.Forbidden));
+        }
+
         if (account.Status != SocialAccountStatuses.Connected)
         {
             return new Assessment(null, Result<UsableAccount>.Failure(
                 $"The account must be connected again before anything is sent from it. {account.StatusReason}".TrimEnd(), SocialFailureCodes.TokenInvalid));
         }
 
-        var opened = protector.Open(account.AccessToken, TokenOwner.Of(account), account.AccessExpiresAt);
+        if (account.AccessToken is not { } sealedAccess)
+        {
+            logger.LogError("Account {AccountId} is not a demo connection but holds no access token.", account.Id);
+            return new Assessment(null, Result<UsableAccount>.Failure(
+                "The account holds no access token, so nothing can be sent from it. Connect it again.", StoreFailureCodes.StoreUnavailable));
+        }
+
+        var opened = protector.Open(sealedAccess, TokenOwner.Of(account), account.AccessExpiresAt);
         if (!opened.IsSuccess)
         {
             logger.LogError("Account {AccountId}'s access token could not be opened: {Code}.", account.Id, opened.ErrorCode);

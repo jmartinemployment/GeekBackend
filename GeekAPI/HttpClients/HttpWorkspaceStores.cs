@@ -20,6 +20,9 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
     public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) =>
         SendAsync<Workspace>(null, HttpMethod.Post, "repo/workspaces", command, ct);
 
+    public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) =>
+        SendAsync<Workspace>(null, HttpMethod.Post, $"repo/workspaces/{workspaceId}/demo", null, ct);
+
     public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default) =>
         SendAsync<MediaReference>(workspaceId, HttpMethod.Get, $"repo/media/{mediaId}/referenced", null, ct);
 

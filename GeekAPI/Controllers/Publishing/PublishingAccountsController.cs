@@ -25,7 +25,9 @@ namespace GeekAPI.Controllers.Publishing;
 /// token's subject, so a route can never name another workspace's accounts. A connect is started here, the platform sends the person to
 /// the web app's callback page, and that page posts the code and the state to complete; a login that offers several accounts answers
 /// them to choose from, with the id of the offer GeekRepository holds meanwhile. No answer ever carries a token, sealed or not. Without
-/// Geek-Social-v2's account settings, or a platform's app, the routes that need them answer 503 not_configured.
+/// Geek-Social-v2's account settings, or a platform's app, the routes that need them answer 503 not_configured. The demo account's
+/// workspace takes demo connections only (<c>{platform}/demo</c>, which no other workspace may use): a real connect there is refused,
+/// so a real account can never be held by it.
 /// </summary>
 [ApiController]
 [Route("api/publishing/accounts")]
@@ -54,14 +56,20 @@ public sealed class PublishingAccountsController(
     /// <summary>The accounts the person chose from a login's offer, and the id of the held offer they were chosen from.</summary>
     public sealed record ChooseRequest(Guid? ChoiceId, IReadOnlyList<string>? PlatformAccountIds);
 
+    /// <summary>A demo connection's name, as the screens show it.</summary>
+    public sealed record DemoRequest(string? DisplayName);
+
+    private const string DemoTakesDemoOnly =
+        "The demo account takes demo connections only, so nothing it schedules can reach a real account. Add a demo connection instead.";
+
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct)
     {
         if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
-        var (workspaceId, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
 
-        var listed = await accounts.ListAsync(workspaceId, ct);
+        var listed = await accounts.ListAsync(workspace!.Id, ct);
         if (!listed.IsSuccess) return Failure(listed.Error, listed.ErrorCode);
 
         var platforms = SocialAccountPlatforms.All
@@ -72,15 +80,18 @@ public sealed class PublishingAccountsController(
         return Ok(new AccountsView(listed.Value!, platforms));
     }
 
-    /// <summary>The platform's sign-in address for this workspace. 503 not_configured when the platform cannot be connected now.</summary>
+    /// <summary>
+    /// The platform's sign-in address for this workspace. 503 not_configured when the platform cannot be connected now; 403 in the demo
+    /// account's workspace.
+    /// </summary>
     [HttpPost("{platform}/connect/start")]
     public async Task<IActionResult> Start(string platform, CancellationToken ct)
     {
         if (connect.Unavailable(platform) is { } unavailable) return Failure(unavailable.Error, unavailable.Code);
-        var (workspaceId, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await RealWorkspaceAsync(ct);
         if (refusal is not null) return refusal;
 
-        var url = connect.Start(workspaceId, platform);
+        var url = connect.Start(workspace!.Id, platform);
         return url.IsSuccess ? Ok(new StartView(url.Value!.AbsoluteUri)) : Failure(url.Error, url.ErrorCode);
     }
 
@@ -92,11 +103,11 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> Complete(string platform, [FromBody] CompleteRequest? request, CancellationToken ct)
     {
         if (connect.Unavailable(platform) is { } unavailable) return Failure(unavailable.Error, unavailable.Code);
-        var (workspaceId, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await RealWorkspaceAsync(ct);
         if (refusal is not null) return refusal;
         if (request is null) return Failure("Send the code and the state the platform returned.", StoreFailureCodes.InvalidRequest);
 
-        return Answer(await connect.CompleteAsync(workspaceId, platform, request.Code, request.State, ct));
+        return Answer(await connect.CompleteAsync(workspace!.Id, platform, request.Code, request.State, ct));
     }
 
     /// <summary>
@@ -107,10 +118,10 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> Choice(Guid choiceId, CancellationToken ct)
     {
         if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
-        var (workspaceId, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
 
-        return Answer(await connect.ChoiceAsync(workspaceId, choiceId, ct));
+        return Answer(await connect.ChoiceAsync(workspace!.Id, choiceId, ct));
     }
 
     /// <summary>Connects the accounts the person chose from the login's held offer, which is used up by it.</summary>
@@ -118,11 +129,25 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> Choose(string platform, [FromBody] ChooseRequest? request, CancellationToken ct)
     {
         if (connect.Unavailable(platform) is { } unavailable) return Failure(unavailable.Error, unavailable.Code);
-        var (workspaceId, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await RealWorkspaceAsync(ct);
         if (refusal is not null) return refusal;
         if (request is null) return Failure("Send the accounts chosen and the offer they were chosen from.", StoreFailureCodes.InvalidRequest);
 
-        return Answer(await connect.ChooseAsync(workspaceId, platform, request.ChoiceId, request.PlatformAccountIds, ct));
+        return Answer(await connect.ChooseAsync(workspace!.Id, platform, request.ChoiceId, request.PlatformAccountIds, ct));
+    }
+
+    /// <summary>
+    /// A demo connection for the demo account's workspace: a network and the name it is shown by, with no sign-in. It answers the account
+    /// as the list shows it (<c>demo</c> true, never renewing, no expiry). 403 in any other workspace; 400 for an unknown platform or a
+    /// name that is blank, longer than 255 characters or holds control characters.
+    /// </summary>
+    [HttpPost("{platform}/demo")]
+    public async Task<IActionResult> ConnectDemo(string platform, [FromBody] DemoRequest? request, CancellationToken ct)
+    {
+        var (workspace, refusal) = await WorkspaceAsync(ct);
+        if (refusal is not null) return refusal;
+
+        return Answer(await connect.ConnectDemoAsync(workspace!, platform, request?.DisplayName, ct));
     }
 
     /// <summary>
@@ -134,8 +159,9 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> Disconnect(Guid accountId, CancellationToken ct)
     {
         if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
-        var (workspaceId, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await WorkspaceAsync(ct);
         if (refusal is not null) return refusal;
+        var workspaceId = workspace!.Id;
 
         var disconnected = await connect.DisconnectAsync(workspaceId, accountId, ct);
         if (disconnected.IsSuccess)
@@ -167,16 +193,24 @@ public sealed class PublishingAccountsController(
         _ => StoreAnswers.StatusFor(code),
     };
 
-    private async Task<(Guid WorkspaceId, IActionResult? Refusal)> WorkspaceAsync(CancellationToken ct)
+    private async Task<(Workspace? Workspace, IActionResult? Refusal)> WorkspaceAsync(CancellationToken ct)
     {
         if (!Guid.TryParse(User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier), out var owner) || owner == Guid.Empty)
-            return (Guid.Empty, Failure("The token's subject is not a user id.", StoreFailureCodes.Forbidden));
+            return (null, Failure("The token's subject is not a user id.", StoreFailureCodes.Forbidden));
 
         var workspace = await workspaces.GetByOwnerAsync(owner, ct);
-        if (workspace.IsSuccess) return (workspace.Value!.Id, null);
+        if (workspace.IsSuccess) return (workspace.Value!, null);
         return workspace.ErrorCode == StoreFailureCodes.NotFound
-            ? (Guid.Empty, Failure("Create your Geek-Social-v2 workspace first.", StoreFailureCodes.Forbidden))
-            : (Guid.Empty, Failure(workspace.Error, workspace.ErrorCode));
+            ? (null, Failure("Create your Geek-Social-v2 workspace first.", StoreFailureCodes.Forbidden))
+            : (null, Failure(workspace.Error, workspace.ErrorCode));
+    }
+
+    /// <summary>The person's workspace for a real connect: any but the demo account's, which is refused with 403.</summary>
+    private async Task<(Workspace? Workspace, IActionResult? Refusal)> RealWorkspaceAsync(CancellationToken ct)
+    {
+        var (workspace, refusal) = await WorkspaceAsync(ct);
+        if (refusal is not null) return (null, refusal);
+        return workspace!.Demo ? (null, Failure(DemoTakesDemoOnly, StoreFailureCodes.Forbidden)) : (workspace, null);
     }
 
     private IActionResult Answer<T>(Result<T> result) => result.IsSuccess ? Ok(result.Value) : Failure(result.Error, result.ErrorCode);

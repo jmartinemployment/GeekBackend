@@ -70,6 +70,14 @@ public sealed class SocialAccountsStoreController(ISocialAccountStore accounts) 
         return command is null ? Missing(this, "An account") : ToAction(this, await accounts.ConnectAsync(workspaceId, command, ct));
     }
 
+    /// <summary>A demo connection, no tokens; 409 unless the workspace is the demo account's.</summary>
+    [HttpPost("demo")]
+    public async Task<IActionResult> ConnectDemo([FromBody] ConnectDemoAccountCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A demo connection") : ToAction(this, await accounts.ConnectDemoAsync(workspaceId, command, ct));
+    }
+
     [HttpGet("{accountId:guid}/tokens")]
     public async Task<IActionResult> Tokens(Guid accountId, CancellationToken ct)
     {

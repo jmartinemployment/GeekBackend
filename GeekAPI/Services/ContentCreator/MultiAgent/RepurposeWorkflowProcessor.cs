@@ -294,9 +294,10 @@ public sealed class RepurposeWorkflowProcessor(
     }
 
     /// <summary>
-    /// What the run stands on, read by code before each agent phase: the workspace and whether it is the RAG owner's, the source, the
-    /// active CTA library, and at ingestion of a project run the project's indexed crawls, its Content Creator brief (refused when
-    /// unfinished) and the page it starts from. A project run whose workspace has lost RAG access stops here.
+    /// What the run stands on, read by code before each agent phase: the workspace and whether it is the RAG owner's (whose writing rules
+    /// are his alone) or otherwise may use the RAG library (the demo account's), the source, the active CTA library, and at ingestion of
+    /// a project run the project's indexed crawls, its Content Creator brief (refused when unfinished) and the page it starts from. A
+    /// project run whose workspace has lost RAG access stops here.
     /// </summary>
     private async Task<RepurposeRunContext> ContextAsync(AgentRun workflow, string lockId, RepurposeOutputs outputs, bool ingestion, CancellationToken ct)
     {
@@ -304,6 +305,7 @@ public sealed class RepurposeWorkflowProcessor(
         if (!workspace.IsSuccess) throw new RepurposeStepException($"The workspace could not be read: {workspace.Error}");
         var owner = workspace.Value!.OwnerUserId;
         var ragOwner = ragAccess.Allows(owner);
+        var ragLibrary = ragOwner || workspace.Value.Demo;
 
         var active = await ctas.ListAsync(workflow.WorkspaceId, activeOnly: true, StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
         if (!active.IsSuccess) throw new RepurposeStepException($"The CTA library could not be read: {active.Error}");
@@ -321,7 +323,7 @@ public sealed class RepurposeWorkflowProcessor(
                 sourceTitle = workflow.SourceTitle;
                 break;
             case AgentRunSourceTypes.RagProject:
-                if (!ragOwner) throw new RepurposeStepException("The RAG library is not available to this workspace.");
+                if (!ragLibrary) throw new RepurposeStepException("The RAG library is not available to this workspace.");
                 var projectId = workflow.RagProjectId ?? throw new RepurposeStepException("A project run names no project.");
                 if (ingestion)
                 {

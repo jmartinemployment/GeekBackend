@@ -21,7 +21,7 @@ public interface IPostStore
     /// </summary>
     Task<Result<Post>> CreateAsync(Guid workspaceId, NewPostCommand command, CancellationToken ct = default);
 
-    /// <summary>Deletes a scheduled post (unscheduling it) or a failed one; a conflict for one being sent or sent.</summary>
+    /// <summary>Deletes a scheduled post (unscheduling it), a failed one or a not sent one; a conflict for one being sent or sent.</summary>
     Task<Result<Post>> DeleteAsync(Guid workspaceId, Guid postId, CancellationToken ct = default);
 }
 
@@ -82,6 +82,12 @@ public interface ISocialAccountStore
     /// one platform account belongs to one workspace.
     /// </summary>
     Task<Result<SocialAccount>> ConnectAsync(Guid workspaceId, ConnectSocialAccountCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Stores a demo connection: no tokens, a platform id of <c>demo-</c> and a new uuid. A conflict unless the workspace is the demo
+    /// account's (GeekAPI refuses before it asks, so this is the store's own guard).
+    /// </summary>
+    Task<Result<SocialAccount>> ConnectDemoAsync(Guid workspaceId, ConnectDemoAccountCommand command, CancellationToken ct = default);
 
     /// <summary>
     /// Deletes the account and its scheduled posts, in one transaction; their drafts stay. A conflict while one of its posts is being

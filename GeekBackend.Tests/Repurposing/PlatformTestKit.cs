@@ -97,6 +97,9 @@ internal static class PlatformTestKit
         public List<string> Calls { get; } = [];
         public string? DisconnectConflict { get; set; }
         public string? ListFailure { get; set; }
+
+        /// <summary>The demo account's workspaces, the only ones whose demo connections the store takes.</summary>
+        public HashSet<Guid> DemoWorkspaces { get; } = [];
         public Dictionary<Guid, IReadOnlyList<Guid>> Unscheduled { get; } = [];
 
         /// <summary>The files the deleted scheduled posts named, by account.</summary>
@@ -123,11 +126,24 @@ internal static class PlatformTestKit
                 return Task.FromResult(Result<SocialAccount>.Failure("That account is connected to another workspace. Disconnect it there first.", StoreFailureCodes.Conflict));
 
             var row = new SocialAccountTokens(
-                existing >= 0 ? Rows[existing].Id : Guid.NewGuid(), workspaceId, command.Platform, command.PlatformAccountId, command.DisplayName,
+                existing >= 0 ? Rows[existing].Id : Guid.NewGuid(), workspaceId, command.Platform, command.PlatformAccountId, command.DisplayName, false,
                 command.AccessToken, command.RefreshToken, command.AccessExpiresAt, command.RefreshExpiresAt, SocialAccountStatuses.Connected, null,
                 Tick(), Tick());
             if (existing >= 0) Rows[existing] = row;
             else Rows.Add(row);
+            return Task.FromResult(Result<SocialAccount>.Success(View(row)));
+        }
+
+        public Task<Result<SocialAccount>> ConnectDemoAsync(Guid workspaceId, ConnectDemoAccountCommand command, CancellationToken ct = default)
+        {
+            Calls.Add($"connect demo {command.Platform}");
+            if (!DemoWorkspaces.Contains(workspaceId))
+                return Task.FromResult(Result<SocialAccount>.Failure("Only the demo account's workspace takes demo connections.", StoreFailureCodes.Conflict));
+
+            var row = new SocialAccountTokens(
+                Guid.NewGuid(), workspaceId, command.Platform, $"demo-{Guid.NewGuid()}", command.DisplayName.Trim(), true, null, null, null, null,
+                SocialAccountStatuses.Connected, null, Tick(), Tick());
+            Rows.Add(row);
             return Task.FromResult(Result<SocialAccount>.Success(View(row)));
         }
 
@@ -199,8 +215,8 @@ internal static class PlatformTestKit
         }
 
         public static SocialAccount View(SocialAccountTokens row) => new(
-            row.Id, row.WorkspaceId, row.Platform, row.PlatformAccountId, row.DisplayName, row.RefreshToken is not null, row.AccessExpiresAt,
-            row.RefreshExpiresAt, row.Status, row.StatusReason, row.ConnectedAt, row.UpdatedAt);
+            row.Id, row.WorkspaceId, row.Platform, row.PlatformAccountId, row.DisplayName, row.Demo, row.RefreshToken is not null,
+            row.AccessExpiresAt, row.RefreshExpiresAt, row.Status, row.StatusReason, row.ConnectedAt, row.UpdatedAt);
     }
 
     /// <summary>

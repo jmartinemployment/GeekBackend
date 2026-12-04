@@ -424,10 +424,11 @@ internal sealed class QuotaWorkspaces : IWorkspaceStore
     public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) =>
         Task.FromResult(Refusal is { } code
             ? Result<Workspace>.Failure("GeekRepository did not answer.", code)
-            : Result<Workspace>.Success(new Workspace(workspaceId, Guid.Empty, "Geek", StoreLimits.DefaultStorageQuotaBytes, StagedFiles.Noon)));
+            : Result<Workspace>.Success(new Workspace(workspaceId, Guid.Empty, "Geek", StoreLimits.DefaultStorageQuotaBytes, StagedFiles.Noon, false)));
 
     public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
     public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
 }
 
 /// <summary>A logger that keeps each line with its level, for a test that a failure is said.</summary>

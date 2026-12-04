@@ -67,11 +67,11 @@ public sealed class StoreValidationTests
     [InlineData("66666666-6666-6666-6666-666666666666", "   ")]
     [InlineData("66666666-6666-6666-6666-666666666666", "Tab\tin name")]
     public Task A_workspace_needs_an_owner_and_a_plain_name(string owner, string name) =>
-        AssertInvalid(Workspaces().CreateAsync(new CreateWorkspaceCommand(Guid.Parse(owner), name)));
+        AssertInvalid(Workspaces().CreateAsync(new CreateWorkspaceCommand(Guid.Parse(owner), name, false)));
 
     [Fact]
     public Task A_workspace_name_is_at_most_255_characters() =>
-        AssertInvalid(Workspaces().CreateAsync(new CreateWorkspaceCommand(Guid.NewGuid(), new string('a', 256))));
+        AssertInvalid(Workspaces().CreateAsync(new CreateWorkspaceCommand(Guid.NewGuid(), new string('a', 256), false)));
 
     [Fact]
     public Task A_workspace_is_found_only_by_a_real_owner() => AssertInvalid(Workspaces().GetByOwnerAsync(Guid.Empty));
@@ -581,11 +581,13 @@ public sealed class StoreValidationTests
         new FinishPostCommand("sender-1", PostStatuses.Failed, null, " "),
         new FinishPostCommand("sender-1", PostStatuses.Failed, "urn:li:share:1", "LinkedIn refused it."),
         new FinishPostCommand("", PostStatuses.Failed, null, "LinkedIn refused it."),
+        new FinishPostCommand("sender-1", PostStatuses.NotSent, null, "It was a demo post."),
+        new FinishPostCommand("sender-1", PostStatuses.NotSent, "urn:li:share:1", null),
     };
 
     [Theory]
     [MemberData(nameof(BadSendOutcomes))]
-    public Task A_sent_post_is_published_with_no_error_or_failed_with_one(FinishPostCommand command) =>
+    public Task A_sent_post_is_published_with_no_error_failed_with_one_or_not_sent_with_neither(FinishPostCommand command) =>
         AssertInvalid(Sending().FinishAsync(Workflow, command));
 
     [Fact]
@@ -612,6 +614,21 @@ public sealed class StoreValidationTests
     [MemberData(nameof(BadConnects))]
     public Task A_connect_names_a_platform_an_account_a_name_and_its_tokens(ConnectSocialAccountCommand command) =>
         AssertInvalid(Accounts().ConnectAsync(Workspace, command));
+
+    [Theory]
+    [InlineData("linkedin", "Juniper Ledger")]
+    [InlineData(SocialAccountPlatforms.Facebook, " ")]
+    [InlineData(SocialAccountPlatforms.Facebook, "Juniper\tLedger")]
+    public Task A_demo_connection_names_a_platform_and_a_plain_name(string platform, string name) =>
+        AssertInvalid(Accounts().ConnectDemoAsync(Workspace, new ConnectDemoAccountCommand(platform, name)));
+
+    [Fact]
+    public Task A_demo_connections_name_is_at_most_255_characters() =>
+        AssertInvalid(Accounts().ConnectDemoAsync(Workspace, new ConnectDemoAccountCommand(SocialAccountPlatforms.Instagram, new string('a', 256))));
+
+    [Fact]
+    public Task Marking_a_workspace_as_the_demos_needs_the_workspace() =>
+        AssertInvalid(Workspaces().MarkDemoAsync(Guid.Empty));
 
     [Fact]
     public async Task A_renewal_and_a_problem_say_what_they_need()

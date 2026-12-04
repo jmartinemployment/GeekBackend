@@ -62,7 +62,7 @@ public sealed class AccountTokenProviderTests
         {
             var owner = new TokenOwner(Workspace, platform, "ACC1");
             var row = new SocialAccountTokens(
-                Guid.NewGuid(), Workspace, platform, "ACC1", "The account",
+                Guid.NewGuid(), Workspace, platform, "ACC1", "The account", false,
                 Protector.Seal(new SocialToken(accessToken), owner).Value!,
                 refresh is null ? null : Protector.Seal(new SocialToken(refresh), owner).Value!,
                 accessExpires, refreshExpires, status, status == SocialAccountStatuses.Connected ? null : "LinkedIn refused it.", Now.AddDays(-30), Now.AddMinutes(-5));
@@ -83,6 +83,23 @@ public sealed class AccountTokenProviderTests
         Assert.Equal("PRIVATE-ACCESS", usable.Value!.AccessToken.Reveal());
         Assert.Empty(rig.Store.Renewals);
         Assert.Equal(0, rig.YouTube.Calls + rig.LinkedIn.Calls);
+    }
+
+    [Fact]
+    public async Task A_demo_connection_is_refused_loudly_with_nothing_opened_renewed_or_marked()
+    {
+        var rig = new Rig();
+        rig.Store.DemoWorkspaces.Add(Workspace);
+        var demo = await rig.Store.ConnectDemoAsync(Workspace, new ConnectDemoAccountCommand(SocialAccountPlatforms.YouTube, "Juniper Ledger"));
+
+        var usable = await rig.Provider().GetAsync(demo.Value!.Id, default);
+
+        Assert.False(usable.IsSuccess);
+        Assert.Equal(StoreFailureCodes.Forbidden, usable.ErrorCode);
+        Assert.Equal("This is a demo connection: it has no sign-in, and nothing is ever sent through it.", usable.Error);
+        Assert.Empty(rig.Store.Renewals);
+        Assert.Empty(rig.Store.Marked);
+        Assert.Equal(0, rig.YouTube.Calls);
     }
 
     [Fact]

@@ -27,14 +27,16 @@ public sealed class AgentRunsHubTests
     private sealed class Workspaces : IWorkspaceStore
     {
         public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
-            Task.FromResult(ownerUserId == OwnerA ? Result<Workspace>.Success(new(WorkspaceA, OwnerA, "A", 1, DateTimeOffset.UnixEpoch))
-                : ownerUserId == OwnerB ? Result<Workspace>.Success(new(WorkspaceB, OwnerB, "B", 1, DateTimeOffset.UnixEpoch))
+            Task.FromResult(ownerUserId == OwnerA ? Result<Workspace>.Success(new(WorkspaceA, OwnerA, "A", 1, DateTimeOffset.UnixEpoch, false))
+                : ownerUserId == OwnerB ? Result<Workspace>.Success(new(WorkspaceB, OwnerB, "B", 1, DateTimeOffset.UnixEpoch, false))
                 : ownerUserId == OwnerDown ? Result<Workspace>.Failure("GeekRepository did not answer.", StoreFailureCodes.StoreUnavailable)
                 : Result<Workspace>.Failure("No workspace.", StoreFailureCodes.NotFound));
 
         public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
 
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private sealed class Caller(string connectionId, string? subject) : HubCallerContext

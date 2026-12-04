@@ -189,7 +189,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
             DELETE FROM geek_publishing.posts
              WHERE id = @postId
                AND workspace_id = @workspaceId
-               AND status IN ('scheduled', 'failed')
+               AND status IN ('scheduled', 'failed', 'not_sent')
             RETURNING {Columns};
             """, new { workspaceId, postId }, cancellationToken: ct));
         if (row is not null) return Result<Post>.Success(row.ToModel());
@@ -197,7 +197,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         var current = await ReadAsync(conn, workspaceId, postId, ct);
         return current is null
             ? NotFound<Post>("No post has that id.")
-            : Conflict<Post>($"The post is {current.Status}; only a scheduled or a failed post is deleted.");
+            : Conflict<Post>($"The post is {current.Status}; only a scheduled, a failed or a not sent post is deleted.");
     }
 
     private static Task<PostRow?> ReadAsync(NpgsqlConnection conn, Guid workspaceId, Guid postId, CancellationToken ct) =>

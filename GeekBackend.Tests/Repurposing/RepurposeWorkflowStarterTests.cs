@@ -215,7 +215,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Workspace, Other, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine"), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine"), default);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.Single(h.Workflows.Created);
@@ -230,7 +230,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(agentProvider: null);
 
-        var result = await h.Starter.StartAsync(Workspace, Other, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post.", null), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post.", null), default);
 
         Assert.Equal(StoreFailureCodes.NotConfigured, result.ErrorCode);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(result.ErrorCode));
@@ -254,7 +254,7 @@ public class RepurposeWorkflowStarterTests
         {
             var h = Build(ragOwner: Jeff, mediaServer: false);
 
-            var result = await h.Starter.StartAsync(Workspace, Jeff, request, default);
+            var result = await h.Starter.StartAsync(Workspace, Jeff, false, request, default);
 
             Assert.Equal(StoreFailureCodes.NotConfigured, result.ErrorCode);
             Assert.Equal(RepurposingMediaSettings.Unconfigured, result.Error);
@@ -271,7 +271,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Workspace, Other, Video(Upload), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, Video(Upload), default);
 
         Assert.True(result.IsSuccess, result.Error);
         var created = Assert.Single(h.Workflows.Created);
@@ -285,7 +285,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        await h.Starter.StartAsync(Workspace, Other, Video(Upload, "Closing faster"), default);
+        await h.Starter.StartAsync(Workspace, Other, false, Video(Upload, "Closing faster"), default);
 
         Assert.Equal("Closing faster", Assert.Single(h.Workflows.Created).SourceTitle);
     }
@@ -297,7 +297,7 @@ public class RepurposeWorkflowStarterTests
         {
             var h = Build();
 
-            var result = await h.Starter.StartAsync(Workspace, Other, Video(media), default);
+            var result = await h.Starter.StartAsync(Workspace, Other, false, Video(media), default);
 
             Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
             AssertNothingStarted(h);
@@ -312,7 +312,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Workspace, Other, Video(Guid.Parse(media)), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, Video(Guid.Parse(media)), default);
 
         Assert.Equal((StoreFailureCodes.InvalidRequest, refusal), (result.ErrorCode, result.Error));
         Assert.Equal(StatusCodes.Status400BadRequest, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(result.ErrorCode));
@@ -325,7 +325,7 @@ public class RepurposeWorkflowStarterTests
         var h = Build();
         h.Records.ReadRefusal = StoreFailureCodes.StoreUnavailable;
 
-        var result = await h.Starter.StartAsync(Workspace, Other, Video(Upload), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, Video(Upload), default);
 
         Assert.Equal(StoreFailureCodes.StoreUnavailable, result.ErrorCode);
         AssertNothingStarted(h);
@@ -336,7 +336,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Workspace, Other, Video(null), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, Video(null), default);
 
         Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         AssertNothingStarted(h);
@@ -349,7 +349,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(mediaFailure: failure);
 
-        var result = await h.Starter.StartAsync(Workspace, Other, Video(Upload), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, Video(Upload), default);
 
         Assert.Equal(failure, result.ErrorCode);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(result.ErrorCode));
@@ -364,7 +364,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Workspace, Other, new StartRepurposeRequest(type, null, null, null, null, "text", null), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, new StartRepurposeRequest(type, null, null, null, null, "text", null), default);
 
         Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         AssertNothingStarted(h);
@@ -375,7 +375,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff);
 
-        var result = await h.Starter.StartAsync(Workspace, Other, Rag(), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, Rag(), default);
 
         Assert.Equal(StoreFailureCodes.Forbidden, result.ErrorCode);
         Assert.Equal(0, h.Projects.Reads);
@@ -387,10 +387,23 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: null);
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(), default);
 
         Assert.Equal(StoreFailureCodes.Forbidden, result.ErrorCode);
         AssertNothingStarted(h);
+    }
+
+    [Fact]
+    public async Task The_demo_accounts_workspace_may_start_a_run_from_its_own_project_though_it_is_not_the_rag_owner()
+    {
+        // No RAG owner is set at all: the demo's workspace is let through by being the demo's, and reads the project as its own.
+        var h = Build(ragOwner: null);
+
+        var result = await h.Starter.StartAsync(Workspace, Jeff, true, Rag(), default);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(AgentRunSourceTypes.RagProject, Assert.Single(h.Workflows.Created).SourceType);
+        Assert.Equal(1, h.Projects.Reads);
     }
 
     [Fact]
@@ -398,7 +411,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff);
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff,
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false,
             new StartRepurposeRequest(AgentRunSourceTypes.RagProject, Guid.NewGuid(), null, null, null, null, null), default);
 
         Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
@@ -410,7 +423,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff);
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(), default);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.Null(Assert.Single(h.Workflows.Created).RagPageId);
@@ -423,7 +436,7 @@ public class RepurposeWorkflowStarterTests
         var h = Build(ragOwner: Jeff, page: PageOf(Project));
         h.Projects.Brief = ProjectBriefTests.Unfinished;
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(Page), default);
 
         Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         Assert.Equal("Finish this project's brief in Content Creator: Buying stage, Tone of voice.", result.Error);
@@ -437,7 +450,7 @@ public class RepurposeWorkflowStarterTests
         var h = Build(ragOwner: Jeff);
         h.Projects.Brief = null;
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(), default);
 
         Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         Assert.StartsWith("Finish this project's brief in Content Creator: Primary intent, Buying stage,", result.Error, StringComparison.Ordinal);
@@ -450,7 +463,7 @@ public class RepurposeWorkflowStarterTests
         var h = Build(ragOwner: Jeff);
         h.Projects.Brief = "{not json";
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(), default);
 
         Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         Assert.Equal(GeekAPI.Services.ContentCreator.MultiAgent.ProjectBrief.UnreadableRefusal, result.Error);
@@ -462,7 +475,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff);
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, new StartRepurposeRequest(AgentRunSourceTypes.RagProject, Project, null, null, null, null, null), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, new StartRepurposeRequest(AgentRunSourceTypes.RagProject, Project, null, null, null, null, null), default);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.Null(Assert.Single(h.Workflows.Created).RagAngle);
@@ -473,7 +486,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Guid.NewGuid()));
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(Page), default);
 
         Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
         AssertNothingStarted(h);
@@ -484,7 +497,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Project, parent: Guid.NewGuid()));
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(Page), default);
 
         Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
         AssertNothingStarted(h);
@@ -495,7 +508,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Project), address: null);
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(Page), default);
 
         Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         Assert.Contains("Cloud costs for accountants", result.Error, StringComparison.Ordinal);
@@ -507,7 +520,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Project), storeFails: true);
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(Page), default);
 
         Assert.Equal(StoreFailureCodes.StoreUnavailable, result.ErrorCode);
         AssertNothingStarted(h);
@@ -518,7 +531,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff, page: PageOf(Project));
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Rag(Page), default);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.Equal(Page, Assert.Single(h.Workflows.Created).RagPageId);

@@ -29,7 +29,8 @@ namespace GeekBackend.Tests.Repurposing;
 /// address whose state only this workspace can finish; a login with one account connected at once, sealed and bound to its owner;
 /// a login with several held sealed in GeekRepository, answered by id, and connected once as chosen; a platform's refusal passed through with its words and
 /// code; a disconnect that reads the tokens first, deletes, then revokes, and says when the platform was not told; and no token in any
-/// answer.
+/// answer. The demo account's workspace takes demo connections only, which no other workspace may add, and a demo connection's
+/// disconnect opens no sign-in and asks no platform anything.
 /// </summary>
 public sealed class RepurposingAccountsRoutesTests
 {
@@ -38,16 +39,18 @@ public sealed class RepurposingAccountsRoutesTests
     private static readonly Guid OtherWorkspace = Guid.Parse("bbbbbbbb-0000-0000-0000-0000000000b2");
     private static readonly DateTimeOffset Now = new(2026, 12, 2, 18, 0, 0, TimeSpan.Zero);
 
-    private sealed class OneWorkspace(bool exists = true) : IWorkspaceStore
+    private sealed class OneWorkspace(bool exists = true, bool demo = false) : IWorkspaceStore
     {
         public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
             Task.FromResult(exists
-                ? Result<Workspace>.Success(new Workspace(Workspace, ownerUserId, "Geek", 1, Now))
+                ? Result<Workspace>.Success(new Workspace(Workspace, ownerUserId, "Geek", 1, Now, demo))
                 : Result<Workspace>.Failure("No workspace.", StoreFailureCodes.NotFound));
 
         public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
 
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>A platform's connector the test scripts: its address names the state and the challenge, and its exchange answers what the test says.</summary>
@@ -99,6 +102,7 @@ public sealed class RepurposingAccountsRoutesTests
         public Platform Facebook { get; } = new(SocialAccountPlatforms.Facebook);
         public Platform LinkedIn { get; } = new(SocialAccountPlatforms.LinkedInOrganization);
         public bool WorkspaceExists { get; init; } = true;
+        public bool Demo { get; init; }
         public Guid ActingWorkspace { get; set; } = Workspace;
 
         public Rig()
@@ -136,7 +140,7 @@ public sealed class RepurposingAccountsRoutesTests
         /// <summary>The files the routes put to the staging rule.</summary>
         public StagingCalls Staging { get; } = new();
 
-        public PublishingAccountsController Routes() => new(new OneWorkspace(WorkspaceExists), Store, Service(), Settings, new Timers(Forgotten), Heard, Staging)
+        public PublishingAccountsController Routes() => new(new OneWorkspace(WorkspaceExists, Demo), Store, Service(), Settings, new Timers(Forgotten), Heard, Staging)
         {
             ControllerContext = new ControllerContext
             {
@@ -494,6 +498,101 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Contains("choiceId", json, StringComparison.Ordinal);
         Assert.Contains("accessExpiresAt", json, StringComparison.Ordinal);
         Assert.DoesNotContain(rig.Store.Rows, row => json.Contains(row.AccessToken, StringComparison.Ordinal));
+    }
+
+    // ----- The demo account -----
+
+    [Fact]
+    public async Task The_demo_workspace_adds_a_demo_connection_with_no_sign_in_and_it_is_listed_as_one()
+    {
+        var rig = new Rig { Demo = true };
+        rig.Store.DemoWorkspaces.Add(Workspace);
+
+        var (_, account) = await rig.Ok<GeekApplication.Models.Publishing.SocialAccount>(
+            rig.Routes().ConnectDemo(SocialAccountPlatforms.Facebook, new("  Juniper Ledger "), default));
+
+        Assert.True(account.Demo);
+        Assert.Equal((SocialAccountPlatforms.Facebook, "Juniper Ledger", false, SocialAccountStatuses.Connected), (account.Platform, account.DisplayName, account.CanRenew, account.Status));
+        Assert.Matches("^demo-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", account.PlatformAccountId);
+        Assert.Null(account.AccessExpiresAt);
+        Assert.Null(account.RefreshExpiresAt);
+        var row = Assert.Single(rig.Store.Rows);
+        Assert.Null(row.AccessToken);
+        Assert.Null(row.RefreshToken);
+
+        var json = JsonSerializer.SerializeToElement(account, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.True(json.GetProperty("demo").GetBoolean());
+        var (_, listed) = await rig.Ok<PublishingAccountsController.AccountsView>(rig.Routes().List(default));
+        Assert.True(Assert.Single(listed.Accounts).Demo);
+    }
+
+    [Fact]
+    public async Task Any_workspace_but_the_demos_is_refused_a_demo_connection_and_nothing_is_stored()
+    {
+        var rig = new Rig();
+
+        var (status, error, code) = await rig.Refused(rig.Routes().ConnectDemo(SocialAccountPlatforms.Facebook, new("Juniper Ledger"), default));
+
+        Assert.Equal((403, StoreFailureCodes.Forbidden), (status, code));
+        Assert.Contains("demo account's workspace only", error, StringComparison.Ordinal);
+        Assert.Empty(rig.Store.Rows);
+        Assert.Empty(rig.Store.Calls);
+    }
+
+    [Theory]
+    [InlineData("linkedin", "Juniper Ledger")]
+    [InlineData(SocialAccountPlatforms.Facebook, " ")]
+    [InlineData(SocialAccountPlatforms.Facebook, null)]
+    public async Task A_demo_connection_names_a_network_geek_social_connects_and_a_name(string platform, string? name)
+    {
+        var rig = new Rig { Demo = true };
+        rig.Store.DemoWorkspaces.Add(Workspace);
+
+        var (status, _, code) = await rig.Refused(rig.Routes().ConnectDemo(platform, new(name), default));
+
+        Assert.Equal((400, StoreFailureCodes.InvalidRequest), (status, code));
+        Assert.Empty(rig.Store.Rows);
+    }
+
+    [Fact]
+    public async Task The_demo_workspace_is_refused_every_real_connect_so_it_never_holds_a_real_account()
+    {
+        var rig = new Rig { Demo = true };
+        var routes = rig.Routes();
+
+        foreach (var call in new Func<Task<IActionResult>>[]
+        {
+            () => routes.Start(SocialAccountPlatforms.YouTube, default),
+            () => routes.Complete(SocialAccountPlatforms.YouTube, new("CODE", "STATE"), default),
+            () => routes.Choose(SocialAccountPlatforms.YouTube, new(Guid.NewGuid(), ["UC1"]), default),
+        })
+        {
+            var (status, error, code) = await rig.Refused(call());
+            Assert.Equal((403, StoreFailureCodes.Forbidden), (status, code));
+            Assert.Contains("demo connections only", error, StringComparison.Ordinal);
+        }
+
+        Assert.Empty(rig.Store.Rows);
+        Assert.Empty(rig.Choices.Rows);
+    }
+
+    [Fact]
+    public async Task A_demo_connections_disconnect_opens_no_sign_in_asks_no_platform_and_says_there_was_nothing_to_withdraw()
+    {
+        var rig = new Rig { Demo = true };
+        rig.Store.DemoWorkspaces.Add(Workspace);
+        var (_, account) = await rig.Ok<GeekApplication.Models.Publishing.SocialAccount>(
+            rig.Routes().ConnectDemo(SocialAccountPlatforms.YouTube, new("Juniper Ledger"), default));
+        rig.Store.Calls.Clear();
+
+        var (_, outcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(account.Id, default));
+
+        Assert.Null(outcome.AccessRevoked);
+        Assert.Null(outcome.AccessNote);
+        Assert.Empty(rig.YouTube.Revoked);
+        // The row is read for its name and platform, and holds no token to open; no other account is read for a shared sign-in.
+        Assert.Equal(new[] { $"tokens {account.Id}", $"disconnect {account.Id}" }, rig.Store.Calls);
+        Assert.Empty(rig.Store.Rows);
     }
 
     // ----- Disconnecting -----

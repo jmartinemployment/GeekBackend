@@ -34,9 +34,10 @@ public class DraftsAndPostsRoutesTests
     private sealed class OneWorkspace : IWorkspaceStore
     {
         public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
-            Task.FromResult(Result<Workspace>.Success(new Workspace(WorkspaceId, ownerUserId, "Geek", 1, DateTimeOffset.UtcNow)));
+            Task.FromResult(Result<Workspace>.Success(new Workspace(WorkspaceId, ownerUserId, "Geek", 1, DateTimeOffset.UtcNow, false)));
         public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private sealed class OneRun(AgentRun run) : IAgentRunStore

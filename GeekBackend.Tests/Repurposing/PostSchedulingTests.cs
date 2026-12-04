@@ -18,8 +18,9 @@ namespace GeekBackend.Tests.Repurposing;
 /// <summary>
 /// The publishing schedule on GeekAPI's scheduler: a post is claimed at its time, held once for the longest send, sent, and finished
 /// published or failed with why; a Reel is prepared half an hour before, and a preparation or a send for a time the post has left does
-/// nothing; a late post, a disconnected account or a send that throws fails, saying so; a start fails the holds an earlier start left
-/// and arms every post and preparation; a start that cannot read, or a claim GeekRepository answers with an error, stops GeekAPI.
+/// nothing; a late post, a disconnected account or a send that throws fails, saying so; a post in the demo account's workspace reaches
+/// no publisher and ends not sent, and its Reel is never prepared; a start fails the holds an earlier start left and arms every post and
+/// preparation; a start that cannot read, or a claim GeekRepository answers with an error, stops GeekAPI.
 /// Nothing is retried on a timer, and nothing is polled: each test waits only for the scheduler's own runs.
 /// </summary>
 public sealed class PostSchedulingTests
@@ -148,6 +149,22 @@ public sealed class PostSchedulingTests
         }
     }
 
+    /// <summary>Every post's workspace, as GeekRepository reads it: the demo account's or not, or a read that fails.</summary>
+    private sealed class Workspaces : IWorkspaceStore
+    {
+        public bool Demo { get; set; }
+        public string? Refusal { get; set; }
+
+        public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) =>
+            Task.FromResult(Refusal is { } code
+                ? Result<Workspace>.Failure("GeekRepository did not answer.", code)
+                : Result<Workspace>.Success(new Workspace(workspaceId, Guid.NewGuid(), "Geek", 1, Noon, Demo)));
+
+        public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
     /// <summary>A publisher of one kind of post through one kind of account, answering as the test says.</summary>
     private sealed class Publisher(string accountPlatform, string postType, bool needsPreparation = false) : IPostPublisher
     {
@@ -185,7 +202,8 @@ public sealed class PostSchedulingTests
     }
 
     private sealed record Built(
-        PublishSchedule Schedule, Scheduler Scheduler, Posts Store, RepurposingMediaTests.Heard Heard, FakeTimeProvider Clock, Stops Stops, StagingCalls Staging);
+        PublishSchedule Schedule, Scheduler Scheduler, Posts Store, RepurposingMediaTests.Heard Heard, FakeTimeProvider Clock, Stops Stops, StagingCalls Staging,
+        Workspaces Workspaces);
 
     private static PostForSending Row(string network, string postType, string accountPlatform, DateTimeOffset at, string accountStatus = SocialAccountStatuses.Connected, DateTimeOffset? preparedAt = null)
     {
@@ -193,7 +211,7 @@ public sealed class PostSchedulingTests
         var post = new Post(
             Guid.NewGuid(), Workspace, null, network, postType, null, "A post.", postType == PostTypes.ShortVideo ? Guid.NewGuid() : null, null,
             null, PostStatuses.Scheduled, at, null, null, Noon, Noon, account, preparedAt is null ? null : "1790", preparedAt);
-        var tokens = new SocialAccountTokens(account, Workspace, accountPlatform, "acct", "An account", "cipher", null, null, null, accountStatus,
+        var tokens = new SocialAccountTokens(account, Workspace, accountPlatform, "acct", "An account", false, "cipher", null, null, null, accountStatus,
             accountStatus == SocialAccountStatuses.Connected ? null : "LinkedIn refused the renewal.", Noon, Noon);
         return new PostForSending(post, tokens);
     }
@@ -205,8 +223,10 @@ public sealed class PostSchedulingTests
         var clock = new FakeTimeProvider(Noon);
         var stops = new Stops();
         var staging = new StagingCalls();
+        var workspaces = new Workspaces();
         var services = new ServiceCollection()
             .AddSingleton<IPostSendingStore>(store)
+            .AddSingleton<IWorkspaceStore>(workspaces)
             .AddSingleton<IPublishingNotifier>(heard)
             .AddSingleton<GeekAPI.Services.ContentCreator.MultiAgent.Media.IMediaStaging>(staging)
             .BuildServiceProvider();
@@ -220,7 +240,7 @@ public sealed class PostSchedulingTests
         // No start delay: from .NET 10 a hosted service's ExecuteAsync begins on a pool thread, so a test could not know when the delay
         // was set. That the delay is the worker's sweep delay is the registration's to show.
         var scheduler = new Scheduler(works, new SchedulerSettings(TimeSpan.Zero), clock, stops, NullLogger<Scheduler>.Instance);
-        return new Built(new PublishSchedule(scheduler, lookup), scheduler, store, heard, clock, stops, staging);
+        return new Built(new PublishSchedule(scheduler, lookup), scheduler, store, heard, clock, stops, staging, workspaces);
     }
 
     private static List<(Guid Post, string Status)> Told(RepurposingMediaTests.Heard heard)
@@ -388,6 +408,67 @@ public sealed class PostSchedulingTests
             [(published.Post.Id, PostStatuses.Published), (failed.Post.Id, PostStatuses.Failed), (noFile.Post.Id, PostStatuses.Published)],
             new[] { published, failed, noFile }.Select(row => (row.Post.Id, built.Store.Row(row.Post.Id).Status)));
         Assert.Equal([(Workspace, published.Post.MediaId!.Value)], built.Staging.Asked);
+    }
+
+    [Fact]
+    public async Task A_demo_post_reaches_no_publisher_ends_not_sent_is_told_to_the_screen_and_its_file_goes_to_the_staging_rule()
+    {
+        var shorts = new Publisher(SocialAccountPlatforms.YouTube, PostTypes.ShortVideo);
+        var built = Build(shorts);
+        built.Workspaces.Demo = true;
+        var row = Row(PostPlatforms.YouTube, PostTypes.ShortVideo, SocialAccountPlatforms.YouTube, Time);
+        built.Store.Put(row);
+        built.Schedule.Watch(PublishSchedule.SenderOf(row.Post));
+
+        built.Clock.Advance(Time - Noon);
+        await built.Scheduler.IdleAsync();
+
+        Assert.Empty(shorts.Published);
+        var (post, finish) = Assert.Single(built.Store.Finished);
+        Assert.Equal((row.Post.Id, PostStatuses.NotSent, (string?)null, (string?)null), (post, finish.Status, finish.PlatformPostId, finish.Error));
+        Assert.Equal([(row.Post.Id, PostStatuses.Publishing), (row.Post.Id, PostStatuses.NotSent)], Told(built.Heard));
+        Assert.Equal([(Workspace, row.Post.MediaId!.Value)], built.Staging.Asked);
+    }
+
+    [Fact]
+    public async Task A_demo_reel_is_never_prepared_and_at_its_time_ends_not_sent()
+    {
+        var reels = new Publisher(SocialAccountPlatforms.Instagram, PostTypes.ShortVideo, needsPreparation: true);
+        var built = Build(reels);
+        built.Workspaces.Demo = true;
+        var row = Row(PostPlatforms.Instagram, PostTypes.ShortVideo, SocialAccountPlatforms.Instagram, Time);
+        built.Store.Put(row);
+        built.Schedule.Watch(PublishSchedule.SenderOf(row.Post));
+
+        built.Clock.Advance(TimeSpan.FromMinutes(90));
+        await built.Scheduler.IdleAsync();
+        Assert.Empty(reels.PreparedPosts);
+        Assert.Empty(built.Store.Prepared);
+
+        built.Clock.Advance(TimeSpan.FromMinutes(30));
+        await built.Scheduler.IdleAsync();
+        Assert.Empty(reels.PreparedPosts);
+        Assert.Empty(reels.Published);
+        Assert.Equal(PostStatuses.NotSent, built.Store.Row(row.Post.Id).Status);
+    }
+
+    [Fact]
+    public async Task A_post_whose_workspace_cannot_be_read_is_failed_saying_why_and_reaches_no_publisher()
+    {
+        var linkedIn = new Publisher(SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost);
+        var built = Build(linkedIn);
+        built.Workspaces.Refusal = StoreFailureCodes.StoreUnavailable;
+        var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
+        built.Store.Put(row);
+        built.Schedule.Watch(PublishSchedule.SenderOf(row.Post));
+
+        built.Clock.Advance(Time - Noon);
+        await built.Scheduler.IdleAsync();
+
+        Assert.Empty(linkedIn.Published);
+        var finish = Assert.Single(built.Store.Finished).Command;
+        Assert.Equal(PostStatuses.Failed, finish.Status);
+        Assert.Equal("Whether this post is the demo account's could not be read, so it was not sent: GeekRepository did not answer.", finish.Error);
     }
 
     [Fact]

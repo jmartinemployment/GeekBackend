@@ -57,7 +57,7 @@ public sealed class MultiAgentRunsController(
     {
         var (workspace, owner, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
         if (refusal is not null) return refusal;
-        return Answer(this, await starter.StartAsync(workspace!.Id, owner, request, ct));
+        return Answer(this, await starter.StartAsync(workspace!.Id, owner, workspace.Demo, request, ct));
     }
 
     [HttpGet("agent-runs")]
@@ -336,14 +336,13 @@ public sealed class MultiAgentRagProjectsController(
         return Ok(new { pages });
     }
 
+    /// <summary>The signed-in person, when their workspace may use the RAG library: the RAG owner's, or the demo account's.</summary>
     private async Task<(Guid Owner, IActionResult? Refusal)> RagOwnerAsync(CancellationToken ct)
     {
-        if (OwnerId(User) is not { } owner)
-            return (Guid.Empty, Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden));
-        if (!rag.Allows(owner))
+        var (workspace, owner, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return (owner, refusal);
+        if (!rag.Allows(owner) && !workspace!.Demo)
             return (owner, Failure(this, "The RAG library is not available to this workspace.", StoreFailureCodes.Forbidden));
-
-        var (_, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
-        return (owner, refusal);
+        return (owner, null);
     }
 }

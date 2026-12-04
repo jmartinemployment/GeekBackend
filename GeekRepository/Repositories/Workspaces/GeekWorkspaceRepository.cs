@@ -13,8 +13,8 @@ using static GeekRepository.Repositories.Workspaces.StoreDb;
 namespace GeekRepository.Repositories.Workspaces;
 
 /// <summary>
-/// geek_workspaces.workspaces over Dapper: one workspace per GeekOAuth user, made only by an explicit sign-up. Logs carry ids and
-/// codes, never a name.
+/// geek_workspaces.workspaces over Dapper: one workspace per GeekOAuth user, made only by an explicit sign-up, and marked once as the
+/// demo account's when GeekAPI says so; never unmarked. Logs carry ids and codes, never a name.
 /// </summary>
 public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<GeekWorkspaceRepository> logger) : IWorkspaceStore
 {
@@ -23,7 +23,8 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         owner_user_id AS OwnerUserId,
         name AS Name,
         storage_quota_bytes AS StorageQuotaBytes,
-        created_at AS CreatedAt
+        created_at AS CreatedAt,
+        demo AS Demo
         """;
 
     public async Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default)
@@ -61,11 +62,11 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         {
             await using var conn = await OpenAsync(db, ct);
             var row = await conn.QuerySingleAsync<WorkspaceRow>(new CommandDefinition($"""
-                INSERT INTO geek_workspaces.workspaces (owner_user_id, name)
-                VALUES (@OwnerUserId, @Name)
+                INSERT INTO geek_workspaces.workspaces (owner_user_id, name, demo)
+                VALUES (@OwnerUserId, @Name, @Demo)
                 RETURNING {Columns};
                 """,
-                new { command.OwnerUserId, Name = name }, cancellationToken: ct));
+                new { command.OwnerUserId, Name = name, command.Demo }, cancellationToken: ct));
             return Result<Workspace>.Success(row.ToModel());
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
@@ -75,6 +76,20 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         }
     }
 
+    public async Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<Workspace>("A workspace is required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<WorkspaceRow>(new CommandDefinition($"""
+            UPDATE geek_workspaces.workspaces SET demo = true WHERE id = @workspaceId
+            RETURNING {Columns};
+            """, new { workspaceId }, cancellationToken: ct));
+        if (row is null) return NotFound<Workspace>("No workspace has that id.");
+        logger.LogInformation("Workspace {WorkspaceId} is recorded as the demo account's.", workspaceId);
+        return Result<Workspace>.Success(row.ToModel());
+    }
+
     internal sealed class WorkspaceRow
     {
         public Guid Id { get; init; }
@@ -82,7 +97,8 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         public string Name { get; init; } = "";
         public long StorageQuotaBytes { get; init; }
         public DateTime CreatedAt { get; init; }
+        public bool Demo { get; init; }
 
-        public Workspace ToModel() => new(Id, OwnerUserId, Name, StorageQuotaBytes, Utc(CreatedAt));
+        public Workspace ToModel() => new(Id, OwnerUserId, Name, StorageQuotaBytes, Utc(CreatedAt), Demo);
     }
 }

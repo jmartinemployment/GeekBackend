@@ -28,6 +28,9 @@ public sealed class StoreSchemaParityTests
 
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
+    /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql"];
+
     private static string ScriptPath(string name) => Path.GetFullPath(Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", name));
 
@@ -38,6 +41,8 @@ public sealed class StoreSchemaParityTests
     private static string Earlier => Stripped(string.Join("\n", EarlierScriptNames.Select(n => File.ReadAllText(ScriptPath(n)))));
 
     private static string Restructure => Stripped(File.ReadAllText(ScriptPath(RestructureName)));
+
+    private static string Later => Stripped(string.Join("\n", LaterScriptNames.Select(n => File.ReadAllText(ScriptPath(n)))));
 
     private static string[] Sorted(IEnumerable<string> values) => values.OrderBy(v => v, StringComparer.Ordinal).ToArray();
 
@@ -241,10 +246,20 @@ public sealed class StoreSchemaParityTests
             .Where(name => name != "CONSTRAINT");
 
     /// <summary>
+    /// A table's columns as they now stand: as 0113 leaves them, with the columns the later scripts add.
+    /// </summary>
+    private static HashSet<string> TableColumns(string schema, string table)
+    {
+        var columns = ColumnsAfter0113(schema, table);
+        columns.UnionWith(Regex.Matches(Later, $@"ALTER TABLE {schema}\.{table} ADD COLUMN IF NOT EXISTS (\w+)").Select(m => m.Groups[1].Value));
+        return columns;
+    }
+
+    /// <summary>
     /// A table's columns after 0113: a created table's from its CREATE TABLE; a moved table's from the scripts that made it, with
     /// 0113's column renames and additions applied.
     /// </summary>
-    private static HashSet<string> TableColumns(string schema, string table)
+    private static HashSet<string> ColumnsAfter0113(string schema, string table)
     {
         if (Regex.IsMatch(Restructure, $@"CREATE TABLE {schema}\.{table} \("))
             return ColumnsOf(CreateBlock(Restructure, $"{schema}.{table}", ifNotExists: false)).ToHashSet(StringComparer.Ordinal);
@@ -320,6 +335,7 @@ public sealed class StoreSchemaParityTests
     [InlineData(typeof(GeekWorkspaceRepository), "WorkspaceRow", typeof(Workspace))]
     [InlineData(typeof(CtaRepository), "CtaRow", typeof(Cta))]
     [InlineData(typeof(SocialAccountRepository), "TokenRow", typeof(SocialAccountTokens))]
+    [InlineData(typeof(SocialAccountRepository), "ViewRow", typeof(SocialAccount))]
     [InlineData(typeof(ConnectChoiceRepository), "ChoiceRow", typeof(HeldConnectChoice))]
     [InlineData(typeof(AgentRunStepRepository), "StepRow", typeof(AgentRunStep))]
     public void Each_row_becomes_a_model_with_the_same_fields(Type owner, string row, Type model) =>
@@ -344,12 +360,15 @@ public sealed class StoreSchemaParityTests
     // ----- CHECK lists against the vocabularies -----
 
     /// <summary>
-    /// The text of a CHECK as it stands after 0113: one 0113 writes under that name, or one the earlier scripts wrote under the old name
-    /// the rule renames to it.
+    /// The text of a CHECK as it now stands: one a later script adds again under that name, one 0113 writes under it, or one the earlier
+    /// scripts wrote under the old name the rule renames to it.
     /// </summary>
     private static string Check(string name)
     {
         var pattern = @"CONSTRAINT\s+{0}\s+CHECK\s*\((.*?)\)\s*(?:,\s*\n|\n\);|;)";
+        var readded = Regex.Match(Later, string.Format(pattern, name), RegexOptions.Singleline);
+        if (readded.Success) return readded.Groups[1].Value;
+
         var created = Regex.Match(Restructure, string.Format(pattern, name), RegexOptions.Singleline);
         if (created.Success) return created.Groups[1].Value;
 
@@ -707,5 +726,55 @@ public sealed class StoreSchemaParityTests
         Assert.Contains(
             "CREATE INDEX ix_media_saved_on_staging ON content_creator.media (saved_to_library_at) WHERE saved_to_library_at IS NOT NULL AND staging_deleted_at IS NULL;",
             script, StringComparison.Ordinal);
+    }
+
+    // ----- 0115: the demo account -----
+
+    [Fact]
+    public void Demo_drops_each_check_it_changes_before_adding_it_again_and_adds_its_columns_only_when_absent()
+    {
+        var script = Later;
+        var added = Regex.Matches(script, @"ADD CONSTRAINT (\w+) CHECK").Select(m => m.Groups[1].Value).ToList();
+
+        Assert.Equal(["ck_posts_status", "ck_social_accounts_access_token"], Sorted(added));
+        foreach (var name in added)
+        {
+            var drop = script.IndexOf($"DROP CONSTRAINT IF EXISTS {name};", StringComparison.Ordinal);
+            Assert.True(drop >= 0 && drop < script.IndexOf($"ADD CONSTRAINT {name} CHECK", StringComparison.Ordinal), $"{name} is not dropped before it is added again.");
+        }
+        Assert.Equal(
+            ["geek_publishing.social_accounts.demo", "geek_workspaces.workspaces.demo"],
+            Sorted(Regex.Matches(script, @"ALTER TABLE (\w+\.\w+) ADD COLUMN IF NOT EXISTS (\w+) boolean NOT NULL DEFAULT false;")
+                .Select(m => $"{m.Groups[1].Value}.{m.Groups[2].Value}")));
+        Assert.Matches(@"ALTER TABLE geek_publishing\.social_accounts ALTER COLUMN access_token DROP NOT NULL;", script);
+        Assert.DoesNotMatch(@"(?m)^\s*(INSERT|UPDATE|DELETE|TRUNCATE|CREATE)\b", script);
+    }
+
+    [Fact]
+    public void A_demo_connection_holds_no_tokens_and_every_other_account_holds_an_access_token()
+    {
+        // A CHECK whose expression is null passes, so the rule for a real account names IS NOT NULL itself: length(NULL) > 0 is null.
+        Assert.Equal(
+            "(demo AND access_token IS NULL AND refresh_token IS NULL) OR (NOT demo AND access_token IS NOT NULL AND length(access_token) > 0)",
+            OneLine(Check("ck_social_accounts_access_token")));
+    }
+
+    private static string Repository(params string[] path) => File.ReadAllText(Path.GetFullPath(Path.Combine(
+        [AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Repositories", .. path])));
+
+    [Fact]
+    public void A_post_is_deleted_and_its_file_kept_by_the_same_states_the_vocabulary_names()
+    {
+        var delete = Regex.Match(Repository("Publishing", "PostRepository.cs"), @"DELETE FROM geek_publishing\.posts\s+WHERE id = @postId\s+AND workspace_id = @workspaceId\s+AND status IN \(([^)]*)\)");
+        Assert.True(delete.Success, "PostRepository.DeleteAsync's state list is gone.");
+        Assert.Equal(Sorted(PostStatuses.Deletable), Quoted(delete.Groups[1].Value));
+
+        var references = Repository("Workspaces", "MediaReferenceRepository.cs");
+        var holding = Regex.Match(references, @"FROM geek_publishing\.posts\s+WHERE workspace_id = @workspaceId\s+AND media_id = @mediaId\s+AND status IN \(([^)]*)\)\)");
+        var done = Regex.Match(references, @"WHERE p\.draft_id = d\.id\s+AND p\.status IN \(([^)]*)\)");
+        Assert.True(holding.Success && done.Success, "MediaReferenceRepository's state lists are gone.");
+        Assert.Equal(Sorted(PostStatuses.HoldingMedia), Quoted(holding.Groups[1].Value));
+        // A draft's file is let go once one of its posts is past needing it: every state but those holding media and those under way.
+        Assert.Equal(Sorted(PostStatuses.All.Except(PostStatuses.HoldingMedia).Except(PostStatuses.UnderWay)), Quoted(done.Groups[1].Value));
     }
 }

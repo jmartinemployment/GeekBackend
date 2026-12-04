@@ -134,9 +134,14 @@ public sealed class PostSendingRepository(IDbConnectionFactory db) : IPostSendin
             if (Blank(command.Error)) return Invalid<Post>("A failure says what failed.");
             if (command.PlatformPostId is not null) return Invalid<Post>("Only a published post has the network's id.");
         }
+        else if (command.Status == PostStatuses.NotSent)
+        {
+            if (!Blank(command.Error)) return Invalid<Post>("A demo post that was not sent carries no error.");
+            if (command.PlatformPostId is not null) return Invalid<Post>("Only a published post has the network's id.");
+        }
         else
         {
-            return Invalid<Post>("A sent post is published or failed.");
+            return Invalid<Post>("A sent post is published, failed, or not sent (a demo post).");
         }
 
         await using var conn = await OpenAsync(db, ct);

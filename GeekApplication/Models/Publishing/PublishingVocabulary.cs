@@ -2,7 +2,8 @@ namespace GeekApplication.Models.Publishing;
 
 /// <summary>
 /// A post's state. A post is made scheduled, from a draft; the scheduler moves it to <see cref="Publishing"/> and then to
-/// <see cref="Published"/> or <see cref="Failed"/>. Unscheduling deletes it, and the draft stays.
+/// <see cref="Published"/> or <see cref="Failed"/>, or, in the demo account's workspace, to <see cref="NotSent"/>: its time came and
+/// nothing was sent anywhere. Unscheduling deletes it, and the draft stays.
 /// </summary>
 public static class PostStatuses
 {
@@ -10,17 +11,24 @@ public static class PostStatuses
     public const string Publishing = "publishing";
     public const string Published = "published";
     public const string Failed = "failed";
+    public const string NotSent = "not_sent";
 
-    public static readonly IReadOnlyList<string> All = [Scheduled, Publishing, Published, Failed];
+    public static readonly IReadOnlyList<string> All = [Scheduled, Publishing, Published, Failed, NotSent];
 
     /// <summary>The states of a post under way: a draft has at most one such post for each account.</summary>
     public static readonly IReadOnlyList<string> UnderWay = [Scheduled, Publishing];
 
-    /// <summary>States in which a post still needs its media file: everything but published.</summary>
+    /// <summary>
+    /// States in which a post still needs its media file: everything but published and not sent. A demo post's time has come and gone as
+    /// a published post's has, so its file is cleared the same way.
+    /// </summary>
     public static readonly IReadOnlyList<string> HoldingMedia = [Scheduled, Publishing, Failed];
 
-    /// <summary>States a person may delete a post from: scheduled (unscheduling it) or failed. One being sent or sent stays.</summary>
-    public static readonly IReadOnlyList<string> Deletable = [Scheduled, Failed];
+    /// <summary>
+    /// States a person may delete a post from: scheduled (unscheduling it), failed, or not sent (a demo post). One being sent or sent
+    /// stays.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Deletable = [Scheduled, Failed, NotSent];
 }
 
 /// <summary>

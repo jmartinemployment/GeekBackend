@@ -126,12 +126,13 @@ public class RepurposeWorkerTests
         public Task<Result<AgentRun>> FailAfterVpsAsync(Guid workspaceId, Guid runId, FailAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private sealed class Workspaces : IWorkspaceStore
+    private sealed class Workspaces(bool demo = false) : IWorkspaceStore
     {
         public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) =>
-            Task.FromResult(Result<Workspace>.Success(new Workspace(workspaceId, Owner, "Geek", 1, DateTimeOffset.UtcNow)));
+            Task.FromResult(Result<Workspace>.Success(new Workspace(workspaceId, Owner, "Geek", 1, DateTimeOffset.UtcNow, demo)));
         public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private sealed class Ctas : ICtaStore
@@ -212,12 +213,12 @@ public class RepurposeWorkerTests
 
     private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(
         Store store, RoutedModel model, GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient? media = null, TimeProvider? clock = null, Stops? stops = null,
-        StagingServer? pdfServer = null, IGccOwnProjectRepository? projects = null)
+        StagingServer? pdfServer = null, IGccOwnProjectRepository? projects = null, bool ragOwner = true, bool demo = false)
     {
         var (orchestrator, _) = Build(model);
         var notices = new Notices();
         var processor = new RepurposeWorkflowProcessor(
-            store, new Workspaces(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), projects ?? new NoProjects(),
+            store, new Workspaces(demo), new Ctas(), RepurposingRagAccess.From(_ => ragOwner ? Owner.ToString() : null), projects ?? new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), new StagingCalls(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
             new StagingCalls(), CarouselPdfKit.Pdfs(store.Staged, pdfServer ?? new StagingServer()), Settings, clock ?? TimeProvider.System, stops ?? new Stops(),
@@ -352,6 +353,23 @@ public class RepurposeWorkerTests
         await processor.ProcessAsync(store.Workflow.Id, default);
 
         Assert.Equal("Finish this project's brief in Content Creator: Buying stage, Tone of voice.", Assert.Single(store.Fails).Error);
+        Assert.Empty(model.Requests);
+    }
+
+    [Theory]
+    [InlineData(true, "Finish this project's brief in Content Creator: Buying stage, Tone of voice.")]
+    [InlineData(false, "The RAG library is not available to this workspace.")]
+    public async Task The_demo_accounts_project_run_passes_the_rag_check_at_ingestion_and_any_other_workspace_but_the_owners_stops_there(
+        bool demo, string failure)
+    {
+        // No RAG owner is set. The demo's run gets past the RAG check to its brief, which is unfinished here, so it stops there instead.
+        var model = new RoutedModel();
+        var store = new Store(ProjectWorkflow());
+        var (processor, _) = Processor(store, model, projects: new OneProject(ProjectBriefTests.Unfinished), ragOwner: false, demo: demo);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Equal(failure, Assert.Single(store.Fails).Error);
         Assert.Empty(model.Requests);
     }
 

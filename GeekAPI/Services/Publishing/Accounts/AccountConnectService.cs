@@ -32,8 +32,9 @@ public sealed record ConnectChoiceOffer(Guid ChoiceId, string Platform, DateTime
 
 /// <summary>
 /// A disconnected account: its scheduled posts deleted with it (their drafts stay), and whether the platform was told to withdraw Geek-Social-v2's
-/// access. <see cref="AccessRevoked"/> is null where the platform has nothing to withdraw, false with <see cref="AccessNote"/> saying
-/// why when the account is gone here but the platform was not told, and true when the platform confirmed it.
+/// access. <see cref="AccessRevoked"/> is null where the platform has nothing to withdraw (a demo connection never has anything),
+/// false with <see cref="AccessNote"/> saying why when the account is gone here but the platform was not told, and true when the
+/// platform confirmed it.
 /// <see cref="RemovedMediaIds"/> are the staged files the deleted posts named, for the staging rule.
 /// </summary>
 public sealed record DisconnectOutcome(
@@ -232,10 +233,31 @@ public sealed class AccountConnectService(
         offers.Select(o => new ConnectChoiceView(o.PlatformAccountId, o.DisplayName)).ToList();
 
     /// <summary>
+    /// A demo connection for the demo account's workspace: a network and a name, no sign-in and no tokens, shown as never sending. Any
+    /// other workspace is refused (403), and the store refuses it again on its own. The name is checked by the store's rule for an
+    /// account's name; a platform must be one Geek-Social-v2 connects.
+    /// </summary>
+    public async Task<Result<SocialAccount>> ConnectDemoAsync(Workspace workspace, string platform, string? displayName, CancellationToken ct)
+    {
+        if (!workspace.Demo)
+            return Result<SocialAccount>.Failure(
+                "Demo connections are for the demo account's workspace only. Connect a real account with its network's sign-in.", StoreFailureCodes.Forbidden);
+        if (!SocialAccountPlatforms.All.Contains(platform))
+            return Result<SocialAccount>.Failure($"Geek-Social-v2 connects {string.Join(", ", SocialAccountPlatforms.All)} accounts.", StoreFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(displayName))
+            return Result<SocialAccount>.Failure("A demo connection needs the name it is shown by.", StoreFailureCodes.InvalidRequest);
+
+        var connected = await accounts.ConnectDemoAsync(workspace.Id, new ConnectDemoAccountCommand(platform, displayName), ct).ConfigureAwait(false);
+        if (connected.IsSuccess) logger.LogInformation("The demo workspace added a {Platform} demo connection.", platform);
+        return connected;
+    }
+
+    /// <summary>
     /// Disconnects one of the workspace's accounts: its tokens are read first, then the store deletes it with its scheduled posts,
     /// their drafts kept (a conflict while one of its posts is being sent, and then nothing is revoked), and only then is the platform
     /// told to withdraw Geek-Social-v2's access, where it has a way (Google). A platform that cannot be told does not undo the
-    /// disconnect; the outcome says the account is gone here and the platform was not told, and why.
+    /// disconnect; the outcome says the account is gone here and the platform was not told, and why. A demo connection has no sign-in:
+    /// none is opened, no platform is asked, and the outcome says there was nothing to withdraw.
     /// </summary>
     public async Task<Result<DisconnectOutcome>> DisconnectAsync(Guid workspaceId, Guid accountId, CancellationToken ct)
     {
@@ -251,7 +273,7 @@ public sealed class AccountConnectService(
             return Result<DisconnectOutcome>.Failure(disconnected.Error!, disconnected.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
         var account = tokens.Value!;
-        var (revoked, note) = await RevokeAsync(workspaceId, account, ct).ConfigureAwait(false);
+        var (revoked, note) = account.Demo ? (null, null) : await RevokeAsync(workspaceId, account, ct).ConfigureAwait(false);
         logger.LogInformation(
             "Account {AccountId} ({Platform}) was disconnected; {Count} scheduled post(s) were deleted with it, their drafts kept; access withdrawn at the platform: {Revoked}.",
             accountId, account.Platform, disconnected.Value!.RemovedPostIds.Count, revoked?.ToString() ?? "nothing to withdraw");
@@ -327,7 +349,10 @@ public sealed class AccountConnectService(
                 "The account needed connecting again, so there was no working sign-in to withdraw. Remove Geek-Social-v2 in the account's own settings.");
         }
 
-        var token = protector.Open(account.RefreshToken ?? account.AccessToken, TokenOwner.Of(account), null);
+        if ((account.RefreshToken ?? account.AccessToken) is not { } sealedToken)
+            return (false, "The account holds no sign-in to withdraw. Remove Geek-Social-v2 in the account's own settings.");
+
+        var token = protector.Open(sealedToken, TokenOwner.Of(account), null);
         if (!token.IsSuccess)
         {
             logger.LogError("Account {AccountId}'s sign-in could not be opened to withdraw it: {Code}.", account.Id, token.ErrorCode);
@@ -339,13 +364,15 @@ public sealed class AccountConnectService(
             return (false, $"Whether another account uses the same sign-in could not be checked, so access was not withdrawn. {others.Error}");
 
         var sharing = new List<string>();
-        foreach (var other in others.Value!.Where(o => o.Id != account.Id && o.Platform == account.Platform && o.Status == SocialAccountStatuses.Connected))
+        foreach (var other in others.Value!.Where(o => o.Id != account.Id && !o.Demo && o.Platform == account.Platform && o.Status == SocialAccountStatuses.Connected))
         {
             var otherTokens = await accounts.GetTokensAsync(workspaceId, other.Id, ct).ConfigureAwait(false);
             if (!otherTokens.IsSuccess)
                 return (false, $"Whether {other.DisplayName} uses the same sign-in could not be checked, so access was not withdrawn. {otherTokens.Error}");
+            if ((otherTokens.Value!.RefreshToken ?? otherTokens.Value.AccessToken) is not { } otherSealed)
+                return (false, $"{other.DisplayName} holds no sign-in, so whether it uses the same one could not be checked and access was not withdrawn.");
 
-            var otherToken = protector.Open(otherTokens.Value!.RefreshToken ?? otherTokens.Value.AccessToken, TokenOwner.Of(otherTokens.Value), null);
+            var otherToken = protector.Open(otherSealed, TokenOwner.Of(otherTokens.Value), null);
             if (!otherToken.IsSuccess)
                 return (false, $"Whether {other.DisplayName} uses the same sign-in could not be checked, so access was not withdrawn. {otherToken.Error}");
             if (otherToken.Value!.HasSameValueAs(token.Value!))
