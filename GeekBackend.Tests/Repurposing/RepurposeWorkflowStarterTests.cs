@@ -66,10 +66,11 @@ public class RepurposeWorkflowStarterTests
         public Task<Result<IReadOnlyList<AgentRunDraft>>> CompleteWithDraftsAsync(Guid runId, CompleteAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    /// <summary>Jeff owns <see cref="Project"/>; nobody owns anything else.</summary>
+    /// <summary>Jeff owns <see cref="Project"/>, whose Content Creator brief is <see cref="Brief"/> (finished unless a test says otherwise); nobody owns anything else.</summary>
     private sealed class OwnProjects : IGccOwnProjectRepository
     {
         public int Reads { get; private set; }
+        public string? Brief { get; set; } = ProjectBriefTests.Finished;
 
         public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<GccOwnProjectDto>>([]);
@@ -79,7 +80,7 @@ public class RepurposeWorkflowStarterTests
             Reads++;
             return Task.FromResult(projectId == Project && userId == Jeff.ToString()
                 ? new GccProjectDto(Project, Guid.NewGuid(), "Geek", null, null, "active", "https://www.geekatyourspot.com", Guid.NewGuid(), null,
-                    [], [], DateOnly.FromDateTime(DateTime.UtcNow), null, null, null, null, null, DateTime.UtcNow, DateTime.UtcNow)
+                    [], [], DateOnly.FromDateTime(DateTime.UtcNow), null, null, null, null, null, DateTime.UtcNow, DateTime.UtcNow, BriefJson: Brief)
                 : null);
         }
     }
@@ -414,6 +415,57 @@ public class RepurposeWorkflowStarterTests
         Assert.True(result.IsSuccess, result.Error);
         Assert.Null(Assert.Single(h.Workflows.Created).RagPageId);
         Assert.Equal(0, h.Addresses.Asked);
+    }
+
+    [Fact]
+    public async Task A_project_whose_content_creator_brief_is_unfinished_is_refused_with_its_fields_named_before_anything_is_written()
+    {
+        var h = Build(ragOwner: Jeff, page: PageOf(Project));
+        h.Projects.Brief = ProjectBriefTests.Unfinished;
+
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(Page), default);
+
+        Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Equal("Finish this project's brief in Content Creator: Buying stage, Tone of voice.", result.Error);
+        Assert.Equal(0, h.Addresses.Asked);
+        AssertNothingStarted(h);
+    }
+
+    [Fact]
+    public async Task A_project_whose_brief_was_never_saved_is_refused_naming_every_field()
+    {
+        var h = Build(ragOwner: Jeff);
+        h.Projects.Brief = null;
+
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(), default);
+
+        Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.StartsWith("Finish this project's brief in Content Creator: Primary intent, Buying stage,", result.Error, StringComparison.Ordinal);
+        AssertNothingStarted(h);
+    }
+
+    [Fact]
+    public async Task A_project_whose_brief_cannot_be_read_is_refused_as_unreadable_and_never_as_a_store_fault()
+    {
+        var h = Build(ragOwner: Jeff);
+        h.Projects.Brief = "{not json";
+
+        var result = await h.Starter.StartAsync(Workspace, Jeff, Rag(), default);
+
+        Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
+        Assert.Equal(GeekAPI.Services.ContentCreator.MultiAgent.ProjectBrief.UnreadableRefusal, result.Error);
+        AssertNothingStarted(h);
+    }
+
+    [Fact]
+    public async Task A_project_run_is_started_without_an_angle()
+    {
+        var h = Build(ragOwner: Jeff);
+
+        var result = await h.Starter.StartAsync(Workspace, Jeff, new StartRepurposeRequest(AgentRunSourceTypes.RagProject, Project, null, null, null, null, null), default);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Null(Assert.Single(h.Workflows.Created).RagAngle);
     }
 
     [Fact]

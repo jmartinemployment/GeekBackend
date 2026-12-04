@@ -62,6 +62,7 @@ public sealed class RepurposeOrchestrator(
                     ("The workspace's angle for this run", run.Workflow.RagAngle),
                     ("The project", $"{corpora.ProjectName}: its site ({corpora.SiteUrl ?? "no address"}), "
                         + $"{corpora.Of(ProjectCorpora.Partner).Count} partner and {corpora.Of(ProjectCorpora.Competitor).Count} competitor crawls"),
+                    ProjectBriefFor(run, spec.AgentName),
                     ("The published page this run starts from", run.StartsFromPage ? $"{run.SourceTitle}\n\n{run.SourceText}" : null));
                 var output = await SpecialistAsync(run, Step, spec, 1, message, new { angle = run.Workflow.RagAngle, page = run.SourceTitle }, null, token).ConfigureAwait(false);
                 outputs.Brief = Cited(RepurposingSchemas.Parse<BriefDraft>(output, spec.AgentName), ledger, spec.AgentName);
@@ -110,7 +111,8 @@ public sealed class RepurposeOrchestrator(
             delegations.Add(RepurposeSpecialists.Article, "Has the long-form article written from the brief.", async (instructions, token) =>
             {
                 var spec = RepurposeSpecialists.ArticleSpec(tools.Brief, tools.Ctas, run.RagOwnerWorkspace);
-                var output = await SpecialistAsync(run, Step, spec, 1, Message(instructions, ("The brief", Json(brief))), new { brief }, null, token).ConfigureAwait(false);
+                var output = await SpecialistAsync(run, Step, spec, 1, Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName)),
+                    new { brief }, null, token).ConfigureAwait(false);
                 outputs.Article = RepurposingSchemas.Parse<ArticleOutput>(output, spec.AgentName);
                 return ArticleSummary(outputs.Article);
             });
@@ -121,7 +123,8 @@ public sealed class RepurposeOrchestrator(
         delegations.Add(RepurposeSpecialists.Post, "Has the LinkedIn post written from the long-form piece.", async (instructions, token) =>
         {
             var spec = RepurposeSpecialists.PostSpec(tools.Brief, tools.Channel, run.RagOwnerWorkspace);
-            var output = await SpecialistAsync(run, Step, spec, 1, Message(instructions, ("The brief", Json(brief)), ("The long-form piece", LongForm(run, outputs))),
+            var output = await SpecialistAsync(run, Step, spec, 1,
+                Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName), ("The long-form piece", LongForm(run, outputs))),
                 new { brief }, null, token).ConfigureAwait(false);
             outputs.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(output, spec.AgentName);
             return ToolJson.Of(new { characters = outputs.Post.Text.Length, hashtags = outputs.Post.Hashtags });
@@ -130,7 +133,8 @@ public sealed class RepurposeOrchestrator(
         delegations.Add(RepurposeSpecialists.Carousel, "Has the LinkedIn carousel written from the long-form piece.", async (instructions, token) =>
         {
             var spec = RepurposeSpecialists.CarouselSpec(tools.Brief, tools.Channel, run.RagOwnerWorkspace);
-            var output = await SpecialistAsync(run, Step, spec, 1, Message(instructions, ("The brief", Json(brief)), ("The long-form piece", LongForm(run, outputs))),
+            var output = await SpecialistAsync(run, Step, spec, 1,
+                Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName), ("The long-form piece", LongForm(run, outputs))),
                 new { brief }, null, token).ConfigureAwait(false);
             outputs.Carousel = RepurposingSchemas.Parse<CarouselOutput>(output, spec.AgentName);
             return ToolJson.Of(new { title = outputs.Carousel.Title, slides = outputs.Carousel.Slides.Select(s => s.Heading) });
@@ -154,7 +158,8 @@ public sealed class RepurposeOrchestrator(
             delegations.Add(RepurposeSpecialists.Script, "Has the talking-head script for a Short written from the brief.", async (instructions, token) =>
             {
                 var spec = RepurposeSpecialists.ScriptSpec(tools.Brief, tools.Channel, run.RagOwnerWorkspace);
-                var output = await SpecialistAsync(run, Step, spec, 1, Message(instructions, ("The brief", Json(brief))), new { brief }, null, token).ConfigureAwait(false);
+                var output = await SpecialistAsync(run, Step, spec, 1, Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName)),
+                    new { brief }, null, token).ConfigureAwait(false);
                 outputs.Script = RepurposingSchemas.Parse<ScriptOutput>(output, spec.AgentName);
                 return ToolJson.Of(new { seconds = ChannelQaJudge.SpokenSeconds(outputs.Script.SpokenText), beats = outputs.Script.Beats.Count });
             });
@@ -229,6 +234,7 @@ public sealed class RepurposeOrchestrator(
                     ("The revision to make", revision),
                     ("Your piece as it stands", outputs.Read(KindOf(agent))),
                     ("The brief", Json(brief)),
+                    ProjectBriefFor(run, agent),
                     ("The long-form piece", agent is RepurposeSpecialists.Post or RepurposeSpecialists.Carousel ? LongForm(run, outputs) : null),
                     ("The video's transcript, one numbered segment a line", agent == RepurposeSpecialists.Shorts ? run.Transcript?.Lines : null));
                 var output = await SpecialistAsync(run, Step, spec, 2, message, new { violations = mine }, revision, token).ConfigureAwait(false);
@@ -395,6 +401,24 @@ public sealed class RepurposeOrchestrator(
         ToolJson.Of(new { headings = article.Sections.Select(s => s.Heading), words = ContentDocumentText.CountWords(article.Document), ctaId = article.CtaId });
 
     private static string Json(object value) => JsonSerializer.Serialize(value, Web);
+
+    /// <summary>How a writer's message names the project's Content Creator brief.</summary>
+    internal const string ProjectBriefHeading = "The project's Content Creator brief (the operator's own: write to its reader, its voice and its framing)";
+
+    /// <summary>
+    /// A project run's Content Creator brief, attached under its heading and put to the agent's kind of piece as Content Creator puts it
+    /// to its own: the article and the run's brief are told the framing whole, the carousel as a deck, the post, the script and the
+    /// Shorts as short pieces. Nothing is attached for a run with no project.
+    /// </summary>
+    private static (string Name, string? Text) ProjectBriefFor(RepurposeRunContext run, string agent) =>
+        (ProjectBriefHeading, run.ProjectBriefFor(agent switch
+        {
+            RepurposeSpecialists.RagBrief or RepurposeSpecialists.SourceBrief => ProjectBrief.Piece.Brief,
+            RepurposeSpecialists.Article => ProjectBrief.Piece.Article,
+            RepurposeSpecialists.Carousel => ProjectBrief.Piece.Deck,
+            RepurposeSpecialists.Post or RepurposeSpecialists.Script or RepurposeSpecialists.Shorts => ProjectBrief.Piece.Short,
+            _ => throw new InvalidOperationException($"{agent} writes no piece the project's brief is put to."),
+        }));
 
     /// <summary>A specialist's message: the orchestrator's instructions, then each attached input that is present, under its name.</summary>
     private static string Message(string instructions, params (string Name, string? Text)[] attached)

@@ -295,8 +295,8 @@ public sealed class RepurposeWorkflowProcessor(
 
     /// <summary>
     /// What the run stands on, read by code before each agent phase: the workspace and whether it is the RAG owner's, the source, the
-    /// active CTA library, and at ingestion of a project run the project's indexed crawls and the page it starts from. A project run whose
-    /// workspace has lost RAG access stops here.
+    /// active CTA library, and at ingestion of a project run the project's indexed crawls, its Content Creator brief (refused when
+    /// unfinished) and the page it starts from. A project run whose workspace has lost RAG access stops here.
     /// </summary>
     private async Task<RepurposeRunContext> ContextAsync(AgentRun workflow, string lockId, RepurposeOutputs outputs, bool ingestion, CancellationToken ct)
     {
@@ -326,6 +326,9 @@ public sealed class RepurposeWorkflowProcessor(
                 if (ingestion)
                 {
                     corpora = await ProjectCorpora.LoadAsync(ownProjects, rag, owner, projectId, ct).ConfigureAwait(false);
+                    // The brief may have changed since the start checked it: the run is written from it as it reads now, or not at all.
+                    if (ProjectBrief.FinishOf(corpora.BriefJson).Refusal is { } unfinished) throw new RepurposeStepException(unfinished);
+                    outputs.ProjectBriefJson = corpora.BriefJson;
                     if (workflow.RagPageId is { } pageId) outputs.Page = await PageAsync(projectId, pageId, ct).ConfigureAwait(false);
                 }
                 else if (workflow.RagPageId is not null && outputs.Page is null)
@@ -333,6 +336,8 @@ public sealed class RepurposeWorkflowProcessor(
                     throw new RepurposeStepException("The page this run starts from was not kept with its brief.");
                 }
 
+                if (outputs.ProjectBriefJson is null)
+                    throw new RepurposeStepException("The project's Content Creator brief was not kept with the run's brief.");
                 sourceText = outputs.Page?.Text ?? "";
                 sourceTitle = outputs.Page?.Title;
                 break;
@@ -347,7 +352,7 @@ public sealed class RepurposeWorkflowProcessor(
                 throw new RepurposeStepException($"A {workflow.SourceType} run has no source the worker can read.");
         }
 
-        return new RepurposeRunContext(workflow, lockId, ragOwner, sourceText, sourceTitle, corpora, active.Value!, transcript);
+        return new RepurposeRunContext(workflow, lockId, ragOwner, sourceText, sourceTitle, corpora, active.Value!, transcript, outputs.ProjectBriefJson);
     }
 
     /// <summary>The published page a run starts from, read as Content Creator's own Repurpose reads it. A read that fails raises; a page that cannot be read refuses the run.</summary>

@@ -305,6 +305,21 @@ public sealed class MultiAgentRagProjectsController(
         return Ok(new { projects = await ownProjects.ListAsync(owner.ToString(), ct) });
     }
 
+    /// <summary>
+    /// The project and its Content Creator brief, read-only, for the run screens' Project and Brief columns (<see cref="ProjectBriefView"/>):
+    /// its site, partners and competitors; each brief field by its label on Content Creator's form; and the unfinished fields a run from
+    /// it would be refused for, by the rule the start refuses it by.
+    /// </summary>
+    [HttpGet("{projectId:guid}")]
+    public async Task<IActionResult> Get(Guid projectId, CancellationToken ct)
+    {
+        var (owner, refusal) = await RagOwnerAsync(ct);
+        if (refusal is not null) return refusal;
+        return await ownProjects.GetAsync(projectId, owner.ToString(), ct) is { } project
+            ? Ok(ProjectBrief.ViewOf(project))
+            : Failure(this, "That project is not one of yours.", StoreFailureCodes.NotFound);
+    }
+
     /// <summary>The project's long-form pages a run may start from. Each page's address is checked when a run is started from it.</summary>
     [HttpGet("{projectId:guid}/pages")]
     public async Task<IActionResult> Pages(Guid projectId, CancellationToken ct)

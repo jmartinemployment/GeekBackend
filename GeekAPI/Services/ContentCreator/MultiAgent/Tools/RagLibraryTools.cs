@@ -16,9 +16,10 @@ public sealed record CorpusRun(string Corpus, Guid RunId, string CrawlType, stri
 /// <summary>
 /// A Content Creator project's indexed crawls, found by code at the start of a run, so the RAG tools can search nothing else: the
 /// project's own site, and each partner and competitor it declares. Found by <see cref="GccIndexedRuns"/>, the rule Content Creator's
-/// writer uses, so both refuse the same dropped crawl the same way.
+/// writer uses, so both refuse the same dropped crawl the same way. <paramref name="BriefJson"/> is the project's Content Creator brief
+/// as it read in the same project read, which the run keeps for every later phase.
 /// </summary>
-public sealed record ProjectCorpora(string ProjectName, string? SiteUrl, IReadOnlyList<CorpusRun> Runs)
+public sealed record ProjectCorpora(string ProjectName, string? SiteUrl, IReadOnlyList<CorpusRun> Runs, string? BriefJson = null)
 {
     public const string Site = "site";
     public const string Partner = "partner";
@@ -47,7 +48,7 @@ public sealed record ProjectCorpora(string ProjectName, string? SiteUrl, IReadOn
                 .Select(group => new CorpusRun(corpus, group.Key, crawlType, string.Join(", ", group.Select(host => host.Url)))));
         }
 
-        return new ProjectCorpora(project.Name, project.SiteUrl, runs);
+        return new ProjectCorpora(project.Name, project.SiteUrl, runs, project.BriefJson);
     }
 }
 

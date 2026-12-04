@@ -10,7 +10,8 @@ namespace GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 /// The facts of one run that code finds before an agent phase, so no agent reads anything else: the workflow, the lock it runs under,
 /// whether its workspace is the RAG owner's, the source (the workspace's text, the published page a project run starts from, or a video's
 /// transcript; empty for a project run that writes a new article), the workspace's own words for the run, the project's indexed crawls
-/// (ingestion of a project run only), the workspace's active CTA library, and a video run's transcript.
+/// (ingestion of a project run only), the workspace's active CTA library, a video run's transcript, and a project run's Content Creator
+/// brief as it read at ingestion.
 /// </summary>
 public sealed record RepurposeRunContext(
     AgentRun Workflow,
@@ -20,7 +21,8 @@ public sealed record RepurposeRunContext(
     string? SourceTitle,
     ProjectCorpora? Corpora,
     IReadOnlyList<Cta> ActiveCtas,
-    Transcript? Transcript = null)
+    Transcript? Transcript = null,
+    string? ProjectBriefJson = null)
 {
     public bool IsProjectRun => Workflow.SourceType == AgentRunSourceTypes.RagProject;
 
@@ -32,8 +34,15 @@ public sealed record RepurposeRunContext(
 
     public bool WritesArticle => !StartsFromPage;
 
-    /// <summary>What the workspace typed for the run: the angle and the title. Evidence for a figure, as the source is.</summary>
-    public string OperatorsWords => string.Join(Environment.NewLine, new[] { Workflow.RagAngle, SourceTitle }.Where(w => !string.IsNullOrWhiteSpace(w)));
+    /// <summary>
+    /// What the workspace typed for the run: the angle, the title, and a project run's Content Creator brief. Evidence for a figure, as
+    /// the source is, and as Content Creator's own figure check counts the brief.
+    /// </summary>
+    public string OperatorsWords => string.Join(Environment.NewLine,
+        new[] { Workflow.RagAngle, SourceTitle, ProjectBriefJson is null ? null : ProjectBrief.Evidence(ProjectBriefJson) }.Where(w => !string.IsNullOrWhiteSpace(w)));
+
+    /// <summary>A project run's Content Creator brief as a writer of <paramref name="piece"/> is shown it; null for a run with no project.</summary>
+    public string? ProjectBriefFor(ProjectBrief.Piece piece) => ProjectBriefJson is null ? null : ProjectBrief.ForWriter(ProjectBriefJson, piece);
 
     public IReadOnlySet<string> ActiveCtaIds => ActiveCtas.Select(c => c.Id.ToString()).ToHashSet(StringComparer.Ordinal);
 }

@@ -40,7 +40,7 @@ public sealed record StartRepurposeRequest(
 /// name;</item>
 /// <item>an indexed project is RAG, which only the RAG owner's workspace may use (<see cref="RepurposingRagAccess"/>);</item>
 /// <item>the project is the person's own (<see cref="IGccOwnProjectRepository"/>; another person's answers not found, as one that
-/// does not exist does);</item>
+/// does not exist does), and its Content Creator brief is finished (<see cref="ProjectBrief.FinishOf"/>, the unfinished fields named);</item>
 /// <item>a page to start from is one of the project's own long-form pages, and the crawl of the person's site holds the one page
 /// that is it, so the short pieces have an address to point to (<see cref="IContentPageAddress"/>, v1's, re-used in place).</item>
 /// </list>
@@ -139,8 +139,10 @@ public sealed class RepurposeWorkflowStarter(
         string pageName;
         try
         {
-            if (await ownProjects.GetAsync(projectId, userId, ct).ConfigureAwait(false) is null)
+            if (await ownProjects.GetAsync(projectId, userId, ct).ConfigureAwait(false) is not { } project)
                 return Result<AgentRun>.Failure("That project is not one of yours.", StoreFailureCodes.NotFound);
+            // Every piece is written from the project's Content Creator brief, so a run from an unfinished one is refused by Generate's own rule.
+            if (ProjectBrief.FinishOf(project.BriefJson).Refusal is { } unfinished) return Invalid(unfinished);
             if (pageId is null) return null;
             if (pageId == Guid.Empty) return Invalid("A page id cannot be empty.");
 

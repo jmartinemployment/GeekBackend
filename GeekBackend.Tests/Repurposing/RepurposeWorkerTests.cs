@@ -212,12 +212,12 @@ public class RepurposeWorkerTests
 
     private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(
         Store store, RoutedModel model, GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient? media = null, TimeProvider? clock = null, Stops? stops = null,
-        StagingServer? pdfServer = null)
+        StagingServer? pdfServer = null, IGccOwnProjectRepository? projects = null)
     {
         var (orchestrator, _) = Build(model);
         var notices = new Notices();
         var processor = new RepurposeWorkflowProcessor(
-            store, new Workspaces(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), new NoProjects(),
+            store, new Workspaces(), new Ctas(), RepurposingRagAccess.From(_ => Owner.ToString()), projects ?? new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), new StagingCalls(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
             new StagingCalls(), CarouselPdfKit.Pdfs(store.Staged, pdfServer ?? new StagingServer()), Settings, clock ?? TimeProvider.System, stops ?? new Stops(),
@@ -264,6 +264,112 @@ public class RepurposeWorkerTests
         Assert.Equal(6, posts[2].CarouselSlides!.Value.GetArrayLength());
         Assert.StartsWith("Hook: Your close takes 9 days.", posts[3].BodyText, StringComparison.Ordinal);
         Assert.Equal((AgentRunStatuses.Completed, AgentRunSteps.Done), notices.Progress[^1]);
+    }
+
+    // ----- A project run, written from the project's Content Creator brief (Geek-Social-v2 plans/screens.md, Stage 1 item 4) -----
+
+    private static readonly Guid TheProject = Guid.Parse("bbbbbbbb-0000-0000-0000-00000000000b");
+
+    /// <summary>The site crawl's run: its last digit names the page the fake RAG library returns, p-1.</summary>
+    private static readonly Guid SiteRun = Guid.Parse("51700000-0000-4000-8000-000000000001");
+
+    /// <summary>The owner's one project, its site crawled and indexed, no partners or competitors, and the Content Creator brief given.</summary>
+    private sealed class OneProject(string? brief) : IGccOwnProjectRepository
+    {
+        public string? Brief { get; set; } = brief;
+        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default) =>
+            Task.FromResult(projectId == TheProject && userId == Owner.ToString()
+                ? ProjectBriefTests.Project(TheProject, Brief, SiteRun) with { PartnerUrls = [], CompetitorUrls = [] }
+                : null);
+    }
+
+    private static AgentRun ProjectWorkflow() => new(
+        Guid.NewGuid(), WorkspaceId, AgentRunMethods.Repurpose, AgentRunSourceTypes.RagProject, TheProject, null, null, null, null, null,
+        AgentRunStatuses.Queued, AgentRunSteps.IngestionAgent, null, null, null, null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
+
+    /// <summary>The brief the RAG brief agent writes, citing the one passage the fake library confirms.</summary>
+    private const string RagBriefJson =
+        """{"angle":"Daily matching","audience":"Owners who keep their own books","keyPoints":["Match daily","Close sooner","Reconcile every day"],"citationIds":["c1"],"quotableMoments":[]}""";
+
+    private static string FirstMessage(RoutedModel model, string agent) =>
+        string.Join("\n", model.Requests.First(r => r.Agent == agent).Request.Messages.OfType<ToolTurnUserMessage>().Select(m => m.Text));
+
+    [Fact]
+    public async Task A_project_run_writes_its_brief_and_every_piece_from_the_projects_content_creator_brief()
+    {
+        var model = new RoutedModel()
+            .On(RepurposeSpecialists.Orchestrator,
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.RagBrief)), RoutedModel.Submit(Done),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.Article), Delegate(RepurposeSpecialists.Script)),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.Post), Delegate(RepurposeSpecialists.Carousel)),
+                RoutedModel.Submit(Done))
+            .On(RepurposeSpecialists.RagBrief,
+                RoutedModel.Turn(("rag-search_passages", """{"need":"closing faster","corpus":"site"}""")),
+                RoutedModel.Turn(("rag-verify_quotes", """{"quotes":[{"pageId":"p-1","quote":"Daily matching cut the close to 4 days."}]}""")),
+                RoutedModel.Submit(RagBriefJson))
+            .On(RepurposeSpecialists.Article, RoutedModel.Submit(ArticleJson))
+            .On(RepurposeSpecialists.Script, RoutedModel.Submit(ScriptJson))
+            .On(RepurposeSpecialists.Post, RoutedModel.Submit(PostJson))
+            .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(CarouselJson));
+        var store = new Store(ProjectWorkflow());
+        var (processor, _) = Processor(store, model, projects: new OneProject(ProjectBriefTests.Finished));
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Empty(store.Fails);
+        Assert.Equal([PostTypes.Article, PostTypes.AuthorityPost, PostTypes.CarouselPdf, PostTypes.ShortScript], store.Completed!.Drafts.Select(d => d.PostType));
+
+        // The brief agent and every writer are shown the project's brief, its framing put to their kind of piece.
+        foreach (var (agent, framing) in new[]
+        {
+            (RepurposeSpecialists.RagBrief, "Cover these in your own prose"),
+            (RepurposeSpecialists.Article, "Cover these in your own prose"),
+            (RepurposeSpecialists.Post, "This piece is short"),
+            (RepurposeSpecialists.Carousel, "A slide is a few short lines"),
+            (RepurposeSpecialists.Script, "This piece is short"),
+        })
+        {
+            var message = FirstMessage(model, agent);
+            Assert.Contains(RepurposeOrchestrator.ProjectBriefHeading, message, StringComparison.Ordinal);
+            Assert.Contains(ProjectBriefTests.CoreProblem, message, StringComparison.Ordinal);
+            Assert.Contains("E-E-A-T signals to demonstrate: first-hand experience, expertise.", message, StringComparison.Ordinal);
+            Assert.Contains(framing, message, StringComparison.Ordinal);
+        }
+
+        // The brief as it read at ingestion is kept with the run's brief, and the 9 days the post and the script state are the operator's own.
+        Assert.Equal(ProjectBriefTests.Finished, store.Advances[0].ContentBrief!.Value.GetProperty("projectBriefJson").GetString());
+        Assert.True(store.Advances[2].QaReport!.Value.GetProperty("passed").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_project_run_whose_brief_was_emptied_after_its_start_fails_at_ingestion_naming_the_fields_and_asks_no_model()
+    {
+        var model = new RoutedModel();
+        var store = new Store(ProjectWorkflow());
+        var (processor, _) = Processor(store, model, projects: new OneProject(ProjectBriefTests.Unfinished));
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Equal("Finish this project's brief in Content Creator: Buying stage, Tone of voice.", Assert.Single(store.Fails).Error);
+        Assert.Empty(model.Requests);
+    }
+
+    [Fact]
+    public async Task A_project_run_stored_without_its_content_creator_brief_fails_its_next_phase_rather_than_write_without_it()
+    {
+        var model = new RoutedModel();
+        var stored = new RepurposeOutputs
+        {
+            Brief = new ContentBrief("Daily matching", "Owners", ["Match daily", "Close sooner", "Reconcile every day"], [], []),
+        };
+        var store = new Store(ProjectWorkflow() with { CurrentStep = AgentRunSteps.ParallelGeneration, ContentBrief = stored.BriefJson() });
+        var (processor, _) = Processor(store, model, projects: new OneProject(ProjectBriefTests.Finished));
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Equal("The project's Content Creator brief was not kept with the run's brief.", Assert.Single(store.Fails).Error);
+        Assert.Empty(model.Requests);
     }
 
     // ----- The carousel's PDF, drawn once at the last step (media-library.md, 1b) -----

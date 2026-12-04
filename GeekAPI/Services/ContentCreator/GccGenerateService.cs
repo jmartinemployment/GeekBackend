@@ -147,7 +147,27 @@ public partial class GccGenerateService
         if (string.IsNullOrWhiteSpace(create.BriefJson))
             throw new InvalidOperationException("brief required");
 
-        using var doc = JsonDocument.Parse(create.BriefJson);
+        var missing = MissingBriefFields(create.BriefJson);
+        if (missing.Count > 0)
+            throw new InvalidOperationException($"brief required: missing {string.Join(", ", missing)}");
+
+        // A taxonomy path that names no department would file every page of the run under another
+        // one. Refused here, with the rest of the brief, before a job exists or a page is deleted.
+        if (GccContentPath.DepartmentRefusal(create.BriefJson) is { } notADepartment)
+            throw new InvalidOperationException(notADepartment);
+    }
+
+    /// <summary>The brief fields every writer needs and the operator has not filled in, by their keys on the brief, in the form's order.</summary>
+    /// <remarks>
+    /// The one rule for an unfinished brief, read by Generate (<see cref="ValidateBriefRequired"/>) and by the multi-agent run's start.
+    /// A brief never saved lacks all of them. A brief that is not JSON raises <see cref="JsonException"/>: it is not "unfinished", it is unreadable.
+    /// </remarks>
+    public static IReadOnlyList<string> MissingBriefFields(string? briefJson)
+    {
+        if (string.IsNullOrWhiteSpace(briefJson))
+            return ["primaryIntent", "buyingStage", "audienceSegment", "audienceNotes", "angle", "toneOfVoice", "eeatSignals"];
+
+        using var doc = JsonDocument.Parse(briefJson);
         var root = doc.RootElement;
         static string? S(JsonElement el, string name) =>
             el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
@@ -181,13 +201,7 @@ public partial class GccGenerateService
             if (string.IsNullOrWhiteSpace(S(root, "toneOfVoice"))) missing.Add("toneOfVoice");
             if (!HasArrayItem(root, "eeatSignals")) missing.Add("eeatSignals");
         }
-        if (missing.Count > 0)
-            throw new InvalidOperationException($"brief required: missing {string.Join(", ", missing)}");
-
-        // A taxonomy path that names no department would file every page of the run under another
-        // one. Refused here, with the rest of the brief, before a job exists or a page is deleted.
-        if (GccContentPath.DepartmentRefusal(create.BriefJson) is { } notADepartment)
-            throw new InvalidOperationException(notADepartment);
+        return missing;
     }
 
     /// <summary>
@@ -2402,9 +2416,16 @@ public partial class GccGenerateService
     /// email and a social post have to the brief (Jeff, 2026-09-23, on the angle governing structure:
     /// "But this pertains to all Content types, including short form").
     /// </summary>
-    private static void AppendBriefChoices(StringBuilder sb, GccCreateDto create)
+    private static void AppendBriefChoices(StringBuilder sb, GccCreateDto create) => sb.Append(BriefChoicesText(create.BriefJson));
+
+    /// <summary>
+    /// The brief's choices in words, one line each, exactly as an email and a social post are shown them. The multi-agent run's brief
+    /// agent and writers are shown a project's brief through this too, so a short piece reads the brief the same way from either.
+    /// </summary>
+    internal static string BriefChoicesText(string? briefJson)
     {
-        var brief = ExtractBriefFields(create.BriefJson);
+        var sb = new StringBuilder();
+        var brief = ExtractBriefFields(briefJson);
         if (!string.IsNullOrWhiteSpace(brief.Angle))
             sb.AppendLine($"{BriefChoiceWords.Angle(brief.Angle)} This frames the piece; open and structure it accordingly.");
         if (!string.IsNullOrWhiteSpace(brief.PrimaryIntent))
@@ -2420,6 +2441,7 @@ public partial class GccGenerateService
             sb.AppendLine($"Audience notes: {brief.Notes}");
         if (!string.IsNullOrWhiteSpace(brief.ToneOfVoice))
             sb.AppendLine($"Tone of voice: {BriefChoiceWords.Tone(brief.ToneOfVoice)} — hold this voice throughout.");
+        return sb.ToString();
     }
 
     private static void AppendSiteSection(StringBuilder sb, SiteSectionContextDto? section)

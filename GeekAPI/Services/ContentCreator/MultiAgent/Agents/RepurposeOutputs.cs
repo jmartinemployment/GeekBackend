@@ -31,6 +31,7 @@ public sealed class RepurposeOutputs
     private ScriptOutput? _script;
     private Transcript? _transcript;
     private ShortsOutput? _shorts;
+    private string? _projectBriefJson;
 
     public ContentBrief? Brief { get { lock (_gate) return _brief; } set { lock (_gate) _brief = value; } }
 
@@ -45,6 +46,9 @@ public sealed class RepurposeOutputs
     /// <summary>A video run's transcript, as it read at ingestion: every later phase writes from, judges against and cuts by this copy.</summary>
     public Transcript? Transcript { get { lock (_gate) return _transcript; } set { lock (_gate) _transcript = value; } }
     public ShortsOutput? Shorts { get { lock (_gate) return _shorts; } set { lock (_gate) _shorts = value; } }
+
+    /// <summary>A project run's Content Creator brief, as it read at ingestion: every later phase's writers are shown this copy.</summary>
+    public string? ProjectBriefJson { get { lock (_gate) return _projectBriefJson; } set { lock (_gate) _projectBriefJson = value; } }
 
     /// <summary>The kinds this run holds, in the order they are made.</summary>
     public IReadOnlyList<string> Kinds
@@ -83,13 +87,13 @@ public sealed class RepurposeOutputs
         }
     }
 
-    /// <summary>The brief, and the page or the transcript a run starts from, as <c>content_brief</c> stores them.</summary>
+    /// <summary>The brief, the page or the transcript a run starts from, and a project run's Content Creator brief, as <c>content_brief</c> stores them.</summary>
     public JsonElement BriefJson()
     {
         lock (_gate)
         {
             return JsonSerializer.SerializeToElement(
-                new StoredBrief(_brief ?? throw new InvalidOperationException("The run has no brief to store."), _page, _transcript), Web);
+                new StoredBrief(_brief ?? throw new InvalidOperationException("The run has no brief to store."), _page, _transcript, _projectBriefJson), Web);
         }
     }
 
@@ -122,6 +126,7 @@ public sealed class RepurposeOutputs
                 outputs.Brief = storedBrief.Brief;
                 outputs.Page = storedBrief.Page;
                 outputs.Transcript = storedBrief.Transcript;
+                outputs.ProjectBriefJson = storedBrief.ProjectBriefJson;
             }
             if (workflow.EditorialOutputs is { ValueKind: JsonValueKind.Object } editorial
                 && editorial.Deserialize<StoredEditorial>(LlmResponseJsonParser.SectionJsonOptions) is { } stored)
@@ -145,7 +150,7 @@ public sealed class RepurposeOutputs
         return outputs;
     }
 
-    private sealed record StoredBrief(ContentBrief Brief, StartingPage? Page, Transcript? Transcript = null);
+    private sealed record StoredBrief(ContentBrief Brief, StartingPage? Page, Transcript? Transcript = null, string? ProjectBriefJson = null);
 
     private sealed record StoredEditorial(ArticleOutput? Article, ChosenCta? Cta, LinkedInPostOutput? Post, CarouselOutput? Carousel);
 

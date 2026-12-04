@@ -27,22 +27,35 @@ public static class BriefChoiceWords
     public static string Angle(string? value) => Key(value) switch
         {
             "problem_solution" =>
-                "Angle -- Problem-Solution: open on the reader's problem and what it is costing them, "
+                $"Angle -- {AngleName(value)}: open on the reader's problem and what it is costing them, "
                 + "then show how this resolves it. The problem is the hook, not a preamble; earn the "
                 + "solution by making the cost concrete first.",
             "comparative" =>
-                "Angle -- Comparative (\"versus\"): frame against the alternatives this reader is "
+                $"Angle -- {AngleName(value)}: frame against the alternatives this reader is "
                 + "actually weighing. The value is in the contrast and the trade-offs, never a feature "
                 + "list that ignores what else they could do.",
             "case_study_data" =>
-                "Angle -- Case Study / Data-Driven: lead with evidence -- a number, an outcome, a "
+                $"Angle -- {AngleName(value)}: lead with evidence -- a number, an outcome, a "
                 + "documented result -- and let the argument follow from it. Never invent a figure to "
                 + "carry this angle; if the evidence is not in what you were given, argue from what is.",
             "ultimate_guide" =>
-                "Angle -- Comprehensive \"Ultimate Guide\": the promise is completeness. Breadth and "
+                $"Angle -- {AngleName(value)}: the promise is completeness. Breadth and "
                 + "structure carry it: cover the whole territory in an order a reader can follow.",
             _ => $"Angle: {Typed(value)}",
         };
+
+    /// <summary>
+    /// The angle's name alone, where it is shown rather than written from (Geek-Social-v2's read-only Brief column). The line a
+    /// writer is given (<see cref="Angle(string?)"/>) opens with this same name.
+    /// </summary>
+    public static string AngleName(string? value) => Key(value) switch
+    {
+        "problem_solution" => "Problem-Solution",
+        "comparative" => "Comparative (\"versus\")",
+        "case_study_data" => "Case Study / Data-Driven",
+        "ultimate_guide" => "Comprehensive \"Ultimate Guide\"",
+        _ => Typed(value),
+    };
 
     /// <summary>Who the page is for. The codes are Google Ads audience segments.</summary>
     public static string Audience(string? value) => Key(value) switch
