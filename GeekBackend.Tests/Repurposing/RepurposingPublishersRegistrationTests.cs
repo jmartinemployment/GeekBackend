@@ -59,12 +59,17 @@ public sealed class RepurposingPublishersRegistrationTests
         Assert.Equal(
             new[]
             {
+                (SocialAccountPlatforms.Facebook, PostTypes.AuthorityPost),
+                (SocialAccountPlatforms.Facebook, PostTypes.Graphic),
                 (SocialAccountPlatforms.Facebook, PostTypes.ShortVideo),
+                (SocialAccountPlatforms.Instagram, PostTypes.Graphic),
                 (SocialAccountPlatforms.Instagram, PostTypes.ShortVideo),
                 (SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost),
                 (SocialAccountPlatforms.LinkedInMember, PostTypes.CarouselPdf),
+                (SocialAccountPlatforms.LinkedInMember, PostTypes.Graphic),
                 (SocialAccountPlatforms.LinkedInOrganization, PostTypes.AuthorityPost),
                 (SocialAccountPlatforms.LinkedInOrganization, PostTypes.CarouselPdf),
+                (SocialAccountPlatforms.LinkedInOrganization, PostTypes.Graphic),
                 (SocialAccountPlatforms.YouTube, PostTypes.ShortVideo),
             }.OrderBy(p => p.Item1, StringComparer.Ordinal).ThenBy(p => p.Item2, StringComparer.Ordinal),
             sent.Select(pair => (pair.account, pair.type)).OrderBy(p => p.account, StringComparer.Ordinal).ThenBy(p => p.type, StringComparer.Ordinal));

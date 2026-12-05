@@ -15,7 +15,8 @@ public static class MultiAgentServiceRegistration
     /// Content Creator's multi-agent runs and the Publishing they hand drafts to, on GeekAPI's side: the store clients over
     /// GeekRepository (<see cref="StoreClientsRegistration"/>), account connecting, the RAG-owner gate (read once here, so a malformed
     /// owner stops the start), the worker's wake queue, the hub notifiers, the run starter, the agents, their judge and the worker that
-    /// runs them, the Scheduler and Publishing's senders, and the media server's settings, upload-token signer and clients, the announcement that GeekAPI started, and the staging rule with its pass at the start.
+    /// runs them, the Scheduler and Publishing's senders, and the media server's settings, upload-token signer and clients, the announcement that GeekAPI started, and the staging rule with its pass at the start,
+    /// and the drawn files: carousels' PDFs and graphics, with the image provider their pictures are made by.
     /// </summary>
     public static IServiceCollection AddMultiAgentRuns(this IServiceCollection services) =>
         services.AddMultiAgentRuns(Environment.GetEnvironmentVariable);
@@ -67,8 +68,13 @@ public static class MultiAgentServiceRegistration
         services.AddHostedService<MediaServerReadyAnnouncement>();
         // The staging rule, run at each event that can clear a staged file, and once over every saved file at GeekAPI's start.
         services.AddScoped<IMediaStaging, MediaStagingRule>();
-        // A carousel's PDF, drawn once when its draft is made or its slides are edited, and staged on the media server like any file.
+        // A file GeekAPI draws, staged on the media server like any file: a carousel's PDF, drawn once when its draft is made or its slides
+        // are edited, and a graphic at each size its places take, drawn once at planner insertion around a picture the Image Generator
+        // makes from the Robot. The image provider is read once here, so a value that is not one of the Image Generator's stops the start.
+        services.AddScoped<DrawnMedia>();
         services.AddScoped<CarouselPdfs>();
+        services.AddSingleton(RepurposingImageSettings.From(readEnvironment));
+        services.AddScoped<RunGraphics>();
         services.AddHostedService<MediaStagingStartPass>();
 
         // The push to YouTube lasts as long as the upload, so it has a client of its own with no HttpClient timeout; each push is held

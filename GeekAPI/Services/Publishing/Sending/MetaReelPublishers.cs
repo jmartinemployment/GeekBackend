@@ -142,7 +142,7 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
         }
 
         var accountPath = Uri.EscapeDataString(session.Account.PlatformAccountId);
-        var allowance = await CheckAllowanceAsync(session, accountPath, ct).ConfigureAwait(false);
+        var allowance = await InstagramAllowance.CheckAsync(session, accountPath, ct).ConfigureAwait(false);
         if (allowance is not null) return PublishFailures.NotSent(allowance);
 
         var published = await session.Graph.PostWriteAsync($"{accountPath}/media_publish", session.Token,
@@ -177,31 +177,6 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
         return Reels.StringOf(made.Value, "id") is { } id && Reels.IsMetaId(id)
             ? Result<string>.Success(id)
             : Result<string>.Failure("Instagram answered the Reel without a container id it could be read by.", SocialFailureCodes.PlatformRejected);
-    }
-
-    /// <summary>
-    /// Reads <c>content_publishing_limit</c>, as GeekSocial does before it publishes. Null when the account may publish; otherwise why not,
-    /// in words. An answer that cannot be read is a reason, not a go-ahead.
-    /// </summary>
-    private static async Task<string?> CheckAllowanceAsync(Reels.Session session, string accountPath, CancellationToken ct)
-    {
-        var limit = await session.Graph.GetAsync($"{accountPath}/content_publishing_limit", session.Token,
-            [new KeyValuePair<string, string>("fields", "quota_usage,config")], ct).ConfigureAwait(false);
-        if (!limit.IsSuccess) return $"Instagram did not say how many posts the account may still publish. {limit.Error}";
-
-        if (!limit.Value.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
-            return "Instagram answered the publishing limit without a data list.";
-
-        var entry = data[0];
-        if (!(entry.ValueKind == JsonValueKind.Object
-              && entry.TryGetProperty("quota_usage", out var usageValue) && usageValue.ValueKind == JsonValueKind.Number && usageValue.TryGetInt64(out var used)
-              && entry.TryGetProperty("config", out var config) && config.ValueKind == JsonValueKind.Object
-              && config.TryGetProperty("quota_total", out var totalValue) && totalValue.ValueKind == JsonValueKind.Number && totalValue.TryGetInt64(out var total)))
-            return "Instagram answered the publishing limit without its usage and total.";
-
-        return used >= total
-            ? $"This Instagram account has published {used.ToString(CultureInfo.InvariantCulture)} of the {total.ToString(CultureInfo.InvariantCulture)} posts Instagram allows in 24 hours."
-            : null;
     }
 }
 

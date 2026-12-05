@@ -42,7 +42,8 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         claimed_until AS ClaimedUntil,
         youtube_privacy AS YouTubePrivacy,
         youtube_made_for_kids AS YouTubeMadeForKids,
-        youtube_altered_content AS YouTubeAlteredContent
+        youtube_altered_content AS YouTubeAlteredContent,
+        link_url AS LinkUrl
         """;
 
     public async Task<Result<IReadOnlyList<Post>>> ListAsync(Guid workspaceId, string? status, int limit, CancellationToken ct = default)
@@ -75,7 +76,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
 
     /// <summary>
     /// Writes a scheduled post from a copy of a draft, through a connected account of the post's network at a time still ahead. The draft
-    /// must still be there and be the kind and network the copy says; a YouTube Short is scheduled only with YouTube's three answers and
+    /// must still be there and be the kind, network, file and link the copy says; a YouTube Short is scheduled only with YouTube's three answers and
     /// words YouTube takes, and any other post is refused with answers. The draft and the account are both locked shared until the post
     /// is written, so neither can be deleted under it.
     /// </summary>
@@ -104,14 +105,15 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
 
             // Shared, so a draft delete (which locks the draft for update) waits for this post or this post finds the draft gone.
             var draft = await conn.QuerySingleOrDefaultAsync<DraftKind>(new CommandDefinition("""
-                SELECT platform AS Platform, post_type AS PostType, media_id AS MediaId
+                SELECT platform AS Platform, post_type AS PostType, media_id AS MediaId, link_url AS LinkUrl
                   FROM content_creator.agent_run_drafts
                  WHERE id = @DraftId AND workspace_id = @workspaceId
                    FOR KEY SHARE;
                 """, new { workspaceId, command.DraftId }, tx, cancellationToken: ct));
             if (draft is null) return NotFound<Post>("No draft has that id.");
-            if (draft.Platform != command.Platform || draft.PostType != command.PostType || draft.MediaId != command.MediaId)
-                return Invalid<Post>("The post is not a copy of its draft: the draft's network, kind or media differ.");
+            if (draft.Platform != command.Platform || draft.PostType != command.PostType || draft.MediaId != command.MediaId
+                || !string.Equals(draft.LinkUrl, command.LinkUrl, StringComparison.Ordinal))
+                return Invalid<Post>("The post is not a copy of its draft: the draft's network, kind, media or link differ.");
 
             // Shared, so a disconnect (which deletes the account) waits for this post or this post waits for it.
             var account = await conn.QuerySingleOrDefaultAsync<AccountState>(new CommandDefinition("""
@@ -136,9 +138,9 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
             var row = await conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition($"""
                 INSERT INTO geek_publishing.posts (
                     workspace_id, draft_id, platform, post_type, title, body_text, media_id, carousel_slides, hashtags, account_id, status,
-                    scheduled_for, youtube_privacy, youtube_made_for_kids, youtube_altered_content)
+                    scheduled_for, youtube_privacy, youtube_made_for_kids, youtube_altered_content, link_url)
                 SELECT @workspaceId, @DraftId, @Platform, @PostType, @Title, @BodyText, @MediaId, @CarouselSlides::jsonb, @Hashtags::jsonb,
-                       @AccountId, 'scheduled', @ScheduledFor, @YouTubePrivacy, @YouTubeMadeForKids, @YouTubeAlteredContent
+                       @AccountId, 'scheduled', @ScheduledFor, @YouTubePrivacy, @YouTubeMadeForKids, @YouTubeAlteredContent, @LinkUrl
                  WHERE @ScheduledFor > now() + @lead
                 RETURNING {Columns};
                 """,
@@ -159,6 +161,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
                     YouTubePrivacy = youTubeShort ? command.YouTube!.Privacy : null,
                     YouTubeMadeForKids = youTubeShort ? command.YouTube!.MadeForKids : (bool?)null,
                     YouTubeAlteredContent = youTubeShort ? command.YouTube!.AlteredContent : (bool?)null,
+                    command.LinkUrl,
                 },
                 tx, cancellationToken: ct));
             if (row is null)
@@ -212,7 +215,8 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         if (post.DraftId == Guid.Empty) return "A draft is required.";
         if (post.AccountId == Guid.Empty) return "An account is required.";
         if (post.ScheduledFor == default) return "A time is required.";
-        if (!PostPlatforms.All.Contains(post.Platform)) return $"A network is one of {string.Join(", ", PostPlatforms.All)}.";
+        if (PostPlatforms.CopiedOut(post.Platform) is { } copiedOut) return copiedOut;
+        if (!PostPlatforms.Posted.Contains(post.Platform)) return $"A network is one of {string.Join(", ", PostPlatforms.Posted)}.";
         if (!PostTypes.Publishable.Contains(post.PostType))
             return $"A {post.PostType} is not published; it is copied from the planner. A post is one of {string.Join(", ", PostTypes.Publishable)}.";
         if (!PostTypes.Fits(post.PostType, post.Platform)) return $"A {post.PostType} is not sent to {post.Platform}.";
@@ -224,11 +228,13 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
             return isCarousel ? "A carousel's slides are a JSON array." : "Only a carousel has slides.";
         if (post.Hashtags is { } tags && IsJson(tags))
         {
-            if (post.PostType != PostTypes.AuthorityPost) return "Only a LinkedIn post has hashtags.";
+            if (!PostTypes.TakesHashtags(post.PostType, post.Platform)) return "Only a LinkedIn post has hashtags.";
             if (PostHashtags.Problem(tags) is { } tagProblem) return tagProblem;
         }
         if (post.MediaId == Guid.Empty) return "A media id cannot be empty.";
         if (post.PostType == PostTypes.ShortVideo && post.MediaId is null) return "A Short names its file on the media server.";
+        if (post.PostType == PostTypes.Graphic && post.MediaId is null) return "A graphic names its file on the media server.";
+        if (PostLinks.Problem(post.LinkUrl) is { } linkProblem) return linkProblem;
         // A carousel is sent as the PDF its draft names; nothing draws one at send time. A draft from before PDFs were staged gets one when
         // its slides are next edited.
         if (isCarousel && post.MediaId is null) return "A carousel names its PDF on the media server. Edit its slides to draw one, then schedule it.";
@@ -262,11 +268,12 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         public string? YouTubePrivacy { get; init; }
         public bool? YouTubeMadeForKids { get; init; }
         public bool? YouTubeAlteredContent { get; init; }
+        public string? LinkUrl { get; init; }
 
         public Post ToModel() => new(
             Id, WorkspaceId, DraftId, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags), Status,
             Utc(ScheduledFor), Utc(PublishedAt), ErrorMessage, Utc(CreatedAt), Utc(UpdatedAt), AccountId, PlatformMediaId, Utc(PreparedAt),
-            PlatformPostId, ClaimId, Utc(ClaimedUntil), YouTubePrivacy, YouTubeMadeForKids, YouTubeAlteredContent);
+            PlatformPostId, ClaimId, Utc(ClaimedUntil), YouTubePrivacy, YouTubeMadeForKids, YouTubeAlteredContent, LinkUrl);
     }
 
     private sealed class DraftKind
@@ -274,6 +281,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         public string Platform { get; init; } = "";
         public string PostType { get; init; } = "";
         public Guid? MediaId { get; init; }
+        public string? LinkUrl { get; init; }
     }
 
     private sealed class AccountState

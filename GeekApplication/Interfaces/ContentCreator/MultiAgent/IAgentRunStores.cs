@@ -110,3 +110,19 @@ public interface ICtaStore
     /// <summary>Deletes it. Nothing references a CTA by id, so an article that carries its address keeps it.</summary>
     Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid ctaId, CancellationToken ct = default);
 }
+
+/// <summary>
+/// content_creator.project_marks: the wordmark each project's graphics carry when its site has no logo here, made once and kept. Every
+/// call names the workspace the project belongs to, and another workspace's project answers not found.
+/// </summary>
+public interface IProjectMarkStore
+{
+    /// <summary>The project's mark; not_found when none has been made.</summary>
+    Task<Result<ProjectMark>> GetAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Keeps a mark just made for the project and answers the project's mark: this one, or, when another was kept first, that one, so a
+    /// project has one mark however many runs make one at once.
+    /// </summary>
+    Task<Result<ProjectMark>> SaveAsync(Guid workspaceId, Guid projectId, SaveProjectMarkCommand command, CancellationToken ct = default);
+}

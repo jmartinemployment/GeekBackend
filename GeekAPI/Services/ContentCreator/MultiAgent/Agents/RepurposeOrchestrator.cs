@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.ContentCreator.MultiAgent.Tools;
+using GeekAPI.Services.Social.Graphics;
 using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Publishing;
@@ -51,7 +52,7 @@ public sealed class RepurposeOrchestrator(
         var ledger = new CitationLedger();
         if (run.IsProjectRun)
         {
-            if (!run.RagOwnerWorkspace) throw new RepurposeStepException("The RAG library is not available to this workspace.");
+            if (!run.RagLibrary) throw new RepurposeStepException("The RAG library is not available to this workspace.");
             var corpora = run.Corpora ?? throw new InvalidOperationException("A project run's ingestion is given the project's corpora.");
             var ragTools = new RagLibraryTools(rag, corpora, ledger);
             var pageTools = run.StartsFromPage ? new SourceTools(run.SourceText) : null;
@@ -98,12 +99,18 @@ public sealed class RepurposeOrchestrator(
 
     // ----- parallel_generation -----
 
-    /// <summary>The article (unless the run starts from a published page), the post and the carousel from it, and the script from the brief, or a video run's Shorts from its transcript.</summary>
+    /// <summary>
+    /// The article (unless the run starts from a published page), then each short kind the run was asked for from it, each writer
+    /// handing in its whole count at once: the text posts, the graphics and the carousels from the long-form piece, the scripts from the
+    /// brief, and a video run's Shorts from its transcript.
+    /// </summary>
     public async Task GenerateAsync(RepurposeRunContext run, RepurposeOutputs outputs, CancellationToken ct)
     {
         const string Step = AgentRunSteps.ParallelGeneration;
         var brief = outputs.Brief ?? throw new RepurposeStepException("The run has no brief to write from.");
-        var tools = WriterTools.For(run, brief, fitter);
+        var facts = FactsOf(run, outputs);
+        var tools = WriterTools.For(run, brief, fitter, facts, outputs);
+        var pieces = run.Pieces;
         var delegations = new Delegations(Step);
 
         if (run.WritesArticle)
@@ -120,32 +127,51 @@ public sealed class RepurposeOrchestrator(
 
         string? WaitsForArticle() => run.WritesArticle && outputs.Article is null ? "Have the article written first: this piece is written from it." : null;
 
-        delegations.Add(RepurposeSpecialists.Post, "Has the LinkedIn post written from the long-form piece.", async (instructions, token) =>
+        if (pieces.Makes(AgentRunPieceKinds.TextPost))
         {
-            var spec = RepurposeSpecialists.PostSpec(tools.Brief, tools.Channel, run.RagOwnerWorkspace);
-            var output = await SpecialistAsync(run, Step, spec, 1,
-                Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName), ("The long-form piece", LongForm(run, outputs))),
-                new { brief }, null, token).ConfigureAwait(false);
-            outputs.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(output, spec.AgentName);
-            return ToolJson.Of(new { characters = outputs.Post.Text.Length, hashtags = outputs.Post.Hashtags });
-        }, WaitsForArticle);
+            delegations.Add(RepurposeSpecialists.TextPost, "Has the text posts written from the long-form piece, each in a version for each place it goes.", async (instructions, token) =>
+            {
+                var spec = RepurposeSpecialists.TextPostSpec(tools.Brief, tools.Channel, facts, run.RagOwnerWorkspace);
+                var output = await SpecialistAsync(run, Step, spec, 1,
+                    Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName), ("The long-form piece", LongForm(run, outputs))),
+                    new { brief, count = pieces.CountOf(AgentRunPieceKinds.TextPost) }, null, token).ConfigureAwait(false);
+                outputs.TextPosts = RepurposingSchemas.Parse<TextPostsOutput>(output, spec.AgentName).Posts ?? [];
+                return ToolJson.Of(new { posts = outputs.TextPosts.Count });
+            }, WaitsForArticle);
+        }
 
-        delegations.Add(RepurposeSpecialists.Carousel, "Has the LinkedIn carousel written from the long-form piece.", async (instructions, token) =>
+        if (pieces.Makes(AgentRunPieceKinds.Graphic))
         {
-            var spec = RepurposeSpecialists.CarouselSpec(tools.Brief, tools.Channel, run.RagOwnerWorkspace);
-            var output = await SpecialistAsync(run, Step, spec, 1,
-                Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName), ("The long-form piece", LongForm(run, outputs))),
-                new { brief }, null, token).ConfigureAwait(false);
-            outputs.Carousel = RepurposingSchemas.Parse<CarouselOutput>(output, spec.AgentName);
-            return ToolJson.Of(new { title = outputs.Carousel.Title, slides = outputs.Carousel.Slides.Select(s => s.Heading) });
-        }, WaitsForArticle);
+            delegations.Add(RepurposeSpecialists.Graphic, "Has the graphics written from the long-form piece: their drawn words, their pictures' prompts, their captions and their ad words.", async (instructions, token) =>
+            {
+                var spec = RepurposeSpecialists.GraphicSpec(tools.Brief, tools.Channel, facts, run.RagOwnerWorkspace);
+                var output = await SpecialistAsync(run, Step, spec, 1,
+                    Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName), ("The long-form piece", LongForm(run, outputs))),
+                    new { brief, count = pieces.CountOf(AgentRunPieceKinds.Graphic), violators = facts.Violators }, null, token).ConfigureAwait(false);
+                outputs.Graphics = WithViolators(RepurposingSchemas.Parse<GraphicsOutput>(output, spec.AgentName).Graphics ?? [], facts.Violators);
+                return ToolJson.Of(new { graphics = outputs.Graphics.Select(g => g.Headline) });
+            }, WaitsForArticle);
+        }
 
-        if (run.IsVideoRun)
+        if (pieces.Makes(AgentRunPieceKinds.Carousel))
         {
-            var transcript = tools.Transcript ?? throw new InvalidOperationException("A video run's generation is given its transcript.");
+            delegations.Add(RepurposeSpecialists.Carousel, "Has the LinkedIn carousels written from the long-form piece.", async (instructions, token) =>
+            {
+                var spec = RepurposeSpecialists.CarouselSpec(tools.Brief, tools.Channel, pieces.CountOf(AgentRunPieceKinds.Carousel), run.RagOwnerWorkspace);
+                var output = await SpecialistAsync(run, Step, spec, 1,
+                    Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName), ("The long-form piece", LongForm(run, outputs))),
+                    new { brief, count = pieces.CountOf(AgentRunPieceKinds.Carousel) }, null, token).ConfigureAwait(false);
+                outputs.Carousels = RepurposingSchemas.Parse<CarouselsOutput>(output, spec.AgentName).Carousels ?? [];
+                return ToolJson.Of(new { carousels = outputs.Carousels.Select(c => new { title = c.Title, slides = c.Slides.Count }) });
+            }, WaitsForArticle);
+        }
+
+        if (pieces.Makes(AgentRunPieceKinds.ShortVideo))
+        {
+            var transcript = tools.Transcript ?? throw new RepurposeStepException("Shorts are cut from a video's transcript, and this run has none.");
             delegations.Add(RepurposeSpecialists.Shorts, "Has the Shorts chosen from the video's transcript.", async (instructions, token) =>
             {
-                var spec = RepurposeSpecialists.ShortsSpec(tools.Brief, transcript, run.RagOwnerWorkspace);
+                var spec = RepurposeSpecialists.ShortsSpec(tools.Brief, transcript, facts, run.RagOwnerWorkspace);
                 var output = await SpecialistAsync(run, Step, spec, 1,
                     Message(instructions, ("The brief", Json(brief)), ("The video's transcript, one numbered segment a line", run.Transcript!.Lines)),
                     new { brief }, null, token).ConfigureAwait(false);
@@ -153,37 +179,52 @@ public sealed class RepurposeOrchestrator(
                 return ShortsSummary(outputs.Shorts, run.Transcript);
             });
         }
-        else
+
+        if (pieces.Makes(AgentRunPieceKinds.VideoScript))
         {
-            delegations.Add(RepurposeSpecialists.Script, "Has the talking-head script for a Short written from the brief.", async (instructions, token) =>
+            delegations.Add(RepurposeSpecialists.Script, "Has the talking-head scripts for Shorts written from the brief.", async (instructions, token) =>
             {
-                var spec = RepurposeSpecialists.ScriptSpec(tools.Brief, tools.Channel, run.RagOwnerWorkspace);
+                var spec = RepurposeSpecialists.ScriptSpec(tools.Brief, tools.Channel, pieces.CountOf(AgentRunPieceKinds.VideoScript), run.RagOwnerWorkspace);
                 var output = await SpecialistAsync(run, Step, spec, 1, Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName)),
-                    new { brief }, null, token).ConfigureAwait(false);
-                outputs.Script = RepurposingSchemas.Parse<ScriptOutput>(output, spec.AgentName);
-                return ToolJson.Of(new { seconds = ChannelQaJudge.SpokenSeconds(outputs.Script.SpokenText), beats = outputs.Script.Beats.Count });
+                    new { brief, count = pieces.CountOf(AgentRunPieceKinds.VideoScript) }, null, token).ConfigureAwait(false);
+                outputs.Scripts = RepurposingSchemas.Parse<ScriptsOutput>(output, spec.AgentName).Scripts ?? [];
+                return ToolJson.Of(new { scripts = outputs.Scripts.Select(s => new { seconds = ChannelQaJudge.SpokenSeconds(s.SpokenText), beats = s.Beats.Count }) });
             });
         }
 
-        var video = run.IsVideoRun ? "The Shorts are chosen from the video's transcript" : "The script is written from the brief";
         await DirectAsync(run, Step, delegations, null,
-            "This is the generation phase. Direct every delegation you have, each once, with instructions on what that piece should stress "
-            + "for its channel and reader. "
+            "This is the generation phase. Direct every delegation you have, each once, with instructions on what that writer's pieces should "
+            + "stress for their places and reader. "
             + (run.WritesArticle
-                ? $"The article comes first: the post and the carousel are written from it. {video} and may run beside the article. Calls "
-                  + "you make in one turn run side by side. "
+                ? "The article comes first: the text posts, the graphics and the carousels are written from it. The scripts and the Shorts "
+                  + "may run beside the article. Calls you make in one turn run side by side. "
                 : "The run starts from a published page, which is the long-form piece: no article is written. ")
-            + "When every piece has reported back, submit a one-line note.",
+            + "When every writer has reported back, submit a one-line note.",
             RunFacts(run) + "\n\nThe brief:\n" + Json(brief), ct).ConfigureAwait(false);
 
         var missing = new List<string>();
         if (run.WritesArticle && outputs.Article is null) missing.Add("the article");
-        if (outputs.Post is null) missing.Add("the LinkedIn post");
-        if (outputs.Carousel is null) missing.Add("the carousel");
-        if (run.IsVideoRun && outputs.Shorts is null) missing.Add("the Shorts");
-        if (!run.IsVideoRun && outputs.Script is null) missing.Add("the script");
+        if (pieces.Makes(AgentRunPieceKinds.TextPost) && outputs.TextPosts is null) missing.Add("the text posts");
+        if (pieces.Makes(AgentRunPieceKinds.Graphic) && outputs.Graphics is null) missing.Add("the graphics");
+        if (pieces.Makes(AgentRunPieceKinds.Carousel) && outputs.Carousels is null) missing.Add("the carousels");
+        if (pieces.Makes(AgentRunPieceKinds.VideoScript) && outputs.Scripts is null) missing.Add("the scripts");
+        if (pieces.Makes(AgentRunPieceKinds.ShortVideo) && outputs.Shorts is null) missing.Add("the Shorts");
         if (missing.Count > 0)
             throw new RepurposeStepException($"The orchestrator ended the generation phase without {string.Join(", ", missing)}.");
+    }
+
+    /// <summary>The graphics as code keeps them: each takes the violator code chose for its turn, whatever the agent wrote there.</summary>
+    internal static IReadOnlyList<GraphicOutput> WithViolators(IReadOnlyList<GraphicOutput> graphics, IReadOnlyList<string> violators) =>
+        graphics.Select((graphic, i) => graphic with { Violator = i < violators.Count ? violators[i] : null }).ToList();
+
+    /// <summary>What the run's writers are told beyond the brief, as ingestion found it and kept it with the brief.</summary>
+    private static PieceFacts FactsOf(RepurposeRunContext run, RepurposeOutputs outputs)
+    {
+        if (run.Pieces.Makes(AgentRunPieceKinds.Graphic) && (outputs.Violators is null || outputs.Violators.Count != run.Pieces.CountOf(AgentRunPieceKinds.Graphic)))
+            throw new RepurposeStepException("The graphics' violators were not kept with the run's brief.");
+        if (run.Pieces.GraphicAdPlaces.Count > 0 && run.Pieces.Makes(AgentRunPieceKinds.Graphic) && outputs.AdsCta is null)
+            throw new RepurposeStepException("The ads' CTA was not kept with the run's brief.");
+        return new PieceFacts(run.Pieces, outputs.Link, outputs.Violators ?? [], outputs.AdsCta);
     }
 
     // ----- channel_qa_agent -----
@@ -203,7 +244,8 @@ public sealed class RepurposeOrchestrator(
             return new QaOutcome(first, null, first);
 
         var brief = outputs.Brief ?? throw new RepurposeStepException("The run has no brief.");
-        var tools = WriterTools.For(run, brief, fitter);
+        var facts = FactsOf(run, outputs);
+        var tools = WriterTools.For(run, brief, fitter, facts, outputs);
         var qa = new QaTools(outputs);
         QaInstructionsOutput? instructions = null;
         var delegations = new Delegations(Step);
@@ -228,17 +270,17 @@ public sealed class RepurposeOrchestrator(
             delegations.Add(agent, $"Has {agent} revise its piece once, for its violations.", async (orchestratorSays, token) =>
             {
                 var revision = instructions!.Revisions.First(r => r.Agent == agent).Instructions;
-                var spec = RepurposeSpecialists.WriterSpec(agent, tools.Brief, tools.Ctas, tools.Channel, tools.Transcript, run.RagOwnerWorkspace, RepurposeSpecialists.RevisionRounds);
+                var spec = RepurposeSpecialists.WriterSpec(agent, tools.Brief, tools.Ctas, tools.Channel, tools.Transcript, facts, run.RagOwnerWorkspace, RepurposeSpecialists.RevisionRounds);
                 var message = Message(orchestratorSays,
                     ("Your piece broke these rules, and code will check it again", Described(new JudgeReport(mine))),
                     ("The revision to make", revision),
                     ("Your piece as it stands", outputs.Read(KindOf(agent))),
                     ("The brief", Json(brief)),
                     ProjectBriefFor(run, agent),
-                    ("The long-form piece", agent is RepurposeSpecialists.Post or RepurposeSpecialists.Carousel ? LongForm(run, outputs) : null),
+                    ("The long-form piece", agent is RepurposeSpecialists.TextPost or RepurposeSpecialists.Graphic or RepurposeSpecialists.Carousel ? LongForm(run, outputs) : null),
                     ("The video's transcript, one numbered segment a line", agent == RepurposeSpecialists.Shorts ? run.Transcript?.Lines : null));
                 var output = await SpecialistAsync(run, Step, spec, 2, message, new { violations = mine }, revision, token).ConfigureAwait(false);
-                Revised(agent, output, outputs);
+                Revised(agent, output, outputs, facts);
                 return ToolJson.Of(new { agent, revised = true });
             }, () => instructions is null ? "Have channel_qa_agent write the revisions first." : null, revision: true);
         }
@@ -268,14 +310,18 @@ public sealed class RepurposeOrchestrator(
         return outcome;
     }
 
-    private static void Revised(string agent, JsonElement output, RepurposeOutputs outputs)
+    /// <summary>A writer's revision replaces all it handed in: a list is revised whole, as it was written.</summary>
+    private static void Revised(string agent, JsonElement output, RepurposeOutputs outputs, PieceFacts facts)
     {
         switch (agent)
         {
             case RepurposeSpecialists.Article: outputs.Article = RepurposingSchemas.Parse<ArticleOutput>(output, agent); break;
-            case RepurposeSpecialists.Post: outputs.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(output, agent); break;
-            case RepurposeSpecialists.Carousel: outputs.Carousel = RepurposingSchemas.Parse<CarouselOutput>(output, agent); break;
-            case RepurposeSpecialists.Script: outputs.Script = RepurposingSchemas.Parse<ScriptOutput>(output, agent); break;
+            case RepurposeSpecialists.TextPost: outputs.TextPosts = RepurposingSchemas.Parse<TextPostsOutput>(output, agent).Posts ?? []; break;
+            case RepurposeSpecialists.Graphic:
+                outputs.Graphics = WithViolators(RepurposingSchemas.Parse<GraphicsOutput>(output, agent).Graphics ?? [], facts.Violators);
+                break;
+            case RepurposeSpecialists.Carousel: outputs.Carousels = RepurposingSchemas.Parse<CarouselsOutput>(output, agent).Carousels ?? []; break;
+            case RepurposeSpecialists.Script: outputs.Scripts = RepurposingSchemas.Parse<ScriptsOutput>(output, agent).Scripts ?? []; break;
             case RepurposeSpecialists.Shorts: outputs.Shorts = RepurposingSchemas.Parse<ShortsOutput>(output, agent); break;
             default: throw new ArgumentOutOfRangeException(nameof(agent), agent, "Not a writer.");
         }
@@ -284,9 +330,10 @@ public sealed class RepurposeOrchestrator(
     private static string KindOf(string agent) => agent switch
     {
         RepurposeSpecialists.Article => RepurposeOutputs.ArticleKind,
-        RepurposeSpecialists.Post => RepurposeOutputs.PostKind,
-        RepurposeSpecialists.Carousel => RepurposeOutputs.CarouselKind,
-        RepurposeSpecialists.Script => RepurposeOutputs.ScriptKind,
+        RepurposeSpecialists.TextPost => RepurposeOutputs.TextPostsKind,
+        RepurposeSpecialists.Graphic => RepurposeOutputs.GraphicsKind,
+        RepurposeSpecialists.Carousel => RepurposeOutputs.CarouselsKind,
+        RepurposeSpecialists.Script => RepurposeOutputs.ScriptsKind,
         RepurposeSpecialists.Shorts => RepurposeOutputs.ShortsKind,
         _ => throw new ArgumentOutOfRangeException(nameof(agent), agent, "Not a writer."),
     };
@@ -349,11 +396,23 @@ public sealed class RepurposeOrchestrator(
     private static JudgeInput InputFor(RepurposeRunContext run, RepurposeOutputs outputs, bool briefOnly)
     {
         var brief = outputs.Brief ?? throw new RepurposeStepException("The run has no brief to judge.");
-        return new JudgeInput(
+        var input = new JudgeInput(
             run.Workflow.SourceType, run.RagOwnerWorkspace, brief, run.SourceText, run.OperatorsWords,
-            brief.Citations.Select(c => c.Id).ToHashSet(StringComparer.Ordinal), run.ActiveCtaIds,
-            briefOnly ? null : outputs.Article, briefOnly ? null : outputs.Post, briefOnly ? null : outputs.Carousel, briefOnly ? null : outputs.Script,
-            briefOnly ? null : outputs.Shorts, run.Transcript);
+            brief.Citations.Select(c => c.Id).ToHashSet(StringComparer.Ordinal), run.ActiveCtaIds, null, Transcript: run.Transcript);
+        return briefOnly
+            ? input
+            : input with
+            {
+                Article = outputs.Article,
+                Pieces = run.Pieces,
+                TextPosts = outputs.TextPosts,
+                Graphics = outputs.Graphics,
+                Carousels = outputs.Carousels,
+                Scripts = outputs.Scripts,
+                Shorts = outputs.Shorts,
+                Violators = outputs.Violators,
+                GraphicTargets = new GraphicTargets(GraphicTargets.Printed(outputs.Link), GraphicTargets.Printed(outputs.AdsCta?.TargetUrl)),
+            };
     }
 
     private static string LongForm(RepurposeRunContext run, RepurposeOutputs outputs) =>
@@ -369,6 +428,15 @@ public sealed class RepurposeOrchestrator(
         else if (run.IsProjectRun) facts.Append(" The run writes a new long-form article from the project's indexed crawls.");
         if (!string.IsNullOrWhiteSpace(run.Workflow.RagAngle)) facts.Append($"\nThe workspace's angle: {run.Workflow.RagAngle}");
         if (!string.IsNullOrWhiteSpace(run.SourceTitle)) facts.Append($"\nTitle: {run.SourceTitle}");
+        var asked = AgentRunPieceKinds.All.Where(run.Pieces.Makes).Select(kind =>
+        {
+            var places = run.Pieces.PlacesOf(kind).Select(AgentRunPlaces.NameOf).ToList();
+            var count = kind == AgentRunPieceKinds.ShortVideo && run.Pieces.FixedBySource
+                ? $"{RepurposingOutputLimits.MinShorts} to {RepurposingOutputLimits.MaxShorts}"
+                : run.Pieces.CountOf(kind).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return $"{count} {RunPieces.KindName(kind)} ({(places.Count == 0 ? "copied out, not posted" : string.Join(", ", places))})";
+        });
+        facts.Append($"\nThe pieces asked for: {string.Join("; ", asked)}.");
         return facts.ToString();
     }
 
@@ -416,7 +484,7 @@ public sealed class RepurposeOrchestrator(
             RepurposeSpecialists.RagBrief or RepurposeSpecialists.SourceBrief => ProjectBrief.Piece.Brief,
             RepurposeSpecialists.Article => ProjectBrief.Piece.Article,
             RepurposeSpecialists.Carousel => ProjectBrief.Piece.Deck,
-            RepurposeSpecialists.Post or RepurposeSpecialists.Script or RepurposeSpecialists.Shorts => ProjectBrief.Piece.Short,
+            RepurposeSpecialists.TextPost or RepurposeSpecialists.Graphic or RepurposeSpecialists.Script or RepurposeSpecialists.Shorts => ProjectBrief.Piece.Short,
             _ => throw new InvalidOperationException($"{agent} writes no piece the project's brief is put to."),
         }));
 
@@ -429,14 +497,31 @@ public sealed class RepurposeOrchestrator(
         return message.ToString();
     }
 
-    /// <summary>The tools every writer shares in one phase, built for this run alone; the transcript's only for a video run.</summary>
+    /// <summary>
+    /// The tools every writer shares in one phase, built for this run alone; the transcript's only for a video run, and the graphics'
+    /// layout only for a run that makes graphics, at the sizes its places take them at with what each prints at its foot.
+    /// </summary>
     private sealed record WriterTools(BriefTools Brief, CtaTools Ctas, ChannelTools Channel, TranscriptTools? Transcript)
     {
-        public static WriterTools For(RepurposeRunContext run, ContentBrief brief, ICarouselFitter fitter) => new(
-            new BriefTools(brief, RepurposeEvidence.Of(run.SourceText, run.OperatorsWords, brief, brief.Citations.Select(c => c.Id).ToHashSet(StringComparer.Ordinal))),
-            new CtaTools(run.ActiveCtas),
-            new ChannelTools(fitter),
-            run.Transcript is { } transcript ? new TranscriptTools(transcript) : null);
+        public static WriterTools For(RepurposeRunContext run, ContentBrief brief, ICarouselFitter fitter, PieceFacts facts, RepurposeOutputs outputs)
+        {
+            GraphicDrawing? graphics = null;
+            if (run.Pieces.Makes(AgentRunPieceKinds.Graphic))
+            {
+                var social = run.Pieces.GraphicSocialPlaces.SelectMany(SocialGraphicSize.For).Distinct().ToList();
+                var ads = run.Pieces.GraphicAdPlaces.SelectMany(SocialGraphicSize.For).Distinct().ToList();
+                var drawn = new List<(IReadOnlyList<SocialGraphicSize>, string?)>();
+                if (social.Count > 0) drawn.Add((social, GraphicTargets.Printed(facts.Link)));
+                if (ads.Count > 0) drawn.Add((ads, GraphicTargets.Printed(facts.AdsCta?.TargetUrl)));
+                graphics = new GraphicDrawing(facts.Violators, drawn);
+            }
+
+            return new(
+                new BriefTools(brief, RepurposeEvidence.Of(run.SourceText, run.OperatorsWords, brief, brief.Citations.Select(c => c.Id).ToHashSet(StringComparer.Ordinal))),
+                new CtaTools(run.ActiveCtas),
+                new ChannelTools(fitter, graphics),
+                run.Transcript is { } transcript ? new TranscriptTools(transcript) : null);
+        }
     }
 
     /// <summary>

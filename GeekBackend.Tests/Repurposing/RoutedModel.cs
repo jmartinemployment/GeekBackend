@@ -49,7 +49,8 @@ internal sealed class RoutedModel : IContentGenerationProvider, IToolCallingProv
         if (tools.Contains("transcript-cut_seconds")) return RepurposeSpecialists.Shorts;
         if (tools.Contains("source-check_quote")) return RepurposeSpecialists.SourceBrief;
         if (tools.Contains("cta-list_ctas")) return RepurposeSpecialists.Article;
-        if (tools.Contains("channel-measure_post")) return RepurposeSpecialists.Post;
+        if (tools.Contains("channel-measure_post")) return RepurposeSpecialists.TextPost;
+        if (tools.Contains("channel-fit_graphic")) return RepurposeSpecialists.Graphic;
         if (tools.Contains("channel-fit_slides")) return RepurposeSpecialists.Carousel;
         if (tools.Contains("channel-script_seconds")) return RepurposeSpecialists.Script;
         if (tools.Contains("qa-read_output")) return RepurposeSpecialists.ChannelQa;

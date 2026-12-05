@@ -222,6 +222,30 @@ public class HttpStoreClientsTests
     }
 
     [Fact]
+    public async Task A_projects_mark_is_read_and_kept_on_its_workspaces_routes_and_a_missing_one_keeps_its_not_found()
+    {
+        var project = Guid.NewGuid();
+        var mark = new ProjectMark(project, Workspace, [0x52, 0x49, 0x46, 0x46], "image/webp", "A wordmark.", DateTimeOffset.UnixEpoch);
+        var rig = Build(request => request.Method == HttpMethod.Get
+            ? Refusal(HttpStatusCode.NotFound, StoreFailureCodes.NotFound, "This project has no mark yet.")
+            : Json(mark));
+        var marks = (IProjectMarkStore)rig.Runs;
+
+        var missing = await marks.GetAsync(Workspace, project);
+        var kept = await marks.SaveAsync(Workspace, project, new SaveProjectMarkCommand(mark.Image, mark.ContentType, mark.Prompt));
+
+        Assert.Equal(StoreFailureCodes.NotFound, missing.ErrorCode);
+        Assert.Equal(mark.Image, kept.Value!.Image);
+        var workspace = (string?)Workspace.ToString();
+        Assert.Equal(
+            [
+                (HttpMethod.Get, $"/repo/content-creator/project-marks/{project}", workspace),
+                (HttpMethod.Put, $"/repo/content-creator/project-marks/{project}", workspace),
+            ],
+            rig.Handler.Requests);
+    }
+
+    [Fact]
     public async Task The_workspace_is_found_by_its_owner_and_a_files_use_is_asked_with_its_workspace()
     {
         var owner = Guid.NewGuid();

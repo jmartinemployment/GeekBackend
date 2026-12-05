@@ -196,3 +196,27 @@ public sealed class CtasStoreController(ICtaStore ctas) : ControllerBase
         return ToAction(this, await ctas.DeleteAsync(workspaceId, ctaId, ct));
     }
 }
+
+/// <summary>
+/// repo/content-creator/project-marks: the wordmark each of one workspace's projects carries on its graphics, made once by GeekAPI and
+/// kept. A save that finds a mark already kept answers that one.
+/// </summary>
+[ApiController]
+[Route("repo/content-creator/project-marks")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class ProjectMarksStoreController(IProjectMarkStore marks) : ControllerBase
+{
+    [HttpGet("{projectId:guid}")]
+    public async Task<IActionResult> Get(Guid projectId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await marks.GetAsync(workspaceId, projectId, ct));
+    }
+
+    [HttpPut("{projectId:guid}")]
+    public async Task<IActionResult> Save(Guid projectId, [FromBody] SaveProjectMarkCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A mark") : ToAction(this, await marks.SaveAsync(workspaceId, projectId, command, ct));
+    }
+}

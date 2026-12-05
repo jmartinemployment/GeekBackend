@@ -29,7 +29,9 @@ public sealed class StoreSchemaParityTests
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
     /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
-    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql"];
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName];
+
+    private const string ShortFormName = "0116_short_form_types_and_places.sql";
 
     private static string ScriptPath(string name) => Path.GetFullPath(Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", name));
@@ -43,6 +45,9 @@ public sealed class StoreSchemaParityTests
     private static string Restructure => Stripped(File.ReadAllText(ScriptPath(RestructureName)));
 
     private static string Later => Stripped(string.Join("\n", LaterScriptNames.Select(n => File.ReadAllText(ScriptPath(n)))));
+
+    /// <summary>One script, its comments taken out.</summary>
+    private static string Script(string name) => Stripped(File.ReadAllText(ScriptPath(name)));
 
     private static string[] Sorted(IEnumerable<string> values) => values.OrderBy(v => v, StringComparer.Ordinal).ToArray();
 
@@ -241,15 +246,18 @@ public sealed class StoreSchemaParityTests
         Regex.Matches(Restructure, $@"CREATE TABLE {schema}\.\w+ \((.*?)\n\);", RegexOptions.Singleline).Select(m => m.Groups[1].Value));
 
     private static IEnumerable<string> ColumnsOf(string block) =>
-        Regex.Matches(block, @"^\s{4}(\w+)\s+(uuid|text|varchar|bigint|int|smallint|jsonb|timestamptz|boolean)", RegexOptions.Multiline)
+        Regex.Matches(block, @"^\s{4}(\w+)\s+(uuid|text|varchar|bigint|int|smallint|jsonb|timestamptz|boolean|bytea)", RegexOptions.Multiline)
             .Select(m => m.Groups[1].Value)
             .Where(name => name != "CONSTRAINT");
 
     /// <summary>
-    /// A table's columns as they now stand: as 0113 leaves them, with the columns the later scripts add.
+    /// A table's columns as they now stand: one a later script creates, from its CREATE TABLE; any other as 0113 leaves it, with the
+    /// columns the later scripts add.
     /// </summary>
     private static HashSet<string> TableColumns(string schema, string table)
     {
+        if (Regex.IsMatch(Later, $@"CREATE TABLE IF NOT EXISTS {schema}\.{table} \("))
+            return ColumnsOf(CreateBlock(Later, $"{schema}.{table}", ifNotExists: true)).ToHashSet(StringComparer.Ordinal);
         var columns = ColumnsAfter0113(schema, table);
         columns.UnionWith(Regex.Matches(Later, $@"ALTER TABLE {schema}\.{table} ADD COLUMN IF NOT EXISTS (\w+)").Select(m => m.Groups[1].Value));
         return columns;
@@ -316,6 +324,7 @@ public sealed class StoreSchemaParityTests
         { "geek_publishing", "social_accounts", ConstantOf(typeof(SocialAccountRepository), "TokenColumns"), "TokenRow", typeof(SocialAccountRepository) },
         { "geek_publishing", "connect_choices", ConstantOf(typeof(ConnectChoiceRepository), "Columns"), "ChoiceRow", typeof(ConnectChoiceRepository) },
         { "geek_workspaces", "workspaces", ConstantOf(typeof(GeekWorkspaceRepository), "Columns"), "WorkspaceRow", typeof(GeekWorkspaceRepository) },
+        { "content_creator", "project_marks", ConstantOf(typeof(ProjectMarkRepository), "Columns"), "MarkRow", typeof(ProjectMarkRepository) },
     };
 
     [Theory]
@@ -338,6 +347,7 @@ public sealed class StoreSchemaParityTests
     [InlineData(typeof(SocialAccountRepository), "ViewRow", typeof(SocialAccount))]
     [InlineData(typeof(ConnectChoiceRepository), "ChoiceRow", typeof(HeldConnectChoice))]
     [InlineData(typeof(AgentRunStepRepository), "StepRow", typeof(AgentRunStep))]
+    [InlineData(typeof(ProjectMarkRepository), "MarkRow", typeof(ProjectMark))]
     public void Each_row_becomes_a_model_with_the_same_fields(Type owner, string row, Type model) =>
         Assert.Equal(Properties(model), Properties(NestedRow(owner, row)));
 
@@ -360,14 +370,14 @@ public sealed class StoreSchemaParityTests
     // ----- CHECK lists against the vocabularies -----
 
     /// <summary>
-    /// The text of a CHECK as it now stands: one a later script adds again under that name, one 0113 writes under it, or one the earlier
-    /// scripts wrote under the old name the rule renames to it.
+    /// The text of a CHECK as it now stands: the last a later script adds again under that name, one 0113 writes under it, or one the
+    /// earlier scripts wrote under the old name the rule renames to it.
     /// </summary>
     private static string Check(string name)
     {
         var pattern = @"CONSTRAINT\s+{0}\s+CHECK\s*\((.*?)\)\s*(?:,\s*\n|\n\);|;)";
-        var readded = Regex.Match(Later, string.Format(pattern, name), RegexOptions.Singleline);
-        if (readded.Success) return readded.Groups[1].Value;
+        var readded = Regex.Matches(Later, string.Format(pattern, name), RegexOptions.Singleline).LastOrDefault();
+        if (readded is not null) return readded.Groups[1].Value;
 
         var created = Regex.Match(Restructure, string.Format(pattern, name), RegexOptions.Singleline);
         if (created.Success) return created.Groups[1].Value;
@@ -402,7 +412,7 @@ public sealed class StoreSchemaParityTests
         Assert.Equal(Sorted(PostPlatforms.All), CheckList("ck_agent_run_drafts_platform"));
         Assert.Equal(Sorted(PostTypes.All), CheckList("ck_agent_run_drafts_post_type"));
         Assert.Equal(Sorted(PostStatuses.All), CheckList("ck_posts_status"));
-        Assert.Equal(Sorted(PostPlatforms.All), CheckList("ck_posts_platform"));
+        Assert.Equal(Sorted(PostPlatforms.Posted), CheckList("ck_posts_platform"));
         Assert.Equal(Sorted(PostTypes.Publishable), CheckList("ck_posts_post_type"));
         Assert.Equal(Sorted(YouTubePrivacies.All), CheckList("ck_posts_youtube_privacy"));
 
@@ -440,13 +450,14 @@ public sealed class StoreSchemaParityTests
         var drafts = NetworkPairs("ck_agent_run_drafts_platform_fits");
         var posts = NetworkPairs("ck_posts_platform_fits");
 
-        Assert.Equal(7, drafts.Count);
-        Assert.Equal(5, posts.Count);
+        Assert.Equal(13, drafts.Count);
+        Assert.Equal(9, posts.Count);
         foreach (var type in PostTypes.All)
             foreach (var platform in PostPlatforms.All)
             {
                 Assert.Equal(PostTypes.Fits(type, platform), drafts.Contains((type, platform)));
-                Assert.Equal(PostTypes.Fits(type, platform) && PostTypes.Publishable.Contains(type), posts.Contains((type, platform)));
+                Assert.Equal(PostTypes.Fits(type, platform) && PostTypes.Publishable.Contains(type) && PostPlatforms.Posted.Contains(platform),
+                    posts.Contains((type, platform)));
             }
     }
 
@@ -518,7 +529,7 @@ public sealed class StoreSchemaParityTests
         var held = HeldPostColumns();
 
         Assert.Equal(string.Empty, where);
-        Assert.Equal(Sorted(TableColumns("content_creator", "agent_run_drafts")), Sorted(pairs.Select(p => p.Target)));
+        Assert.Equal(Sorted(ColumnsAfter0113("content_creator", "agent_run_drafts")), Sorted(pairs.Select(p => p.Target)));
         Assert.All(pairs, pair =>
         {
             var expected = pair.Target switch
@@ -540,7 +551,7 @@ public sealed class StoreSchemaParityTests
         var held = HeldPostColumns();
 
         Assert.Equal("WHERE status <> 'draft'", where);
-        Assert.Equal(Sorted(TableColumns("geek_publishing", "posts").Where(c => c != "id")), Sorted(pairs.Select(p => p.Target)));
+        Assert.Equal(Sorted(ColumnsAfter0113("geek_publishing", "posts").Where(c => c != "id")), Sorted(pairs.Select(p => p.Target)));
         Assert.All(pairs, pair =>
         {
             var expected = pair.Target switch
@@ -733,7 +744,7 @@ public sealed class StoreSchemaParityTests
     [Fact]
     public void Demo_drops_each_check_it_changes_before_adding_it_again_and_adds_its_columns_only_when_absent()
     {
-        var script = Later;
+        var script = Script("0115_geek_social_demo.sql");
         var added = Regex.Matches(script, @"ADD CONSTRAINT (\w+) CHECK").Select(m => m.Groups[1].Value).ToList();
 
         Assert.Equal(["ck_posts_status", "ck_social_accounts_access_token"], Sorted(added));
@@ -757,6 +768,65 @@ public sealed class StoreSchemaParityTests
         Assert.Equal(
             "(demo AND access_token IS NULL AND refresh_token IS NULL) OR (NOT demo AND access_token IS NOT NULL AND length(access_token) > 0)",
             OneLine(Check("ck_social_accounts_access_token")));
+    }
+
+    // ----- 0116: short form with counts, and Where it goes -----
+
+    [Fact]
+    public void Short_form_drops_each_check_it_changes_before_adding_it_again_adds_its_columns_only_when_absent_and_writes_no_row()
+    {
+        var script = Script(ShortFormName);
+        var added = Regex.Matches(script, @"ADD CONSTRAINT (\w+) CHECK").Select(m => m.Groups[1].Value).ToList();
+
+        Assert.Equal(
+            Sorted([
+                "ck_agent_runs_pieces", "ck_agent_run_drafts_platform", "ck_agent_run_drafts_post_type", "ck_agent_run_drafts_platform_fits",
+                "ck_agent_run_drafts_hashtags", "ck_agent_run_drafts_graphic_media", "ck_agent_run_drafts_link_url", "ck_posts_post_type",
+                "ck_posts_platform_fits", "ck_posts_hashtags", "ck_posts_graphic_media", "ck_posts_link_url",
+            ]),
+            Sorted(added));
+        foreach (var name in added)
+        {
+            var drop = script.IndexOf($"DROP CONSTRAINT IF EXISTS {name};", StringComparison.Ordinal);
+            Assert.True(drop >= 0 && drop < script.IndexOf($"ADD CONSTRAINT {name} CHECK", StringComparison.Ordinal), $"{name} is not dropped before it is added again.");
+        }
+        Assert.Equal(
+            ["content_creator.agent_run_drafts.link_url", "content_creator.agent_runs.pieces", "geek_publishing.posts.link_url"],
+            Sorted(Regex.Matches(script, @"ALTER TABLE (\w+\.\w+) ADD COLUMN IF NOT EXISTS (\w+) \w+(?:\(\d+\))? NULL;").Select(m => $"{m.Groups[1].Value}.{m.Groups[2].Value}")));
+        Assert.Contains("CREATE TABLE IF NOT EXISTS content_creator.project_marks (", script, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"(?m)^\s*(INSERT|UPDATE|DELETE|TRUNCATE)\b", script);
+        Assert.DoesNotContain("ck_posts_platform CHECK", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Tags_are_linkedins_alone_a_graphic_names_its_file_and_a_link_is_an_absolute_web_address_in_the_schema_as_in_the_code()
+    {
+        foreach (var table in new[] { "agent_run_drafts", "posts" })
+        {
+            Assert.Equal(
+                "hashtags IS NULL OR (post_type = 'authority_post' AND platform = 'linkedin' AND jsonb_typeof(hashtags) = 'array')",
+                OneLine(Check($"ck_{table}_hashtags")));
+            Assert.Equal("post_type <> 'graphic' OR media_id IS NOT NULL", OneLine(Check($"ck_{table}_graphic_media")));
+            Assert.Equal("link_url IS NULL OR link_url ~ '^https?://[^[:space:][:cntrl:]]+$'", OneLine(Check($"ck_{table}_link_url")));
+        }
+        Assert.Equal(
+            [(PostTypes.AuthorityPost, PostPlatforms.LinkedIn)],
+            PostTypes.All.SelectMany(type => PostPlatforms.All.Select(platform => (type, platform))).Where(pair => PostTypes.TakesHashtags(pair.type, pair.platform)));
+        Assert.Equal(2, Regex.Matches(Script(ShortFormName), $@"ADD COLUMN IF NOT EXISTS link_url varchar\({PostLinks.MaxCharacters}\) NULL;").Count);
+        Assert.Equal("pieces IS NULL OR jsonb_typeof(pieces) = 'object'", OneLine(Check("ck_agent_runs_pieces")));
+    }
+
+    [Fact]
+    public void A_projects_mark_is_kept_under_its_workspace_and_held_to_the_limits_the_code_checks()
+    {
+        var block = OneLine(CreateBlock(Script(ShortFormName), "content_creator.project_marks", ifNotExists: true));
+
+        Assert.Contains("project_id uuid PRIMARY KEY", block, StringComparison.Ordinal);
+        Assert.Contains("FOREIGN KEY (workspace_id) REFERENCES geek_workspaces.workspaces (id) ON DELETE CASCADE", block, StringComparison.Ordinal);
+        Assert.Contains($"CHECK (octet_length(image) BETWEEN 1 AND {ProjectMarkLimits.MaxImageBytes})", block, StringComparison.Ordinal);
+        Assert.Contains($"content_type varchar({ProjectMarkLimits.MaxContentTypeCharacters}) NOT NULL", block, StringComparison.Ordinal);
+        Assert.Contains($"CHECK (length(btrim(prompt)) BETWEEN 1 AND {ProjectMarkLimits.MaxPromptCharacters})", block, StringComparison.Ordinal);
+        Assert.Equal(Sorted(ProjectMarkLimits.ContentTypes), CheckList("ck_project_marks_content_type"));
     }
 
     private static string Repository(params string[] path) => File.ReadAllText(Path.GetFullPath(Path.Combine(

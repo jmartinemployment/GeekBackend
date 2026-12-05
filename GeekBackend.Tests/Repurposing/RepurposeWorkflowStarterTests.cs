@@ -27,7 +27,9 @@ namespace GeekBackend.Tests.Repurposing;
 /// <summary>
 /// Starting a run: every check that can be made before a row exists is made, and a refused run writes nothing and wakes nothing.
 /// RAG is the owner's alone; a video must be one of the workspace's own uploads on the media server; a page must be the project's own
-/// long-form page and have a published address in the crawl.
+/// long-form page and have a published address in the crawl. What the run makes and where it goes (counts and places) is checked whole,
+/// each refusal naming its field; the page the short pieces link to must be the project's own published long-form page; graphics need an
+/// image provider and a mark; and the ads' CTA must be one of the workspace's active CTAs.
 /// </summary>
 public class RepurposeWorkflowStarterTests
 {
@@ -37,6 +39,34 @@ public class RepurposeWorkflowStarterTests
     private static readonly Guid Project = Guid.Parse("bbbbbbbb-0000-0000-0000-00000000000b");
     private static readonly Guid Page = Guid.Parse("cccccccc-0000-0000-0000-00000000000c");
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+    private static readonly Guid AdsCta = Guid.Parse("eeeeeeee-0000-0000-0000-0000000000c1");
+    private static readonly Guid PausedCta = Guid.Parse("eeeeeeee-0000-0000-0000-0000000000c2");
+
+    /// <summary>What most runs here ask for: one text post, on LinkedIn.</summary>
+    private static readonly IReadOnlyDictionary<string, int> OneTextPost = new Dictionary<string, int> { [AgentRunPieceKinds.TextPost] = 1 };
+    private static readonly IReadOnlyList<string> ToLinkedIn = [AgentRunPlaces.LinkedIn];
+
+    /// <summary>The workspace's CTA library: one active CTA for the ads and one paused; or the failure given for every read.</summary>
+    private sealed class Library : ICtaStore
+    {
+        public int Reads { get; private set; }
+        public string? Failure { get; set; }
+
+        public Task<Result<Cta>> GetAsync(Guid workspaceId, Guid ctaId, CancellationToken ct = default)
+        {
+            Reads++;
+            if (Failure is { } code) return Task.FromResult(Result<Cta>.Failure("GeekRepository did not answer.", code));
+            return Task.FromResult(workspaceId == Workspace && (ctaId == AdsCta || ctaId == PausedCta)
+                ? Result<Cta>.Success(new Cta(ctaId, workspaceId, ctaId == AdsCta ? "Book a review" : "Spring offer", "Offer a review.", "https://site.test/review",
+                    ctaId == AdsCta, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow))
+                : Result<Cta>.Failure("No CTA has that id.", StoreFailureCodes.NotFound));
+        }
+
+        public Task<Result<IReadOnlyList<Cta>>> ListAsync(Guid workspaceId, bool activeOnly, int limit, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Cta>> CreateAsync(Guid workspaceId, SaveCtaCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Cta>> UpdateAsync(Guid workspaceId, Guid ctaId, SaveCtaCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid ctaId, CancellationToken ct = default) => throw new NotSupportedException();
+    }
 
     private sealed class RecordingWorkflows : IAgentRunStore
     {
@@ -48,7 +78,7 @@ public class RepurposeWorkflowStarterTests
             return Task.FromResult(Result<AgentRun>.Success(new AgentRun(
                 Guid.NewGuid(), workspaceId, command.Method, command.SourceType, command.RagProjectId, command.RagAngle, command.RagPageId, command.SourceMediaId,
                 command.SourceText, command.SourceTitle, AgentRunStatuses.Queued, AgentRunSteps.IngestionAgent,
-                null, null, null, null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)));
+                null, null, null, null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, command.Pieces)));
         }
 
         public Task<Result<AgentRun>> GetAsync(Guid workspaceId, Guid runId, CancellationToken ct = default) => throw new NotSupportedException();
@@ -164,12 +194,13 @@ public class RepurposeWorkflowStarterTests
 
     private sealed record Harness(
         RepurposeWorkflowStarter Starter, RecordingWorkflows Workflows, OwnProjects Projects, Addresses Addresses, RepurposeWorkQueue Queue, RecordingNotifier Notifier,
-        StagedFiles Records);
+        StagedFiles Records, Library Ctas);
 
     private static Harness Build(
         Guid? ragOwner = null, GccArtifactDto? page = null, string? address = "https://www.geekatyourspot.com/cloud-costs", bool storeFails = false,
-        string? agentProvider = "OpenAi", string? mediaFailure = null, bool mediaServer = true)
+        string? agentProvider = "OpenAi", string? mediaFailure = null, bool mediaServer = true, bool imageProvider = true)
     {
+        var ctas = new Library();
         var records = TheRecords();
         var workflows = new RecordingWorkflows();
         var projects = new OwnProjects();
@@ -181,9 +212,9 @@ public class RepurposeWorkflowStarterTests
             NullLogger<HttpGccRepository>.Instance);
         var agents = GeekAPI.Services.ContentCreator.MultiAgent.Agents.RepurposingAgentSettings.From(_ => agentProvider);
         var starter = new RepurposeWorkflowStarter(
-            workflows, rag, agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), records, MediaServer(mediaServer), queue, notifier,
-            NullLogger<RepurposeWorkflowStarter>.Instance);
-        return new Harness(starter, workflows, projects, addresses, queue, notifier, records);
+            workflows, rag, agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), records, ctas, MediaServer(mediaServer),
+            imageProvider ? GraphicsKit.OpenAi() : GraphicsKit.NoProvider(), queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance);
+        return new Harness(starter, workflows, projects, addresses, queue, notifier, records, ctas);
     }
 
     private static readonly ECDsa MediaSigningKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -201,7 +232,8 @@ public class RepurposeWorkflowStarterTests
             () => [RepurposingMediaSettings.Caller])
         : RepurposingMediaSettings.From(_ => null, () => []);
 
-    private static StartRepurposeRequest Rag(Guid? page = null) => new(AgentRunSourceTypes.RagProject, Project, "For accountants", page, null, null, null);
+    private static StartRepurposeRequest Rag(Guid? page = null) =>
+        new(AgentRunSourceTypes.RagProject, Project, "For accountants", page, null, null, null, OneTextPost, ToLinkedIn);
 
     private static void AssertNothingStarted(Harness h)
     {
@@ -215,7 +247,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Workspace, Other, false, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine"), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine", OneTextPost, ToLinkedIn), default);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.Single(h.Workflows.Created);
@@ -230,7 +262,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(agentProvider: null);
 
-        var result = await h.Starter.StartAsync(Workspace, Other, false, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post.", null), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "A post.", null, OneTextPost, ToLinkedIn), default);
 
         Assert.Equal(StoreFailureCodes.NotConfigured, result.ErrorCode);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, GeekAPI.Controllers.Workspaces.StoreAnswers.StatusFor(result.ErrorCode));
@@ -246,7 +278,7 @@ public class RepurposeWorkflowStarterTests
     {
         StartRepurposeRequest[] requests =
         [
-            new(AgentRunSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine"),
+            new(AgentRunSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine", OneTextPost, ToLinkedIn),
             Rag(),
             Video(Upload),
         ];
@@ -264,7 +296,8 @@ public class RepurposeWorkflowStarterTests
         }
     }
 
-    private static StartRepurposeRequest Video(Guid? media, string? title = null) => new(AgentRunSourceTypes.Video, null, null, null, media, null, title);
+    private static StartRepurposeRequest Video(Guid? media, string? title = null) =>
+        new(AgentRunSourceTypes.Video, null, null, null, media, null, title, OneTextPost, ToLinkedIn);
 
     [Fact]
     public async Task A_video_run_of_one_of_the_workspaces_uploads_is_started_and_named_by_the_file_when_untitled()
@@ -364,7 +397,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build();
 
-        var result = await h.Starter.StartAsync(Workspace, Other, false, new StartRepurposeRequest(type, null, null, null, null, "text", null), default);
+        var result = await h.Starter.StartAsync(Workspace, Other, false, new StartRepurposeRequest(type, null, null, null, null, "text", null, OneTextPost, ToLinkedIn), default);
 
         Assert.Equal(StoreFailureCodes.InvalidRequest, result.ErrorCode);
         AssertNothingStarted(h);
@@ -412,7 +445,7 @@ public class RepurposeWorkflowStarterTests
         var h = Build(ragOwner: Jeff);
 
         var result = await h.Starter.StartAsync(Workspace, Jeff, false,
-            new StartRepurposeRequest(AgentRunSourceTypes.RagProject, Guid.NewGuid(), null, null, null, null, null), default);
+            new StartRepurposeRequest(AgentRunSourceTypes.RagProject, Guid.NewGuid(), null, null, null, null, null, OneTextPost, ToLinkedIn), default);
 
         Assert.Equal(StoreFailureCodes.NotFound, result.ErrorCode);
         AssertNothingStarted(h);
@@ -475,7 +508,7 @@ public class RepurposeWorkflowStarterTests
     {
         var h = Build(ragOwner: Jeff);
 
-        var result = await h.Starter.StartAsync(Workspace, Jeff, false, new StartRepurposeRequest(AgentRunSourceTypes.RagProject, Project, null, null, null, null, null), default);
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, new StartRepurposeRequest(AgentRunSourceTypes.RagProject, Project, null, null, null, null, null, OneTextPost, ToLinkedIn), default);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.Null(Assert.Single(h.Workflows.Created).RagAngle);
@@ -536,6 +569,209 @@ public class RepurposeWorkflowStarterTests
         Assert.True(result.IsSuccess, result.Error);
         Assert.Equal(Page, Assert.Single(h.Workflows.Created).RagPageId);
         Assert.Equal(1, h.Addresses.Asked);
+    }
+
+    // ----- What a run makes and where it goes (plans/screens.md, Stage 2 item 1) -----
+
+    /// <summary><c>text_post=6,graphic=4</c> as counts, <c>linkedin,facebook</c> as places; empty for none.</summary>
+    private static Dictionary<string, int>? CountsOf(string? counts) =>
+        counts is null ? null : counts.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(c => c.Split('=')).ToDictionary(c => c[0], c => int.Parse(c[1]));
+
+    private static string[]? PlacesOf(string? places) => places?.Split(',', StringSplitOptions.RemoveEmptyEntries);
+
+    private static StartRepurposeRequest Text(string? counts, string? places, Guid? linkPageId = null, Guid? ctaId = null) =>
+        new(AgentRunSourceTypes.Text, null, null, null, null, "A post I wrote.", "Mine", CountsOf(counts), PlacesOf(places), linkPageId, ctaId);
+
+    private static StartRepurposeRequest Project_(string counts, string places, Guid? page = null, Guid? linkPageId = null, Guid? ctaId = null) =>
+        new(AgentRunSourceTypes.RagProject, Project, null, page, null, null, null, CountsOf(counts), PlacesOf(places), linkPageId, ctaId);
+
+    [Theory]
+    [InlineData(null, "linkedin", "counts names no short piece; tick at least one of text_post, graphic, carousel, video_script and short_video.")]
+    [InlineData("", "linkedin", "counts names no short piece; tick at least one of text_post, graphic, carousel, video_script and short_video.")]
+    [InlineData("post=1", "linkedin", "counts.post is not a kind of short piece; the kinds are text_post, graphic, carousel, video_script and short_video.")]
+    [InlineData("short_video=3", "youtube", "counts.short_video is for a run that starts from a video: Shorts are cut from the video, and this run has none.")]
+    [InlineData("text_post=11", "linkedin", "counts.text_post is 11; a count is 1 to 10.")]
+    [InlineData("carousel=0", "linkedin", "counts.carousel is 0; a count is 1 to 10.")]
+    [InlineData("text_post=1", "linkedin,x", "places holds \"x\", which is not a place; the places are linkedin, facebook, instagram, youtube, meta_ads and google_ads.")]
+    [InlineData("text_post=1", "linkedin,linkedin", "places names linkedin twice.")]
+    [InlineData("text_post=1", "", "counts.text_post is ticked, but places ticks none of the places that take it: LinkedIn and Facebook.")]
+    [InlineData("text_post=1", "instagram", "counts.text_post is ticked, but places ticks none of the places that take it: LinkedIn and Facebook.")]
+    [InlineData("text_post=1", "linkedin,youtube", "places.youtube is ticked, but nothing ticked goes there: YouTube takes Short videos.")]
+    [InlineData("carousel=1", "linkedin,meta_ads", "places.meta_ads is ticked, but nothing ticked goes there: Meta ads takes graphics.")]
+    public async Task Counts_and_places_that_are_not_a_run_are_refused_naming_the_field_before_anything_is_written(string? counts, string? places, string refusal)
+    {
+        var h = Build(ragOwner: Jeff);
+
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false, Text(counts, places), default);
+
+        Assert.Equal((StoreFailureCodes.InvalidRequest, refusal), (result.ErrorCode, result.Error));
+        AssertNothingStarted(h);
+    }
+
+    [Theory]
+    [InlineData(2, "counts.short_video is 2; a video is cut into 3 to 5 Shorts.")]
+    [InlineData(6, "counts.short_video is 6; a video is cut into 3 to 5 Shorts.")]
+    public async Task A_video_is_cut_into_three_to_five_shorts(int shorts, string refusal)
+    {
+        var h = Build();
+
+        var result = await h.Starter.StartAsync(Workspace, Other, false,
+            Video(Upload) with { Counts = new Dictionary<string, int> { [AgentRunPieceKinds.ShortVideo] = shorts }, Places = [AgentRunPlaces.YouTube] }, default);
+
+        Assert.Equal((StoreFailureCodes.InvalidRequest, refusal), (result.ErrorCode, result.Error));
+        AssertNothingStarted(h);
+    }
+
+    [Fact]
+    public async Task An_empty_link_page_or_cta_is_refused()
+    {
+        var h = Build(ragOwner: Jeff);
+
+        var page = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("text_post=1", "linkedin", linkPageId: Guid.Empty), default);
+        var cta = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("graphic=1", "meta_ads", ctaId: Guid.Empty), default);
+
+        Assert.Equal("linkPageId cannot be empty.", page.Error);
+        Assert.Equal("ctaId cannot be empty.", cta.Error);
+        AssertNothingStarted(h);
+        Assert.Equal(0, h.Projects.Reads);
+    }
+
+    [Fact]
+    public async Task Ads_need_a_cta_and_a_cta_needs_ads()
+    {
+        var h = Build(ragOwner: Jeff);
+
+        var none = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("graphic=1", "linkedin,google_ads"), default);
+        var unneeded = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("graphic=1", "linkedin", ctaId: AdsCta), default);
+
+        Assert.Equal("ctaId is required: graphics go to Meta ads or Google ads, and an ad points to a CTA. Choose an active CTA for the ads.", none.Error);
+        Assert.Equal("ctaId is for the ads, and no graphic goes to Meta ads or Google ads in this run.", unneeded.Error);
+        AssertNothingStarted(h);
+    }
+
+    [Fact]
+    public async Task With_no_image_provider_a_run_with_graphics_is_refused_and_one_without_starts()
+    {
+        var h = Build(ragOwner: Jeff, imageProvider: false);
+
+        var graphics = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("graphic=1", "linkedin"), default);
+
+        Assert.Equal(StoreFailureCodes.NotConfigured, graphics.ErrorCode);
+        Assert.Equal("Graphics have no image provider; set REPURPOSING_IMAGE_PROVIDER to openai. Untick Graphic to start the run without one.", graphics.Error);
+        AssertNothingStarted(h);
+
+        var posts = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("text_post=1", "linkedin"), default);
+        Assert.True(posts.IsSuccess, posts.Error);
+    }
+
+    [Fact]
+    public async Task Graphics_from_text_need_a_project_unless_the_workspace_is_geek_at_your_spots()
+    {
+        var h = Build(ragOwner: Jeff);
+
+        var other = await h.Starter.StartAsync(Workspace, Other, false, Text("graphic=1", "linkedin"), default);
+        Assert.Equal("counts.graphic needs a project: a graphic carries its project's mark, and this run has none. Start the run from a project to make graphics.", other.Error);
+        AssertNothingStarted(h);
+
+        var owner = await h.Starter.StartAsync(Workspace, Jeff, false, Text("graphic=1", "linkedin"), default);
+        Assert.True(owner.IsSuccess, owner.Error);
+    }
+
+    [Fact]
+    public async Task A_link_page_is_for_a_project_run_that_does_not_start_from_a_page()
+    {
+        var h = Build(ragOwner: Jeff, page: PageOf(Project));
+
+        var text = await h.Starter.StartAsync(Workspace, Jeff, false, Text("text_post=1", "linkedin", linkPageId: Page), default);
+        var fromPage = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("text_post=1", "linkedin", page: Page, linkPageId: Page), default);
+
+        Assert.Equal("linkPageId is for a run from a project: it names the project's published page the short pieces link to.", text.Error);
+        Assert.Equal("linkPageId is not given when the run starts from a page: its short pieces link to that page.", fromPage.Error);
+        AssertNothingStarted(h);
+    }
+
+    [Fact]
+    public async Task A_link_page_that_is_not_the_projects_published_long_form_page_is_refused_by_its_field()
+    {
+        var notFound = Build(ragOwner: Jeff, page: PageOf(Guid.NewGuid()));
+        var unpublished = Build(ragOwner: Jeff, page: PageOf(Project), address: null);
+
+        var other = await notFound.Starter.StartAsync(Workspace, Jeff, false, Project_("text_post=1", "linkedin", linkPageId: Page), default);
+        var noAddress = await unpublished.Starter.StartAsync(Workspace, Jeff, false, Project_("text_post=1", "linkedin", linkPageId: Page), default);
+
+        Assert.Equal((StoreFailureCodes.NotFound, "linkPageId is not one of this project's long-form pages."), (other.ErrorCode, other.Error));
+        Assert.Equal(StoreFailureCodes.InvalidRequest, noAddress.ErrorCode);
+        Assert.StartsWith("The crawl of your site holds no one page that is \"Cloud costs for accountants\"", noAddress.Error, StringComparison.Ordinal);
+        AssertNothingStarted(notFound);
+        AssertNothingStarted(unpublished);
+    }
+
+    [Fact]
+    public async Task The_ads_cta_must_be_one_of_the_workspaces_active_ctas()
+    {
+        var h = Build(ragOwner: Jeff);
+
+        var unknown = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("graphic=1", "meta_ads", ctaId: Guid.NewGuid()), default);
+        var paused = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("graphic=1", "meta_ads", ctaId: PausedCta), default);
+        h.Ctas.Failure = StoreFailureCodes.StoreUnavailable;
+        var unread = await h.Starter.StartAsync(Workspace, Jeff, false, Project_("graphic=1", "meta_ads", ctaId: AdsCta), default);
+
+        Assert.Equal((StoreFailureCodes.NotFound, "ctaId is not one of this workspace's CTAs."), (unknown.ErrorCode, unknown.Error));
+        Assert.Equal((StoreFailureCodes.InvalidRequest, "ctaId names \"Spring offer\", which is not active. Choose an active CTA for the ads."), (paused.ErrorCode, paused.Error));
+        Assert.Equal((StoreFailureCodes.StoreUnavailable, "GeekRepository did not answer."), (unread.ErrorCode, unread.Error));
+        AssertNothingStarted(h);
+    }
+
+    [Fact]
+    public async Task A_run_keeps_what_it_was_asked_to_make_where_it_goes_its_link_page_and_its_ads_cta()
+    {
+        var h = Build(ragOwner: Jeff, page: PageOf(Project));
+
+        var result = await h.Starter.StartAsync(Workspace, Jeff, false,
+            Project_("text_post=6,graphic=4,carousel=2,video_script=1", "linkedin,facebook,instagram,meta_ads,google_ads", linkPageId: Page, ctaId: AdsCta), default);
+
+        Assert.True(result.IsSuccess, result.Error);
+        var created = Assert.Single(h.Workflows.Created);
+        Assert.Null(created.RagPageId);
+        Assert.Equal(
+            $$"""{"counts":{"text_post":6,"graphic":4,"carousel":2,"video_script":1},"places":["linkedin","facebook","instagram","meta_ads","google_ads"],"linkPageId":"{{Page}}","ctaId":"{{AdsCta}}"}""",
+            created.Pieces!.Value.GetRawText());
+        Assert.Equal(1, h.Addresses.Asked);
+        Assert.Equal(1, h.Ctas.Reads);
+        var pieces = RunPieces.Of(result.Value!);
+        Assert.Equal((6, 4, 2, 1), (pieces.CountOf(AgentRunPieceKinds.TextPost), pieces.CountOf(AgentRunPieceKinds.Graphic), pieces.CountOf(AgentRunPieceKinds.Carousel),
+            pieces.CountOf(AgentRunPieceKinds.VideoScript)));
+        Assert.Equal([AgentRunPlaces.LinkedIn, AgentRunPlaces.Facebook, AgentRunPlaces.Instagram], pieces.GraphicSocialPlaces);
+        Assert.Equal([AgentRunPlaces.MetaAds, AgentRunPlaces.GoogleAds], pieces.GraphicAdPlaces);
+    }
+
+    [Fact]
+    public void A_run_stored_before_its_pieces_were_kept_makes_what_its_source_fixed()
+    {
+        var text = RunPieces.Of(new AgentRun(Guid.NewGuid(), Workspace, AgentRunMethods.Repurpose, AgentRunSourceTypes.Text, null, null, null, null, "text", null,
+            AgentRunStatuses.Completed, AgentRunSteps.Done, null, null, null, null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null));
+        var video = RunPieces.Fixed(AgentRunSourceTypes.Video);
+
+        Assert.True(text.FixedBySource);
+        Assert.Equal([AgentRunPieceKinds.TextPost, AgentRunPieceKinds.Carousel, AgentRunPieceKinds.VideoScript], AgentRunPieceKinds.All.Where(text.Makes));
+        Assert.Equal([AgentRunPlaces.LinkedIn], text.Places);
+        Assert.Equal([AgentRunPieceKinds.TextPost, AgentRunPieceKinds.Carousel, AgentRunPieceKinds.ShortVideo], AgentRunPieceKinds.All.Where(video.Makes));
+        Assert.Equal((3, 5), video.ShortsWanted);
+    }
+
+    // ----- The image provider setting -----
+
+    [Fact]
+    public void The_image_provider_is_one_of_the_image_generators_and_anything_else_stops_the_start()
+    {
+        Assert.Equal("openai", RepurposingImageSettings.From(_ => " openai ").Provider);
+        Assert.Equal("google-imagen", RepurposingImageSettings.From(_ => "google-imagen").Provider);
+        var unset = RepurposingImageSettings.From(_ => null);
+        Assert.Null(unset.Provider);
+        Assert.Equal("Graphics have no image provider; set REPURPOSING_IMAGE_PROVIDER to openai. Untick Graphic to start the run without one.", unset.Unconfigured);
+
+        var typo = Assert.Throws<InvalidOperationException>(() => RepurposingImageSettings.From(_ => "OpenAI"));
+        Assert.Equal("REPURPOSING_IMAGE_PROVIDER is \"OpenAI\"; it is one of the Image Generator's providers: openai, google-imagen, ideogram.", typo.Message);
     }
 
     // ----- The RAG owner setting -----

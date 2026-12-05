@@ -7,6 +7,8 @@ using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.ContentCreator.MultiAgent.Tools;
 using GeekAPI.Services.Scheduling;
+using GeekAPI.Services.Social.Content;
+using GeekAPI.Services.Social.Graphics;
 using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
@@ -110,6 +112,9 @@ public sealed class RepurposeWorkflowProcessor(
     IAgentRunNotifier notifier,
     IMediaStaging staging,
     CarouselPdfs carouselPdfs,
+    RunGraphics runGraphics,
+    DrawnMedia drawnMedia,
+    IContentPageAddress addresses,
     RepurposeWorkerSettings settings,
     TimeProvider clock,
     IStopGeekApi stop,
@@ -205,6 +210,7 @@ public sealed class RepurposeWorkflowProcessor(
             case AgentRunSteps.IngestionAgent:
             {
                 var run = await ContextAsync(workflow, lockId, outputs, ingestion: true, ct).ConfigureAwait(false);
+                await PieceFactsAsync(run, outputs, ct).ConfigureAwait(false);
                 await orchestrator.IngestAsync(run, outputs, ct).ConfigureAwait(false);
                 return await AdvanceAsync(workflow, lockId, AgentRunSteps.ParallelGeneration, outputs.BriefJson(), null, null, null, ct).ConfigureAwait(false);
             }
@@ -213,7 +219,7 @@ public sealed class RepurposeWorkflowProcessor(
                 var run = await ContextAsync(workflow, lockId, outputs, ingestion: false, ct).ConfigureAwait(false);
                 await orchestrator.GenerateAsync(run, outputs, ct).ConfigureAwait(false);
                 // A video run's Shorts are cut before they are checked, so the check sees the clips the drafts will carry.
-                var next = run.IsVideoRun ? AgentRunSteps.VpsFfmpegSlicing : AgentRunSteps.ChannelQaAgent;
+                var next = run.IsVideoRun && run.Pieces.Makes(AgentRunPieceKinds.ShortVideo) ? AgentRunSteps.VpsFfmpegSlicing : AgentRunSteps.ChannelQaAgent;
                 return await AdvanceAsync(workflow, lockId, next, null, outputs.EditorialJson(), outputs.VideoJson(), null, ct).ConfigureAwait(false);
             }
             case AgentRunSteps.VpsFfmpegSlicing:
@@ -239,7 +245,7 @@ public sealed class RepurposeWorkflowProcessor(
                     revisions = outcome.Instructions?.Revisions ?? [],
                     final = outcome.Final.Violations,
                 }, Web);
-                if (run.IsVideoRun && CutsChanged(cut, outputs.Shorts))
+                if (run.IsVideoRun && run.Pieces.Makes(AgentRunPieceKinds.ShortVideo) && CutsChanged(cut, outputs.Shorts))
                 {
                     // A revision moved a Short to other segments: the clips are cut again before the drafts are written. The revised
                     // pieces and the report are written as the workflow is released; the server's report queues it at the planner.
@@ -252,37 +258,53 @@ public sealed class RepurposeWorkflowProcessor(
             }
             case AgentRunSteps.PlannerInsertion:
             {
-                if (workflow.SourceType == AgentRunSourceTypes.Video)
+                var pieces = RunPieces.Of(workflow);
+                if (pieces.Makes(AgentRunPieceKinds.ShortVideo))
                     await vps.CheckClipsAsync(workflow, (outputs.Shorts ?? throw new RepurposeStepException("The run has no Shorts to hold.")).Cuts.Count, ct).ConfigureAwait(false);
-                // The carousel's PDF is drawn once, here (media-library.md, 1b): recorded not yet stored, and put on the media server. One
-                // that cannot be drawn or uploaded fails the step; nothing draws one later.
-                var carousel = outputs.Carousel ?? throw new RepurposeStepException("The run has no carousel to hold.");
-                var pdf = await carouselPdfs.StageAsync(workflow.WorkspaceId, workflow.Id, carousel.Title, carousel.Slides, ct).ConfigureAwait(false);
-                if (!pdf.IsSuccess) throw new RepurposeStepException(pdf.Error!);
-                var pdfId = pdf.Value;
 
-                // The drafts, the carousel's naming its PDF, and the PDF marked stored: one write. Short of it the PDF is taken back; a
-                // write whose answer was lost keeps it, since its draft names it.
+                // Each carousel's PDF and each graphic's files are drawn once, here (media-library.md, 1b; screens.md, Stage 2 item 3):
+                // recorded not yet stored, and put on the media server. One that cannot be made fails the step, and every file staged
+                // before it is taken back; nothing draws one later. The drafts, each naming its file, and the files marked stored are
+                // then one write. Short of it every file is taken back; a write whose answer was lost keeps them, since its drafts name them.
+                var staged = new List<Guid>();
+                var pdfs = new List<Guid>();
+                IReadOnlyList<DrawnGraphic> graphics = [];
                 Result<IReadOnlyList<AgentRunDraft>> completed;
                 try
                 {
-                    completed = await workflows.CompleteWithDraftsAsync(workflow.Id, new CompleteAgentRunCommand(lockId, DraftsOf(workflow, outputs, pdfId)), ct)
+                    if (pieces.Makes(AgentRunPieceKinds.Carousel))
+                    {
+                        foreach (var carousel in outputs.Carousels ?? throw new RepurposeStepException("The run has no carousels to hold."))
+                        {
+                            var pdf = await carouselPdfs.StageAsync(workflow.WorkspaceId, workflow.Id, carousel.Title, carousel.Slides, ct).ConfigureAwait(false);
+                            if (!pdf.IsSuccess) throw new RepurposeStepException(pdf.Error!);
+                            staged.Add(pdf.Value);
+                            pdfs.Add(pdf.Value);
+                        }
+                    }
+
+                    if (pieces.Makes(AgentRunPieceKinds.Graphic)) graphics = await runGraphics.DrawAsync(workflow, pieces, outputs, staged, ct).ConfigureAwait(false);
+                    completed = await workflows.CompleteWithDraftsAsync(workflow.Id, new CompleteAgentRunCommand(lockId, DraftsOf(workflow, outputs, pieces, pdfs, graphics)), ct)
                         .ConfigureAwait(false);
                 }
                 catch (Exception)
                 {
-                    await carouselPdfs.AbandonAsync(workflow.WorkspaceId, pdfId, CancellationToken.None).ConfigureAwait(false);
+                    await AbandonAsync(workflow.WorkspaceId, staged).ConfigureAwait(false);
                     throw;
                 }
 
                 if (!completed.IsSuccess)
                 {
-                    await carouselPdfs.AbandonAsync(workflow.WorkspaceId, pdfId, CancellationToken.None).ConfigureAwait(false);
+                    await AbandonAsync(workflow.WorkspaceId, staged).ConfigureAwait(false);
                     throw Unwritten("Its drafts", completed);
                 }
 
-                // Only now, with its draft naming it and the row stored, is the PDF announced: the app saves it into Documents.
-                await notifier.MediaMadeAsync(workflow.WorkspaceId, pdfId, MediaFileKinds.Pdf, MediaOrigins.Ai, ct).ConfigureAwait(false);
+                // Only now, with its draft naming it and the row stored, is each file announced: the app saves it into its folder.
+                foreach (var mediaId in staged)
+                {
+                    await notifier.MediaMadeAsync(workflow.WorkspaceId, mediaId, pdfs.Contains(mediaId) ? MediaFileKinds.Pdf : MediaFileKinds.Image, MediaOrigins.Ai, ct)
+                        .ConfigureAwait(false);
+                }
                 await notifier.RunProgressAsync(workflow.WorkspaceId, workflow.Id, AgentRunStatuses.Completed, AgentRunSteps.Done, null, ct).ConfigureAwait(false);
                 // The run has finished: its source, and any clip no draft holds, may go from staging. The rule never fails the run.
                 await staging.ClearRunAsync(workflow, CancellationToken.None).ConfigureAwait(false);
@@ -354,7 +376,99 @@ public sealed class RepurposeWorkflowProcessor(
                 throw new RepurposeStepException($"A {workflow.SourceType} run has no source the worker can read.");
         }
 
-        return new RepurposeRunContext(workflow, lockId, ragOwner, sourceText, sourceTitle, corpora, active.Value!, transcript, outputs.ProjectBriefJson);
+        return new RepurposeRunContext(workflow, lockId, ragOwner, ragLibrary, RunPieces.Of(workflow), sourceText, sourceTitle, corpora, active.Value!, transcript,
+            outputs.ProjectBriefJson);
+    }
+
+    /// <summary>
+    /// What code finds for a run's short pieces at ingestion, kept with the brief for every later phase: the address they link to (the
+    /// page the run starts from, or the published page picked under "Short pieces link to"; none for a run with neither, which each piece
+    /// then says), each graphic's violator, carrying on from the workspace's last graphic, whose mark the graphics carry, and the CTA the
+    /// ads point to, frozen as the library holds it now.
+    /// </summary>
+    private async Task PieceFactsAsync(RepurposeRunContext run, RepurposeOutputs outputs, CancellationToken ct)
+    {
+        var workflow = run.Workflow;
+        var pieces = run.Pieces;
+        outputs.Link = null;
+        if (run.IsProjectRun && (workflow.RagPageId ?? pieces.LinkPageId) is { } pageId)
+        {
+            var projectId = workflow.RagProjectId ?? throw new RepurposeStepException("A project run names no project.");
+            var workspace = await workspaces.GetAsync(workflow.WorkspaceId, ct).ConfigureAwait(false);
+            if (!workspace.IsSuccess) throw new RepurposeStepException($"The workspace could not be read: {workspace.Error}");
+            var address = await addresses.OfAsync(workspace.Value!.OwnerUserId.ToString(), projectId, pageId, ct).ConfigureAwait(false);
+            if (!address.IsSuccess) throw new RepurposeStepException($"Where the page the short pieces link to is published could not be found: {address.Error}");
+            var link = address.Value
+                ?? throw new RepurposeStepException("The crawl of your site no longer holds the one page the short pieces link to, so they would have nothing "
+                    + "to link to. Crawl the site again once the page is published, then start the run.");
+            if (PostLinks.Problem(link) is { } problem) throw new RepurposeStepException($"The page's address, {link}, cannot be a piece's link: {problem}");
+            outputs.Link = link;
+        }
+
+        outputs.Violators = null;
+        outputs.Brand = null;
+        if (pieces.Makes(AgentRunPieceKinds.Graphic))
+        {
+            outputs.Violators = await ViolatorsAsync(workflow, pieces.CountOf(AgentRunPieceKinds.Graphic), ct).ConfigureAwait(false);
+            outputs.Brand = run.IsProjectRun
+                ? new RunBrand(workflow.RagProjectId, (run.Corpora ?? throw new InvalidOperationException("A project run's ingestion is given the project's corpora.")).ProjectName,
+                    run.Corpora.SiteUrl)
+                : run.RagOwnerWorkspace
+                    ? new RunBrand(null, GeekAtYourSpot, GeekAtYourSpotSite)
+                    : throw new RepurposeStepException("A graphic carries its project's mark, and this run has no project. Start it from a project to make graphics.");
+        }
+
+        outputs.AdsCta = null;
+        if (pieces.CtaId is { } ctaId)
+        {
+            var cta = run.ActiveCtas.FirstOrDefault(c => c.Id == ctaId)
+                ?? throw new RepurposeStepException("The CTA chosen for the ads is no longer an active one in the library. Choose another and start the run again.");
+            outputs.AdsCta = new ChosenCta(cta.Id.ToString(), cta.Label, cta.TargetUrl, cta.Purpose);
+        }
+    }
+
+    /// <summary>Geek @ Your Spot, whose own logo the RAG owner's runs from text or a video carry.</summary>
+    internal const string GeekAtYourSpot = "Geek @ Your Spot";
+    internal const string GeekAtYourSpotSite = "https://geekatyourspot.com";
+
+    /// <summary>
+    /// Each of a run's graphics' violators, in <see cref="SocialGraphicRenderer.Violators"/>' order, carrying on from the last violator of
+    /// the workspace's latest earlier run that has graphics and has not failed; a workspace's first graphic starts at the starburst.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> ViolatorsAsync(AgentRun workflow, int count, CancellationToken ct)
+    {
+        var runs = await workflows.ListAsync(workflow.WorkspaceId, StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
+        if (!runs.IsSuccess) throw new RepurposeStepException($"The workspace's runs could not be read to find its last graphic: {runs.Error}");
+        var last = runs.Value!
+            .Where(r => r.Id != workflow.Id && r.CreatedAt <= workflow.CreatedAt && r.Status != AgentRunStatuses.Failed)
+            .OrderByDescending(r => r.CreatedAt)
+            .Select(LastViolatorOf)
+            .FirstOrDefault(v => v is not null);
+        var violators = new List<string>(count);
+        for (var i = 0; i < count; i++)
+        {
+            last = SocialGraphicRenderer.ViolatorAfter(last);
+            violators.Add(last);
+        }
+
+        return violators;
+    }
+
+    /// <summary>The last violator a run's graphics were given, as its brief keeps them; null for a run with no graphics.</summary>
+    internal static string? LastViolatorOf(AgentRun run)
+    {
+        if (run.ContentBrief is not { ValueKind: JsonValueKind.Object } brief
+            || !brief.TryGetProperty("violators", out var violators) || violators.ValueKind == JsonValueKind.Null)
+            return null;
+        if (violators.ValueKind != JsonValueKind.Array || violators.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.String))
+            throw new RepurposeStepException($"Workflow {run.Id}'s graphics' violators cannot be read.");
+        return violators.EnumerateArray().Select(v => v.GetString()).LastOrDefault();
+    }
+
+    /// <summary>Takes back every file staged for drafts that were not written, each on its own, so one that cannot be taken back does not keep the rest.</summary>
+    private async Task AbandonAsync(Guid workspaceId, IReadOnlyList<Guid> staged)
+    {
+        foreach (var mediaId in staged) await drawnMedia.AbandonAsync(workspaceId, mediaId, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>The published page a run starts from, read as Content Creator's own Repurpose reads it. A read that fails raises; a page that cannot be read refuses the run.</summary>
@@ -370,11 +484,15 @@ public sealed class RepurposeWorkflowProcessor(
     }
 
     /// <summary>
-    /// The drafts a run leaves in the planner, all from code: the article (its CTA attached as a closing link, as it was frozen when the
-    /// run passed), the post with its hashtags, the carousel and its slides, and the script to record, or a video run's Shorts, each
-    /// with its clip.
+    /// The drafts a run leaves in the planner, all from code, one for each piece on each place it goes (plans/screens.md, Stage 2 item 5):
+    /// the article (its CTA attached as a closing link, as it was frozen when the run passed); each text post as a LinkedIn draft with its
+    /// tags and a Facebook one without; each graphic as a graphic draft on each ticked social place naming its file, and as an ad on each
+    /// ticked ad place, one draft per size, its words laid out to copy; each carousel with its PDF and slides; each script to record; and
+    /// each Short on each ticked place that takes it, with its clip. Text posts and social graphics carry the page's address as their link,
+    /// ads the CTA's; a run with no page leaves them without one.
     /// </summary>
-    internal static IReadOnlyList<NewAgentRunDraft> DraftsOf(AgentRun workflow, RepurposeOutputs outputs, Guid carouselPdf)
+    internal static IReadOnlyList<NewAgentRunDraft> DraftsOf(
+        AgentRun workflow, RepurposeOutputs outputs, RunPieces pieces, IReadOnlyList<Guid> carouselPdfs, IReadOnlyList<DrawnGraphic> graphics)
     {
         var drafts = new List<NewAgentRunDraft>();
         if (outputs.Article is { } article)
@@ -385,28 +503,104 @@ public sealed class RepurposeWorkflowProcessor(
             drafts.Add(new NewAgentRunDraft(PostPlatforms.LinkedIn, PostTypes.Article, title, ContentDocumentText.Flatten(document), null, null));
         }
 
-        var post = outputs.Post ?? throw new RepurposeStepException("The run has no LinkedIn post to hold.");
-        drafts.Add(new NewAgentRunDraft(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, null, post.Text, null, null,
-            JsonSerializer.SerializeToElement(post.Hashtags, Web)));
-
-        var carousel = outputs.Carousel ?? throw new RepurposeStepException("The run has no carousel to hold.");
-        drafts.Add(new NewAgentRunDraft(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, carousel.Title, carousel.Title, carouselPdf,
-            JsonSerializer.SerializeToElement(carousel.Slides, Web)));
-
-        if (workflow.SourceType == AgentRunSourceTypes.Video)
+        var link = outputs.Link;
+        if (pieces.Makes(AgentRunPieceKinds.TextPost))
         {
-            // One Short for each clip, in the manifest's order, which is the order the media server reported the clips in.
+            foreach (var post in outputs.TextPosts ?? throw new RepurposeStepException("The run has no text posts to hold."))
+            {
+                if (post.LinkedIn is { } linkedIn)
+                    drafts.Add(new NewAgentRunDraft(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, null, linkedIn.Text, null, null,
+                        JsonSerializer.SerializeToElement(linkedIn.Hashtags, Web), link));
+                if (post.Facebook is { } facebook)
+                    drafts.Add(new NewAgentRunDraft(PostPlatforms.Facebook, PostTypes.AuthorityPost, null, facebook.Text, null, null, null, link));
+            }
+        }
+
+        if (pieces.Makes(AgentRunPieceKinds.Graphic))
+        {
+            var written = outputs.Graphics ?? throw new RepurposeStepException("The run has no graphics to hold.");
+            if (graphics.Count != written.Count) throw new RepurposeStepException($"The run drew {graphics.Count} graphics for {written.Count}.");
+            var adsLink = pieces.GraphicAdPlaces.Count > 0
+                ? (outputs.AdsCta ?? throw new RepurposeStepException("The ads' CTA was not kept with the run's brief.")).TargetUrl
+                : null;
+            for (var i = 0; i < written.Count; i++)
+            {
+                var graphic = written[i];
+                var title = Titled(graphic.Headline);
+                foreach (var place in pieces.GraphicSocialPlaces)
+                {
+                    var caption = place switch
+                    {
+                        PostPlatforms.LinkedIn => graphic.Captions?.LinkedIn,
+                        PostPlatforms.Facebook => graphic.Captions?.Facebook,
+                        _ => graphic.Captions?.Instagram,
+                    } ?? throw new RepurposeStepException($"Graphic {i + 1} has no {AgentRunPlaces.NameOf(place)} caption.");
+                    drafts.Add(new NewAgentRunDraft(place, PostTypes.Graphic, title, caption, FileOf(graphics[i], place, SocialGraphicSize.Square, i), null, null, link));
+                }
+
+                foreach (var place in pieces.GraphicAdPlaces)
+                {
+                    foreach (var size in SocialGraphicSize.For(place))
+                    {
+                        var (adTitle, words) = AdWords(graphic, place, size, i + 1);
+                        drafts.Add(new NewAgentRunDraft(place, PostTypes.Graphic, Titled(adTitle), words, FileOf(graphics[i], place, size, i), null, null, adsLink));
+                    }
+                }
+            }
+        }
+
+        if (pieces.Makes(AgentRunPieceKinds.Carousel))
+        {
+            var carousels = outputs.Carousels ?? throw new RepurposeStepException("The run has no carousels to hold.");
+            if (carouselPdfs.Count != carousels.Count) throw new RepurposeStepException($"The run drew {carouselPdfs.Count} PDFs for {carousels.Count} carousels.");
+            for (var i = 0; i < carousels.Count; i++)
+                drafts.Add(new NewAgentRunDraft(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, carousels[i].Title, carousels[i].Title, carouselPdfs[i],
+                    JsonSerializer.SerializeToElement(carousels[i].Slides, Web)));
+        }
+
+        if (pieces.Makes(AgentRunPieceKinds.VideoScript))
+        {
+            foreach (var script in outputs.Scripts ?? throw new RepurposeStepException("The run has no scripts to hold."))
+                drafts.Add(new NewAgentRunDraft(PostPlatforms.YouTube, PostTypes.ShortScript, script.Hook.Length <= 255 ? script.Hook : null, ScriptText(script), null, null));
+        }
+
+        if (pieces.Makes(AgentRunPieceKinds.ShortVideo))
+        {
+            // One Short for each clip, in the manifest's order, which is the order the media server reported the clips in, on each place.
             var shorts = outputs.Shorts ?? throw new RepurposeStepException("The run has no Shorts to hold.");
             if (workflow.DerivedMediaIds.Count != shorts.Cuts.Count)
                 throw new RepurposeStepException($"The run has {workflow.DerivedMediaIds.Count} clips for {shorts.Cuts.Count} Shorts.");
+            var places = pieces.PlacesOf(AgentRunPieceKinds.ShortVideo);
             for (var i = 0; i < shorts.Cuts.Count; i++)
-                drafts.Add(new NewAgentRunDraft(PostPlatforms.YouTube, PostTypes.ShortVideo, shorts.Cuts[i].Title, shorts.Cuts[i].Caption, workflow.DerivedMediaIds[i], null));
-            return drafts;
+            {
+                foreach (var place in places)
+                    drafts.Add(new NewAgentRunDraft(place, PostTypes.ShortVideo, shorts.Cuts[i].Title, shorts.Cuts[i].Caption, workflow.DerivedMediaIds[i], null));
+            }
         }
 
-        var script = outputs.Script ?? throw new RepurposeStepException("The run has no script to hold.");
-        drafts.Add(new NewAgentRunDraft(PostPlatforms.YouTube, PostTypes.ShortScript, script.Hook.Length <= 255 ? script.Hook : null, ScriptText(script), null, null));
         return drafts;
+    }
+
+    private static Guid FileOf(DrawnGraphic graphic, string place, SocialGraphicSize size, int index) =>
+        graphic.Files.TryGetValue((place, size), out var mediaId)
+            ? mediaId
+            : throw new RepurposeStepException($"Graphic {index + 1} was not drawn at {size.Width} by {size.Height} for {AgentRunPlaces.NameOf(place)}.");
+
+    private static string? Titled(string? title) => string.IsNullOrWhiteSpace(title) || title.Trim().Length > 255 ? null : title.Trim();
+
+    /// <summary>An ad's words, laid out by code to copy into Meta Ads Manager or Google Ads: the place and size, then each part by its name.</summary>
+    internal static (string Title, string Words) AdWords(GraphicOutput graphic, string place, SocialGraphicSize size, int number)
+    {
+        var heading = $"{AgentRunPlaces.NameOf(place)}, {size.Width} by {size.Height}";
+        if (place == PostPlatforms.MetaAds)
+        {
+            var meta = graphic.Ads?.MetaAds ?? throw new RepurposeStepException($"Graphic {number} has no words for its Meta ad.");
+            return (meta.Headline, $"{heading}\n\nPrimary text: {meta.PrimaryText.Trim()}\nHeadline: {meta.Headline.Trim()}");
+        }
+
+        var google = graphic.Ads?.GoogleAds ?? throw new RepurposeStepException($"Graphic {number} has no words for its Google ad.");
+        return (google.Headline,
+            $"{heading}\n\nHeadline: {google.Headline.Trim()}\nLong headline: {google.LongHeadline.Trim()}\nDescription: {google.Description.Trim()}");
     }
 
     /// <summary>Where each Short starts and ends in the video, in the manifest's order, read off the transcript.</summary>

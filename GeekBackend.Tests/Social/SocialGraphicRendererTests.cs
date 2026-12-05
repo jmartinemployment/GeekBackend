@@ -77,8 +77,66 @@ public sealed class SocialGraphicRendererTests
     public void Only_a_project_on_its_own_site_carries_the_logo(string? site, bool has) =>
         Assert.Equal(has, SocialGraphicRenderer.LogoOf(site) is not null);
 
+    /// <summary>A 1 by 1 WebP, as the Image Generator answers a picture in WebP.</summary>
+    internal static readonly byte[] WebpPicture = Convert.FromBase64String("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA");
+
+    [Fact]
+    public void Every_size_is_drawn_around_a_webp_picture_with_a_raster_mark()
+    {
+        var mark = SocialGraphicMark.OfPicture(WebpPicture);
+        foreach (var size in SocialGraphicRenderer.Violators.SelectMany(shape => SocialGraphicSize.All.Select(size => (shape, size))))
+        {
+            var content = Payroll with { Shape = size.shape, ShapeWords = SocialGraphicRenderer.CarriesWords(size.shape) ? "Free audit" : null };
+            var drawn = SocialGraphicRenderer.Render(content, WebpPicture, mark, size.size);
+
+            Assert.True(drawn.IsSuccess, $"{size.shape} at {size.size.Name}: {drawn.Error}");
+            Assert.Equal((size.size.Width, size.size.Height), SizeOfJpeg(drawn.Value!));
+            Keep($"{size.shape}-{size.size.Name}", drawn.Value!);
+        }
+
+        // The house's logo as SVG still heads every size.
+        foreach (var size in SocialGraphicSize.All)
+            Assert.True(SocialGraphicRenderer.Render(Payroll, WebpPicture, SocialGraphicMark.OfSvg(Logo!), size).IsSuccess, size.Name);
+    }
+
+    [Fact]
+    public void Words_are_measured_at_every_size_they_will_be_drawn_at_before_any_picture_exists()
+    {
+        Assert.Null(SocialGraphicRenderer.Refusal(Payroll, SocialGraphicSize.All));
+
+        // Words that fit the tall size can be too many for a square one: that size refuses them, and names itself.
+        var crowded = Payroll with { Line = string.Join(' ', Enumerable.Repeat("Rippling automates payroll tax calculations for small businesses.", 9)) };
+        Assert.Null(SocialGraphicRenderer.Refusal(crowded, [SocialGraphicSize.Tall, SocialGraphicSize.GoogleLandscape]));
+        Assert.Equal("The words do not fit on the 1200 by 1200 graphic. Use fewer.",
+            SocialGraphicRenderer.Refusal(crowded, [SocialGraphicSize.Tall, SocialGraphicSize.GoogleSquare]));
+        Assert.True(SocialGraphicRenderer.Render(crowded, WebpPicture, SocialGraphicMark.OfPicture(WebpPicture), SocialGraphicSize.Tall).IsSuccess);
+        Assert.False(SocialGraphicRenderer.Render(crowded, WebpPicture, SocialGraphicMark.OfPicture(WebpPicture), SocialGraphicSize.GoogleSquare).IsSuccess);
+
+        // A shape's rule is the same rule Render keeps.
+        Assert.Equal("A check mark carries no words. Clear them or choose another shape.",
+            SocialGraphicRenderer.Refusal(Payroll with { Shape = SocialGraphicRenderer.CheckMark }, SocialGraphicSize.All));
+    }
+
+    [Fact]
+    public void The_violators_take_turns_in_the_shapes_order_and_leave_out_none()
+    {
+        Assert.Equal(["starburst", "ribbon", "badge", "speech-bubble", "arrow", "check-mark"], SocialGraphicRenderer.Violators);
+        Assert.Equal("starburst", SocialGraphicRenderer.ViolatorAfter(null));
+        Assert.Equal("ribbon", SocialGraphicRenderer.ViolatorAfter("starburst"));
+        Assert.Equal("starburst", SocialGraphicRenderer.ViolatorAfter("check-mark"));
+        Assert.False(SocialGraphicRenderer.CarriesWords("check-mark"));
+        Assert.True(SocialGraphicRenderer.CarriesWords("arrow"));
+    }
+
+    [Fact]
+    public void The_robot_is_inside_geekapi()
+    {
+        Assert.Equal(256_918, SocialGraphicRenderer.Robot.Length);
+        Assert.Equal([0xFF, 0xD8], SocialGraphicRenderer.Robot[..2]);
+    }
+
     /// <summary>The width and height a JPEG says it is.</summary>
-    private static (int Width, int Height) SizeOfJpeg(byte[] jpeg)
+    internal static (int Width, int Height) SizeOfJpeg(byte[] jpeg)
     {
         Assert.Equal([0xFF, 0xD8], jpeg[..2]);
         for (var i = 2; i < jpeg.Length - 8;)

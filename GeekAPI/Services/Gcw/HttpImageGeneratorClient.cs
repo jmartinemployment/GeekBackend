@@ -17,25 +17,42 @@ public sealed class HttpImageGeneratorClient
         _logger = logger;
     }
 
+    /// <param name="useCase">One of the Image Generator's use cases, which sets the size; null when <paramref name="width"/> and
+    /// <paramref name="height"/> set it instead.</param>
+    /// <param name="referenceImageBase64">One picture the provider builds on (a JPEG, PNG or WebP of at most 3 MB, plain base64), or null.</param>
+    /// <param name="transparentBackground">Whether the picture is drawn on a transparent background; null leaves the Image Generator's own.</param>
     public async Task<ImageGeneratorResponse> GenerateAsync(
         string prompt,
-        string useCase,
+        string? useCase,
         string? provider,
         string? overlayTitle,
         string? overlaySubtitle,
-        CancellationToken ct)
+        CancellationToken ct,
+        int? width = null,
+        int? height = null,
+        string? referenceImageBase64 = null,
+        bool? transparentBackground = null)
     {
         var body = new Dictionary<string, object?>
         {
             ["prompt"] = prompt,
-            ["useCase"] = useCase,
         };
+        if (!string.IsNullOrWhiteSpace(useCase))
+            body["useCase"] = useCase;
+        if (width is { } w)
+            body["width"] = w;
+        if (height is { } h)
+            body["height"] = h;
         if (!string.IsNullOrWhiteSpace(provider))
             body["provider"] = provider.Trim();
         if (!string.IsNullOrWhiteSpace(overlayTitle))
             body["overlayTitle"] = overlayTitle.Trim();
         if (!string.IsNullOrWhiteSpace(overlaySubtitle))
             body["overlaySubtitle"] = overlaySubtitle.Trim();
+        if (referenceImageBase64 is not null)
+            body["referenceImageBase64"] = referenceImageBase64;
+        if (transparentBackground is { } transparent)
+            body["transparentBackground"] = transparent;
 
         using var response = await _http.PostAsJsonAsync("/api/generate", body, ct);
         var text = await response.Content.ReadAsStringAsync(ct);

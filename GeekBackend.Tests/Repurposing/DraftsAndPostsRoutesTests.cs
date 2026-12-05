@@ -26,6 +26,8 @@ namespace GeekBackend.Tests.Repurposing;
 /// of its slides draws and stages a new one, or is refused with nothing left behind. Scheduling copies
 /// a draft into a post, so a later edit to the draft leaves the post as it was scheduled; an article or a script is never a post. A post
 /// scheduled is armed and one deleted is disarmed; every change is announced to the workspace, and a refusal arms and announces nothing.
+/// A graphic draft comes back as the JPEG the media server holds for it, and its words are never edited, since its file is drawn from
+/// them; an ad is copied out, never scheduled; and a draft's link goes into its post as code set it.
 /// </summary>
 public class DraftsAndPostsRoutesTests
 {
@@ -120,7 +122,7 @@ public class DraftsAndPostsRoutesTests
             var post = new Post(Guid.NewGuid(), workspaceId, command.DraftId, command.Platform, command.PostType, command.Title, command.BodyText,
                 command.MediaId, command.CarouselSlides, command.Hashtags, PostStatuses.Scheduled, command.ScheduledFor, null, null, now, now,
                 command.AccountId, YouTubePrivacy: command.YouTube?.Privacy, YouTubeMadeForKids: command.YouTube?.MadeForKids,
-                YouTubeAlteredContent: command.YouTube?.AlteredContent);
+                YouTubeAlteredContent: command.YouTube?.AlteredContent, LinkUrl: command.LinkUrl);
             Stored.Add(post);
             return Task.FromResult(Result<Post>.Success(post));
         }
@@ -158,13 +160,15 @@ public class DraftsAndPostsRoutesTests
 
     private static MultiAgentRunsController Runs(
         AgentRun? run = null, OneDraft? drafts = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null,
-        StagingServer? server = null) =>
-        new(new OneWorkspace(), new OneRun(run ?? Run(RepurposeOutputs())), null!, drafts ?? new OneDraft(Carousel()), null!, null!,
-            CarouselPdfKit.Pdfs(drafts?.Staged ?? new StagedFiles(), server ?? new StagingServer()), heard ?? new RepurposingMediaTests.Heard(),
-            staging ?? new StagingCalls())
+        StagingServer? server = null)
+    {
+        var drawn = CarouselPdfKit.Drawn(drafts?.Staged ?? new StagedFiles(), server ?? new StagingServer());
+        return new(new OneWorkspace(), new OneRun(run ?? Run(RepurposeOutputs())), null!, drafts ?? new OneDraft(Carousel()), null!, null!,
+            CarouselPdfKit.Pdfs(drawn), drawn, heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls())
         {
             ControllerContext = SignedIn(),
         };
+    }
 
     private static PostsController PostRoutes(
         OneDraft drafts, Posts? posts = null, Publishing? publishing = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null) =>
@@ -184,17 +188,21 @@ public class DraftsAndPostsRoutesTests
         Guid.NewGuid(), WorkspaceId, AgentRunMethods.Repurpose, page is null ? AgentRunSourceTypes.Text : AgentRunSourceTypes.RagProject,
         page is null ? null : Guid.NewGuid(), null, page, null, page is null ? SourceText : null, "Closing faster", AgentRunStatuses.InProgress,
         AgentRunSteps.PlannerInsertion, outputs.Brief is null ? null : outputs.BriefJson(),
-        outputs.Post is null && outputs.Article is null ? null : outputs.EditorialJson(), null, null,
+        outputs.TextPosts is null && outputs.Article is null ? null : outputs.EditorialJson(), null, null,
         [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
 
     private static AgentRunDraft Carousel(string type = PostTypes.CarouselPdf, Guid? pdf = null) => new(
         Guid.NewGuid(), WorkspaceId, Guid.NewGuid(), AgentRunMethods.Repurpose, PostPlatforms.LinkedIn, type, "Shorter close", "Shorter close", pdf,
-        type == PostTypes.CarouselPdf ? JsonSerializer.SerializeToElement(Written().Carousel!.Slides, new JsonSerializerOptions(JsonSerializerDefaults.Web)) : null,
+        type == PostTypes.CarouselPdf ? JsonSerializer.SerializeToElement(Written().Carousels![0].Slides, new JsonSerializerOptions(JsonSerializerDefaults.Web)) : null,
         null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
 
     private static AgentRunDraft YouTubeShort() => new(
         Guid.NewGuid(), WorkspaceId, Guid.NewGuid(), AgentRunMethods.Repurpose, PostPlatforms.YouTube, PostTypes.ShortVideo, "Close in three days",
         "How the close got shorter.", Guid.NewGuid(), null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+
+    private static AgentRunDraft Graphic(string place = PostPlatforms.LinkedIn, Guid? file = null, string link = "https://site.test/close-faster") => new(
+        Guid.NewGuid(), WorkspaceId, Guid.NewGuid(), AgentRunMethods.Repurpose, place, PostTypes.Graphic, "Close in 4 days",
+        "Daily matching cut the close to 4 days.", file ?? Guid.NewGuid(), null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, link);
 
     private static int StatusOf(IActionResult result) => Assert.IsAssignableFrom<ObjectResult>(result).StatusCode ?? 200;
 
@@ -280,6 +288,136 @@ public class DraftsAndPostsRoutesTests
         var unreachable = await Runs(drafts: new OneDraft(gone), server: down).CarouselPdf(gone.Id, default);
         Assert.Equal(503, StatusOf(unreachable));
         Assert.StartsWith("The carousel's PDF could not be read from the media server:", ErrorOf(unreachable), StringComparison.Ordinal);
+    }
+
+    // ----- A run stored before 0116 -----
+
+    /// <summary>
+    /// A run as it was stored before counts and places: no pieces, its one LinkedIn post, one carousel and one script kept as <c>post</c>,
+    /// <c>carousel</c> and <c>script</c>, and a brief with no link, violators, ads' CTA or brand.
+    /// </summary>
+    private static AgentRun StoredBefore0116()
+    {
+        var written = Written();
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        return Run(RepurposeOutputs()) with
+        {
+            Pieces = null,
+            ContentBrief = JsonSerializer.SerializeToElement(new { brief = written.Brief, page = (object?)null }, web),
+            EditorialOutputs = JsonSerializer.SerializeToElement(new
+            {
+                article = written.Article,
+                cta = new ChosenCta(CtaId.ToString(), "Close review", "https://site.test/review"),
+                post = written.TextPosts![0].LinkedIn,
+                carousel = written.Carousels![0],
+            }, GeekAPI.Services.Workflow.Services.LlmResponseJsonParser.SectionJsonOptions),
+            VideoOutputs = JsonSerializer.SerializeToElement(new { script = written.Scripts![0] }, web),
+        };
+    }
+
+    [Fact]
+    public async Task A_run_stored_before_0116_reads_as_what_its_source_fixed_and_its_article_still_renders()
+    {
+        var run = StoredBefore0116();
+        Assert.False(run.EditorialOutputs!.Value.TryGetProperty("textPosts", out _));
+
+        var outputs = GeekAPI.Services.ContentCreator.MultiAgent.Agents.RepurposeOutputs.From(run);
+        var pieces = RunPieces.Of(run);
+        var pdf = Guid.NewGuid();
+        var drafts = RepurposeWorkflowProcessor.DraftsOf(run, outputs, pieces, [pdf], []);
+
+        Assert.True(pieces.FixedBySource);
+        Assert.Equal((1, 1, 1), (outputs.TextPosts!.Count, outputs.Carousels!.Count, outputs.Scripts!.Count));
+        Assert.Null(outputs.TextPosts[0].Facebook);
+        Assert.Null(outputs.Graphics);
+        Assert.Equal(
+            [(PostPlatforms.LinkedIn, PostTypes.Article), (PostPlatforms.LinkedIn, PostTypes.AuthorityPost), (PostPlatforms.LinkedIn, PostTypes.CarouselPdf), (PostPlatforms.YouTube, PostTypes.ShortScript)],
+            drafts.Select(d => (d.Platform, d.PostType)));
+        Assert.All(drafts, d => Assert.Null(d.LinkUrl));
+        Assert.Equal(pdf, drafts[2].MediaId);
+        Assert.Equal(["accounting", "monthEnd", "finance"], drafts[1].Hashtags!.Value.EnumerateArray().Select(t => t.GetString()));
+
+        var view = Assert.IsType<MultiAgentRunsController.ArticleView>(Assert.IsType<OkObjectResult>(await Runs(run).Article(run.Id, default)).Value);
+        Assert.Contains("<h2", view.Html, StringComparison.Ordinal);
+        Assert.Contains("href=\"https://site.test/review\"", view.Html, StringComparison.Ordinal);
+    }
+
+    // ----- Graphics and ads -----
+
+    /// <summary>Bytes no renderer makes, so a test can tell the stored graphic from one drawn on the spot.</summary>
+    private static readonly byte[] StoredJpeg = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9];
+
+    [Fact]
+    public async Task A_graphic_draft_comes_back_as_the_jpeg_the_media_server_holds_and_any_other_draft_is_refused()
+    {
+        var file = Guid.NewGuid();
+        var graphic = Graphic(file: file);
+        var server = new StagingServer();
+        server.Hold(file, StoredJpeg);
+
+        var jpeg = Assert.IsType<FileContentResult>(await Runs(drafts: new OneDraft(graphic), server: server).GraphicJpeg(graphic.Id, default));
+
+        Assert.Equal("image/jpeg", jpeg.ContentType);
+        Assert.Equal(StoredJpeg, jpeg.FileContents);
+        Assert.Equal([(WorkspaceId, file)], server.Fetched);
+
+        var carousel = Carousel(pdf: Guid.NewGuid());
+        var notGraphic = await Runs(drafts: new OneDraft(carousel)).GraphicJpeg(carousel.Id, default);
+        Assert.Equal((400, "That draft is not a graphic."), (StatusOf(notGraphic), ErrorOf(notGraphic)));
+
+        var down = new StagingServer { FetchFailure = StoreFailureCodes.MediaUnavailable };
+        var unreachable = await Runs(drafts: new OneDraft(graphic), server: down).GraphicJpeg(graphic.Id, default);
+        Assert.Equal(503, StatusOf(unreachable));
+        Assert.StartsWith("The graphic could not be read from the media server:", ErrorOf(unreachable), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(PostPlatforms.LinkedIn, "Close in 4 days", "New words.")]
+    [InlineData(PostPlatforms.Instagram, "A new headline", "Daily matching cut the close to 4 days.")]
+    [InlineData(PostPlatforms.MetaAds, "Close in 4 days", "Meta ads, 1080 by 1080\n\nPrimary text: New words.\nHeadline: Close in 4 days")]
+    public async Task A_change_to_a_graphics_or_an_ads_words_is_refused_and_nothing_is_written(string place, string title, string body)
+    {
+        var graphic = Graphic(place);
+        var drafts = new OneDraft(graphic);
+        var heard = new RepurposingMediaTests.Heard();
+
+        var refused = await Runs(drafts: drafts, heard: heard).UpdateDraft(graphic.Id, new MultiAgentRunsController.DraftEdit(title, body, null), default);
+
+        Assert.Equal((400, "A graphic's words, and an ad's, go with the files drawn from them, so they are not edited."), (StatusOf(refused), ErrorOf(refused)));
+        Assert.Empty(drafts.Edits);
+        Assert.Equal(graphic, drafts.Current);
+    }
+
+    [Theory]
+    [InlineData(PostPlatforms.MetaAds, "An ad for Meta is not posted: copy its words and its files into Meta Ads Manager.")]
+    [InlineData(PostPlatforms.GoogleAds, "An ad for Google is not posted: copy its words and its files into Google Ads.")]
+    public async Task Scheduling_an_ad_is_refused_with_where_it_is_copied_and_arms_nothing(string place, string refusal)
+    {
+        var ad = Graphic(place, link: "https://site.test/review");
+        var posts = new Posts();
+        var publishing = new Publishing();
+
+        var refused = await PostRoutes(new OneDraft(ad), posts, publishing).Schedule(Request(ad.Id, Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3)), default);
+
+        Assert.Equal((400, refusal), (StatusOf(refused), ErrorOf(refused)));
+        Assert.Empty(posts.Created);
+        Assert.Empty(publishing.Watched);
+    }
+
+    [Fact]
+    public async Task A_scheduled_graphic_or_text_post_carries_the_link_code_set_on_its_draft()
+    {
+        var graphic = Graphic(PostPlatforms.Facebook);
+        var post = Carousel(PostTypes.AuthorityPost) with { CarouselSlides = null, LinkUrl = "https://site.test/close-faster" };
+        var posts = new Posts();
+
+        Assert.IsType<OkObjectResult>(await PostRoutes(new OneDraft(graphic), posts).Schedule(Request(graphic.Id, Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3)), default));
+        Assert.IsType<OkObjectResult>(await PostRoutes(new OneDraft(post), posts).Schedule(Request(post.Id, Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3)), default));
+
+        Assert.Equal(
+            [(PostTypes.Graphic, PostPlatforms.Facebook, graphic.MediaId, "https://site.test/close-faster"), (PostTypes.AuthorityPost, PostPlatforms.LinkedIn, (Guid?)null, "https://site.test/close-faster")],
+            posts.Created.Select(c => (c.PostType, c.Platform, c.MediaId, c.LinkUrl)));
+        Assert.All(posts.Stored, p => Assert.Equal("https://site.test/close-faster", p.LinkUrl));
     }
 
     private static readonly JsonSerializerOptions SlideJson = new(JsonSerializerDefaults.Web);

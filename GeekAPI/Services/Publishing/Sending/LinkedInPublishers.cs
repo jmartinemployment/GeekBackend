@@ -9,6 +9,7 @@ using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.Connector;
 using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Media;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
@@ -26,7 +27,8 @@ namespace GeekAPI.Services.Publishing.Sending;
 /// <para>
 /// A post's tags are written as LinkedIn's hashtag template, <c>{hashtag|\#|tag}</c>, at the end of the post (plan, "LinkedIn
 /// hashtags"): little text reserves <c>#</c>, so a bare <c>#tag</c> is not a hashtag, and every reserved character in the post's own
-/// text stays escaped.
+/// text stays escaped. Its link, set by code on its draft, goes after its text and before its tags (plans/screens.md, Stage 2 item 4),
+/// escaped as the text is, and LinkedIn shows it as a link.
 /// </para>
 /// </summary>
 internal static class LinkedInPosting
@@ -81,17 +83,25 @@ internal static class LinkedInPosting
         return Result<IReadOnlyList<string>>.Success(tags.EnumerateArray().Select(t => t.GetString()!).ToList());
     }
 
-    /// <summary>The post's text, escaped, with its tags as hashtag templates on a line of their own after it.</summary>
-    public static string Commentary(string text, IReadOnlyList<string> tags) =>
-        tags.Count == 0 ? EscapeLittleText(text.Trim()) : $"{EscapeLittleText(text.Trim())}\n\n{string.Join(' ', tags.Select(HashtagOf))}";
+    /// <summary>The post's text, escaped, then its link on a line of its own when it has one, then its tags as hashtag templates.</summary>
+    public static string Commentary(string text, IReadOnlyList<string> tags, string? link = null)
+    {
+        var parts = new List<string> { EscapeLittleText(text.Trim()) };
+        if (!string.IsNullOrWhiteSpace(link)) parts.Add(EscapeLittleText(link.Trim()));
+        if (tags.Count > 0) parts.Add(string.Join(' ', tags.Select(HashtagOf)));
+        return string.Join("\n\n", parts);
+    }
 
-    /// <summary>The Posts API body: text alone, or with one uploaded document (Documents API "Create Document content").</summary>
-    public static string Body(string author, string commentary, string? documentUrn = null, string? documentTitle = null) =>
+    /// <summary>
+    /// The Posts API body: text alone, with one uploaded document (Documents API "Create Document content") and its title, or with one
+    /// uploaded picture (Images API, a single-image post) and its alternative text.
+    /// </summary>
+    public static string Body(string author, string commentary, string? mediaUrn = null, string? documentTitle = null, string? altText = null) =>
         JsonSerializer.Serialize(new PostBody
         {
             Author = author,
             Commentary = commentary,
-            Content = documentUrn is null ? null : new PostContent { Media = new Media { Id = documentUrn, Title = documentTitle } },
+            Content = mediaUrn is null ? null : new PostContent { Media = new Media { Id = mediaUrn, Title = documentTitle, AltText = altText } },
         }, Json);
 
     /// <summary>
@@ -135,14 +145,15 @@ internal static class LinkedInPosting
     private sealed class Media
     {
         [JsonPropertyName("title")] public string? Title { get; init; }
+        [JsonPropertyName("altText")] public string? AltText { get; init; }
         [JsonPropertyName("id")] public required string Id { get; init; }
     }
 }
 
 /// <summary>
-/// An <c>authority_post</c> through a LinkedIn Page or profile: a text post with its tags (plan, Step 6: "What can be published, and
-/// how"). The publisher is one for the app's life, as the scheduler is; each send takes the account's usable token and LinkedIn's
-/// client from its own scope.
+/// An <c>authority_post</c> through a LinkedIn Page or profile: a text post with its link after its text and its tags (plan, Step 6:
+/// "What can be published, and how"). The publisher is one for the app's life, as the scheduler is; each send takes the account's usable
+/// token and LinkedIn's client from its own scope.
 /// </summary>
 public sealed class LinkedInPostPublisher(IServiceScopeFactory scopes) : IPostPublisher
 {
@@ -166,8 +177,52 @@ public sealed class LinkedInPostPublisher(IServiceScopeFactory scopes) : IPostPu
         var author = LinkedInPosting.AuthorOf(usable.Value!.Account);
         if (!author.IsSuccess) return PublishFailures.NotSent(author.Error!);
 
-        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, tags.Value!));
+        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, tags.Value!, post.Post.LinkUrl));
         return await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "post", ct)
+            .ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// A <c>graphic</c> through a LinkedIn Page or profile (plans/screens.md, Stage 2 item 6): the JPEG the post names (<c>media_id</c>),
+/// drawn once at planner insertion and staged on the media server, is fetched from it through its signed address
+/// (<see cref="IVpsMediaClient.FetchAsync"/>), and exactly those bytes are uploaded through LinkedIn's Images API
+/// (<see cref="LinkedInMediaUploader"/>, GeekSocial's, re-used in place); then a single-image post names the picture, with the caption as
+/// its commentary and the link after it. Nothing is drawn here, and nothing is posted unless the upload finished.
+/// </summary>
+/// <remarks>Not proven against LinkedIn: that the Page's Community Management access includes the Images API is settled by the first graphic.</remarks>
+public sealed class LinkedInGraphicPublisher(IServiceScopeFactory scopes) : IPostPublisher
+{
+    public bool Sends(string accountPlatform, string postType) =>
+        LinkedInPosting.IsLinkedIn(accountPlatform) && postType == PostTypes.Graphic;
+
+    public bool NeedsPreparation => false;
+
+    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
+
+    public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(post.Post.BodyText)) return PublishFailures.NotSent("The graphic has no caption.");
+        if (post.Post.MediaId is not { } mediaId) return PublishFailures.NotSent("The graphic names no file on the media server.");
+
+        await using var scope = scopes.CreateAsyncScope();
+        var jpeg = await scope.ServiceProvider.GetRequiredService<IVpsMediaClient>()
+            .FetchAsync(post.Post.WorkspaceId, mediaId, MediaUploadToken.MaxBytesFor(MediaFileKinds.Image), ct).ConfigureAwait(false);
+        if (!jpeg.IsSuccess) return PublishFailures.NotSent($"The graphic could not be fetched from the media server: {jpeg.Error}");
+
+        var usable = await scope.ServiceProvider.GetRequiredService<AccountTokenProvider>().GetAsync(post.Account.Id, ct).ConfigureAwait(false);
+        if (!usable.IsSuccess) return PublishFailures.NotSent($"The LinkedIn account's sign-in could not be used: {usable.Error}");
+
+        var author = LinkedInPosting.AuthorOf(usable.Value!.Account);
+        if (!author.IsSuccess) return PublishFailures.NotSent(author.Error!);
+
+        var uploaded = await scope.ServiceProvider.GetRequiredService<LinkedInMediaUploader>()
+            .UploadImageAsync(author.Value!, new MediaBytes(jpeg.Value!, RunGraphics.ContentType), usable.Value.AccessToken, ct).ConfigureAwait(false);
+        if (!uploaded.IsSuccess) return PublishFailures.NotSent(uploaded.Error!);
+
+        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, [], post.Post.LinkUrl), uploaded.Value!,
+            altText: string.IsNullOrWhiteSpace(post.Post.Title) ? null : post.Post.Title.Trim());
+        return await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "graphic", ct)
             .ConfigureAwait(false);
     }
 }

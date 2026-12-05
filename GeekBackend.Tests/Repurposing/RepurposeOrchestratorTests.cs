@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.ContentCreator.MultiAgent.Tools;
 using GeekAPI.Services.Workflow.Domain.Enums;
@@ -56,6 +57,13 @@ public class RepurposeOrchestratorTests
     internal const string CarouselJson = """{"title":"Shorter close","slides":[{"heading":"Step 1","body":"Reconcile every day."},{"heading":"Step 2","body":"Reconcile every day."},{"heading":"Step 3","body":"Reconcile every day."},{"heading":"Step 4","body":"Reconcile every day."},{"heading":"Step 5","body":"Reconcile every day."},{"heading":"Step 6","body":"Reconcile every day."}]}""";
     internal const string ScriptJson = """{"hook":"Your close takes 9 days.","beats":[{"spoken":"Daily matching cut it to 4 days.","bRoll":"Spreadsheet"},{"spoken":"Reconcile every day.","bRoll":"Calendar"}],"close":"Read the whole piece."}""";
 
+    /// <summary>What the text post agent hands in: its posts, each with a LinkedIn version only, as a run fixed by its source asks.</summary>
+    internal static string Posts(params string[] linkedIn) => $$"""{"posts":[{{string.Join(",", linkedIn.Select(post => $$"""{"linkedin":{{post}}}"""))}}]}""";
+
+    internal static string Carousels(params string[] carousels) => $$"""{"carousels":[{{string.Join(",", carousels)}}]}""";
+
+    internal static string Scripts(params string[] scripts) => $$"""{"scripts":[{{string.Join(",", scripts)}}]}""";
+
     // ----- the run -----
 
     private static AgentRun Workflow(string sourceType = AgentRunSourceTypes.Text, Guid? page = null) => new(
@@ -63,9 +71,12 @@ public class RepurposeOrchestratorTests
         sourceType == AgentRunSourceTypes.Text ? SourceText : null, "Closing faster", AgentRunStatuses.InProgress, AgentRunSteps.IngestionAgent,
         null, null, null, null, [], null, null, Lock, DateTimeOffset.UtcNow.AddSeconds(90), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
 
-    private static RepurposeRunContext Run(AgentRun? workflow = null, bool owner = false, string? source = null, ProjectCorpora? corpora = null) =>
-        new(workflow ?? Workflow(), Lock, owner, source ?? SourceText, "Closing faster", corpora,
+    private static RepurposeRunContext Run(AgentRun? workflow = null, bool owner = false, string? source = null, ProjectCorpora? corpora = null)
+    {
+        var run = workflow ?? Workflow();
+        return new(run, Lock, owner, owner, RunPieces.Of(run), source ?? SourceText, "Closing faster", corpora,
             [new Cta(CtaId, WorkspaceId, "Close review", "Offer a review of the close.", "https://site.test/review", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)]);
+    }
 
     internal static (RepurposeOrchestrator Orchestrator, RecordedStepLogs Logs) Build(RoutedModel model, RagLibraryToolsTests.FakeRag? rag = null)
     {
@@ -82,9 +93,9 @@ public class RepurposeOrchestratorTests
                 [new QuotableMoment("Reconcile every day, not every month.", null, null)]),
         };
         outputs.Article = RepurposingSchemas.Parse<ArticleOutput>(JsonDocument.Parse(ArticleJson).RootElement, "article_agent");
-        outputs.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(PostJson).RootElement, "linkedin_post_agent");
-        outputs.Carousel = RepurposingSchemas.Parse<CarouselOutput>(JsonDocument.Parse(CarouselJson).RootElement, "carousel_agent");
-        outputs.Script = RepurposingSchemas.Parse<ScriptOutput>(JsonDocument.Parse(ScriptJson).RootElement, "script_agent");
+        outputs.TextPosts = [new TextPostOutput(RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(PostJson).RootElement, "text_post_agent"), null)];
+        outputs.Carousels = [RepurposingSchemas.Parse<CarouselOutput>(JsonDocument.Parse(CarouselJson).RootElement, "carousel_agent")];
+        outputs.Scripts = [RepurposingSchemas.Parse<ScriptOutput>(JsonDocument.Parse(ScriptJson).RootElement, "script_agent")];
         return outputs;
     }
 
@@ -169,17 +180,17 @@ public class RepurposeOrchestratorTests
 
         var model = new RoutedModel()
             .On(RepurposeSpecialists.Orchestrator,
-                Turn(Delegate(RepurposeSpecialists.Post)),
+                Turn(Delegate(RepurposeSpecialists.TextPost)),
                 Turn(Delegate(RepurposeSpecialists.Article), Delegate(RepurposeSpecialists.Script)),
-                Turn(Delegate(RepurposeSpecialists.Post), Delegate(RepurposeSpecialists.Carousel)),
+                Turn(Delegate(RepurposeSpecialists.TextPost), Delegate(RepurposeSpecialists.Carousel)),
                 Submit(Done))
             .On(RepurposeSpecialists.Article, Submit(ArticleJson))
-            .On(RepurposeSpecialists.Script, Submit(ScriptJson))
-            .On(RepurposeSpecialists.Post, Together(PostJson))
-            .On(RepurposeSpecialists.Carousel, Together(CarouselJson));
+            .On(RepurposeSpecialists.Script, Submit(Scripts(ScriptJson)))
+            .On(RepurposeSpecialists.TextPost, Together(Posts(PostJson)))
+            .On(RepurposeSpecialists.Carousel, Together(Carousels(CarouselJson)));
         var (orchestrator, _) = Build(model);
         var outputs = Written();
-        outputs.Article = null; outputs.Post = null; outputs.Carousel = null; outputs.Script = null;
+        outputs.Article = null; outputs.TextPosts = null; outputs.Carousels = null; outputs.Scripts = null;
 
         await orchestrator.GenerateAsync(Run(), outputs, default);
 
@@ -188,8 +199,8 @@ public class RepurposeOrchestratorTests
         Assert.Contains("article written first", refused.Content, StringComparison.Ordinal);
         Assert.NotNull(outputs.Article);
         Assert.Equal(CtaId.ToString(), outputs.Article!.CtaId);
-        Assert.Equal(6, outputs.Carousel!.Slides.Count);
-        Assert.Contains("The close took 9 days.", model.Requests.First(r => r.Agent == RepurposeSpecialists.Post).Request.Messages.OfType<ToolTurnUserMessage>().Single().Text, StringComparison.Ordinal);
+        Assert.Equal(6, Assert.Single(outputs.Carousels!).Slides.Count);
+        Assert.Contains("The close took 9 days.", model.Requests.First(r => r.Agent == RepurposeSpecialists.TextPost).Request.Messages.OfType<ToolTurnUserMessage>().Single().Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -200,14 +211,14 @@ public class RepurposeOrchestratorTests
                 Turn(Delegate(RepurposeSpecialists.Script)),
                 Turn(Delegate(RepurposeSpecialists.Script)),
                 Submit(Done))
-            .On(RepurposeSpecialists.Script, Submit(ScriptJson));
+            .On(RepurposeSpecialists.Script, Submit(Scripts(ScriptJson)));
         var (orchestrator, _) = Build(model);
         var outputs = Written();
-        outputs.Article = null; outputs.Post = null; outputs.Carousel = null; outputs.Script = null;
+        outputs.Article = null; outputs.TextPosts = null; outputs.Carousels = null; outputs.Scripts = null;
 
         var failed = await Assert.ThrowsAsync<RepurposeStepException>(() => orchestrator.GenerateAsync(Run(), outputs, default));
 
-        Assert.Contains("the article, the LinkedIn post, the carousel", failed.Message, StringComparison.Ordinal);
+        Assert.Contains("the article, the text posts, the carousels", failed.Message, StringComparison.Ordinal);
         var second = model.Requests.Where(r => r.Agent == RepurposeSpecialists.Orchestrator).ElementAt(2).Request.Messages.OfType<ToolTurnResultMessage>().Last();
         Assert.True(second.IsError);
         Assert.Contains("already run", second.Content, StringComparison.Ordinal);
@@ -219,20 +230,20 @@ public class RepurposeOrchestratorTests
         var model = new RoutedModel().On(RepurposeSpecialists.Orchestrator, Submit(Done));
         var (orchestrator, _) = Build(model);
         var outputs = Written();
-        outputs.Article = null; outputs.Post = null; outputs.Carousel = null; outputs.Script = null;
+        outputs.Article = null; outputs.TextPosts = null; outputs.Carousels = null; outputs.Scripts = null;
 
         await Assert.ThrowsAsync<RepurposeStepException>(() =>
             orchestrator.GenerateAsync(Run(Workflow(AgentRunSourceTypes.RagProject, page: Guid.NewGuid()), owner: true), outputs, default));
 
         var offered = model.Requests.Single().Request.Tools.Select(t => t.Name).ToList();
         Assert.DoesNotContain("delegate-to_article_agent", offered);
-        Assert.Contains("delegate-to_linkedin_post_agent", offered);
+        Assert.Contains("delegate-to_text_post_agent", offered);
     }
 
     [Fact]
     public async Task More_than_twelve_delegations_fail_the_phase()
     {
-        var model = new RoutedModel().On(RepurposeSpecialists.Orchestrator, Turn(Enumerable.Repeat(Delegate(RepurposeSpecialists.Post), 13).ToArray()));
+        var model = new RoutedModel().On(RepurposeSpecialists.Orchestrator, Turn(Enumerable.Repeat(Delegate(RepurposeSpecialists.TextPost), 13).ToArray()));
         var (orchestrator, _) = Build(model);
         var outputs = Written();
         outputs.Article = null;
@@ -264,16 +275,16 @@ public class RepurposeOrchestratorTests
     {
         var model = new RoutedModel()
             .On(RepurposeSpecialists.Orchestrator,
-                Turn(Revise(RepurposeSpecialists.Post)),
+                Turn(Revise(RepurposeSpecialists.TextPost)),
                 Turn(Delegate(RepurposeSpecialists.ChannelQa)),
-                Turn(Revise(RepurposeSpecialists.Post)),
-                Turn(Revise(RepurposeSpecialists.Post)),
+                Turn(Revise(RepurposeSpecialists.TextPost)),
+                Turn(Revise(RepurposeSpecialists.TextPost)),
                 Submit(Done))
-            .On(RepurposeSpecialists.ChannelQa, Submit("""{"revisions":[{"agent":"linkedin_post_agent","instructions":"Replace the em dash with a full stop."}]}"""))
-            .On(RepurposeSpecialists.Post, Submit(PostJson));
+            .On(RepurposeSpecialists.ChannelQa, Submit("""{"revisions":[{"agent":"text_post_agent","instructions":"Replace the em dash with a full stop."}]}"""))
+            .On(RepurposeSpecialists.TextPost, Submit(Posts(PostJson)));
         var (orchestrator, logs) = Build(model);
         var outputs = Written();
-        outputs.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(BadPostJson).RootElement, "linkedin_post_agent");
+        outputs.TextPosts = [new TextPostOutput(RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(BadPostJson).RootElement, "text_post_agent"), null)];
 
         var outcome = await orchestrator.QaAsync(Run(), outputs, default);
 
@@ -282,10 +293,10 @@ public class RepurposeOrchestratorTests
         var orchestratorTurns = model.Requests.Where(r => r.Agent == RepurposeSpecialists.Orchestrator).Select(r => r.Request).ToList();
         Assert.Contains("channel_qa_agent write the revisions first", orchestratorTurns[1].Messages.OfType<ToolTurnResultMessage>().Last().Content, StringComparison.Ordinal);
         Assert.Contains("already revised once", orchestratorTurns[4].Messages.OfType<ToolTurnResultMessage>().Last().Content, StringComparison.Ordinal);
-        var revision = logs.Started.Single(s => s.AgentName == RepurposeSpecialists.Post);
+        var revision = logs.Started.Single(s => s.AgentName == RepurposeSpecialists.TextPost);
         Assert.Equal((short)2, revision.AttemptNumber);
         Assert.Equal("Replace the em dash with a full stop.", revision.QaCritique);
-        var revisionTurn = model.Requests.Single(r => r.Agent == RepurposeSpecialists.Post).Request;
+        var revisionTurn = model.Requests.Single(r => r.Agent == RepurposeSpecialists.TextPost).Request;
         Assert.Equal(["brief-check_figures", "brief-citation", "channel-measure_post", "result-submit"], revisionTurn.Tools.Select(t => t.Name).Order());
         Assert.Contains("—", revisionTurn.Messages.OfType<ToolTurnUserMessage>().Single().Text, StringComparison.Ordinal);
     }
@@ -294,12 +305,12 @@ public class RepurposeOrchestratorTests
     public async Task The_qa_agent_cannot_pass_what_the_judge_fails()
     {
         var model = new RoutedModel()
-            .On(RepurposeSpecialists.Orchestrator, Turn(Delegate(RepurposeSpecialists.ChannelQa)), Turn(Revise(RepurposeSpecialists.Post)), Submit(Done))
-            .On(RepurposeSpecialists.ChannelQa, Submit("""{"revisions":[{"agent":"linkedin_post_agent","instructions":"It is fine as it is."}]}"""))
-            .On(RepurposeSpecialists.Post, Submit(BadPostJson));
+            .On(RepurposeSpecialists.Orchestrator, Turn(Delegate(RepurposeSpecialists.ChannelQa)), Turn(Revise(RepurposeSpecialists.TextPost)), Submit(Done))
+            .On(RepurposeSpecialists.ChannelQa, Submit("""{"revisions":[{"agent":"text_post_agent","instructions":"It is fine as it is."}]}"""))
+            .On(RepurposeSpecialists.TextPost, Submit(Posts(BadPostJson)));
         var (orchestrator, logs) = Build(model);
         var outputs = Written();
-        outputs.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(BadPostJson).RootElement, "linkedin_post_agent");
+        outputs.TextPosts = [new TextPostOutput(RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(BadPostJson).RootElement, "text_post_agent"), null)];
 
         var outcome = await orchestrator.QaAsync(Run(), outputs, default);
 
@@ -315,11 +326,11 @@ public class RepurposeOrchestratorTests
         var model = new RoutedModel().On(RepurposeSpecialists.Orchestrator, Submit(Done));
         var (orchestrator, _) = Build(model);
         var outputs = Written();
-        outputs.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(BadPostJson).RootElement, "linkedin_post_agent");
+        outputs.TextPosts = [new TextPostOutput(RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(BadPostJson).RootElement, "text_post_agent"), null)];
 
         await orchestrator.QaAsync(Run(), outputs, default);
 
         var offered = model.Requests.Single().Request.Tools.Select(t => t.Name).Where(n => !n.StartsWith("qa-", StringComparison.Ordinal)).Order();
-        Assert.Equal(["delegate-to_channel_qa_agent", "result-submit", "revise-linkedin_post_agent"], offered);
+        Assert.Equal(["delegate-to_channel_qa_agent", "result-submit", "revise-text_post_agent"], offered);
     }
 }

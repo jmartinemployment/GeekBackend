@@ -48,6 +48,11 @@
     <EmbeddedResource Include="Assets\Fonts\Sora-Regular.ttf" LogicalName="GeekAPI.Assets.Fonts.Sora-Regular.ttf" />
     <!-- A social graphic's shapes, and Geek @ Your Spot's own white logo (geekatyourspot public/images). -->
     <EmbeddedResource Include="Assets\Graphics\*.svg" LogicalName="GeekAPI.Assets.Graphics.%(Filename)%(Extension)" />
+    <!--
+      The Robot (geekatyourspot public/images/robot-cartoon.jpg): every graphic's picture is made with it as the Image Generator's
+      reference image (Geek-Social-v2 plans/screens.md, Stage 2 item 3).
+    -->
+    <EmbeddedResource Include="Assets\Graphics\robot-cartoon.jpg" LogicalName="GeekAPI.Assets.Graphics.robot-cartoon.jpg" />
   </ItemGroup>
 
   <ItemGroup>

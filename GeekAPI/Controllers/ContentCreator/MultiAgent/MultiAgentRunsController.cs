@@ -38,6 +38,7 @@ public sealed class MultiAgentRunsController(
     ICtaStore ctas,
     RepurposeWorkflowStarter starter,
     CarouselPdfs carouselPdfs,
+    DrawnMedia drawnMedia,
     IAgentRunNotifier notifier,
     IMediaStaging staging) : ControllerBase
 {
@@ -131,7 +132,8 @@ public sealed class MultiAgentRunsController(
     }
 
     /// <summary>
-    /// Edits a draft. A post already scheduled from it keeps the copy it was scheduled with. When a carousel's slides change (or it has
+    /// Edits a draft. A post already scheduled from it keeps the copy it was scheduled with. A graphic's words, and an ad's, are not
+    /// edited: its files are drawn from them. Its link is code's and no edit carries one. When a carousel's slides change (or it has
     /// no PDF yet), a new PDF is drawn from them and staged before the edit is written (<see cref="CarouselPdfs"/>), and the edit names it;
     /// a PDF that cannot be drawn or put on the media server refuses the edit with the reason, and nothing is changed. After the edit,
     /// the new PDF is announced and the staging rule runs for the one it replaced.
@@ -145,13 +147,19 @@ public sealed class MultiAgentRunsController(
         var workspaceId = workspace!.Id;
         var command = new UpdateDraftCommand(edit.Title, edit.BodyText, edit.CarouselSlides, edit.Hashtags);
 
+        var current = await drafts.GetAsync(workspaceId, draftId, ct);
+        if (!current.IsSuccess) return Failure(this, current.Error, current.ErrorCode);
+        var draft = current.Value!;
+        // A graphic's file is drawn from its words, and an ad's files with its words: an edit that changes them is refused, here and by
+        // GeekRepository's own guard.
+        var title = string.IsNullOrWhiteSpace(edit.Title) ? null : edit.Title.Trim();
+        if (draft.PostType == PostTypes.Graphic && (title != draft.Title || edit.BodyText != draft.BodyText))
+            return Failure(this, PostTypes.GraphicWordsAreDrawn, StoreFailureCodes.InvalidRequest);
+
         Guid? drawn = null;
         Guid? replaced = null;
         if (edit.CarouselSlides is { ValueKind: JsonValueKind.Array } sent)
         {
-            var current = await drafts.GetAsync(workspaceId, draftId, ct);
-            if (!current.IsSuccess) return Failure(this, current.Error, current.ErrorCode);
-            var draft = current.Value!;
             if (draft.PostType == PostTypes.CarouselPdf
                 && (draft.MediaId is null || draft.CarouselSlides is not { } stored || !JsonElement.DeepEquals(stored, sent)))
             {
@@ -165,8 +173,8 @@ public sealed class MultiAgentRunsController(
                     return Failure(this, $"The carousel's slides do not read as slides ({ex.Message}).", StoreFailureCodes.InvalidRequest);
                 }
 
-                var title = !string.IsNullOrWhiteSpace(edit.Title) ? edit.Title.Trim() : slides.FirstOrDefault()?.Heading ?? "";
-                var staged = await carouselPdfs.StageAsync(workspaceId, draft.RunId, title, slides, ct);
+                var deckTitle = title ?? slides.FirstOrDefault()?.Heading ?? "";
+                var staged = await carouselPdfs.StageAsync(workspaceId, draft.RunId, deckTitle, slides, ct);
                 if (!staged.IsSuccess) return Failure(this, staged.Error, staged.ErrorCode);
                 (drawn, replaced) = (staged.Value, draft.MediaId);
                 command = command with { PdfMediaId = drawn };
@@ -238,6 +246,26 @@ public sealed class MultiAgentRunsController(
         var pdf = await carouselPdfs.ReadAsync(workspace.Id, mediaId, ct);
         if (!pdf.IsSuccess) return Failure(this, $"The carousel's PDF could not be read from the media server: {pdf.Error}", pdf.ErrorCode);
         return File(pdf.Value!, CarouselPdfs.ContentType, $"carousel-{draftId:N}.pdf");
+    }
+
+    /// <summary>
+    /// A graphic draft's file: the JPEG its draft names (one size of one graphic, for a social place or an ad), as the media server holds
+    /// it, the very bytes its post will send. Nothing is drawn here. 400 for a draft that is not a graphic; 404 for a file no longer on the
+    /// media server; a server that cannot be reached is answered as such.
+    /// </summary>
+    [HttpGet("drafts/{draftId:guid}/graphic.jpg")]
+    public async Task<IActionResult> GraphicJpeg(Guid draftId, CancellationToken ct)
+    {
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+        var draft = await drafts.GetAsync(workspace!.Id, draftId, ct);
+        if (!draft.IsSuccess) return Failure(this, draft.Error, draft.ErrorCode);
+        if (draft.Value!.PostType != PostTypes.Graphic) return Failure(this, "That draft is not a graphic.", StoreFailureCodes.InvalidRequest);
+        if (draft.Value.MediaId is not { } mediaId) return Failure(this, "This graphic names no file on the media server.", StoreFailureCodes.NotFound);
+
+        var jpeg = await drawnMedia.ReadAsync(workspace.Id, mediaId, MediaFileKinds.Image, ct);
+        if (!jpeg.IsSuccess) return Failure(this, $"The graphic could not be read from the media server: {jpeg.Error}", jpeg.ErrorCode);
+        return File(jpeg.Value!, RunGraphics.ContentType, $"graphic-{draftId:N}.jpg");
     }
 
     // ----- CTA library -----

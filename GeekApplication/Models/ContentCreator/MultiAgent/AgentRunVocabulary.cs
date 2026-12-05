@@ -1,3 +1,5 @@
+using GeekApplication.Models.Publishing;
+
 namespace GeekApplication.Models.ContentCreator.MultiAgent;
 
 /// <summary>
@@ -24,6 +26,79 @@ public static class AgentRunSourceTypes
     public const string Text = "text";
 
     public static readonly IReadOnlyList<string> All = [RagProject, Video, Text];
+}
+
+/// <summary>
+/// The short pieces a run is asked to make, each with a count (Geek-Social-v2 plans/screens.md, Stage 2 item 1). There is no image and
+/// no ad: a picture is made for a graphic, and a graphic sent to Meta ads or Google ads is the ad. Emails come with Stage 5. A count is
+/// <see cref="MinCount"/> to <see cref="MaxCount"/>: each writer hands in its whole count in one reply, held to its output limit, so ten
+/// text posts, ten graphics and ten carousels are the most one run makes.
+/// </summary>
+public static class AgentRunPieceKinds
+{
+    public const string TextPost = "text_post";
+    public const string Graphic = "graphic";
+    public const string Carousel = "carousel";
+    public const string VideoScript = "video_script";
+
+    /// <summary>Shorts cut from the run's video; only a run that starts from a video makes them.</summary>
+    public const string ShortVideo = "short_video";
+
+    public static readonly IReadOnlyList<string> All = [TextPost, Graphic, Carousel, VideoScript, ShortVideo];
+
+    public const int MinCount = 1;
+    public const int MaxCount = 10;
+}
+
+/// <summary>
+/// Where a run's pieces go, chosen apart from what is made: the networks a post is sent to, and the two ad places whose drafts are
+/// copied out. Each place is the draft's platform of the same name (<see cref="PostPlatforms"/>). Email is Stage 5's.
+/// </summary>
+public static class AgentRunPlaces
+{
+    public const string LinkedIn = PostPlatforms.LinkedIn;
+    public const string Facebook = PostPlatforms.Facebook;
+    public const string Instagram = PostPlatforms.Instagram;
+    public const string YouTube = PostPlatforms.YouTube;
+    public const string MetaAds = PostPlatforms.MetaAds;
+    public const string GoogleAds = PostPlatforms.GoogleAds;
+
+    public static readonly IReadOnlyList<string> All = [LinkedIn, Facebook, Instagram, YouTube, MetaAds, GoogleAds];
+
+    /// <summary>The places a graphic is a social post on, each with its caption; on the ad places it is the ad.</summary>
+    public static readonly IReadOnlyList<string> Social = [LinkedIn, Facebook, Instagram];
+
+    public static readonly IReadOnlyList<string> Ads = [MetaAds, GoogleAds];
+
+    /// <summary>
+    /// The places that take a kind, in this list's order: a text post on LinkedIn and Facebook; a graphic on LinkedIn, Facebook,
+    /// Instagram, Meta ads and Google ads; a carousel on LinkedIn only, as a PDF; a Short on YouTube, Facebook and Instagram (Reels); and
+    /// a video script nowhere, since it is copied out to record.
+    /// </summary>
+    public static IReadOnlyList<string> Taking(string kind) => kind switch
+    {
+        AgentRunPieceKinds.TextPost => [LinkedIn, Facebook],
+        AgentRunPieceKinds.Graphic => [LinkedIn, Facebook, Instagram, MetaAds, GoogleAds],
+        AgentRunPieceKinds.Carousel => [LinkedIn],
+        AgentRunPieceKinds.ShortVideo => [Facebook, Instagram, YouTube],
+        AgentRunPieceKinds.VideoScript => [],
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a kind of piece."),
+    };
+
+    /// <summary>Whether <paramref name="place"/> takes <paramref name="kind"/>.</summary>
+    public static bool Takes(string place, string kind) => Taking(kind).Contains(place);
+
+    /// <summary>The name a place is shown by, as the screens and the refusals name it.</summary>
+    public static string NameOf(string place) => place switch
+    {
+        LinkedIn => "LinkedIn",
+        Facebook => "Facebook",
+        Instagram => "Instagram",
+        YouTube => "YouTube",
+        MetaAds => "Meta ads",
+        GoogleAds => "Google ads",
+        _ => place,
+    };
 }
 
 /// <summary>

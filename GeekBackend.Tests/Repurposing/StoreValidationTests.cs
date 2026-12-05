@@ -224,7 +224,17 @@ public sealed class StoreValidationTests
     public static TheoryData<NewAgentRunDraft> BadDrafts => new()
     {
         Post(PostPlatforms.YouTube, PostTypes.Article),
-        Post(PostPlatforms.Facebook, PostTypes.AuthorityPost),
+        Post(PostPlatforms.Instagram, PostTypes.AuthorityPost),
+        Post(PostPlatforms.MetaAds, PostTypes.AuthorityPost),
+        Post(PostPlatforms.Facebook, PostTypes.CarouselPdf, media: Media, slides: EmptyArray),
+        Post(PostPlatforms.Facebook, PostTypes.AuthorityPost, tags: "[\"one\",\"two\",\"three\"]"),
+        Post(PostPlatforms.LinkedIn, PostTypes.Graphic),
+        Post(PostPlatforms.YouTube, PostTypes.Graphic, media: Media),
+        Post(PostPlatforms.Instagram, PostTypes.Graphic, media: Media, tags: "[\"one\",\"two\",\"three\"]"),
+        Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost) with { LinkUrl = "ftp://site.test/close" },
+        Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost) with { LinkUrl = "https://site.test/a page" },
+        Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost) with { LinkUrl = "/close-faster" },
+        Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost) with { LinkUrl = "https://site.test/" + new string('a', 2031) },
         Post(PostPlatforms.LinkedIn, PostTypes.ShortVideo, media: Media),
         Post(PostPlatforms.LinkedIn, PostTypes.ShortScript),
         Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf),
@@ -249,6 +259,19 @@ public sealed class StoreValidationTests
         AssertInvalid(Workflows().CompleteWithDraftsAsync(Workflow, new CompleteAgentRunCommand(Lock, [post])));
 
     [Fact]
+    public void A_text_post_for_facebook_and_a_graphic_for_each_place_with_their_links_are_drafts()
+    {
+        Assert.Null(AgentRunDraftRepository.NewDraftProblem(Post(PostPlatforms.Facebook, PostTypes.AuthorityPost) with { LinkUrl = "https://site.test/close" }));
+        foreach (var place in new[] { PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.Instagram, PostPlatforms.MetaAds, PostPlatforms.GoogleAds })
+            Assert.Null(AgentRunDraftRepository.NewDraftProblem(Post(place, PostTypes.Graphic, media: Media) with { LinkUrl = "https://site.test/close" }));
+        Assert.Equal("Only a LinkedIn post has hashtags.",
+            AgentRunDraftRepository.NewDraftProblem(Post(PostPlatforms.Facebook, PostTypes.AuthorityPost, tags: "[\"one\",\"two\",\"three\"]")));
+        Assert.Equal("A graphic names its file on the media server.", AgentRunDraftRepository.NewDraftProblem(Post(PostPlatforms.LinkedIn, PostTypes.Graphic)));
+        Assert.Equal("A link is an absolute http or https address.",
+            AgentRunDraftRepository.NewDraftProblem(Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost) with { LinkUrl = "ftp://site.test/close" }));
+    }
+
+    [Fact]
     public Task A_workflow_completes_with_at_least_one_draft() =>
         AssertInvalid(Workflows().CompleteWithDraftsAsync(Workflow, new CompleteAgentRunCommand(Lock, [])));
 
@@ -264,6 +287,15 @@ public sealed class StoreValidationTests
         Assert.True(PostTypes.Fits(PostTypes.ShortVideo, PostPlatforms.Instagram));
         Assert.False(PostTypes.Fits(PostTypes.ShortVideo, PostPlatforms.LinkedIn));
         Assert.False(PostTypes.Fits(PostTypes.Article, PostPlatforms.YouTube));
+        Assert.True(PostTypes.Fits(PostTypes.AuthorityPost, PostPlatforms.Facebook));
+        Assert.False(PostTypes.Fits(PostTypes.AuthorityPost, PostPlatforms.Instagram));
+        Assert.Equal(
+            [PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.Instagram, PostPlatforms.MetaAds, PostPlatforms.GoogleAds],
+            PostPlatforms.All.Where(place => PostTypes.Fits(PostTypes.Graphic, place)).OrderBy(place => Array.IndexOf(
+                [PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.Instagram, PostPlatforms.MetaAds, PostPlatforms.GoogleAds], place)));
+        Assert.True(PostTypes.TakesHashtags(PostTypes.AuthorityPost, PostPlatforms.LinkedIn));
+        Assert.False(PostTypes.TakesHashtags(PostTypes.AuthorityPost, PostPlatforms.Facebook));
+        Assert.False(PostTypes.TakesHashtags(PostTypes.Graphic, PostPlatforms.LinkedIn));
     }
 
     // ----- Media -----
@@ -351,6 +383,34 @@ public sealed class StoreValidationTests
         await AssertInvalid(Drafts().DeleteAsync(Workspace, Guid.Empty));
         await AssertInvalid(Drafts().GetAsync(Guid.Empty, Guid.NewGuid()));
         await AssertInvalid(Drafts().ListAsync(Workspace, 0));
+    }
+
+    // ----- A project's mark -----
+
+    private static ProjectMarkRepository Marks() => new(new NoDatabase(), NullLogger<ProjectMarkRepository>.Instance);
+
+    [Fact]
+    public async Task A_mark_is_a_picture_of_a_kept_type_within_its_size_with_the_prompt_it_was_made_from()
+    {
+        SaveProjectMarkCommand[] bad =
+        [
+            new([], "image/webp", "A wordmark."),
+            new(new byte[ProjectMarkLimits.MaxImageBytes + 1], "image/webp", "A wordmark."),
+            new([1, 2, 3], "image/gif", "A wordmark."),
+            new([1, 2, 3], "image/webp", "  "),
+            new([1, 2, 3], "image/webp", new string('p', ProjectMarkLimits.MaxPromptCharacters + 1)),
+            new([1, 2, 3], "image/webp", "nul\0inside"),
+        ];
+        foreach (var command in bad) await AssertInvalid(Marks().SaveAsync(Workspace, Guid.NewGuid(), command));
+        Assert.Null(ProjectMarkLimits.Problem(new SaveProjectMarkCommand([1, 2, 3], "image/webp", "A wordmark.")));
+    }
+
+    [Fact]
+    public async Task A_mark_is_read_and_kept_by_its_workspace_and_project()
+    {
+        await AssertInvalid(Marks().GetAsync(Guid.Empty, Guid.NewGuid()));
+        await AssertInvalid(Marks().GetAsync(Workspace, Guid.Empty));
+        await AssertInvalid(Marks().SaveAsync(Guid.Empty, Guid.NewGuid(), new SaveProjectMarkCommand([1], "image/webp", "A wordmark.")));
     }
 
     // ----- Posts -----
@@ -464,6 +524,12 @@ public sealed class StoreValidationTests
         LinkedInPost() with { PostType = PostTypes.CarouselPdf, CarouselSlides = EmptyArray },
         LinkedInPost() with { Hashtags = AString },
         LinkedInPost() with { MediaId = Guid.Empty },
+        LinkedInPost() with { Platform = PostPlatforms.Instagram },
+        LinkedInPost() with { Platform = PostPlatforms.Facebook, Hashtags = JsonDocument.Parse("[\"one\",\"two\",\"three\"]").RootElement },
+        LinkedInPost() with { PostType = PostTypes.Graphic },
+        LinkedInPost() with { PostType = PostTypes.Graphic, Platform = PostPlatforms.MetaAds, MediaId = Media },
+        LinkedInPost() with { PostType = PostTypes.Graphic, Platform = PostPlatforms.GoogleAds, MediaId = Media },
+        LinkedInPost() with { LinkUrl = "javascript:alert(1)" },
         Short(new YouTubeSettings(YouTubePrivacies.Public, false, false)) with { MediaId = null },
     };
 
@@ -480,7 +546,16 @@ public sealed class StoreValidationTests
     {
         Assert.Null(PostRepository.NewPostProblem(LinkedInPost()));
         Assert.Null(PostRepository.NewPostProblem(Short(new YouTubeSettings(YouTubePrivacies.Public, false, false))));
+        Assert.Null(PostRepository.NewPostProblem(LinkedInPost() with { Platform = PostPlatforms.Facebook, LinkUrl = "https://site.test/close" }));
+        foreach (var place in new[] { PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.Instagram })
+            Assert.Null(PostRepository.NewPostProblem(LinkedInPost() with { Platform = place, PostType = PostTypes.Graphic, MediaId = Media, LinkUrl = "https://site.test/close" }));
     }
+
+    [Theory]
+    [InlineData(PostPlatforms.MetaAds, "An ad for Meta is not posted: copy its words and its files into Meta Ads Manager.")]
+    [InlineData(PostPlatforms.GoogleAds, "An ad for Google is not posted: copy its words and its files into Google Ads.")]
+    public void An_ad_is_never_a_post_and_the_refusal_says_where_it_is_copied(string place, string refusal) =>
+        Assert.Equal(refusal, PostRepository.NewPostProblem(LinkedInPost() with { Platform = place, PostType = PostTypes.Graphic, MediaId = Media }));
 
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 

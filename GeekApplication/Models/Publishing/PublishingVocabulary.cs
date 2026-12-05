@@ -59,15 +59,58 @@ public static class SocialAccountStatuses
     public static readonly IReadOnlyList<string> All = [Connected, NeedsReconnect];
 }
 
-/// <summary>The network a draft is written for and a post goes to.</summary>
+/// <summary>
+/// The place a draft is written for, and the network a post goes to. Meta ads and Google ads are places a draft is written for only:
+/// an ad is copied into Meta Ads Manager or Google Ads by hand, so no post is ever one (<see cref="Posted"/>).
+/// </summary>
 public static class PostPlatforms
 {
     public const string LinkedIn = "linkedin";
     public const string YouTube = "youtube";
     public const string Facebook = "facebook";
     public const string Instagram = "instagram";
+    public const string MetaAds = "meta_ads";
+    public const string GoogleAds = "google_ads";
 
-    public static readonly IReadOnlyList<string> All = [LinkedIn, YouTube, Facebook, Instagram];
+    /// <summary>Every place a draft may be written for.</summary>
+    public static readonly IReadOnlyList<string> All = [LinkedIn, YouTube, Facebook, Instagram, MetaAds, GoogleAds];
+
+    /// <summary>The networks a post goes to: every place but the two ad places.</summary>
+    public static readonly IReadOnlyList<string> Posted = [LinkedIn, YouTube, Facebook, Instagram];
+
+    /// <summary>The ad places, whose drafts are copied out and never scheduled.</summary>
+    public static readonly IReadOnlyList<string> Ads = [MetaAds, GoogleAds];
+
+    /// <summary>Why a draft for <paramref name="platform"/> is not scheduled, in the words the planner shows; null when it may be.</summary>
+    public static string? CopiedOut(string platform) => platform switch
+    {
+        MetaAds => "An ad for Meta is not posted: copy its words and its files into Meta Ads Manager.",
+        GoogleAds => "An ad for Google is not posted: copy its words and its files into Google Ads.",
+        _ => null,
+    };
+}
+
+/// <summary>
+/// The one link a draft or a post carries, set by code and kept apart from its words as its tags are: the page a run's short pieces
+/// point to, or the CTA an ad points to. An absolute http or https address of at most <see cref="MaxCharacters"/>, as the columns' own
+/// check holds it.
+/// </summary>
+public static class PostLinks
+{
+    public const int MaxCharacters = 2048;
+
+    /// <summary>Why <paramref name="link"/> cannot be a piece's link, or null when it can (or when there is none).</summary>
+    public static string? Problem(string? link)
+    {
+        if (link is null) return null;
+        if (link.Length > MaxCharacters) return $"A link is at most {MaxCharacters} characters.";
+        if (link.Any(char.IsWhiteSpace) || link.Any(char.IsControl)) return "A link holds no spaces or control characters.";
+        if (!Uri.TryCreate(link, UriKind.Absolute, out var address) || (address.Scheme != Uri.UriSchemeHttp && address.Scheme != Uri.UriSchemeHttps)
+            || string.IsNullOrEmpty(address.Host)
+            || !(link.StartsWith("http://", StringComparison.Ordinal) || link.StartsWith("https://", StringComparison.Ordinal)))
+            return "A link is an absolute http or https address.";
+        return null;
+    }
 }
 
 /// <summary>
@@ -101,21 +144,32 @@ public static class PostHashtags
     }
 }
 
-/// <summary>What a draft is, the networks each kind may be written for, and which kinds become posts.</summary>
+/// <summary>What a draft is, the places each kind may be written for, and which kinds become posts.</summary>
 public static class PostTypes
 {
     /// <summary>The long-form article. LinkedIn has no public API for articles, so it is copied, never published.</summary>
     public const string Article = "article";
+
+    /// <summary>A text post: its words, with its link and (on LinkedIn only) its tags kept apart from them.</summary>
     public const string AuthorityPost = "authority_post";
     public const string CarouselPdf = "carousel_pdf";
     public const string ShortVideo = "short_video";
     /// <summary>A talking-head script to record; the recording is uploaded and starts a video run.</summary>
     public const string ShortScript = "short_script";
 
-    public static readonly IReadOnlyList<string> All = [Article, AuthorityPost, CarouselPdf, ShortVideo, ShortScript];
+    /// <summary>
+    /// A graphic: one drawn file (<c>media_id</c>) and its caption. On Meta ads and Google ads it is the ad, one draft per size, its
+    /// words laid out to copy.
+    /// </summary>
+    public const string Graphic = "graphic";
 
-    /// <summary>The kinds that are sent to a network, the only kinds a post is. An article and a video script stay drafts.</summary>
-    public static readonly IReadOnlyList<string> Publishable = [AuthorityPost, CarouselPdf, ShortVideo];
+    public static readonly IReadOnlyList<string> All = [Article, AuthorityPost, CarouselPdf, ShortVideo, ShortScript, Graphic];
+
+    /// <summary>
+    /// The kinds that are sent to a network, the only kinds a post is. An article and a video script stay drafts, as does a graphic on
+    /// an ad place (<see cref="PostPlatforms.Posted"/>).
+    /// </summary>
+    public static readonly IReadOnlyList<string> Publishable = [AuthorityPost, CarouselPdf, ShortVideo, Graphic];
 
     /// <summary>How far ahead a Reel is scheduled at least: Meta is asked to fetch and prepare it this long before its time.</summary>
     public static readonly TimeSpan ReelLead = TimeSpan.FromMinutes(30);
@@ -128,14 +182,29 @@ public static class PostTypes
     public static bool IsYouTubeShort(string postType, string platform) =>
         postType == ShortVideo && platform == PostPlatforms.YouTube;
 
-    /// <summary>Whether a draft of <paramref name="postType"/> may be written for <paramref name="platform"/>. The migration checks the same pairs.</summary>
+    /// <summary>
+    /// Whether a draft of <paramref name="postType"/> may be written for <paramref name="platform"/>: the places a run's kinds go to
+    /// (<c>AgentRunPlaces.Taking</c>), with the article on LinkedIn and the script kept under YouTube as they always were. The
+    /// migration checks the same pairs.
+    /// </summary>
     public static bool Fits(string postType, string platform) => postType switch
     {
-        Article or AuthorityPost or CarouselPdf => platform == PostPlatforms.LinkedIn,
+        Article or CarouselPdf => platform == PostPlatforms.LinkedIn,
+        AuthorityPost => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook,
         ShortScript => platform == PostPlatforms.YouTube,
         ShortVideo => platform is PostPlatforms.YouTube or PostPlatforms.Facebook or PostPlatforms.Instagram,
+        Graphic => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.MetaAds or PostPlatforms.GoogleAds,
         _ => false,
     };
+
+    /// <summary>Whether a draft of <paramref name="postType"/> for <paramref name="platform"/> carries tags: a LinkedIn text post alone.</summary>
+    public static bool TakesHashtags(string postType, string platform) => postType == AuthorityPost && platform == PostPlatforms.LinkedIn;
+
+    /// <summary>Why a graphic's words, or an ad's, are not edited: the files are drawn from them, and the words go with the files.</summary>
+    public const string GraphicWordsAreDrawn = "A graphic's words, and an ad's, go with the files drawn from them, so they are not edited.";
+
+    /// <summary>Whether a draft of <paramref name="postType"/> names its file on the media server, which it must.</summary>
+    public static bool NamesItsFile(string postType) => postType is ShortVideo or CarouselPdf or Graphic;
 }
 
 /// <summary>Who can see a YouTube Short (videos.insert <c>status.privacyStatus</c>). The person chooses; nothing is assumed.</summary>

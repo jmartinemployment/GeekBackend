@@ -5,6 +5,7 @@ using GeekAPI.Services.Publishing;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.ContentCreator.MultiAgent.Tools;
+using GeekAPI.Services.Social.Graphics;
 using GeekAPI.Services.Workflow.Domain.Enums;
 using GeekAPI.Services.Workflow.Providers;
 using GeekApplication.Interfaces.ContentCreator;
@@ -48,7 +49,10 @@ public class RepurposeWorkerTests
         public List<ReleaseAgentRunCommand> Releases { get; } = [];
         public CompleteAgentRunCommand? Completed { get; private set; }
 
-        /// <summary>The media records the completion's one write marks a carousel's PDF stored in, as the repository's transaction does.</summary>
+        /// <summary>
+        /// The media records the completion's one write marks each drawn file stored in (a carousel's PDF, a graphic's picture, once each
+        /// however many drafts name it), as the repository's transaction does.
+        /// </summary>
         public StagedFiles Staged { get; init; } = new();
         public string? CompleteRefusal { get; init; }
         public Action<string>? Timeline { get; init; }
@@ -95,21 +99,29 @@ public class RepurposeWorkerTests
         {
             Timeline?.Invoke("complete");
             if (CompleteRefusal is { } refusal) return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Failure("Refused.", refusal));
-            foreach (var pdf in command.Drafts.Where(d => d.PostType == PostTypes.CarouselPdf).Select(d => d.MediaId))
+            var marked = new HashSet<Guid>();
+            foreach (var draft in command.Drafts.Where(d => d.PostType is PostTypes.CarouselPdf or PostTypes.Graphic))
             {
-                if (pdf is not { } named || !Staged.MarkDrawnStored(Workflow.WorkspaceId, named, runId))
-                    return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Failure("The carousel's PDF is not waiting for its draft.", StoreFailureCodes.Conflict));
+                var kind = draft.PostType == PostTypes.CarouselPdf ? MediaFileKinds.Pdf : MediaFileKinds.Image;
+                if (draft.MediaId is not { } named
+                    || (marked.Add(named) && !Staged.MarkDrawnStored(Workflow.WorkspaceId, named, runId, kind)))
+                    return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Failure("A drawn file is not waiting for its draft.", StoreFailureCodes.Conflict));
             }
 
             Completed = command;
             return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Success(command.Drafts.Select(d => new AgentRunDraft(
                 Guid.NewGuid(), Workflow.WorkspaceId, runId, Workflow.Method, d.Platform, d.PostType, d.Title, d.BodyText, d.MediaId, d.CarouselSlides,
-                d.Hashtags, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)).ToList()));
+                d.Hashtags, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, d.LinkUrl)).ToList()));
         }
 
         public Task<Result<AgentRun>> CreateAsync(Guid workspaceId, CreateAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<AgentRun>> GetAsync(Guid workspaceId, Guid runId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<AgentRun>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
+        /// <summary>The workspace's other runs, listed with this one as GeekRepository lists a workspace's runs.</summary>
+        public List<AgentRun> Others { get; init; } = [];
+
+        public Task<Result<IReadOnlyList<AgentRun>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<AgentRun>>.Success(Others.Append(Workflow).Where(r => r.WorkspaceId == workspaceId).OrderByDescending(r => r.CreatedAt).Take(limit).ToList()));
+
         public Task<Result<IReadOnlyList<RecoverableAgentRun>>> ListRecoverableAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<VpsWait>>> ListVpsWaitsAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<AgentRun>> ExpireVpsWaitAsync(Guid runId, ExpireVpsWaitCommand command, CancellationToken ct = default) => throw new NotSupportedException();
@@ -206,22 +218,25 @@ public class RepurposeWorkerTests
     private static AgentRun TextWorkflow(string step, RepurposeOutputs? stored = null) => new(
         Guid.NewGuid(), WorkspaceId, AgentRunMethods.Repurpose, AgentRunSourceTypes.Text, null, null, null, null, SourceText, "Closing faster",
         AgentRunStatuses.Queued, step,
-        stored?.Brief is null ? null : stored.BriefJson(), stored?.Post is null ? null : stored.EditorialJson(), stored?.Script is null ? null : stored.VideoJson(),
+        stored?.Brief is null ? null : stored.BriefJson(), stored?.TextPosts is null ? null : stored.EditorialJson(), stored?.Scripts is null ? null : stored.VideoJson(),
         null, [], null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null);
 
     private static readonly RepurposeWorkerSettings Settings = new(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1);
 
     private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(
         Store store, RoutedModel model, GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient? media = null, TimeProvider? clock = null, Stops? stops = null,
-        StagingServer? pdfServer = null, IGccOwnProjectRepository? projects = null, bool ragOwner = true, bool demo = false)
+        StagingServer? pdfServer = null, IGccOwnProjectRepository? projects = null, bool ragOwner = true, bool demo = false,
+        ImageGeneratorServer? images = null, KeptMarks? marks = null, PublishedPages? pages = null)
     {
         var (orchestrator, _) = Build(model);
         var notices = new Notices();
+        var drawn = CarouselPdfKit.Drawn(store.Staged, pdfServer ?? new StagingServer());
         var processor = new RepurposeWorkflowProcessor(
             store, new Workspaces(demo), new Ctas(), RepurposingRagAccess.From(_ => ragOwner ? Owner.ToString() : null), projects ?? new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), new StagingCalls(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
-            new StagingCalls(), CarouselPdfKit.Pdfs(store.Staged, pdfServer ?? new StagingServer()), Settings, clock ?? TimeProvider.System, stops ?? new Stops(),
+            new StagingCalls(), CarouselPdfKit.Pdfs(drawn), GraphicsKit.Graphics(drawn, images, marks), drawn, pages ?? new PublishedPages(),
+            Settings, clock ?? TimeProvider.System, stops ?? new Stops(),
             NullLogger<RepurposeWorkflowProcessor>.Instance);
         notices.Timeline = store.Timeline;
         return (processor, notices);
@@ -234,13 +249,13 @@ public class RepurposeWorkerTests
             .On(RepurposeSpecialists.Orchestrator,
                 RoutedModel.Turn(Delegate(RepurposeSpecialists.SourceBrief)), RoutedModel.Submit(Done),
                 RoutedModel.Turn(Delegate(RepurposeSpecialists.Article), Delegate(RepurposeSpecialists.Script)),
-                RoutedModel.Turn(Delegate(RepurposeSpecialists.Post), Delegate(RepurposeSpecialists.Carousel)),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.TextPost), Delegate(RepurposeSpecialists.Carousel)),
                 RoutedModel.Submit(Done))
             .On(RepurposeSpecialists.SourceBrief, RoutedModel.Submit(TextBrief))
             .On(RepurposeSpecialists.Article, RoutedModel.Submit(ArticleJson))
-            .On(RepurposeSpecialists.Script, RoutedModel.Submit(ScriptJson))
-            .On(RepurposeSpecialists.Post, RoutedModel.Submit(PostJson))
-            .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(CarouselJson));
+            .On(RepurposeSpecialists.Script, RoutedModel.Submit(Scripts(ScriptJson)))
+            .On(RepurposeSpecialists.TextPost, RoutedModel.Submit(Posts(PostJson)))
+            .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(Carousels(CarouselJson)));
         var store = new Store(TextWorkflow(AgentRunSteps.IngestionAgent));
         var (processor, notices) = Processor(store, model);
 
@@ -303,16 +318,16 @@ public class RepurposeWorkerTests
             .On(RepurposeSpecialists.Orchestrator,
                 RoutedModel.Turn(Delegate(RepurposeSpecialists.RagBrief)), RoutedModel.Submit(Done),
                 RoutedModel.Turn(Delegate(RepurposeSpecialists.Article), Delegate(RepurposeSpecialists.Script)),
-                RoutedModel.Turn(Delegate(RepurposeSpecialists.Post), Delegate(RepurposeSpecialists.Carousel)),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.TextPost), Delegate(RepurposeSpecialists.Carousel)),
                 RoutedModel.Submit(Done))
             .On(RepurposeSpecialists.RagBrief,
                 RoutedModel.Turn(("rag-search_passages", """{"need":"closing faster","corpus":"site"}""")),
                 RoutedModel.Turn(("rag-verify_quotes", """{"quotes":[{"pageId":"p-1","quote":"Daily matching cut the close to 4 days."}]}""")),
                 RoutedModel.Submit(RagBriefJson))
             .On(RepurposeSpecialists.Article, RoutedModel.Submit(ArticleJson))
-            .On(RepurposeSpecialists.Script, RoutedModel.Submit(ScriptJson))
-            .On(RepurposeSpecialists.Post, RoutedModel.Submit(PostJson))
-            .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(CarouselJson));
+            .On(RepurposeSpecialists.Script, RoutedModel.Submit(Scripts(ScriptJson)))
+            .On(RepurposeSpecialists.TextPost, RoutedModel.Submit(Posts(PostJson)))
+            .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(Carousels(CarouselJson)));
         var store = new Store(ProjectWorkflow());
         var (processor, _) = Processor(store, model, projects: new OneProject(ProjectBriefTests.Finished));
 
@@ -326,7 +341,7 @@ public class RepurposeWorkerTests
         {
             (RepurposeSpecialists.RagBrief, "Cover these in your own prose"),
             (RepurposeSpecialists.Article, "Cover these in your own prose"),
-            (RepurposeSpecialists.Post, "This piece is short"),
+            (RepurposeSpecialists.TextPost, "This piece is short"),
             (RepurposeSpecialists.Carousel, "A slide is a few short lines"),
             (RepurposeSpecialists.Script, "This piece is short"),
         })
@@ -467,7 +482,7 @@ public class RepurposeWorkerTests
     public async Task A_carousel_pdf_that_cannot_be_drawn_fails_the_step_before_anything_is_recorded()
     {
         var written = Written();
-        written.Carousel = written.Carousel! with { Slides = [] };
+        written.Carousels = [written.Carousels![0] with { Slides = [] }];
         var server = new StagingServer();
         var store = new Store(TextWorkflow(AgentRunSteps.PlannerInsertion, written));
         var (processor, notices) = Processor(store, new RoutedModel(), pdfServer: server);
@@ -507,7 +522,7 @@ public class RepurposeWorkerTests
         stored.Cta = new ChosenCta(CtaId.ToString(), "Book the close review", "https://site.test/review");
         var workflow = TextWorkflow(AgentRunSteps.PlannerInsertion, stored);
 
-        var posts = RepurposeWorkflowProcessor.DraftsOf(workflow, RepurposeOutputs.From(workflow), Guid.NewGuid());
+        var posts = RepurposeWorkflowProcessor.DraftsOf(workflow, RepurposeOutputs.From(workflow), RunPieces.Of(workflow), [Guid.NewGuid()], []);
 
         Assert.EndsWith("Book the close review", posts[0].BodyText, StringComparison.Ordinal);
     }
@@ -516,11 +531,11 @@ public class RepurposeWorkerTests
     public async Task Pieces_still_failing_after_their_revision_fail_the_workflow_at_qa_with_the_rules_they_broke()
     {
         var stored = Written();
-        stored.Post = RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(BadPostJson).RootElement, "linkedin_post_agent");
+        stored.TextPosts = [new TextPostOutput(RepurposingSchemas.Parse<LinkedInPostOutput>(JsonDocument.Parse(BadPostJson).RootElement, "text_post_agent"), null)];
         var model = new RoutedModel()
-            .On(RepurposeSpecialists.Orchestrator, RoutedModel.Turn(Delegate(RepurposeSpecialists.ChannelQa)), RoutedModel.Turn(Revise(RepurposeSpecialists.Post)), RoutedModel.Submit(Done))
-            .On(RepurposeSpecialists.ChannelQa, RoutedModel.Submit("""{"revisions":[{"agent":"linkedin_post_agent","instructions":"Use a full stop."}]}"""))
-            .On(RepurposeSpecialists.Post, RoutedModel.Submit(BadPostJson));
+            .On(RepurposeSpecialists.Orchestrator, RoutedModel.Turn(Delegate(RepurposeSpecialists.ChannelQa)), RoutedModel.Turn(Revise(RepurposeSpecialists.TextPost)), RoutedModel.Submit(Done))
+            .On(RepurposeSpecialists.ChannelQa, RoutedModel.Submit("""{"revisions":[{"agent":"text_post_agent","instructions":"Use a full stop."}]}"""))
+            .On(RepurposeSpecialists.TextPost, RoutedModel.Submit(Posts(BadPostJson)));
         var store = new Store(TextWorkflow(AgentRunSteps.ChannelQaAgent, stored));
         var (processor, notices) = Processor(store, model);
 
@@ -529,7 +544,7 @@ public class RepurposeWorkerTests
         var fail = Assert.Single(store.Fails);
         Assert.Equal(AgentRunSteps.ChannelQaAgent, fail.FailureStep);
         Assert.Contains("after their one revision", fail.Error, StringComparison.Ordinal);
-        Assert.Contains("linkedin_post_agent em_dash", fail.Error, StringComparison.Ordinal);
+        Assert.Contains("text_post_agent em_dash", fail.Error, StringComparison.Ordinal);
         Assert.Empty(store.Advances);
         Assert.Null(store.Completed);
         Assert.Equal(AgentRunStatuses.Failed, notices.Progress[^1].Status);
@@ -779,6 +794,259 @@ public class RepurposeWorkerTests
         }
     }
 
+    // ----- Stage 2: what a run makes and where it goes (Geek-Social-v2 plans/screens.md, Stage 2) -----
+
+    private static readonly Guid LinkPage = Guid.Parse("cccccccc-0000-0000-0000-0000000000c9");
+    private const string PageLink = "https://juniperledger.example/close-faster";
+
+    private static RunPieces Asked(string sourceType, string counts, string places, Guid? linkPageId = null, Guid? ctaId = null) =>
+        RunPieces.Check(sourceType,
+            counts.Split(',').Select(c => c.Split('=')).ToDictionary(c => c[0], c => int.Parse(c[1])),
+            places.Split(','), linkPageId, ctaId).Pieces ?? throw new InvalidOperationException("The test's pieces are not a run's.");
+
+    private const string FacebookPostJson = """{"text":"The close took 9 days. Daily matching cut it to 4 days."}""";
+
+    private static string TextPosts(int count) =>
+        $$"""{"posts":[{{string.Join(",", Enumerable.Repeat($$"""{"linkedin":{{PostJson}},"facebook":{{FacebookPostJson}}}""", count))}}]}""";
+
+    private const string GraphicJson = """
+        {"headline":"Close in 4 days","orangeWords":"4 days","line":"Reconcile every day.","violatorWords":"4 days",
+         "picturePrompt":"The robot at a desk sorting invoices into a tray.",
+         "captions":{"linkedin":"Daily matching cut the close to 4 days.","facebook":"Daily matching cut the close to 4 days.","instagram":"Daily matching cut the close to 4 days. The link is in our bio."},
+         "ads":{"meta_ads":{"primaryText":"Daily matching cut the close to 4 days.","headline":"Close in 4 days"},
+                "google_ads":{"headline":"Close in 4 days","longHeadline":"Reconcile daily and close in 4 days","description":"Daily matching cut the close to 4 days."}}}
+        """;
+
+    private static string Graphics(int count) => $$"""{"graphics":[{{string.Join(",", Enumerable.Repeat(GraphicJson, count))}}]}""";
+
+    [Fact]
+    public async Task A_run_with_counts_and_places_leaves_a_draft_for_every_piece_on_every_place_with_its_link_and_its_files()
+    {
+        var pieces = Asked(AgentRunSourceTypes.RagProject, "text_post=6,graphic=4,carousel=2,video_script=1", "linkedin,facebook,instagram,meta_ads,google_ads", LinkPage, CtaId);
+        var model = new RoutedModel()
+            .On(RepurposeSpecialists.Orchestrator,
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.RagBrief)), RoutedModel.Submit(Done),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.Article), Delegate(RepurposeSpecialists.Script)),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.TextPost), Delegate(RepurposeSpecialists.Graphic), Delegate(RepurposeSpecialists.Carousel)),
+                RoutedModel.Submit(Done))
+            .On(RepurposeSpecialists.RagBrief,
+                RoutedModel.Turn(("rag-search_passages", """{"need":"closing faster","corpus":"site"}""")),
+                RoutedModel.Turn(("rag-verify_quotes", """{"quotes":[{"pageId":"p-1","quote":"Daily matching cut the close to 4 days."}]}""")),
+                RoutedModel.Submit(RagBriefJson))
+            .On(RepurposeSpecialists.Article, RoutedModel.Submit(ArticleJson))
+            .On(RepurposeSpecialists.Script, RoutedModel.Submit(Scripts(ScriptJson)))
+            .On(RepurposeSpecialists.TextPost, RoutedModel.Submit(TextPosts(6)))
+            .On(RepurposeSpecialists.Graphic, RoutedModel.Submit(Graphics(4)))
+            .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(Carousels(CarouselJson, CarouselJson)));
+        var store = new Store(ProjectWorkflow() with { Pieces = pieces.ToJson() });
+        var server = new StagingServer();
+        var images = new ImageGeneratorServer();
+        var marks = new KeptMarks();
+        var pages = new PublishedPages(PageLink);
+        var (processor, notices) = Processor(store, model, pdfServer: server, projects: new OneProject(ProjectBriefTests.Finished), images: images, marks: marks, pages: pages);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Empty(store.Fails);
+        Assert.Equal((Owner.ToString(), TheProject, LinkPage), Assert.Single(pages.Asked));
+        var brief = store.Advances[0].ContentBrief!.Value;
+        Assert.Equal(PageLink, brief.GetProperty("link").GetString());
+        Assert.Equal(["starburst", "ribbon", "badge", "speech-bubble"], brief.GetProperty("violators").EnumerateArray().Select(v => v.GetString()));
+        Assert.Equal("https://site.test/review", brief.GetProperty("adsCta").GetProperty("targetUrl").GetString());
+
+        // Exactly item 5's drafts, in order: the article; each text post on LinkedIn (with its tags) and Facebook (without); each graphic on
+        // the three social places and as an ad at each of its four sizes; each carousel with its PDF; the script.
+        var drafts = store.Completed!.Drafts;
+        var expected = new List<(string Platform, string Type, string? Link, bool Tags, bool File)> { (PostPlatforms.LinkedIn, PostTypes.Article, null, false, false) };
+        for (var i = 0; i < 6; i++)
+        {
+            expected.Add((PostPlatforms.LinkedIn, PostTypes.AuthorityPost, PageLink, true, false));
+            expected.Add((PostPlatforms.Facebook, PostTypes.AuthorityPost, PageLink, false, false));
+        }
+        for (var i = 0; i < 4; i++)
+        {
+            foreach (var place in new[] { PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.Instagram })
+                expected.Add((place, PostTypes.Graphic, PageLink, false, true));
+            foreach (var place in new[] { PostPlatforms.MetaAds, PostPlatforms.MetaAds, PostPlatforms.GoogleAds, PostPlatforms.GoogleAds })
+                expected.Add((place, PostTypes.Graphic, "https://site.test/review", false, true));
+        }
+        expected.Add((PostPlatforms.LinkedIn, PostTypes.CarouselPdf, null, false, true));
+        expected.Add((PostPlatforms.LinkedIn, PostTypes.CarouselPdf, null, false, true));
+        expected.Add((PostPlatforms.YouTube, PostTypes.ShortScript, null, false, false));
+        Assert.Equal(expected, drafts.Select(d => (d.Platform, d.PostType, d.LinkUrl, d.Hashtags is not null, d.MediaId is not null)));
+        Assert.All(drafts.Where(d => d.Hashtags is not null), d => Assert.Equal(["accounting", "monthEnd", "finance"], d.Hashtags!.Value.EnumerateArray().Select(t => t.GetString())));
+
+        // The ads' words are laid out by code, one draft per size, and the Instagram caption points to the bio.
+        var firstGraphic = drafts.Skip(13).Take(7).ToList();
+        Assert.Equal("Daily matching cut the close to 4 days. The link is in our bio.", firstGraphic[2].BodyText);
+        Assert.Equal(
+            [
+                "Meta ads, 1080 by 1080\n\nPrimary text: Daily matching cut the close to 4 days.\nHeadline: Close in 4 days",
+                "Meta ads, 1080 by 1920\n\nPrimary text: Daily matching cut the close to 4 days.\nHeadline: Close in 4 days",
+                "Google ads, 1200 by 628\n\nHeadline: Close in 4 days\nLong headline: Reconcile daily and close in 4 days\nDescription: Daily matching cut the close to 4 days.",
+                "Google ads, 1200 by 1200\n\nHeadline: Close in 4 days\nLong headline: Reconcile daily and close in 4 days\nDescription: Daily matching cut the close to 4 days.",
+            ],
+            firstGraphic.Skip(3).Select(d => d.BodyText));
+        Assert.All(firstGraphic, d => Assert.Equal("Close in 4 days", d.Title));
+
+        // One file for each size and foot a graphic is drawn with: the three social places share the square with the page's address; the
+        // ads' four sizes carry the CTA's. One PDF per carousel. Each is staged once, marked stored by the drafts' one write, and announced.
+        var socialFiles = firstGraphic.Take(3).Select(d => d.MediaId).Distinct().ToList();
+        Assert.Single(socialFiles);
+        Assert.Equal(5, firstGraphic.Select(d => d.MediaId).Distinct().Count());
+        var pdfs = drafts.Where(d => d.PostType == PostTypes.CarouselPdf).Select(d => d.MediaId!.Value).ToList();
+        Assert.Equal(2, pdfs.Distinct().Count());
+        var files = drafts.Where(d => d.MediaId is not null).Select(d => d.MediaId!.Value).Distinct().ToList();
+        Assert.Equal(22, files.Count);
+        Assert.All(files, file => Assert.NotNull(store.Staged.Row(file)!.StoredAt));
+        Assert.Equal(20, store.Staged.Rows.Count(r => r.Kind == MediaFileKinds.Image && r.ContentType == "image/jpeg" && r.Origin == MediaOrigins.Ai && r.RunId == store.Workflow.Id));
+        Assert.Equal(2, notices.Made.Count(m => m.Kind == MediaFileKinds.Pdf));
+        Assert.Equal(20, notices.Made.Count(m => m.Kind == MediaFileKinds.Image));
+        Assert.Equal(22, server.Uploads.Count);
+
+        // A picture per graphic from the Robot by OpenAI, and the project's one mark, made once and kept.
+        var asked = images.Asked;
+        Assert.Equal(5, asked.Count);
+        Assert.All(asked, call => Assert.Equal("openai", call.GetProperty("provider").GetString()));
+        var mark = Assert.Single(asked, call => !call.TryGetProperty("referenceImageBase64", out _));
+        Assert.Contains("\"Juniper Ledger\"", mark.GetProperty("prompt").GetString(), StringComparison.Ordinal);
+        Assert.Equal(1, marks.Saves);
+        Assert.NotNull(marks.Of(TheProject));
+        Assert.Equal((AgentRunStatuses.Completed, AgentRunSteps.Done), notices.Progress[^1]);
+    }
+
+    private static AgentRun EarlierRun(TimeSpan before, string status, params string[] violators) =>
+        TextWorkflow(AgentRunSteps.Done) with
+        {
+            Status = status,
+            CreatedAt = DateTimeOffset.UtcNow - before,
+            ContentBrief = JsonSerializer.SerializeToElement(new { brief = new { angle = "a" }, violators = violators.Length == 0 ? null : violators }),
+        };
+
+    [Fact]
+    public async Task Each_graphics_violator_takes_its_turn_carrying_on_from_the_workspaces_last_run_with_graphics_that_did_not_fail()
+    {
+        // The first takes the check mark, which carries no words; the others carry theirs.
+        static string OnLinkedIn(string? violatorWords) =>
+            """{"headline":"Close in 4 days","orangeWords":"4 days","line":"Reconcile every day.","violatorWords":"""
+            + (violatorWords is null ? "null" : $"\"{violatorWords}\"")
+            + ""","picturePrompt":"The robot at a desk.","captions":{"linkedin":"Daily matching cut it to 4 days."}}""";
+        var model = new RoutedModel()
+            .On(RepurposeSpecialists.Orchestrator,
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.SourceBrief)), RoutedModel.Submit(Done),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.Article)), RoutedModel.Turn(Delegate(RepurposeSpecialists.Graphic)), RoutedModel.Submit(Done))
+            .On(RepurposeSpecialists.SourceBrief, RoutedModel.Submit(TextBrief))
+            .On(RepurposeSpecialists.Article, RoutedModel.Submit(ArticleJson))
+            .On(RepurposeSpecialists.Graphic, RoutedModel.Submit($$"""{"graphics":[{{OnLinkedIn(null)}},{{OnLinkedIn("4 days")}},{{OnLinkedIn("4 days")}}]}"""));
+        var workflow = TextWorkflow(AgentRunSteps.IngestionAgent) with { Pieces = Asked(AgentRunSourceTypes.Text, "graphic=3", "linkedin").ToJson() };
+        var store = new Store(workflow)
+        {
+            Others =
+            [
+                EarlierRun(TimeSpan.FromHours(3), AgentRunStatuses.Completed, "starburst", "ribbon", "badge", "speech-bubble", "arrow"),
+                EarlierRun(TimeSpan.FromHours(2), AgentRunStatuses.Failed, "check-mark"),
+                EarlierRun(TimeSpan.FromHours(1), AgentRunStatuses.Completed),
+                EarlierRun(TimeSpan.FromHours(-1), AgentRunStatuses.Completed, "badge"),
+            ],
+        };
+        var images = new ImageGeneratorServer();
+        var marks = new KeptMarks();
+        var (processor, _) = Processor(store, model, images: images, marks: marks);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Empty(store.Fails);
+        var brief = store.Advances[0].ContentBrief!.Value;
+        Assert.Equal(["check-mark", "starburst", "ribbon"], brief.GetProperty("violators").EnumerateArray().Select(v => v.GetString()));
+        Assert.Equal(RepurposeWorkflowProcessor.GeekAtYourSpot, brief.GetProperty("brand").GetProperty("name").GetString());
+        Assert.Equal(JsonValueKind.Null, brief.GetProperty("link").ValueKind);
+
+        // The RAG owner's run from text carries Geek @ Your Spot's own logo: no mark is made, and each call is a picture from the Robot.
+        var graphics = store.Completed!.Drafts.Where(d => d.PostType == PostTypes.Graphic).ToList();
+        Assert.Equal(3, graphics.Count);
+        Assert.All(graphics, d => Assert.Equal((PostPlatforms.LinkedIn, (string?)null), (d.Platform, d.LinkUrl)));
+        Assert.Equal(3, images.Asked.Count);
+        Assert.All(images.Asked, call => Assert.Equal(Convert.ToBase64String(SocialGraphicRenderer.Robot), call.GetProperty("referenceImageBase64").GetString()));
+        Assert.Equal(0, marks.Saves);
+    }
+
+    [Fact]
+    public void A_workspaces_first_graphic_starts_at_the_starburst_and_the_turns_go_round()
+    {
+        Assert.Equal("starburst", SocialGraphicRenderer.ViolatorAfter(null));
+        Assert.Equal(
+            ["ribbon", "badge", "speech-bubble", "arrow", "check-mark", "starburst"],
+            new[] { "starburst", "ribbon", "badge", "speech-bubble", "arrow", "check-mark" }.Select(SocialGraphicRenderer.ViolatorAfter));
+        Assert.DoesNotContain(SocialGraphicRenderer.NoShape, SocialGraphicRenderer.Violators);
+    }
+
+    /// <summary>A run that passed QA with 2 graphics on LinkedIn and Meta ads and one carousel, its brief keeping the link, the violators, the ads' CTA and its brand.</summary>
+    private static AgentRun PassedWithGraphics(RepurposeOutputs written)
+    {
+        var pieces = Asked(AgentRunSourceTypes.RagProject, "text_post=1,graphic=2,carousel=1", "linkedin,meta_ads", LinkPage, CtaId);
+        written.Link = PageLink;
+        written.Violators = ["starburst", "ribbon"];
+        written.AdsCta = new ChosenCta(CtaId.ToString(), "Close review", "https://site.test/review", "Offer a review of the close.");
+        written.Brand = new RunBrand(TheProject, "Juniper Ledger", "https://juniperledger.example");
+        var graphic = RepurposingSchemas.Parse<GraphicsOutput>(JsonDocument.Parse(Graphics(1)).RootElement, "graphic_agent").Graphics[0];
+        written.Graphics = [graphic with { Violator = "starburst" }, graphic with { Violator = "ribbon" }];
+        written.Scripts = null;
+        return ProjectWorkflow() with
+        {
+            CurrentStep = AgentRunSteps.PlannerInsertion,
+            Pieces = pieces.ToJson(),
+            ContentBrief = written.BriefJson(),
+            EditorialOutputs = written.EditorialJson(),
+            VideoOutputs = written.VideoJson(),
+        };
+    }
+
+    [Fact]
+    public async Task A_graphic_that_cannot_be_made_fails_the_step_and_takes_back_every_file_staged_before_it()
+    {
+        var server = new StagingServer();
+        var images = new ImageGeneratorServer { FailCall = 3 };
+        var store = new Store(PassedWithGraphics(Written()));
+        var (processor, notices) = Processor(store, new RoutedModel(), pdfServer: server, images: images);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        var fail = Assert.Single(store.Fails);
+        Assert.Equal(AgentRunSteps.PlannerInsertion, fail.FailureStep);
+        Assert.StartsWith("Graphic 2's picture could not be made by the Image Generator: image-generator returned 500", fail.Error, StringComparison.Ordinal);
+        Assert.Null(store.Completed);
+        // The carousel's PDF and graphic 1's three files (its square, and its Meta ad's two sizes) were staged, and all are taken back.
+        Assert.Equal(4, server.Uploads.Count);
+        Assert.Equal(server.Uploads.Select(u => u.Media).Order(), server.Deleted.Select(d => d.Media).Order());
+        Assert.Empty(store.Staged.Rows);
+        Assert.Empty(notices.Made);
+        Assert.Equal(3, images.Asked.Count);
+    }
+
+    [Fact]
+    public async Task A_projects_mark_already_kept_is_reused_and_none_is_made()
+    {
+        var server = new StagingServer();
+        var images = new ImageGeneratorServer();
+        var marks = new KeptMarks();
+        marks.Keep(WorkspaceId, TheProject, GeekBackend.Tests.Social.SocialGraphicRendererTests.WebpPicture);
+        var store = new Store(PassedWithGraphics(Written()));
+        var (processor, _) = Processor(store, new RoutedModel(), pdfServer: server, images: images, marks: marks);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Empty(store.Fails);
+        Assert.Equal(2, images.Asked.Count);
+        var robot = Convert.ToBase64String(SocialGraphicRenderer.Robot);
+        Assert.All(images.Asked, call =>
+        {
+            Assert.Equal(robot, call.GetProperty("referenceImageBase64").GetString());
+            Assert.Equal(("openai", 1024, 1024), (call.GetProperty("provider").GetString(), call.GetProperty("width").GetInt32(), call.GetProperty("height").GetInt32()));
+            Assert.StartsWith("Make a picture with the robot in the reference image", call.GetProperty("prompt").GetString(), StringComparison.Ordinal);
+        });
+        Assert.Equal(0, marks.Saves);
+    }
+
     private sealed class OneAgentFactory(OneAgentModel model) : IContentProviderFactory
     {
         public IContentGenerationProvider Get(LlmProviderType providerType) => model;
@@ -799,7 +1067,7 @@ public class RepurposeWorkerTests
         var runner = new RepurposeAgentRunner(new OneAgentFactory(model), RepurposingAgentSettings.From(_ => "OpenAi"), new RecordedStepLogs(), TimeProvider.System);
         var brief = Written().Brief!;
 
-        await runner.RunAsync(RepurposeSpecialists.CarouselSpec(new BriefTools(brief, SourceText), new ChannelTools(new Fits(2)), false), Input(), default);
+        await runner.RunAsync(RepurposeSpecialists.CarouselSpec(new BriefTools(brief, SourceText), new ChannelTools(new Fits(2)), 1, false), Input(), default);
 
         var fitted = JsonDocument.Parse(model.Requests[1].Messages.OfType<ToolTurnResultMessage>().Single().Content).RootElement;
         Assert.Equal(2, fitted.GetProperty("slides").GetInt32());

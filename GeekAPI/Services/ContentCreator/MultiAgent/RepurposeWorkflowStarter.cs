@@ -17,7 +17,12 @@ using GeekApplication.Results;
 
 namespace GeekAPI.Services.ContentCreator.MultiAgent;
 
-/// <summary>What the app sends to start a run. Exactly the source its type names; a page only for an indexed project.</summary>
+/// <summary>
+/// What the app sends to start a run. Exactly the source its type names; a page only for an indexed project. <see cref="Counts"/> is
+/// each short kind ticked with its count, <see cref="Places"/> where they go, <see cref="LinkPageId"/> the published page the short
+/// pieces link to ("Short pieces link to") when the run does not start from a page, and <see cref="CtaId"/> the CTA the ads point to
+/// (plans/screens.md, Stage 2 item 1).
+/// </summary>
 public sealed record StartRepurposeRequest(
     string? SourceType,
     Guid? RagProjectId,
@@ -25,7 +30,11 @@ public sealed record StartRepurposeRequest(
     Guid? RagPageId,
     Guid? SourceMediaId,
     string? SourceText,
-    string? SourceTitle);
+    string? SourceTitle,
+    IReadOnlyDictionary<string, int>? Counts = null,
+    IReadOnlyList<string>? Places = null,
+    Guid? LinkPageId = null,
+    Guid? CtaId = null);
 
 /// <summary>
 /// Starts a run for the signed-in person's workspace, after every check that can be made before a row exists, so a run that cannot
@@ -43,7 +52,12 @@ public sealed record StartRepurposeRequest(
 /// <item>the project is the person's own (<see cref="IGccOwnProjectRepository"/>; another person's answers not found, as one that
 /// does not exist does), and its Content Creator brief is finished (<see cref="ProjectBrief.FinishOf"/>, the unfinished fields named);</item>
 /// <item>a page to start from is one of the project's own long-form pages, and the crawl of the person's site holds the one page
-/// that is it, so the short pieces have an address to point to (<see cref="IContentPageAddress"/>, v1's, re-used in place).</item>
+/// that is it, so the short pieces have an address to point to (<see cref="IContentPageAddress"/>, v1's, re-used in place);</item>
+/// <item>what the run makes and where it goes (<see cref="RunPieces.Check"/>): each count 1 to 10, Short videos 3 to 5 and only from a
+/// video, at least one short piece, every ticked kind going to a ticked place and every ticked place taking a ticked kind; graphics only
+/// when the image provider is set, and only from a project unless the workspace is the RAG owner's, whose own logo they carry; a page the
+/// short pieces link to only on a project run that does not start from a page, and one of the project's published long-form pages; and
+/// graphics sent to Meta ads or Google ads with an active CTA of the workspace's for the ads.</item>
 /// </list>
 /// Then the row is written, the worker is woken and the app is told.
 /// </summary>
@@ -56,7 +70,9 @@ public sealed class RepurposeWorkflowStarter(
     IContentPageAddress addresses,
     IVpsMediaClient media,
     IStagedMediaStore staged,
+    ICtaStore ctas,
     RepurposingMediaSettings mediaServer,
+    RepurposingImageSettings images,
     RepurposeWorkQueue queue,
     IAgentRunNotifier notifier,
     ILogger<RepurposeWorkflowStarter> logger)
@@ -79,6 +95,22 @@ public sealed class RepurposeWorkflowStarter(
             return Invalid($"The source type is one of {string.Join(", ", AgentRunSourceTypes.All)}.");
         if (!OpenSourceTypes.Contains(request.SourceType))
             return Invalid($"A {request.SourceType} run is not open yet.");
+
+        var (pieces, refusal) = RunPieces.Check(request.SourceType, request.Counts, request.Places, request.LinkPageId, request.CtaId);
+        if (pieces is null) return Invalid(refusal!);
+        if (pieces.Makes(AgentRunPieceKinds.Graphic))
+        {
+            if (images.Provider is null) return Result<AgentRun>.Failure(images.Unconfigured, StoreFailureCodes.NotConfigured);
+            if (request.SourceType != AgentRunSourceTypes.RagProject && !rag.Allows(ownerUserId))
+                return Invalid("counts.graphic needs a project: a graphic carries its project's mark, and this run has none. Start the run from a project to make graphics.");
+        }
+        if (pieces.LinkPageId is not null)
+        {
+            if (request.SourceType != AgentRunSourceTypes.RagProject)
+                return Invalid("linkPageId is for a run from a project: it names the project's published page the short pieces link to.");
+            if (request.RagPageId is not null)
+                return Invalid("linkPageId is not given when the run starts from a page: its short pieces link to that page.");
+        }
 
         var title = request.SourceTitle;
         if (request.SourceType == AgentRunSourceTypes.Video)
@@ -112,8 +144,21 @@ public sealed class RepurposeWorkflowStarter(
             if (request.RagProjectId is not { } projectId || projectId == Guid.Empty)
                 return Invalid("An indexed project is required.");
 
-            var checkedProject = await CheckProjectAsync(ownerUserId, projectId, request.RagPageId, ct).ConfigureAwait(false);
+            var checkedProject = await CheckProjectAsync(ownerUserId, projectId, request.RagPageId ?? pieces.LinkPageId, request.RagPageId is null ? "linkPageId" : null, ct)
+                .ConfigureAwait(false);
             if (checkedProject is not null) return checkedProject;
+        }
+
+        if (pieces.CtaId is { } ctaId)
+        {
+            var cta = await ctas.GetAsync(workspaceId, ctaId, ct).ConfigureAwait(false);
+            if (!cta.IsSuccess)
+            {
+                return cta.ErrorCode == StoreFailureCodes.NotFound
+                    ? Result<AgentRun>.Failure("ctaId is not one of this workspace's CTAs.", StoreFailureCodes.NotFound)
+                    : Result<AgentRun>.Failure(cta.Error ?? "The CTA library could not be read.", cta.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
+            }
+            if (!cta.Value!.IsActive) return Invalid($"ctaId names \"{cta.Value.Label}\", which is not active. Choose an active CTA for the ads.");
         }
 
         var created = await workflows.CreateAsync(workspaceId, new CreateAgentRunCommand(
@@ -124,7 +169,8 @@ public sealed class RepurposeWorkflowStarter(
             request.SourceMediaId,
             request.SourceText,
             title,
-            request.RagPageId), ct).ConfigureAwait(false);
+            request.RagPageId,
+            pieces.ToJson()), ct).ConfigureAwait(false);
         if (!created.IsSuccess) return created;
 
         var workflow = created.Value!;
@@ -134,8 +180,11 @@ public sealed class RepurposeWorkflowStarter(
         return created;
     }
 
-    /// <summary>Null when the project, and the page when one is named, may be used; otherwise the refusal.</summary>
-    private async Task<Result<AgentRun>?> CheckProjectAsync(Guid ownerUserId, Guid projectId, Guid? pageId, CancellationToken ct)
+    /// <summary>
+    /// Null when the project, and the page when one is named, may be used; otherwise the refusal. <paramref name="field"/> names the page
+    /// when it is the one the short pieces link to (linkPageId), not the one the run starts from.
+    /// </summary>
+    private async Task<Result<AgentRun>?> CheckProjectAsync(Guid ownerUserId, Guid projectId, Guid? pageId, string? field, CancellationToken ct)
     {
         var userId = ownerUserId.ToString();
         string pageName;
@@ -146,12 +195,14 @@ public sealed class RepurposeWorkflowStarter(
             // Every piece is written from the project's Content Creator brief, so a run from an unfinished one is refused by Generate's own rule.
             if (ProjectBrief.FinishOf(project.BriefJson).Refusal is { } unfinished) return Invalid(unfinished);
             if (pageId is null) return null;
-            if (pageId == Guid.Empty) return Invalid("A page id cannot be empty.");
+            if (pageId == Guid.Empty) return Invalid(field is null ? "A page id cannot be empty." : $"{field} cannot be empty.");
 
             // The project's list, not the one-artifact read: the list raises when GeekRepository fails, so a fault is never read as "no such page".
             var page = (await projects.ListProjectArtifactsAsync(projectId, ct).ConfigureAwait(false)).FirstOrDefault(a => a.Id == pageId.Value);
             if (page is null || page.ProjectId != projectId || !IsLongFormPage(page))
-                return Result<AgentRun>.Failure("That page is not one of this project's long-form pages.", StoreFailureCodes.NotFound);
+                return Result<AgentRun>.Failure(field is null
+                    ? "That page is not one of this project's long-form pages."
+                    : $"{field} is not one of this project's long-form pages.", StoreFailureCodes.NotFound);
             pageName = page.Name;
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)

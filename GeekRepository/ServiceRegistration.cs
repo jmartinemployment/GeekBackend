@@ -144,6 +144,7 @@ public static class ServiceRegistration
         services.AddScoped<IAgentRunStepStore, AgentRunStepRepository>();
         services.AddScoped<IAgentRunDraftStore, AgentRunDraftRepository>();
         services.AddScoped<ICtaStore, CtaRepository>();
+        services.AddScoped<IProjectMarkStore, ProjectMarkRepository>();
         services.AddScoped<IPostStore, PostRepository>();
         services.AddScoped<IPostSendingStore, PostSendingRepository>();
         services.AddScoped<ISocialAccountStore, SocialAccountRepository>();

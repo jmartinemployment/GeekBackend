@@ -85,7 +85,7 @@ public sealed class CarouselPdfsTests
     {
         var staged = new StagedFiles();
         var server = new StagingServer();
-        var logged = new LoggedLines<CarouselPdfs>();
+        var logged = new LoggedLines<DrawnMedia>();
         var named = staged.Put(StagedFiles.File(Workspace, kind: MediaFileKinds.Pdf, origin: MediaOrigins.Ai, runId: Run, name: "Shorter close.pdf",
             contentType: "application/pdf"));
         server.Hold(named.Id, [1, 2, 3]);
@@ -105,7 +105,7 @@ public sealed class CarouselPdfsTests
     {
         var staged = new StagedFiles();
         var server = new StagingServer { DeleteFailure = StoreFailureCodes.MediaUnavailable };
-        var logged = new LoggedLines<CarouselPdfs>();
+        var logged = new LoggedLines<DrawnMedia>();
         var made = await CarouselPdfKit.Pdfs(staged, new StagingServer()).StageAsync(Workspace, Run, "Shorter close", Slides, CancellationToken.None);
 
         await CarouselPdfKit.Pdfs(staged, server, logged).AbandonAsync(Workspace, made.Value, CancellationToken.None);

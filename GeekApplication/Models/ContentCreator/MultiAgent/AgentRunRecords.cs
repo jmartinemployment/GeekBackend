@@ -7,7 +7,8 @@ namespace GeekApplication.Models.ContentCreator.MultiAgent;
 /// <summary>
 /// One run of a multi-agent method (<see cref="AgentRunMethods"/>). The four outputs are the agents' structured results, stored as
 /// JSON: GeekRepository keeps them as given and never reads inside them, because their shapes (the article is a ContentDocument) belong
-/// to GeekAPI.
+/// to GeekAPI. <see cref="Pieces"/> is what the run was asked to make and where it goes (a JSON object GeekAPI wrote at the start); null
+/// is a run made before the choice existed, which makes what its source fixed.
 /// </summary>
 public sealed record AgentRun(
     Guid Id,
@@ -33,11 +34,13 @@ public sealed record AgentRun(
     DateTimeOffset? LockedUntil,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    DateTimeOffset? CompletedAt);
+    DateTimeOffset? CompletedAt,
+    JsonElement? Pieces = null);
 
 /// <summary>
 /// A new run of <see cref="Method"/>. Exactly the source its type names is given: a project id for rag_project, a media id for video,
-/// text for text. The first step is set from the type, never taken from the caller.
+/// text for text. The first step is set from the type, never taken from the caller. <see cref="Pieces"/> is a JSON object GeekAPI checked
+/// before it sent it; GeekRepository stores it as given.
 /// </summary>
 public sealed record CreateAgentRunCommand(
     string Method,
@@ -47,7 +50,8 @@ public sealed record CreateAgentRunCommand(
     Guid? SourceMediaId,
     string? SourceText,
     string? SourceTitle,
-    Guid? RagPageId = null);
+    Guid? RagPageId = null,
+    JsonElement? Pieces = null);
 
 /// <summary>A run a worker should look at after a start: one to claim now, or one held by a lease that lapses at <see cref="LockedUntil"/>.</summary>
 public sealed record RecoverableAgentRun(Guid Id, Guid WorkspaceId, string Status, string CurrentStep, DateTimeOffset? LockedUntil);
@@ -128,7 +132,10 @@ public sealed record FailAfterVpsCommand(string Step, Guid StepLogId, string Err
 /// </summary>
 public sealed record CompleteAgentRunCommand(string LockId, IReadOnlyList<NewAgentRunDraft> Drafts);
 
-/// <summary>One draft the last step writes. Its workspace, run and method are the run's own.</summary>
+/// <summary>
+/// One draft the last step writes. Its workspace, run and method are the run's own. <see cref="LinkUrl"/> is the one link code set on it
+/// (<see cref="GeekApplication.Models.Publishing.PostLinks"/>), kept apart from its words.
+/// </summary>
 public sealed record NewAgentRunDraft(
     string Platform,
     string PostType,
@@ -136,7 +143,8 @@ public sealed record NewAgentRunDraft(
     string BodyText,
     Guid? MediaId,
     JsonElement? CarouselSlides,
-    JsonElement? Hashtags = null);
+    JsonElement? Hashtags = null,
+    string? LinkUrl = null);
 
 // ----- Steps -----
 
@@ -194,7 +202,9 @@ public sealed record FinishAgentRunStepCommand(
 
 /// <summary>
 /// A piece a run wrote, kept by Content Creator. Publishing schedules a post from it by copying it, so an edit here never changes a post
-/// already scheduled. <see cref="RunId"/> is null only for a draft whose run no longer exists.
+/// already scheduled. <see cref="RunId"/> is null only for a draft whose run no longer exists. <see cref="LinkUrl"/> is the link code set
+/// when the run wrote it, kept apart from the words as the tags are; no edit changes it. A graphic names its drawn file in
+/// <see cref="MediaId"/>.
 /// </summary>
 public sealed record AgentRunDraft(
     Guid Id,
@@ -209,7 +219,8 @@ public sealed record AgentRunDraft(
     JsonElement? CarouselSlides,
     JsonElement? Hashtags,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? LinkUrl = null);
 
 /// <summary>
 /// A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.
@@ -233,3 +244,46 @@ public sealed record Cta(
 
 /// <summary>A CTA as the workspace writes it, whole, for a new one or in place of an existing one.</summary>
 public sealed record SaveCtaCommand(string Label, string Purpose, string TargetUrl, bool IsActive);
+
+// ----- A project's mark -----
+
+/// <summary>
+/// The mark a project's graphics carry when its site has no logo of its own here: a wordmark of the business's name, made once by the
+/// Image Generator from <see cref="Prompt"/> and reused for every later graphic of the project. <see cref="Image"/> is the picture's
+/// bytes as the Image Generator answered them, of <see cref="ContentType"/>.
+/// </summary>
+public sealed record ProjectMark(
+    Guid ProjectId,
+    Guid WorkspaceId,
+    byte[] Image,
+    string ContentType,
+    string Prompt,
+    DateTimeOffset MadeAt);
+
+/// <summary>A mark just made for a project, to keep. The first one kept is the project's; a second save answers that one.</summary>
+public sealed record SaveProjectMarkCommand(byte[] Image, string ContentType, string Prompt);
+
+/// <summary>A project mark's limits, the columns' own.</summary>
+public static class ProjectMarkLimits
+{
+    /// <summary>The most bytes a mark is: a wordmark from the Image Generator is a few hundred kilobytes.</summary>
+    public const int MaxImageBytes = 4 * 1024 * 1024;
+    public const int MaxContentTypeCharacters = 127;
+    public const int MaxPromptCharacters = 4000;
+
+    /// <summary>The picture types a mark is kept in: the Image Generator's WebP, or a PNG or JPEG.</summary>
+    public static readonly IReadOnlyList<string> ContentTypes = ["image/webp", "image/png", "image/jpeg"];
+
+    /// <summary>Why <paramref name="command"/> cannot be kept as a mark, or null when it can.</summary>
+    public static string? Problem(SaveProjectMarkCommand? command)
+    {
+        if (command is null) return "A mark is required.";
+        if (command.Image is null || command.Image.Length == 0) return "A mark's picture is required.";
+        if (command.Image.Length > MaxImageBytes) return $"A mark's picture is at most {MaxImageBytes:N0} bytes.";
+        if (!ContentTypes.Contains(command.ContentType)) return $"A mark's picture is one of {string.Join(", ", ContentTypes)}.";
+        if (string.IsNullOrWhiteSpace(command.Prompt)) return "A mark keeps the prompt it was made from.";
+        if (command.Prompt.Length > MaxPromptCharacters) return $"A mark's prompt is at most {MaxPromptCharacters} characters.";
+        if (command.Prompt.Contains('\0')) return "A mark's prompt cannot hold a NUL character.";
+        return null;
+    }
+}

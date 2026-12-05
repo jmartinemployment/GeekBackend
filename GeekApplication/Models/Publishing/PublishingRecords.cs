@@ -8,6 +8,7 @@ namespace GeekApplication.Models.Publishing;
 /// <summary>
 /// A post on its way to or at a network: the copy of a draft as it was scheduled (<see cref="DraftId"/>, null once that draft is
 /// deleted), the account it goes through (null once that account is disconnected after it was sent or failed), and its time.
+/// <see cref="LinkUrl"/> is the draft's link, copied with it: each publisher sends it in its network's own way.
 /// </summary>
 public sealed record Post(
     Guid Id,
@@ -34,10 +35,12 @@ public sealed record Post(
     DateTimeOffset? ClaimedUntil = null,
     string? YouTubePrivacy = null,
     bool? YouTubeMadeForKids = null,
-    bool? YouTubeAlteredContent = null);
+    bool? YouTubeAlteredContent = null,
+    string? LinkUrl = null);
 
 /// <summary>
-/// A new scheduled post, as Publishing writes it: the draft's content copied as it stood when it was read, the account and the time.
+/// A new scheduled post, as Publishing writes it: the draft's content (its link with it) copied as it stood when it was read, the account
+/// and the time.
 /// The store checks the kind is one that is sent, the account is the workspace's own and of the post's network, the time is ahead (a
 /// Reel's by its lead), a YouTube Short's answers, and that the draft has no other post under way to that account.
 /// </summary>
@@ -52,7 +55,8 @@ public sealed record NewPostCommand(
     JsonElement? Hashtags,
     Guid AccountId,
     DateTimeOffset ScheduledFor,
-    YouTubeSettings? YouTube = null);
+    YouTubeSettings? YouTube = null,
+    string? LinkUrl = null);
 
 /// <summary>
 /// A YouTube Short's three answers, which are the person's own declarations and never defaulted: who can see it

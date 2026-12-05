@@ -61,7 +61,7 @@ public sealed class PostsController(
     /// <summary>
     /// Schedules a draft to be sent through one of the workspace's connected accounts of its network at a time still ahead (a Reel at
     /// least half an hour ahead), and arms its timer on this instance. Only a kind GeekAPI sends is scheduled; an article or a script is
-    /// copied by hand. A YouTube Short needs YouTube's three answers, each refused by its question when missing; any other post is refused
+    /// copied by hand, and so is an ad, into Meta Ads Manager or Google Ads. The draft's link is copied with it. A YouTube Short needs YouTube's three answers, each refused by its question when missing; any other post is refused
     /// with them. 409 while the draft already has a post scheduled or being sent through that account. Every other rule is
     /// GeekRepository's, checked with the draft and the account locked.
     /// </summary>
@@ -78,6 +78,7 @@ public sealed class PostsController(
         var draft = read.Value!;
 
         // Refused now, not at its time: a post nothing can send would otherwise wait for its time only to fail.
+        if (PostPlatforms.CopiedOut(draft.Platform) is { } copiedOut) return Failure(this, copiedOut, StoreFailureCodes.InvalidRequest);
         if (!PostTypes.Publishable.Contains(draft.PostType))
             return Failure(this, $"A {draft.PostType} is not published; copy it from the planner.", StoreFailureCodes.InvalidRequest);
         if (!publishing.Sends(draft.Platform, draft.PostType))
@@ -99,7 +100,7 @@ public sealed class PostsController(
 
         var created = await posts.CreateAsync(workspace.Id, new NewPostCommand(
             draft.Id, draft.Platform, draft.PostType, draft.Title, draft.BodyText, draft.MediaId, draft.CarouselSlides, draft.Hashtags,
-            accountId, scheduledFor, youTube), ct);
+            accountId, scheduledFor, youTube, draft.LinkUrl), ct);
         if (created.IsSuccess)
         {
             publishing.Watch(PublishSchedule.SenderOf(created.Value!));

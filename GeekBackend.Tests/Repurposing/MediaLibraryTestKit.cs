@@ -147,14 +147,15 @@ internal sealed class StagedFiles : IStagedMediaStore
     /// What the draft write does inside its transaction for a carousel's PDF (AgentRunDraftRepository.MarkDrawnPdfStoredAsync): marks
     /// stored a PDF GeekAPI drew for that run, recorded and not yet stored. False when no such row is waiting.
     /// </summary>
-    public bool MarkDrawnStored(Guid workspaceId, Guid mediaId, Guid? runId)
+    /// <summary>A drawn file (a carousel's PDF, or a graphic's picture) marked stored by its draft's write, as GeekRepository does.</summary>
+    public bool MarkDrawnStored(Guid workspaceId, Guid mediaId, Guid? runId, string kind = MediaFileKinds.Pdf)
     {
         lock (_gate)
         {
             _calls.Add("drawn-stored");
             Timeline?.Invoke("drawn-stored");
             if (!_rows.TryGetValue(mediaId, out var row) || row.WorkspaceId != workspaceId || row.Origin != MediaOrigins.Ai
-                || row.Kind != MediaFileKinds.Pdf || row.StoredAt is not null || row.RunId != runId)
+                || row.Kind != kind || row.StoredAt is not null || row.RunId != runId)
                 return false;
             _rows[mediaId] = row with { StoredAt = Noon };
             return true;
@@ -408,12 +409,20 @@ internal sealed class NeededFiles(params Guid[] needed) : IMediaReferenceStore
     }
 }
 
-/// <summary>A carousel's PDF service over the in-memory store and media server, with the media server set up as GeekAPI's settings say.</summary>
+/// <summary>
+/// A run's drawn files (a carousel's PDF, a graphic's pictures) over the in-memory store and media server, with the media server set up
+/// as GeekAPI's settings say; and the carousel's PDF service over them.
+/// </summary>
 internal static class CarouselPdfKit
 {
-    public static CarouselPdfs Pdfs(StagedFiles staged, IVpsMediaClient media, ILogger<CarouselPdfs>? logger = null, QuotaWorkspaces? workspaces = null) =>
-        new(staged, workspaces ?? new QuotaWorkspaces(), media, PublisherTestKit.Media(), Options.Create(new CompanyProfileOptions()),
-            logger ?? NullLogger<CarouselPdfs>.Instance);
+    public static DrawnMedia Drawn(StagedFiles staged, IVpsMediaClient media, ILogger<DrawnMedia>? logger = null, QuotaWorkspaces? workspaces = null) =>
+        new(staged, workspaces ?? new QuotaWorkspaces(), media, PublisherTestKit.Media(), logger ?? NullLogger<DrawnMedia>.Instance);
+
+    public static CarouselPdfs Pdfs(StagedFiles staged, IVpsMediaClient media, ILogger<DrawnMedia>? logger = null, QuotaWorkspaces? workspaces = null) =>
+        Pdfs(Drawn(staged, media, logger, workspaces));
+
+    public static CarouselPdfs Pdfs(DrawnMedia drawn) =>
+        new(drawn, Options.Create(new CompanyProfileOptions()), NullLogger<CarouselPdfs>.Instance);
 }
 
 /// <summary>Any workspace, read by id, with the default storage quota; or a failure code for every read.</summary>

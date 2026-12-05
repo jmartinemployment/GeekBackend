@@ -2,6 +2,7 @@ using Dapper;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using GeekRepository.Infrastructure;
 using Npgsql;
@@ -31,7 +32,8 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         carousel_slides::text AS CarouselSlides,
         hashtags::text AS Hashtags,
         created_at AS CreatedAt,
-        updated_at AS UpdatedAt
+        updated_at AS UpdatedAt,
+        link_url AS LinkUrl
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -88,7 +90,8 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                  WHERE id = @draftId
                    AND workspace_id = @workspaceId
                    AND (@CarouselSlides::jsonb IS NULL OR post_type = 'carousel_pdf')
-                   AND (@Hashtags::jsonb IS NULL OR post_type = 'authority_post')
+                   AND (@Hashtags::jsonb IS NULL OR (post_type = 'authority_post' AND platform = 'linkedin'))
+                   AND (post_type <> 'graphic' OR (title IS NOT DISTINCT FROM @Title AND body_text = @BodyText))
                 RETURNING {Columns};
                 """,
                 new
@@ -107,11 +110,12 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                 await tx.RollbackAsync(ct);
                 var current = await ReadAsync(conn, null, workspaceId, draftId, lockRow: false, ct);
                 if (current is null) return NotFound<AgentRunDraft>("No draft has that id.");
+                if (current.PostType == PostTypes.Graphic) return Invalid<AgentRunDraft>(PostTypes.GraphicWordsAreDrawn);
                 return Invalid<AgentRunDraft>(command.CarouselSlides is { } sent && IsJson(sent) ? "Only a carousel has slides." : "Only a LinkedIn post has hashtags.");
             }
 
             // The PDF GeekAPI drew from the edited slides is marked stored in the write that has the draft name it (media-library.md, 1b).
-            if (command.PdfMediaId is { } pdf && !await MarkDrawnPdfStoredAsync(conn, tx, workspaceId, pdf, row.RunId, ct))
+            if (command.PdfMediaId is { } pdf && !await MarkDrawnFileStoredAsync(conn, tx, workspaceId, pdf, MediaFileKinds.Pdf, row.RunId, ct))
             {
                 await tx.RollbackAsync(ct);
                 return Conflict<AgentRunDraft>("The carousel's PDF is not one drawn for this draft and waiting for it. Nothing was written.");
@@ -158,21 +162,22 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
     }
 
     /// <summary>
-    /// Marks a carousel's PDF stored, inside the transaction that writes the draft naming it: only a PDF GeekAPI drew (origin ai, kind
-    /// pdf) for the draft's run (or for none, when the run is gone), recorded and not yet stored. False when no such row is waiting; the
-    /// caller then rolls the draft back.
+    /// Marks a file GeekAPI drew stored (a carousel's PDF, a graphic's picture), inside the transaction that writes the draft naming it:
+    /// only a file of <paramref name="kind"/> GeekAPI drew (origin ai) for the draft's run (or for none, when the run is gone), recorded and
+    /// not yet stored. False when no such row is waiting; the caller then rolls the draft back.
     /// </summary>
-    internal static async Task<bool> MarkDrawnPdfStoredAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Guid workspaceId, Guid mediaId, Guid? runId, CancellationToken ct) =>
+    internal static async Task<bool> MarkDrawnFileStoredAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, Guid workspaceId, Guid mediaId, string kind, Guid? runId, CancellationToken ct) =>
         await conn.ExecuteAsync(new CommandDefinition("""
             UPDATE content_creator.media
                SET stored_at = now()
              WHERE workspace_id = @workspaceId
                AND id = @mediaId
                AND origin = 'ai'
-               AND kind = 'pdf'
+               AND kind = @kind
                AND stored_at IS NULL
                AND run_id IS NOT DISTINCT FROM @runId::uuid;
-            """, new { workspaceId, mediaId, runId }, tx, cancellationToken: ct)) == 1;
+            """, new { workspaceId, mediaId, kind, runId }, tx, cancellationToken: ct)) == 1;
 
     private static Task<DraftRow?> ReadAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, Guid workspaceId, Guid draftId, bool lockRow, CancellationToken ct) =>
         conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition(
@@ -180,10 +185,10 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             new { workspaceId, draftId }, tx, cancellationToken: ct));
 
     /// <summary>A draft as a run's last step writes it, checked here before the database's own checks see it.</summary>
-    internal static string? NewDraftProblem(NewAgentRunDraft? draft)
+    public static string? NewDraftProblem(NewAgentRunDraft? draft)
     {
         if (draft is null) return "A draft is required.";
-        if (!PostPlatforms.All.Contains(draft.Platform)) return $"A network is one of {string.Join(", ", PostPlatforms.All)}.";
+        if (!PostPlatforms.All.Contains(draft.Platform)) return $"A place is one of {string.Join(", ", PostPlatforms.All)}.";
         if (!PostTypes.All.Contains(draft.PostType)) return $"A draft's kind is one of {string.Join(", ", PostTypes.All)}.";
         if (!PostTypes.Fits(draft.PostType, draft.Platform)) return $"A {draft.PostType} is not written for {draft.Platform}.";
         if (Blank(draft.BodyText)) return "A draft's text is required.";
@@ -194,12 +199,14 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             return isCarousel ? "A carousel's slides are a JSON array." : "Only a carousel has slides.";
         if (draft.Hashtags is { } tags && IsJson(tags))
         {
-            if (draft.PostType != PostTypes.AuthorityPost) return "Only a LinkedIn post has hashtags.";
+            if (!PostTypes.TakesHashtags(draft.PostType, draft.Platform)) return "Only a LinkedIn post has hashtags.";
             if (PostHashtags.Problem(tags) is { } tagProblem) return tagProblem;
         }
         if (draft.MediaId == Guid.Empty) return "A media id cannot be empty.";
         if (draft.PostType == PostTypes.ShortVideo && draft.MediaId is null) return "A Short names its file on the media server.";
         if (draft.PostType == PostTypes.CarouselPdf && draft.MediaId is null) return "A carousel names its PDF on the media server.";
+        if (draft.PostType == PostTypes.Graphic && draft.MediaId is null) return "A graphic names its file on the media server.";
+        if (PostLinks.Problem(draft.LinkUrl) is { } linkProblem) return linkProblem;
         return null;
     }
 
@@ -226,9 +233,10 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public string? Hashtags { get; init; }
         public DateTime CreatedAt { get; init; }
         public DateTime UpdatedAt { get; init; }
+        public string? LinkUrl { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
-            Utc(CreatedAt), Utc(UpdatedAt));
+            Utc(CreatedAt), Utc(UpdatedAt), LinkUrl);
     }
 }

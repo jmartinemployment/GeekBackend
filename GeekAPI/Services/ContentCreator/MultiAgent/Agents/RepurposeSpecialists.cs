@@ -8,15 +8,18 @@ namespace GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 
 /// <summary>
 /// The facts of one run that code finds before an agent phase, so no agent reads anything else: the workflow, the lock it runs under,
-/// whether its workspace is the RAG owner's, the source (the workspace's text, the published page a project run starts from, or a video's
-/// transcript; empty for a project run that writes a new article), the workspace's own words for the run, the project's indexed crawls
-/// (ingestion of a project run only), the workspace's active CTA library, a video run's transcript, and a project run's Content Creator
-/// brief as it read at ingestion.
+/// whether its workspace is the RAG owner's (whose writing rules are his alone) and whether it may use the RAG library (the RAG owner's
+/// and the demo account's), what the run was asked to make and where it goes, the source (the workspace's text, the published page a
+/// project run starts from, or a video's transcript; empty for a project run that writes a new article), the workspace's own words for
+/// the run, the project's indexed crawls (ingestion of a project run only), the workspace's active CTA library, a video run's
+/// transcript, and a project run's Content Creator brief as it read at ingestion.
 /// </summary>
 public sealed record RepurposeRunContext(
     AgentRun Workflow,
     string LockId,
     bool RagOwnerWorkspace,
+    bool RagLibrary,
+    RunPieces Pieces,
     string SourceText,
     string? SourceTitle,
     ProjectCorpora? Corpora,
@@ -48,6 +51,19 @@ public sealed record RepurposeRunContext(
 }
 
 /// <summary>
+/// What the writers of a run's short pieces are told beyond the brief, all found by code: how many of each kind and where each goes, the
+/// address the pieces link to (null when the project has no published page), each graphic's violator in order, and the CTA the ads
+/// point to.
+/// </summary>
+public sealed record PieceFacts(RunPieces Pieces, string? Link, IReadOnlyList<string> Violators, ChosenCta? AdsCta)
+{
+    /// <summary>What a writer is told about its pieces' link.</summary>
+    public string LinkRule => Link is null
+        ? "This run's pieces carry no link: its project has no published page. Do not point to one or say there is one."
+        : "Code adds the link to the long-form piece, in each place's own way: never write a link or an address, and never say where it is.";
+}
+
+/// <summary>
 /// The specialist agents: each one's instructions, its own tools and the shape it hands in. The orchestrator directs them; none hands
 /// work to another. The rules every writer is told are the rules <see cref="ChannelQaJudge"/> enforces; telling them is a courtesy to
 /// the model, and the judge decides.
@@ -58,7 +74,8 @@ public static class RepurposeSpecialists
     public const string RagBrief = ChannelQaJudge.AgentRagBrief;
     public const string SourceBrief = ChannelQaJudge.AgentSourceBrief;
     public const string Article = ChannelQaJudge.AgentArticle;
-    public const string Post = ChannelQaJudge.AgentPost;
+    public const string TextPost = ChannelQaJudge.AgentTextPost;
+    public const string Graphic = ChannelQaJudge.AgentGraphic;
     public const string Carousel = ChannelQaJudge.AgentCarousel;
     public const string Script = ChannelQaJudge.AgentScript;
     public const string Shorts = ChannelQaJudge.AgentShorts;
@@ -70,7 +87,7 @@ public static class RepurposeSpecialists
     public const int RevisionRounds = 2;
 
     /// <summary>The writers whose output the judge can fail and the QA pass can have revised.</summary>
-    public static readonly IReadOnlyList<string> Writers = [Article, Post, Carousel, Script, Shorts];
+    public static readonly IReadOnlyList<string> Writers = [Article, TextPost, Graphic, Carousel, Script, Shorts];
 
     /// <summary>The rules every piece of text is held to, as each writer is told them.</summary>
     public static string TextRules(bool ragOwnerWorkspace) =>
@@ -132,55 +149,131 @@ public static class RepurposeSpecialists
         rounds,
         MaxOutputTokens: 12_000);
 
-    public static AgentSpec PostSpec(BriefTools brief, ChannelTools channel, bool ragOwnerWorkspace, int rounds = WritingRounds) => new(
-        Post,
-        "You write one LinkedIn post from the long-form piece below and its brief. It makes one point from the piece, in the author's own "
-        + $"voice, and leaves the reader wanting the whole piece. At most {RepurposingOutputLimits.MaxPostCharacters} characters; measure it "
-        + $"with measure_post. Give {PostHashtags.MinCount} to {PostHashtags.MaxCount} hashtags apart from the text, each one plain "
-        + "word of letters and digits without the #, and none in the text itself. The link to the long-form piece is attached by code when "
-        + "the post is scheduled; do not write one or say where it is.\n\n" + TextRules(ragOwnerWorkspace),
-        Plugins(KernelPluginFactory.CreateFromObject(brief, BriefTools.PluginName), Only(KernelPluginFactory.CreateFromObject(channel, ChannelTools.PluginName), "measure_post")),
-        "The post.",
-        RepurposingSchemas.Post,
-        rounds);
+    public static AgentSpec TextPostSpec(BriefTools brief, ChannelTools channel, PieceFacts facts, bool ragOwnerWorkspace, int rounds = WritingRounds)
+    {
+        var count = facts.Pieces.CountOf(AgentRunPieceKinds.TextPost);
+        var places = facts.Pieces.PlacesOf(AgentRunPieceKinds.TextPost);
+        var versions = new List<string>();
+        if (places.Contains(AgentRunPlaces.LinkedIn))
+        {
+            versions.Add($"- linkedin: at most {RepurposingOutputLimits.MaxPostCharacters} characters; measure it with measure_post. "
+                + $"{PostHashtags.MinCount} to {PostHashtags.MaxCount} hashtags apart from the text, each one plain word of letters and digits "
+                + "without the #, and none in the text itself.");
+        }
+        if (places.Contains(AgentRunPlaces.Facebook))
+            versions.Add("- facebook: plain text for a Facebook Page, warmer and shorter than LinkedIn's, with no hashtag of any kind.");
+        return new(
+            TextPost,
+            $"You write {count} text {(count == 1 ? "post" : "posts")} from the long-form piece below and its brief, in posts, in order. Each "
+            + "makes one point from the piece, a different one from every other post, in the author's own voice, and leaves the reader wanting "
+            + "the whole piece. Each post has a version for each place below, written for that place; every version is required and no other "
+            + "place has one:\n" + string.Join("\n", versions) + "\n" + facts.LinkRule + "\n\n" + TextRules(ragOwnerWorkspace),
+            Plugins(KernelPluginFactory.CreateFromObject(brief, BriefTools.PluginName), Only(KernelPluginFactory.CreateFromObject(channel, ChannelTools.PluginName), "measure_post")),
+            "The text posts.",
+            RepurposingSchemas.TextPosts(facts.Pieces),
+            rounds);
+    }
 
-    public static AgentSpec CarouselSpec(BriefTools brief, ChannelTools channel, bool ragOwnerWorkspace, int rounds = WritingRounds) => new(
+    public static AgentSpec GraphicSpec(BriefTools brief, ChannelTools channel, PieceFacts facts, bool ragOwnerWorkspace, int rounds = WritingRounds)
+    {
+        var count = facts.Pieces.CountOf(AgentRunPieceKinds.Graphic);
+        var social = facts.Pieces.GraphicSocialPlaces;
+        var ads = facts.Pieces.GraphicAdPlaces;
+        var parts = new List<string>
+        {
+            "- headline: a few words, drawn large in white; orangeWords: the words that finish it, drawn in orange after it; line: one short "
+            + "sentence drawn under the picture.",
+            "- violatorWords: two to four words drawn on the graphic's violator, an eye-catching shape beside the picture; null on a check mark, "
+            + "which carries none. The violators, in order: "
+            + string.Join(", ", facts.Violators.Select((v, i) => $"graphic {i + 1} a {v.Replace('-', ' ')}")) + ".",
+            "- picturePrompt: what the picture shows, for an image model. Every picture is made from the Robot, the business's mascot, given to "
+            + "the model as a reference picture: say what the Robot is doing, where, with what, and the mood, not what it looks like. No words, "
+            + "letters or numbers in the picture.",
+        };
+        if (social.Count > 0)
+        {
+            parts.Add("- captions: one for each of " + string.Join(", ", social) + ", posted with the graphic, written for that place, with no "
+                + "hashtag. " + (social.Contains(AgentRunPlaces.LinkedIn) ? $"LinkedIn's is at most {RepurposingOutputLimits.MaxPostCharacters} characters. " : "")
+                + (social.Contains(AgentRunPlaces.Instagram)
+                    ? $"Instagram's is at most {RepurposingOutputLimits.MaxInstagramCaptionCharacters} characters and holds no link or address: Instagram "
+                      + (facts.Link is null ? "links no caption, and this run has no page to point to." : "links no caption, so it ends by saying the link is in the bio.")
+                    : ""));
+        }
+        if (ads.Count > 0)
+        {
+            var cta = facts.AdsCta ?? throw new InvalidOperationException("A run whose graphics go to an ad place has the ads' CTA.");
+            parts.Add("- ads: the words of the ad the graphic is on each of " + string.Join(", ", ads) + ". "
+                + (ads.Contains(AgentRunPlaces.MetaAds)
+                    ? $"meta_ads: primaryText (at most {RepurposingOutputLimits.MaxMetaPrimaryTextCharacters} characters) and headline (at most {RepurposingOutputLimits.MaxMetaHeadlineCharacters}). "
+                    : "")
+                + (ads.Contains(AgentRunPlaces.GoogleAds)
+                    ? $"google_ads: headline (at most {RepurposingOutputLimits.MaxGoogleHeadlineCharacters} characters), longHeadline (at most "
+                      + $"{RepurposingOutputLimits.MaxGoogleLongHeadlineCharacters}) and description (at most {RepurposingOutputLimits.MaxGoogleDescriptionCharacters}). "
+                    : "")
+                + $"Every ad points to the call to action \"{cta.Label}\"" + (string.IsNullOrWhiteSpace(cta.Purpose) ? "" : $" ({cta.Purpose})")
+                + "; code attaches its address.");
+        }
+
+        return new(
+            Graphic,
+            $"You write {count} {(count == 1 ? "graphic" : "graphics")} from the long-form piece below and its brief, in graphics, in order. A "
+            + "graphic is the brand's card: the mark at its head, the headline and its orange words, the Robot's picture beside a violator with "
+            + "its words, the line under them, and the address at its foot. Each graphic makes one point from the piece, a different one from "
+            + "every other graphic. For each graphic:\n" + string.Join("\n", parts) + "\n"
+            + "Lay each graphic's drawn words out with fit_graphic, which draws them at every size the graphic's places take it at; words it "
+            + "refuses must be cut until they fit. Measure each caption and ad word with measure_words.\n" + facts.LinkRule + "\n\n"
+            + TextRules(ragOwnerWorkspace),
+            Plugins(KernelPluginFactory.CreateFromObject(brief, BriefTools.PluginName), Only(KernelPluginFactory.CreateFromObject(channel, ChannelTools.PluginName), "fit_graphic", "measure_words")),
+            "The graphics.",
+            RepurposingSchemas.Graphics(facts.Pieces),
+            rounds);
+    }
+
+    public static AgentSpec CarouselSpec(BriefTools brief, ChannelTools channel, int count, bool ragOwnerWorkspace, int rounds = WritingRounds) => new(
         Carousel,
-        $"You write a LinkedIn carousel from the long-form piece below and its brief: a title and {RepurposingOutputLimits.MinSlides} to "
-        + $"{RepurposingOutputLimits.MaxSlides} slides, each a short heading and a body of one to three short sentences. The first slide is the "
-        + "cover: the promise of the deck. Each later slide carries one step or one point, in order. Lay the slides out with fit_slides; a "
+        $"You write {count} LinkedIn {(count == 1 ? "carousel" : "carousels")} from the long-form piece below and its brief, in carousels, in "
+        + $"order. Each is a title and {RepurposingOutputLimits.MinSlides} to {RepurposingOutputLimits.MaxSlides} slides, each a short heading and "
+        + "a body of one to three short sentences, and carries a different point of the piece from every other. The first slide is the cover: "
+        + "the promise of the deck. Each later slide carries one step or one point, in order. Lay each carousel's slides out with fit_slides; a "
         + "slide it lists as too full must be cut until none is.\n\n" + TextRules(ragOwnerWorkspace),
         Plugins(KernelPluginFactory.CreateFromObject(brief, BriefTools.PluginName), Only(KernelPluginFactory.CreateFromObject(channel, ChannelTools.PluginName), "fit_slides")),
-        "The carousel.",
-        RepurposingSchemas.Carousel,
+        "The carousels.",
+        RepurposingSchemas.Carousels(count),
         rounds);
 
-    public static AgentSpec ScriptSpec(BriefTools brief, ChannelTools channel, bool ragOwnerWorkspace, int rounds = WritingRounds) => new(
+    public static AgentSpec ScriptSpec(BriefTools brief, ChannelTools channel, int count, bool ragOwnerWorkspace, int rounds = WritingRounds) => new(
         Script,
-        "You write a talking-head script for a vertical Short from the brief below, for the author to record. hook: what is said in the first "
-        + "five seconds, the reason to keep watching. beats: 2 to 8, each what is said and the B-roll shown meanwhile. close: one line that "
-        + $"sends the viewer to the long-form piece, in words, with no address. All of it spoken in {RepurposingOutputLimits.MaxSpokenSeconds} "
-        + "seconds or less; time it with script_seconds.\n\n" + TextRules(ragOwnerWorkspace),
+        $"You write {count} talking-head {(count == 1 ? "script" : "scripts")} for vertical Shorts from the brief below, for the author to "
+        + "record, in scripts, in order, each on a different point. hook: what is said in the first five seconds, the reason to keep watching. "
+        + "beats: 2 to 8, each what is said and the B-roll shown meanwhile. close: one line that sends the viewer to the long-form piece, in "
+        + $"words, with no address. All of each script spoken in {RepurposingOutputLimits.MaxSpokenSeconds} seconds or less; time it with "
+        + "script_seconds.\n\n" + TextRules(ragOwnerWorkspace),
         Plugins(KernelPluginFactory.CreateFromObject(brief, BriefTools.PluginName), Only(KernelPluginFactory.CreateFromObject(channel, ChannelTools.PluginName), "script_seconds")),
-        "The script.",
-        RepurposingSchemas.Script,
+        "The scripts.",
+        RepurposingSchemas.Scripts(count),
         rounds);
 
-    public static AgentSpec ShortsSpec(BriefTools brief, TranscriptTools transcript, bool ragOwnerWorkspace, int rounds = WritingRounds) => new(
-        Shorts,
-        $"You choose the Shorts this run cuts from the workspace's video, from the brief and the video's transcript below, whose lines are "
-        + $"numbered segments with their times. Choose {RepurposingOutputLimits.MinShorts} to {RepurposingOutputLimits.MaxShorts} moments "
-        + "that each stand on their own as a vertical Short for someone who has not seen the video: one complete thought that makes one of "
-        + "the brief's points, opening on a line that gives the viewer a reason to stay. Each Short is a run of whole segments, "
-        + $"firstSegment to lastSegment, and runs {RepurposingOutputLimits.MaxShortSeconds} seconds or less: time each one with "
-        + "cut_seconds. Code cuts the video from those segments; you write no times. Read segments with read_segments and find where a "
-        + $"phrase is said with find_in_transcript. title: what the Short is called, at most {RepurposingOutputLimits.MaxShortTitleCharacters} "
-        + "characters. caption: one or two sentences shown with it, at most "
-        + $"{RepurposingOutputLimits.MaxShortCaptionCharacters} characters, with no link and no hashtag.\n\n" + TextRules(ragOwnerWorkspace),
-        Plugins(Only(KernelPluginFactory.CreateFromObject(brief, BriefTools.PluginName), "check_figures"), KernelPluginFactory.CreateFromObject(transcript, TranscriptTools.PluginName)),
-        "The Shorts.",
-        RepurposingSchemas.Shorts,
-        rounds);
+    public static AgentSpec ShortsSpec(BriefTools brief, TranscriptTools transcript, PieceFacts facts, bool ragOwnerWorkspace, int rounds = WritingRounds)
+    {
+        var (min, max) = facts.Pieces.ShortsWanted;
+        var places = facts.Pieces.PlacesOf(AgentRunPieceKinds.ShortVideo).Select(AgentRunPlaces.NameOf).ToList();
+        return new(
+            Shorts,
+            $"You choose the Shorts this run cuts from the workspace's video, from the brief and the video's transcript below, whose lines are "
+            + $"numbered segments with their times. Choose {(min == max ? $"exactly {min}" : $"{min} to {max}")} moments "
+            + "that each stand on their own as a vertical Short for someone who has not seen the video: one complete thought that makes one of "
+            + "the brief's points, opening on a line that gives the viewer a reason to stay. Each Short is a run of whole segments, "
+            + $"firstSegment to lastSegment, and runs {RepurposingOutputLimits.MaxShortSeconds} seconds or less: time each one with "
+            + "cut_seconds. Code cuts the video from those segments; you write no times. Read segments with read_segments and find where a "
+            + $"phrase is said with find_in_transcript. title: what the Short is called, at most {RepurposingOutputLimits.MaxShortTitleCharacters} "
+            + "characters. caption: one or two sentences shown with it, at most "
+            + $"{RepurposingOutputLimits.MaxShortCaptionCharacters} characters, with no link and no hashtag. One title and caption go with the Short "
+            + $"to each of {string.Join(", ", places)}.\n\n" + TextRules(ragOwnerWorkspace),
+            Plugins(Only(KernelPluginFactory.CreateFromObject(brief, BriefTools.PluginName), "check_figures"), KernelPluginFactory.CreateFromObject(transcript, TranscriptTools.PluginName)),
+            "The Shorts.",
+            RepurposingSchemas.Shorts(min, max),
+            rounds);
+    }
 
     public static AgentSpec ChannelQaSpec(QaTools qa) => new(
         ChannelQa,
@@ -194,13 +287,15 @@ public static class RepurposeSpecialists
         WritingRounds);
 
     /// <summary>A writer's spec by name, for a revision: the same instructions and tools, two rounds. The Shorts agent needs the transcript's tools.</summary>
-    public static AgentSpec WriterSpec(string agent, BriefTools brief, CtaTools ctas, ChannelTools channel, TranscriptTools? transcript, bool ragOwnerWorkspace, int rounds) => agent switch
+    public static AgentSpec WriterSpec(
+        string agent, BriefTools brief, CtaTools ctas, ChannelTools channel, TranscriptTools? transcript, PieceFacts facts, bool ragOwnerWorkspace, int rounds) => agent switch
     {
         Article => ArticleSpec(brief, ctas, ragOwnerWorkspace, rounds),
-        Post => PostSpec(brief, channel, ragOwnerWorkspace, rounds),
-        Carousel => CarouselSpec(brief, channel, ragOwnerWorkspace, rounds),
-        Script => ScriptSpec(brief, channel, ragOwnerWorkspace, rounds),
-        Shorts => ShortsSpec(brief, transcript ?? throw new ArgumentNullException(nameof(transcript), "The Shorts agent revises from the transcript."), ragOwnerWorkspace, rounds),
+        TextPost => TextPostSpec(brief, channel, facts, ragOwnerWorkspace, rounds),
+        Graphic => GraphicSpec(brief, channel, facts, ragOwnerWorkspace, rounds),
+        Carousel => CarouselSpec(brief, channel, facts.Pieces.CountOf(AgentRunPieceKinds.Carousel), ragOwnerWorkspace, rounds),
+        Script => ScriptSpec(brief, channel, facts.Pieces.CountOf(AgentRunPieceKinds.VideoScript), ragOwnerWorkspace, rounds),
+        Shorts => ShortsSpec(brief, transcript ?? throw new ArgumentNullException(nameof(transcript), "The Shorts agent revises from the transcript."), facts, ragOwnerWorkspace, rounds),
         _ => throw new ArgumentOutOfRangeException(nameof(agent), agent, "Not a writer."),
     };
 

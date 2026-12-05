@@ -6,7 +6,8 @@ public static class PublishingSendingRegistration
 {
     /// <summary>
     /// The publishers a scheduled post is sent through, one per kind of post and account (plan, Step 6: "What can be published, and
-    /// how"): a LinkedIn text post and a LinkedIn carousel (Page or profile), a YouTube Short, and an Instagram and a Facebook Reel. The
+    /// how"): a LinkedIn text post, carousel and graphic (Page or profile), a YouTube Short, an Instagram and a Facebook Reel, a Facebook
+    /// text post and graphic, and an Instagram graphic (plans/screens.md, Stage 2 item 6). An ad is never a post: it is copied out. The
     /// schedule route refuses a post no publisher sends, so registering one is what opens scheduling for it. Each is one for the app's
     /// life, as the scheduler is, and takes the account's token and the platform's client from a scope of its own per send. The
     /// Documents API upload client logs nothing itself, so no signed LinkedIn upload address reaches a log.
@@ -23,6 +24,10 @@ public static class PublishingSendingRegistration
         services.AddSingleton<IPostPublisher, YouTubeShortPublisher>();
         services.AddSingleton<IPostPublisher, InstagramReelPublisher>();
         services.AddSingleton<IPostPublisher, FacebookReelPublisher>();
+        services.AddSingleton<IPostPublisher, LinkedInGraphicPublisher>();
+        services.AddSingleton<IPostPublisher, FacebookTextPostPublisher>();
+        services.AddSingleton<IPostPublisher, FacebookGraphicPublisher>();
+        services.AddSingleton<IPostPublisher, InstagramGraphicPublisher>();
         services.AddSingleton<PostPublishers>();
         services.AddSingleton<IScheduledWork, PostSendWork>();
         services.AddSingleton<IScheduledWork, ReelPrepareWork>();

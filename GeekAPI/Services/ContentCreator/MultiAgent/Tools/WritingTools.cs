@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.Social.Graphics;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
@@ -169,8 +170,11 @@ public sealed record SlideToFit(
     [property: JsonPropertyName("heading"), Description("The slide's heading.")] string Heading,
     [property: JsonPropertyName("body"), Description("The slide's text.")] string Body);
 
-/// <summary>The measures each channel is held to, by the judge's own limits and the deck renderer that prints the carousel.</summary>
-public sealed class ChannelTools(ICarouselFitter fitter)
+/// <summary>
+/// The measures each channel is held to, by the judge's own limits, the deck renderer that prints the carousel, and the graphic renderer
+/// that draws a graphic at each size its places take with what it prints at its foot (<paramref name="graphics"/>, the run's own).
+/// </summary>
+public sealed class ChannelTools(ICarouselFitter fitter, GraphicDrawing? graphics = null)
 {
     public const string PluginName = "channel";
 
@@ -194,6 +198,56 @@ public sealed class ChannelTools(ICarouselFitter fitter)
         });
     }
 
+    [KernelFunction("fit_graphic")]
+    [Description("Lays a graphic's words out as they will be drawn, at every size its places take it at, and says whether they fit or why not.")]
+    public string FitGraphic(
+        [Description("The graphic's number, from 1.")] int graphic,
+        [Description("The headline, drawn in white.")] string headline,
+        [Description("The orange words that finish the headline.")] string orangeWords,
+        [Description("The line under the picture.")] string line,
+        [Description("The words on the violator; empty on a check mark.")] string? violatorWords)
+    {
+        var drawing = graphics ?? throw new ToolRefusedException("This run draws no graphics.");
+        if (graphic < 1 || graphic > drawing.Violators.Count) throw new ToolRefusedException($"Name a graphic from 1 to {drawing.Violators.Count}.");
+        var content = new SocialGraphicContent
+        {
+            Headline = headline ?? "",
+            OrangeWords = orangeWords,
+            Line = line,
+            Shape = drawing.Violators[graphic - 1],
+            ShapeWords = string.IsNullOrWhiteSpace(violatorWords) ? null : violatorWords,
+        };
+        var refusal = drawing.Drawn.Select(d => SocialGraphicRenderer.Refusal(content with { Target = d.Target }, d.Sizes)).FirstOrDefault(r => r is not null);
+        return ToolJson.Of(new
+        {
+            violator = content.Shape,
+            sizes = drawing.Drawn.SelectMany(d => d.Sizes).Distinct().Select(size => size.Name),
+            fits = refusal is null,
+            refusal,
+        });
+    }
+
+    [KernelFunction("measure_words")]
+    [Description("Counts a caption's or an ad's words against the limit of the place they go to.")]
+    public string MeasureWords(
+        [Description("The place: linkedin, facebook, instagram, meta_ads or google_ads.")] string place,
+        [Description("What the words are: caption; primary_text or headline for meta_ads; headline, long_headline or description for google_ads.")] string part,
+        [Description("The words.")] string text)
+    {
+        int? limit = (place, part) switch
+        {
+            (AgentRunPlaces.LinkedIn or AgentRunPlaces.Facebook or AgentRunPlaces.Instagram, "caption") => RepurposingOutputLimits.CaptionLimit(place),
+            (AgentRunPlaces.MetaAds, "primary_text") => RepurposingOutputLimits.MaxMetaPrimaryTextCharacters,
+            (AgentRunPlaces.MetaAds, "headline") => RepurposingOutputLimits.MaxMetaHeadlineCharacters,
+            (AgentRunPlaces.GoogleAds, "headline") => RepurposingOutputLimits.MaxGoogleHeadlineCharacters,
+            (AgentRunPlaces.GoogleAds, "long_headline") => RepurposingOutputLimits.MaxGoogleLongHeadlineCharacters,
+            (AgentRunPlaces.GoogleAds, "description") => RepurposingOutputLimits.MaxGoogleDescriptionCharacters,
+            _ => throw new ToolRefusedException($"{place} has no {part}. A social place has a caption; meta_ads has primary_text and headline; google_ads has headline, long_headline and description."),
+        };
+        var characters = (text ?? "").Length;
+        return ToolJson.Of(new { characters, limit, over = limit is { } most && characters > most });
+    }
+
     [KernelFunction("script_seconds")]
     [Description("How long a script's spoken words take, at 2.5 words a second, against the 60-second limit.")]
     public string ScriptSeconds([Description("Everything spoken: the hook, the beats and the close.")] string spoken)
@@ -209,7 +263,13 @@ public sealed class QaTools(RepurposeOutputs outputs)
     public const string PluginName = "qa";
 
     [KernelFunction("read_output")]
-    [Description("Reads one of the run's outputs as JSON: brief, article, post, carousel, script or shorts.")]
-    public string ReadOutput([Description("brief, article, post, carousel, script or shorts.")] string kind) =>
+    [Description("Reads one of the run's outputs as JSON: brief, article, text_posts, graphics, carousels, scripts or shorts.")]
+    public string ReadOutput([Description("brief, article, text_posts, graphics, carousels, scripts or shorts.")] string kind) =>
         outputs.Read(kind) ?? throw new ToolRefusedException($"This run has no {kind}. Its outputs are: {string.Join(", ", outputs.Kinds)}.");
 }
+
+/// <summary>
+/// How a run's graphics are drawn, for laying their words out: each graphic's violator, in order, and each set of sizes the graphics are
+/// drawn at with what is printed at their foot (the page's address on the social places, the CTA's on the ads).
+/// </summary>
+public sealed record GraphicDrawing(IReadOnlyList<string> Violators, IReadOnlyList<(IReadOnlyList<SocialGraphicSize> Sizes, string? Target)> Drawn);

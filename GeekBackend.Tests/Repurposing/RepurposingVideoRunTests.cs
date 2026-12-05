@@ -175,7 +175,7 @@ public sealed class RepurposingVideoRunTests
             Workflow = Workflow with { Status = AgentRunStatuses.Completed, CurrentStep = AgentRunSteps.Done };
             return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Success(command.Drafts.Select(d => new AgentRunDraft(
                 Guid.NewGuid(), Workflow.WorkspaceId, runId, Workflow.Method, d.Platform, d.PostType, d.Title, d.BodyText, d.MediaId, d.CarouselSlides,
-                d.Hashtags, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)).ToList()));
+                d.Hashtags, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, d.LinkUrl)).ToList()));
         }
 
         public Task<Result<AgentRun>> GetAsync(Guid workspaceId, Guid runId, CancellationToken ct = default) =>
@@ -298,11 +298,12 @@ public sealed class RepurposingVideoRunTests
         store.Staged = records;
         var staging = new StagingCalls();
         var (orchestrator, _) = RepurposeOrchestratorTests.Build(model);
+        var drawn = CarouselPdfKit.Drawn(records, new StagingServer());
         var processor = new RepurposeWorkflowProcessor(
             store, new Workspaces(), new Ctas(), RepurposingRagAccess.From(_ => null), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, logs, media, notices, new WatchedWaits(), staging, NullLogger<RepurposeVpsHandoff>.Instance), notices, staging,
-            CarouselPdfKit.Pdfs(records, new StagingServer()),
+            CarouselPdfKit.Pdfs(drawn), GraphicsKit.Graphics(drawn), drawn, new PublishedPages(),
             new RepurposeWorkerSettings(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1), TimeProvider.System, new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
 
         var context = new DefaultHttpContext();
@@ -329,8 +330,8 @@ public sealed class RepurposingVideoRunTests
         .On(RepurposeSpecialists.SourceBrief, RoutedModel.Submit(TextBrief))
         .On(RepurposeSpecialists.Article, RoutedModel.Submit(ArticleJson))
         .On(RepurposeSpecialists.Shorts, RoutedModel.Submit(shorts))
-        .On(RepurposeSpecialists.Post, RoutedModel.Submit(PostJson))
-        .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(CarouselJson));
+        .On(RepurposeSpecialists.TextPost, RoutedModel.Submit(Posts(PostJson)))
+        .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(Carousels(CarouselJson)));
 
     private static readonly Func<GeekAPI.Services.Workflow.Providers.ToolTurnRequest, Task<GeekAPI.Services.Workflow.Providers.ToolTurnReply>>[] Ingestion =
         [RoutedModel.Turn(Delegate(RepurposeSpecialists.SourceBrief)), RoutedModel.Submit(Done)];
@@ -338,7 +339,7 @@ public sealed class RepurposingVideoRunTests
     private static readonly Func<GeekAPI.Services.Workflow.Providers.ToolTurnRequest, Task<GeekAPI.Services.Workflow.Providers.ToolTurnReply>>[] Generation =
     [
         RoutedModel.Turn(Delegate(RepurposeSpecialists.Article), Delegate(RepurposeSpecialists.Shorts)),
-        RoutedModel.Turn(Delegate(RepurposeSpecialists.Post), Delegate(RepurposeSpecialists.Carousel)),
+        RoutedModel.Turn(Delegate(RepurposeSpecialists.TextPost), Delegate(RepurposeSpecialists.Carousel)),
         RoutedModel.Submit(Done),
     ];
 

@@ -5,11 +5,11 @@ using GeekApplication.Results;
 namespace GeekAPI.HttpClients;
 
 /// <summary>
-/// repo/content-creator/* over the GeekRepository client: Content Creator's multi-agent runs, their steps and drafts, and the CTA
-/// library. The worker's calls carry no workspace (it serves every workspace); every other call names its workspace.
+/// repo/content-creator/* over the GeekRepository client: Content Creator's multi-agent runs, their steps and drafts, the CTA library
+/// and each project's mark. The worker's calls carry no workspace (it serves every workspace); every other call names its workspace.
 /// </summary>
 public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStores> logger)
-    : HttpStoreClient(http, logger), IAgentRunStore, IAgentRunStepStore, IAgentRunDraftStore, ICtaStore
+    : HttpStoreClient(http, logger), IAgentRunStore, IAgentRunStepStore, IAgentRunDraftStore, ICtaStore, IProjectMarkStore
 {
     // ----- Runs -----
 
@@ -100,4 +100,12 @@ public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStor
 
     Task<Result<bool>> ICtaStore.DeleteAsync(Guid workspaceId, Guid ctaId, CancellationToken ct) =>
         SendAsync<bool>(workspaceId, HttpMethod.Delete, $"repo/content-creator/ctas/{ctaId}", null, ct);
+
+    // ----- Project marks -----
+
+    Task<Result<ProjectMark>> IProjectMarkStore.GetAsync(Guid workspaceId, Guid projectId, CancellationToken ct) =>
+        SendAsync<ProjectMark>(workspaceId, HttpMethod.Get, $"repo/content-creator/project-marks/{projectId}", null, ct);
+
+    Task<Result<ProjectMark>> IProjectMarkStore.SaveAsync(Guid workspaceId, Guid projectId, SaveProjectMarkCommand command, CancellationToken ct) =>
+        SendAsync<ProjectMark>(workspaceId, HttpMethod.Put, $"repo/content-creator/project-marks/{projectId}", command, ct);
 }

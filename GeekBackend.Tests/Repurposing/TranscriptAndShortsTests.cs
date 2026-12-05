@@ -102,7 +102,7 @@ public sealed class TranscriptAndShortsTests
         var transcript = TheTranscript();
         return new ChannelQaJudge(new Fits()).Judge(new JudgeInput(
             AgentRunSourceTypes.Video, false, outputs.Brief!, transcript.Text, "Closing faster", new HashSet<string>(), [CtaId.ToString()],
-            outputs.Article, outputs.Post, outputs.Carousel, null, shorts, transcript));
+            outputs.Article, RunPieces.Fixed(AgentRunSourceTypes.Video), outputs.TextPosts, null, outputs.Carousels, null, shorts, transcript));
     }
 
     private static string Cut(int first, int last, string title = "A Short", string caption = "Watch it.") =>

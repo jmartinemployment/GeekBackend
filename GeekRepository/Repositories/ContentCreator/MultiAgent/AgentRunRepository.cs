@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Dapper;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Models.ContentCreator.MultiAgent;
@@ -44,7 +45,8 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
         locked_until AS LockedUntil,
         created_at AS CreatedAt,
         updated_at AS UpdatedAt,
-        completed_at AS CompletedAt
+        completed_at AS CompletedAt,
+        pieces::text AS Pieces
         """;
 
     /// <summary>The steps the media server runs. A run waits for the server only at one of these.</summary>
@@ -61,15 +63,17 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
     {
         if (workspaceId == Guid.Empty) return Invalid<AgentRun>("A workspace is required.");
         if (SourceProblem(command) is { } problem) return Invalid<AgentRun>(problem);
+        if (command.Pieces is { } sent && sent.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined))
+            return Invalid<AgentRun>("A run's pieces are a JSON object.");
 
         try
         {
             await using var conn = await OpenAsync(db, ct);
             var row = await conn.QuerySingleAsync<AgentRunRow>(new CommandDefinition($"""
                 INSERT INTO content_creator.agent_runs
-                    (workspace_id, method, source_type, rag_project_id, rag_angle, rag_page_id, source_media_id, source_text, source_title, status, current_step)
+                    (workspace_id, method, source_type, rag_project_id, rag_angle, rag_page_id, source_media_id, source_text, source_title, status, current_step, pieces)
                 VALUES
-                    (@workspaceId, @Method, @SourceType, @RagProjectId, @RagAngle, @RagPageId, @SourceMediaId, @SourceText, @SourceTitle, 'queued', @FirstStep)
+                    (@workspaceId, @Method, @SourceType, @RagProjectId, @RagAngle, @RagPageId, @SourceMediaId, @SourceText, @SourceTitle, 'queued', @FirstStep, @Pieces::jsonb)
                 RETURNING {Columns};
                 """,
                 new
@@ -84,6 +88,7 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
                     SourceText = command.SourceType == AgentRunSourceTypes.Text ? command.SourceText : null,
                     SourceTitle = Blank(command.SourceTitle) ? null : command.SourceTitle!.Trim(),
                     FirstStep = AgentRunSteps.FirstFor(command.SourceType),
+                    Pieces = command.Pieces is { ValueKind: JsonValueKind.Object } pieces ? pieces.GetRawText() : null,
                 },
                 cancellationToken: ct));
             return Result<AgentRun>.Success(row.ToModel());
@@ -494,13 +499,14 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
         }
 
         var drafts = new List<AgentRunDraft>(command.Drafts.Count);
+        var marked = new HashSet<Guid>();
         for (var i = 0; i < command.Drafts.Count; i++)
         {
             var draft = command.Drafts[i];
             var row = await conn.QuerySingleAsync<AgentRunDraftRepository.DraftRow>(new CommandDefinition($"""
                 INSERT INTO content_creator.agent_run_drafts
-                    (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, carousel_slides, hashtags)
-                SELECT workspace_id, id, method, @Platform, @PostType, @Title, @BodyText, @MediaId, @CarouselSlides::jsonb, @Hashtags::jsonb
+                    (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, carousel_slides, hashtags, link_url)
+                SELECT workspace_id, id, method, @Platform, @PostType, @Title, @BodyText, @MediaId, @CarouselSlides::jsonb, @Hashtags::jsonb, @LinkUrl
                   FROM content_creator.agent_runs
                  WHERE id = @runId
                 RETURNING {AgentRunDraftRepository.Columns};
@@ -515,18 +521,20 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
                     draft.MediaId,
                     CarouselSlides = JsonText(draft.CarouselSlides),
                     Hashtags = JsonText(draft.Hashtags),
+                    draft.LinkUrl,
                 },
                 tx, cancellationToken: ct));
             drafts.Add(row.ToModel());
 
-            // A carousel's PDF, drawn and uploaded for this run, is marked stored only here, in the write that has its draft name it:
-            // until then the app cannot save it, so the staging rule can never clear a PDF no draft names.
-            if (draft.PostType == PostTypes.CarouselPdf
-                && !await AgentRunDraftRepository.MarkDrawnPdfStoredAsync(conn, tx, row.WorkspaceId, row.MediaId!.Value, runId, ct))
+            // A carousel's PDF and a graphic's files, drawn and uploaded for this run, are marked stored only here, in the write that has
+            // their drafts name them: until then the app cannot save them, so the staging rule can never clear a file no draft names. A
+            // graphic's file several drafts name (one picture at one size, on each place it goes) is marked once, by the first of them.
+            if (DrawnKindOf(draft.PostType) is { } kind && marked.Add(row.MediaId!.Value)
+                && !await AgentRunDraftRepository.MarkDrawnFileStoredAsync(conn, tx, row.WorkspaceId, row.MediaId!.Value, kind, runId, ct))
             {
                 await tx.RollbackAsync(ct);
                 return Conflict<IReadOnlyList<AgentRunDraft>>(
-                    $"Draft {i + 1}'s PDF is not one drawn for this run and waiting for its draft. Nothing was written.");
+                    $"Draft {i + 1}'s {(kind == MediaFileKinds.Pdf ? "PDF" : "file")} is not one drawn for this run and waiting for its draft. Nothing was written.");
             }
         }
 
@@ -542,6 +550,14 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
         await tx.CommitAsync(ct);
         return Result<IReadOnlyList<AgentRunDraft>>.Success(drafts);
     }
+
+    /// <summary>The kind of file GeekAPI drew for a draft of <paramref name="postType"/> (a carousel's PDF, a graphic's picture), or null.</summary>
+    private static string? DrawnKindOf(string postType) => postType switch
+    {
+        PostTypes.CarouselPdf => MediaFileKinds.Pdf,
+        PostTypes.Graphic => MediaFileKinds.Image,
+        _ => null,
+    };
 
     /// <summary>Closes a run's open step logs as failed with <paramref name="reason"/>; answers how many it closed.</summary>
     private static Task<int> CloseOpenLogsAsync(NpgsqlConnection conn, IDbTransaction tx, Guid runId, string reason, CancellationToken ct) =>
@@ -707,10 +723,11 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
         public DateTime CreatedAt { get; init; }
         public DateTime UpdatedAt { get; init; }
         public DateTime? CompletedAt { get; init; }
+        public string? Pieces { get; init; }
 
         public AgentRun ToModel() => new(
             Id, WorkspaceId, Method, SourceType, RagProjectId, RagAngle, RagPageId, SourceMediaId, SourceText, SourceTitle, Status, CurrentStep,
             ParseJson(ContentBrief), ParseJson(EditorialOutputs), ParseJson(VideoOutputs), ParseJson(QaReport),
-            DerivedMediaIds, FailureStep, ErrorMessage, WorkerLockId, Utc(LockedUntil), Utc(CreatedAt), Utc(UpdatedAt), Utc(CompletedAt));
+            DerivedMediaIds, FailureStep, ErrorMessage, WorkerLockId, Utc(LockedUntil), Utc(CreatedAt), Utc(UpdatedAt), Utc(CompletedAt), ParseJson(Pieces));
     }
 }

@@ -112,6 +112,46 @@ public sealed class StoreControllerTests
         Assert.Equal($"refused with {code}", refusal.Message);
     }
 
+    /// <summary>A project's mark store that counts what it is asked and answers not found.</summary>
+    private sealed class NoMarks : IProjectMarkStore
+    {
+        public int Calls { get; private set; }
+
+        public Task<Result<ProjectMark>> GetAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default)
+        {
+            Calls++;
+            return Task.FromResult(Result<ProjectMark>.Failure("This project has no mark yet.", StoreFailureCodes.NotFound));
+        }
+
+        public Task<Result<ProjectMark>> SaveAsync(Guid workspaceId, Guid projectId, SaveProjectMarkCommand command, CancellationToken ct = default)
+        {
+            Calls++;
+            return Task.FromResult(Result<ProjectMark>.Success(new ProjectMark(projectId, workspaceId, command.Image, command.ContentType, command.Prompt, DateTimeOffset.UnixEpoch)));
+        }
+    }
+
+    private static ProjectMarksStoreController Marks(NoMarks store, string? workspaceHeader)
+    {
+        var context = new DefaultHttpContext();
+        if (workspaceHeader is not null) context.Request.Headers["X-Workspace-Id"] = workspaceHeader;
+        return new ProjectMarksStoreController(store) { ControllerContext = new ControllerContext { HttpContext = context } };
+    }
+
+    [Fact]
+    public async Task A_projects_mark_is_read_and_kept_only_for_a_named_workspace_and_a_missing_one_is_404()
+    {
+        var store = new NoMarks();
+
+        Assert.IsType<BadRequestObjectResult>(await Marks(store, null).Get(Run, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await Marks(store, Workspace.ToString()).Save(Run, null, CancellationToken.None));
+        Assert.Equal(0, store.Calls);
+
+        var missing = Assert.IsAssignableFrom<ObjectResult>(await Marks(store, Workspace.ToString()).Get(Run, CancellationToken.None));
+        Assert.Equal((StatusCodes.Status404NotFound, StoreFailureCodes.NotFound), (missing.StatusCode, Assert.IsType<StoreRefusal>(missing.Value).Code));
+        var kept = Assert.IsType<OkObjectResult>(await Marks(store, Workspace.ToString()).Save(Run, new SaveProjectMarkCommand([1, 2], "image/webp", "A wordmark."), CancellationToken.None));
+        Assert.Equal(Workspace, Assert.IsType<ProjectMark>(kept.Value).WorkspaceId);
+    }
+
     [Fact]
     public async Task A_worker_call_without_a_body_is_refused_before_the_store_is_asked()
     {

@@ -430,6 +430,31 @@ public sealed class PostSchedulingTests
         Assert.Equal([(Workspace, row.Post.MediaId!.Value)], built.Staging.Asked);
     }
 
+    [Theory]
+    [InlineData(PostPlatforms.Facebook, PostTypes.AuthorityPost, SocialAccountPlatforms.Facebook)]
+    [InlineData(PostPlatforms.Facebook, PostTypes.Graphic, SocialAccountPlatforms.Facebook)]
+    [InlineData(PostPlatforms.Instagram, PostTypes.Graphic, SocialAccountPlatforms.Instagram)]
+    [InlineData(PostPlatforms.LinkedIn, PostTypes.Graphic, SocialAccountPlatforms.LinkedInOrganization)]
+    [InlineData(PostPlatforms.LinkedIn, PostTypes.Graphic, SocialAccountPlatforms.LinkedInMember)]
+    public async Task A_demo_post_of_each_new_kind_reaches_no_publisher_and_ends_not_sent(string network, string postType, string accountPlatform)
+    {
+        var publisher = new Publisher(accountPlatform, postType);
+        var built = Build(publisher);
+        built.Workspaces.Demo = true;
+        var row = Row(network, postType, accountPlatform, Time);
+        if (postType == PostTypes.Graphic) row = row with { Post = row.Post with { MediaId = Guid.NewGuid(), LinkUrl = "https://site.test/close-faster" } };
+        built.Store.Put(row);
+        built.Schedule.Watch(PublishSchedule.SenderOf(row.Post));
+
+        built.Clock.Advance(Time - Noon);
+        await built.Scheduler.IdleAsync();
+
+        Assert.Empty(publisher.Published);
+        Assert.Empty(publisher.PreparedPosts);
+        var (post, finish) = Assert.Single(built.Store.Finished);
+        Assert.Equal((row.Post.Id, PostStatuses.NotSent, (string?)null, (string?)null), (post, finish.Status, finish.PlatformPostId, finish.Error));
+    }
+
     [Fact]
     public async Task A_demo_reel_is_never_prepared_and_at_its_time_ends_not_sent()
     {
