@@ -5,6 +5,7 @@ using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
+using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Workflow.Services;
 using GeekAPI.Services.Workflow.Services.Export;
 using GeekApplication.Interfaces.ContentCreator;
@@ -323,8 +324,17 @@ public sealed class MultiAgentRagProjectsController(
     IWorkspaceStore workspaces,
     RepurposingRagAccess rag,
     IGccOwnProjectRepository ownProjects,
-    HttpGccRepository projects) : ControllerBase
+    HttpGccRepository projects,
+    IContentPageAddress addresses) : ControllerBase
 {
+    /// <summary>One of the project's long-form pages a run may start from or link its short pieces to.</summary>
+    /// <param name="Address">
+    /// Where the page is published, as the crawl of the person's site holds it, found as a run's start finds it; null when the crawl holds
+    /// no one page that is it.
+    /// </param>
+    /// <param name="NoAddress">Why it has no address, in the words a start from it (or linking to it) is refused with; null when it has one.</param>
+    public sealed record RagPageView(Guid Id, string Type, string Name, DateTime WrittenAt, string? Address, string? NoAddress);
+
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct)
     {
@@ -348,19 +358,39 @@ public sealed class MultiAgentRagProjectsController(
             : Failure(this, "That project is not one of yours.", StoreFailureCodes.NotFound);
     }
 
-    /// <summary>The project's long-form pages a run may start from. Each page's address is checked when a run is started from it.</summary>
+    /// <summary>
+    /// The project's long-form pages a run may start from or link its short pieces to, each with its address (<see cref="RagPageView"/>),
+    /// found one page at a time as a run's start finds it (<see cref="IContentPageAddress"/>), so New run shows the address a run would
+    /// use and says, before a start is refused, why a page has none. A lookup that fails fails the whole answer with its own error and
+    /// code: no page is answered without its address, and none is left out.
+    /// </summary>
     [HttpGet("{projectId:guid}/pages")]
     public async Task<IActionResult> Pages(Guid projectId, CancellationToken ct)
     {
         var (owner, refusal) = await RagOwnerAsync(ct);
         if (refusal is not null) return refusal;
-        if (await ownProjects.GetAsync(projectId, owner.ToString(), ct) is null)
+        var userId = owner.ToString();
+        if (await ownProjects.GetAsync(projectId, userId, ct) is null)
             return Failure(this, "That project is not one of yours.", StoreFailureCodes.NotFound);
 
-        var pages = (await projects.ListProjectArtifactsAsync(projectId, ct))
+        var listed = (await projects.ListProjectArtifactsAsync(projectId, ct))
             .Where(RepurposeWorkflowStarter.IsLongFormPage)
             .OrderBy(page => page.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(page => new { page.Id, page.Type, page.Name, WrittenAt = page.LatestVersionAtUtc ?? page.CreatedAtUtc });
+            .ToList();
+        var pages = new List<RagPageView>(listed.Count);
+        foreach (var page in listed)
+        {
+            var address = await addresses.OfAsync(userId, projectId, page.Id, ct);
+            if (!address.IsSuccess)
+            {
+                return Failure(this, RepurposeWorkflowStarter.AddressFailure(address.Error),
+                    RepurposeWorkflowStarter.AddressFailureCode(address.ErrorCode));
+            }
+
+            pages.Add(new RagPageView(page.Id, page.Type, page.Name, page.LatestVersionAtUtc ?? page.CreatedAtUtc, address.Value,
+                address.Value is null ? RepurposeWorkflowStarter.NoAddress(page.Name) : null));
+        }
+
         return Ok(new { pages });
     }
 

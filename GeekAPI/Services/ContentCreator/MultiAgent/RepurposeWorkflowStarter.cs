@@ -213,22 +213,33 @@ public sealed class RepurposeWorkflowStarter(
         }
 
         var address = await addresses.OfAsync(userId, projectId, pageId.Value, ct).ConfigureAwait(false);
-        if (!address.IsSuccess)
-        {
-            return Result<AgentRun>.Failure(address.Error ?? "Where the page is published could not be found.", address.ErrorCode switch
-            {
-                SocialFailureCodes.NotFound => StoreFailureCodes.NotFound,
-                SocialFailureCodes.InvalidRequest => StoreFailureCodes.InvalidRequest,
-                _ => StoreFailureCodes.StoreUnavailable,
-            });
-        }
-        if (address.Value is null)
-        {
-            return Invalid($"The crawl of your site holds no one page that is \"{pageName}\", so the short pieces would have nothing to link to. "
-                + "Crawl the site again once the page is published, then start the run.");
-        }
+        if (!address.IsSuccess) return Result<AgentRun>.Failure(AddressFailure(address.Error), AddressFailureCode(address.ErrorCode));
+        if (address.Value is null) return Invalid(NoAddress(pageName));
         return null;
     }
+
+    /// <summary>
+    /// Why a page has no address to link to: the crawl of the person's site holds no one page that is it. A start from the page, or one
+    /// whose short pieces link to it, is refused with this; GET rag-projects/{id}/pages answers it beside the page, so New run says it
+    /// before a start is refused.
+    /// </summary>
+    public static string NoAddress(string pageName) =>
+        $"The crawl of your site holds no one page that is \"{pageName}\", so the short pieces would have nothing to link to. "
+        + "Crawl the site again once the page is published, then start the run.";
+
+    /// <summary>A failed address lookup's own sentence, or one that says it failed when it gave none.</summary>
+    public static string AddressFailure(string? error) => error ?? "Where the page is published could not be found.";
+
+    /// <summary>
+    /// A failed address lookup's code (<see cref="IContentPageAddress"/> answers GeekSocial's) in the store's vocabulary: not found and an
+    /// invalid request keep their meaning; anything else is the store being unavailable, never a success.
+    /// </summary>
+    public static string AddressFailureCode(string? code) => code switch
+    {
+        SocialFailureCodes.NotFound => StoreFailureCodes.NotFound,
+        SocialFailureCodes.InvalidRequest => StoreFailureCodes.InvalidRequest,
+        _ => StoreFailureCodes.StoreUnavailable,
+    };
 
     /// <summary>A page a run may start from: a top-level page of a type Content Creator's own Repurpose writes from.</summary>
     public static bool IsLongFormPage(GccArtifactDto artifact) =>
