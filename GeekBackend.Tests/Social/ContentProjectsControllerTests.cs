@@ -10,6 +10,7 @@ using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.Social;
+using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Workflow.Domain.Entities;
 using GeekAPI.Services.Workflow.Providers;
@@ -126,6 +127,12 @@ public sealed class ContentProjectsControllerTests
         services.AddScoped<IGccCrawlPageReader>(sp => sp.GetRequiredService<HttpGeekCrawlerRepository>());
         services.AddScoped(sp => new HttpGccRepository(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"), sp.GetRequiredService<ILogger<HttpGccRepository>>()));
+        // Who sees what in Content Creator, as Program.cs and AddMultiAgent register it: the person, the operator, and GeekRepository's answer.
+        services.AddHttpContextAccessor();
+        services.AddScoped<ICurrentUserContext, CurrentUserContext>();
+        services.AddSingleton(RepurposingRagAccess.From(_ => null));
+        services.AddScoped<IGccTenancy>(sp => new HttpGccTenancy(sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository")));
+        services.AddScoped<GccSight>();
         services.AddScoped<GccProjectSiteStructureReader>();
         services.AddScoped<GccMustMentionBlockBuilder>();
         services.AddScoped<GccDeclaredUrlValidator>();
@@ -614,16 +621,17 @@ public sealed class ContentProjectsControllerTests
         var jobs = new GccJobStore();
         var project = own.Project;
         index ??= project is null ? null! : Routes.Index(project);
+        var rag = RepurposingRagAccess.From(_ => null);
         return new ContentProjectsController(
-            own, http, index,
+            own, rag, http, index,
             new ContentPageAddress(
-                own, http,
+                own, rag, http,
                 new GccPublishedAddresses(new GccCompetitorAnalysisResolverTests.FakePages([]), Options.Create(new CompanyProfileOptions())),
                 new MemoryCache(new MemoryCacheOptions())),
             jobs,
             repo is Repo routes
                 ? Routes.Controller(routes, index)
-                : new GccProjectsController(http, null!, null!, null!, NullLogger<GccProjectsController>.Instance),
+                : new GccProjectsController(http, null!, null!, null!, null!, NullLogger<GccProjectsController>.Instance),
             new ContentRunWatch(jobs, new FakeRealtime(), TimeProvider.System, NullLogger<ContentRunWatch>.Instance),
             social)
         {
@@ -645,16 +653,16 @@ public sealed class ContentProjectsControllerTests
         public List<string> AskedAs { get; } = [];
         public bool Down { get; init; }
 
-        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default)
+        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(GccViewer viewer, CancellationToken ct = default)
         {
-            AskedAs.Add(userId);
+            AskedAs.Add(viewer.UserId.ToString("D"));
             return Task.FromResult(Listed);
         }
 
-        public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default)
+        public Task<GccProjectDto?> GetAsync(Guid projectId, GccViewer viewer, CancellationToken ct = default)
         {
             if (Down) throw new HttpRequestException("down");
-            AskedAs.Add(userId);
+            AskedAs.Add(viewer.UserId.ToString("D"));
             return Task.FromResult(project?.Id == projectId ? project : null);
         }
     }

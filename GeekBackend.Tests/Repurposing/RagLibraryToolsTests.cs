@@ -169,14 +169,14 @@ public class RagLibraryToolsTests
 
     private sealed class Projects(GccProjectDto? project) : IGccOwnProjectRepository
     {
-        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default) => Task.FromResult(project);
+        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(GccViewer viewer, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GccProjectDto?> GetAsync(Guid projectId, GccViewer viewer, CancellationToken ct = default) => Task.FromResult(project);
     }
 
     [Fact]
     public async Task A_project_with_no_crawl_of_its_site_or_a_dropped_partner_crawl_stops_the_run()
     {
-        var owner = Guid.NewGuid();
+        var owner = new GccViewer(Guid.NewGuid(), null);
         await Assert.ThrowsAsync<RepurposeStepException>(() => ProjectCorpora.LoadAsync(new Projects(null), new FakeRag(), owner, Guid.NewGuid(), default));
 
         var project = ProjectFixture(siteRun: null, partners: []);

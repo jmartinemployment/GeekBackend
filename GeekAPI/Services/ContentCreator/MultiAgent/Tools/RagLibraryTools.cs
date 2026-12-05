@@ -5,6 +5,7 @@ using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekApplication.Interfaces.ContentCreator;
+using GeekApplication.Models.ContentCreator;
 using GeekApplication.Models.GeekCrawler;
 using Microsoft.SemanticKernel;
 
@@ -31,9 +32,9 @@ public sealed record ProjectCorpora(string ProjectName, string? SiteUrl, IReadOn
 
     /// <summary>The project's corpora, or a <see cref="RepurposeStepException"/> naming why the run cannot stand on them.</summary>
     public static async Task<ProjectCorpora> LoadAsync(
-        IGccOwnProjectRepository projects, IGeekCrawlerRagClient rag, Guid ownerUserId, Guid projectId, CancellationToken ct)
+        IGccOwnProjectRepository projects, IGeekCrawlerRagClient rag, GccViewer owner, Guid projectId, CancellationToken ct)
     {
-        var project = await projects.GetAsync(projectId, ownerUserId.ToString(), ct).ConfigureAwait(false)
+        var project = await projects.GetAsync(projectId, owner, ct).ConfigureAwait(false)
             ?? throw new RepurposeStepException("The project this run was started from is no longer one of yours.");
         if (project.ProjectSiteRunId is not { } siteRun || siteRun == Guid.Empty)
             throw new RepurposeStepException($"Project '{project.Name}' has no crawl of its site. Crawl and index the site, then start the run again.");

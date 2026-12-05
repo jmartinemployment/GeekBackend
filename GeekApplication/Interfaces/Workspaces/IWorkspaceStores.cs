@@ -21,6 +21,13 @@ public interface IWorkspaceStore
     /// is. Nothing ever unmarks a workspace.
     /// </summary>
     Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Records that the demo's own copy of the RAG owner's data is finished (<c>demo_filled_at</c>), once: a time already recorded
+    /// stays, and nothing clears it. A conflict for a workspace that is not the demo account's; not_found when there is no such
+    /// workspace.
+    /// </summary>
+    Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default);
 }
 
 /// <summary>

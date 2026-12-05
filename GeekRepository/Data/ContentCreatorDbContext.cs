@@ -225,7 +225,17 @@ public class ContentCreatorDbContext : DbContext
 
             entity.Property(c => c.CreatedAtUtc).IsRequired();
             entity.Property(c => c.UpdatedAtUtc).IsRequired();
-            entity.HasIndex(c => c.Name).IsUnique().HasDatabaseName("ix_gcc_clients_name_unique");
+            // A name is unique among the operator's ownerless clients, and unique per owner among owned ones: two people may
+            // each have a client called Acme, and neither sees the other's.
+            entity.Property(c => c.OwnerUserId).HasColumnName("owner_user_id");
+            entity.HasIndex(c => c.Name)
+                .IsUnique()
+                .HasFilter("owner_user_id IS NULL")
+                .HasDatabaseName("ix_gcc_clients_operator_name_unique");
+            entity.HasIndex(c => new { c.OwnerUserId, c.Name })
+                .IsUnique()
+                .HasFilter("owner_user_id IS NOT NULL")
+                .HasDatabaseName("ix_gcc_clients_owner_name_unique");
         });
 
         // Columns here are snake_case throughout. gcc_creates above is mixed — "SiteAnalysisId"

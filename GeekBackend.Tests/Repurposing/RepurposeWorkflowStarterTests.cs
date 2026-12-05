@@ -102,13 +102,13 @@ public class RepurposeWorkflowStarterTests
         public int Reads { get; private set; }
         public string? Brief { get; set; } = ProjectBriefTests.Finished;
 
-        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default) =>
+        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(GccViewer viewer, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<GccOwnProjectDto>>([]);
 
-        public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default)
+        public Task<GccProjectDto?> GetAsync(Guid projectId, GccViewer viewer, CancellationToken ct = default)
         {
             Reads++;
-            return Task.FromResult(projectId == Project && userId == Jeff.ToString()
+            return Task.FromResult(projectId == Project && viewer.UserId == Jeff
                 ? new GccProjectDto(Project, Guid.NewGuid(), "Geek", null, null, "active", "https://www.geekatyourspot.com", Guid.NewGuid(), null,
                     [], [], DateOnly.FromDateTime(DateTime.UtcNow), null, null, null, null, null, DateTime.UtcNow, DateTime.UtcNow, BriefJson: Brief)
                 : null);

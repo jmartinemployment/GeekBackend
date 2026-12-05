@@ -190,7 +190,7 @@ public sealed class RepurposeWorkflowStarter(
         string pageName;
         try
         {
-            if (await ownProjects.GetAsync(projectId, userId, ct).ConfigureAwait(false) is not { } project)
+            if (await ownProjects.GetAsync(projectId, rag.ViewerOf(ownerUserId), ct).ConfigureAwait(false) is not { } project)
                 return Result<AgentRun>.Failure("That project is not one of yours.", StoreFailureCodes.NotFound);
             // Every piece is written from the project's Content Creator brief, so a run from an unfinished one is refused by Generate's own rule.
             if (ProjectBrief.FinishOf(project.BriefJson).Refusal is { } unfinished) return Invalid(unfinished);

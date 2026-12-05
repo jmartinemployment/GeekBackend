@@ -349,7 +349,7 @@ public sealed class RepurposeWorkflowProcessor(
                 var projectId = workflow.RagProjectId ?? throw new RepurposeStepException("A project run names no project.");
                 if (ingestion)
                 {
-                    corpora = await ProjectCorpora.LoadAsync(ownProjects, rag, owner, projectId, ct).ConfigureAwait(false);
+                    corpora = await ProjectCorpora.LoadAsync(ownProjects, rag, ragAccess.ViewerOf(owner), projectId, ct).ConfigureAwait(false);
                     // The brief may have changed since the start checked it: the run is written from it as it reads now, or not at all.
                     if (ProjectBrief.FinishOf(corpora.BriefJson).Refusal is { } unfinished) throw new RepurposeStepException(unfinished);
                     outputs.ProjectBriefJson = corpora.BriefJson;

@@ -5,6 +5,7 @@ using GeekAPI.Controllers.ContentCreator;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.ContentCreator.ContentTypes;
+using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.Social.Content;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.Social;
@@ -23,8 +24,8 @@ namespace GeekAPI.Controllers.Social;
 /// </summary>
 /// <remarks>
 /// GeekSocial's sign-in carries geeksocial.manage and not content-creator.manage, so nothing here reads a project
-/// that is not this person's own (<see cref="IGccOwnProjectRepository"/>): another person's is answered 404, the
-/// same as one that does not exist. A script is written by Content Creator's own Repurpose, so it passes the same
+/// the person does not see (<see cref="IGccOwnProjectRepository"/>: one under a client they own, and for the operator
+/// one under a client with no owner): another person's is answered 404, the same as one that does not exist. A script is written by Content Creator's own Repurpose, so it passes the same
 /// gates, holds the project's one running place, and opens in Content Creator too.
 /// </remarks>
 [ApiController]
@@ -33,6 +34,7 @@ namespace GeekAPI.Controllers.Social;
 [StoreFailureIsSaid]
 public sealed class ContentProjectsController(
     IGccOwnProjectRepository own,
+    RepurposingRagAccess rag,
     HttpGccRepository projects,
     GccDeclaredUrlValidator index,
     IContentPageAddress addresses,
@@ -51,7 +53,7 @@ public sealed class ContentProjectsController(
     {
         var (_, userId, refusal) = await PersonAsync(ct);
         if (refusal is not null) return refusal;
-        return Ok(new { projects = await own.ListAsync(userId, ct) });
+        return Ok(new { projects = await own.ListAsync(rag.ViewerOf(userId), ct) });
     }
 
     /// <summary>One project: its Brief as saved, and the pages something can be written from.</summary>
@@ -166,7 +168,7 @@ public sealed class ContentProjectsController(
         var (_, userId, refusal) = await PersonAsync(ct);
         if (refusal is not null) return refusal;
 
-        var address = await addresses.OfAsync(userId, id, pageId, ct);
+        var address = await addresses.OfAsync(userId.ToString("D"), id, pageId, ct);
         if (address.IsSuccess) return Ok(new { url = address.Value });
         return Failure(address.ErrorCode switch
         {
@@ -336,21 +338,21 @@ public sealed class ContentProjectsController(
         };
     }
 
-    private async Task<(Guid TenantId, string UserId, IActionResult? Refusal)> PersonAsync(CancellationToken ct)
+    private async Task<(Guid TenantId, Guid UserId, IActionResult? Refusal)> PersonAsync(CancellationToken ct)
     {
         var (tenantId, refusal) = await ContentSourcesController.TenantAsync(this, social, ct);
-        if (refusal is not null) return (Guid.Empty, string.Empty, refusal);
+        if (refusal is not null) return (Guid.Empty, Guid.Empty, refusal);
         var subject = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
-        return Guid.TryParse(subject, out var userId)
-            ? (tenantId, userId.ToString("D"), null)
-            : (Guid.Empty, string.Empty, Forbid());
+        return Guid.TryParse(subject, out var userId) && userId != Guid.Empty
+            ? (tenantId, userId, null)
+            : (Guid.Empty, Guid.Empty, Forbid());
     }
 
     private async Task<(Guid TenantId, GccProjectDto? Project, IActionResult? Refusal)> OwnProjectAsync(Guid id, CancellationToken ct)
     {
         var (tenantId, userId, refusal) = await PersonAsync(ct);
         if (refusal is not null) return (Guid.Empty, null, refusal);
-        var project = await own.GetAsync(id, userId, ct);
+        var project = await own.GetAsync(id, rag.ViewerOf(userId), ct);
         return project is null
             ? (Guid.Empty, null, Failure(StatusCodes.Status404NotFound, "That project is not one of yours.", SocialFailureCodes.NotFound))
             : (tenantId, project, null);

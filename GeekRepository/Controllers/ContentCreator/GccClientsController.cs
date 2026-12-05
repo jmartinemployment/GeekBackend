@@ -30,29 +30,53 @@ public class GccClientsController : ControllerBase
         return Ok(client);
     }
 
+    /// <summary>
+    /// The clients the viewer sees with this name (<see cref="IGccClientRepository.NamedAsync"/>): none, one, or more only when two
+    /// writes raced. GeekAPI says which of those it is.
+    /// </summary>
     [HttpGet]
-    public async Task<ActionResult<GccClientDto>> GetByName([FromQuery] string? name, CancellationToken ct)
+    public async Task<ActionResult<IReadOnlyList<GccClientDto>>> Named(
+        [FromQuery] string? name,
+        [FromQuery] Guid viewer,
+        [FromQuery(Name = "operator")] Guid? operatorUserId,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(name))
             return BadRequest("name query parameter is required");
+        if (viewer == Guid.Empty)
+            return BadRequest("viewer is required: a person sees only their own clients.");
 
-        var client = await _repository.GetByNameAsync(name, ct);
-        if (client is null)
-            return NotFound();
-
-        return Ok(client);
+        return Ok(await _repository.NamedAsync(name, new GccViewer(viewer, operatorUserId), ct));
     }
 
-    /// <summary>Every client. The "name" variant above is a lookup; this is the list.</summary>
+    /// <summary>The clients the viewer sees. The "name" variant above is a lookup; this is the list.</summary>
     [HttpGet("all")]
-    public async Task<ActionResult<IReadOnlyList<GccClientDto>>> List(CancellationToken ct) =>
-        Ok(await _repository.ListAsync(ct));
+    public async Task<ActionResult<IReadOnlyList<GccClientDto>>> List(
+        [FromQuery] Guid viewer,
+        [FromQuery(Name = "operator")] Guid? operatorUserId,
+        CancellationToken ct)
+    {
+        if (viewer == Guid.Empty)
+            return BadRequest("viewer is required: a person sees only their own clients.");
 
+        return Ok(await _repository.ListAsync(new GccViewer(viewer, operatorUserId), ct));
+    }
+
+    /// <summary>
+    /// A new client, owned by the viewer. 409 when the viewer already sees a client of that name: the operator would otherwise
+    /// see two of one name, one ownerless and one their own, and a lookup by name could not say which was meant.
+    /// </summary>
     [HttpPost]
-    public async Task<ActionResult<GccClientDto>> Create([FromBody] CreateGccClientCommand command, CancellationToken ct)
+    public async Task<ActionResult<GccClientDto>> Create(
+        [FromBody] CreateGccClientCommand command,
+        [FromQuery] Guid viewer,
+        [FromQuery(Name = "operator")] Guid? operatorUserId,
+        CancellationToken ct)
     {
         if (command is null)
             return BadRequest("Command is required");
+        if (viewer == Guid.Empty)
+            return BadRequest("viewer is required: a client is owned by the person who made it.");
 
         var invalid = Validate(
             command.Name,
@@ -64,20 +88,28 @@ public class GccClientsController : ControllerBase
             command.Rate);
         if (invalid is not null) return BadRequest(invalid);
 
-        var client = await _repository.CreateAsync(command, ct);
+        if ((await _repository.NamedAsync(command.Name, new GccViewer(viewer, operatorUserId), ct)).Count > 0)
+            return Conflict(NameTaken(command.Name));
+
+        var client = await _repository.CreateAsync(command, viewer, ct);
         return CreatedAtAction(nameof(GetById), new { id = client.Id }, client);
     }
 
+    /// <summary>The client's new details. 409 when the new name is another client's the viewer sees.</summary>
     [HttpPut("{id:guid}")]
     public async Task<ActionResult<GccClientDto>> Update(
         Guid id,
         [FromBody] UpdateGccClientCommand command,
+        [FromQuery] Guid viewer,
+        [FromQuery(Name = "operator")] Guid? operatorUserId,
         CancellationToken ct)
     {
         if (command is null)
             return BadRequest("Command is required");
         if (id != command.Id)
             return BadRequest("The id in the route and the body must match.");
+        if (viewer == Guid.Empty)
+            return BadRequest("viewer is required: a name is unique among the clients one person sees.");
 
         var invalid = Validate(
             command.Name,
@@ -89,10 +121,16 @@ public class GccClientsController : ControllerBase
             command.Rate);
         if (invalid is not null) return BadRequest(invalid);
 
+        if ((await _repository.NamedAsync(command.Name, new GccViewer(viewer, operatorUserId), ct)).Any(c => c.Id != id))
+            return Conflict(NameTaken(command.Name));
+
         var client = await _repository.UpdateAsync(command, ct);
         if (client is null) return NotFound();
         return Ok(client);
     }
+
+    private static string NameTaken(string name) =>
+        $"You already have a client named \"{name.Trim()}\". Nothing was saved: give this one another name.";
 
     /// <summary>
     /// Delete a client.

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator;
+using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
@@ -12,8 +13,8 @@ namespace GeekAPI.Services.Social.Content;
 public interface IContentPageAddress
 {
     /// <summary>
-    /// The address, or null when the crawl of the person's site holds no one page that is it. not_found for a project that
-    /// is not this person's, or a page that is not on it.
+    /// The address, or null when the crawl of the person's site holds no one page that is it. not_found for a project the
+    /// person does not see (<see cref="IGccOwnProjectRepository"/>), a page that is not on it, or a person who is not a user id.
     /// </summary>
     Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct);
 }
@@ -23,7 +24,8 @@ public interface IContentPageAddress
 /// carry this address, so whoever asks for the post does not say what it is.
 /// </summary>
 public sealed class ContentPageAddress(
-    IGccOwnProjectRepository own, HttpGccRepository projects, GccPublishedAddresses published, IMemoryCache found) : IContentPageAddress
+    IGccOwnProjectRepository own, RepurposingRagAccess rag, HttpGccRepository projects, GccPublishedAddresses published, IMemoryCache found)
+    : IContentPageAddress
 {
     /// <summary>A crawl and a version do not change, so an address found in them does not either. Only a found one is kept.</summary>
     private static readonly TimeSpan Kept = TimeSpan.FromHours(1);
@@ -32,7 +34,9 @@ public sealed class ContentPageAddress(
     {
         try
         {
-            if (await own.GetAsync(projectId, userId, ct).ConfigureAwait(false) is not { } project)
+            // A subject that is not a user id owns no client, so it sees no project.
+            if (!Guid.TryParse(userId, out var person) || person == Guid.Empty
+                || await own.GetAsync(projectId, rag.ViewerOf(person), ct).ConfigureAwait(false) is not { } project)
                 return Result<string?>.Failure("That project is not one of yours.", SocialFailureCodes.NotFound);
             var page = await projects.GetArtifactAsync(pageId, ct).ConfigureAwait(false);
             if (page is null || page.ProjectId != projectId)

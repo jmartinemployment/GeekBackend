@@ -145,6 +145,7 @@ public class RepurposeWorkerTests
         public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private sealed class Ctas : ICtaStore
@@ -160,8 +161,8 @@ public class RepurposeWorkerTests
 
     private sealed class NoProjects : IGccOwnProjectRepository
     {
-        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(GccViewer viewer, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GccProjectDto?> GetAsync(Guid projectId, GccViewer viewer, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>A media server these runs never reach: a text run has no step on it.</summary>
@@ -293,9 +294,9 @@ public class RepurposeWorkerTests
     private sealed class OneProject(string? brief) : IGccOwnProjectRepository
     {
         public string? Brief { get; set; } = brief;
-        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default) =>
-            Task.FromResult(projectId == TheProject && userId == Owner.ToString()
+        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(GccViewer viewer, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GccProjectDto?> GetAsync(Guid projectId, GccViewer viewer, CancellationToken ct = default) =>
+            Task.FromResult(projectId == TheProject && viewer.UserId == Owner
                 ? ProjectBriefTests.Project(TheProject, Brief, SiteRun) with { PartnerUrls = [], CompetitorUrls = [] }
                 : null);
     }

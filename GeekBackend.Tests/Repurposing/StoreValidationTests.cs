@@ -706,6 +706,10 @@ public sealed class StoreValidationTests
         AssertInvalid(Workspaces().MarkDemoAsync(Guid.Empty));
 
     [Fact]
+    public Task Recording_the_demos_copy_as_done_needs_the_workspace() =>
+        AssertInvalid(Workspaces().MarkDemoFilledAsync(Guid.Empty));
+
+    [Fact]
     public async Task A_renewal_and_a_problem_say_what_they_need()
     {
         await AssertInvalid(Accounts().RenewAsync(Workflow, new RenewSocialAccountCommand(default, "cipher", null, null, null)));

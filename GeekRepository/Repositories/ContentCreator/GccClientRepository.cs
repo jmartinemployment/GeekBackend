@@ -26,25 +26,31 @@ public class GccClientRepository : IGccClientRepository
         return entity == null ? null : MapToDto(entity);
     }
 
-    public async Task<GccClientDto?> GetByNameAsync(string name, CancellationToken ct = default)
+    public async Task<IReadOnlyList<GccClientDto>> NamedAsync(string name, GccViewer viewer, CancellationToken ct = default)
     {
-        var trimmedName = name.Trim();
-        var entity = await _db.GccClients
-            .FirstOrDefaultAsync(c => c.Name.ToLower() == trimmedName.ToLower(), ct);
-        return entity == null ? null : MapToDto(entity);
-    }
-
-    public async Task<IReadOnlyList<GccClientDto>> ListAsync(CancellationToken ct = default)
-    {
-        var entities = await _db.GccClients.OrderBy(c => c.Name).ToListAsync(ct);
+        var lowered = name.Trim().ToLower();
+        var entities = await GccTenancy.Clients(_db, viewer)
+            .Where(c => c.Name.Trim().ToLower() == lowered)
+            .OrderBy(c => c.Name)
+            .ToListAsync(ct);
         return entities.Select(MapToDto).ToList().AsReadOnly();
     }
 
-    public async Task<GccClientDto> CreateAsync(CreateGccClientCommand command, CancellationToken ct = default)
+    public async Task<IReadOnlyList<GccClientDto>> ListAsync(GccViewer viewer, CancellationToken ct = default)
     {
+        var entities = await GccTenancy.Clients(_db, viewer).OrderBy(c => c.Name).ToListAsync(ct);
+        return entities.Select(MapToDto).ToList().AsReadOnly();
+    }
+
+    public async Task<GccClientDto> CreateAsync(CreateGccClientCommand command, Guid ownerUserId, CancellationToken ct = default)
+    {
+        if (ownerUserId == Guid.Empty)
+            throw new ArgumentException("A client is owned by the person who made it, and no person was given.", nameof(ownerUserId));
+
         var entity = new GccClient
         {
             Name = command.Name.Trim(),
+            OwnerUserId = ownerUserId,
             Notes = Normalize(command.Notes),
             CreatedAtUtc = DateTime.UtcNow,
             UpdatedAtUtc = DateTime.UtcNow,

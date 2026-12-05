@@ -47,16 +47,17 @@ public sealed class RagProjectPagesTests
         public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>The owner's one Content Creator project; nobody owns anything else.</summary>
     private sealed class OwnProjects : IGccOwnProjectRepository
     {
-        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default) =>
+        public Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(GccViewer viewer, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<GccOwnProjectDto>>([]);
 
-        public Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default) =>
-            Task.FromResult(projectId == Project && userId == Owner.ToString()
+        public Task<GccProjectDto?> GetAsync(Guid projectId, GccViewer viewer, CancellationToken ct = default) =>
+            Task.FromResult(projectId == Project && viewer.UserId == Owner
                 ? new GccProjectDto(Project, Guid.NewGuid(), "Juniper Ledger", null, null, "active", "https://juniperledger.example", Guid.NewGuid(), null,
                     [], [], DateOnly.FromDateTime(DateTime.UtcNow), null, null, null, null, null, DateTime.UtcNow, DateTime.UtcNow)
                 : null);

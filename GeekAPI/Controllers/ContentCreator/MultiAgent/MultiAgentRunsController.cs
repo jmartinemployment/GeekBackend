@@ -340,7 +340,7 @@ public sealed class MultiAgentRagProjectsController(
     {
         var (owner, refusal) = await RagOwnerAsync(ct);
         if (refusal is not null) return refusal;
-        return Ok(new { projects = await ownProjects.ListAsync(owner.ToString(), ct) });
+        return Ok(new { projects = await ownProjects.ListAsync(rag.ViewerOf(owner), ct) });
     }
 
     /// <summary>
@@ -353,7 +353,7 @@ public sealed class MultiAgentRagProjectsController(
     {
         var (owner, refusal) = await RagOwnerAsync(ct);
         if (refusal is not null) return refusal;
-        return await ownProjects.GetAsync(projectId, owner.ToString(), ct) is { } project
+        return await ownProjects.GetAsync(projectId, rag.ViewerOf(owner), ct) is { } project
             ? Ok(ProjectBrief.ViewOf(project))
             : Failure(this, "That project is not one of yours.", StoreFailureCodes.NotFound);
     }
@@ -370,7 +370,7 @@ public sealed class MultiAgentRagProjectsController(
         var (owner, refusal) = await RagOwnerAsync(ct);
         if (refusal is not null) return refusal;
         var userId = owner.ToString();
-        if (await ownProjects.GetAsync(projectId, userId, ct) is null)
+        if (await ownProjects.GetAsync(projectId, rag.ViewerOf(owner), ct) is null)
             return Failure(this, "That project is not one of yours.", StoreFailureCodes.NotFound);
 
         var listed = (await projects.ListProjectArtifactsAsync(projectId, ct))

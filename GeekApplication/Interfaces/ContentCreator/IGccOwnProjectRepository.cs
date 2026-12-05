@@ -3,19 +3,29 @@ using GeekApplication.Models.ContentCreator;
 namespace GeekApplication.Interfaces.ContentCreator;
 
 /// <summary>
-/// One person's own projects: those they created, and those whose brief they saved.
+/// The projects a person sees: those under the clients they own, and for the operator also those under the clients that have
+/// no owner (<see cref="GccViewer"/>).
 /// </summary>
 /// <remarks>
-/// A project belongs to a client and not to a person, and Content Creator's own routes show every project to
-/// whoever holds content-creator.manage. A caller without that scope may read only its own person's projects,
-/// and this is where "own" is decided: from the record of who did it, which is written with the change and is
-/// the token's subject, never from what a caller says of itself.
+/// This is the same rule Content Creator's own routes refuse by (<see cref="IGccTenancy"/>), applied by the same query in
+/// GeekRepository, so Geek-Social-v2 and Content Creator cannot disagree about whose a project is. The person is the token's
+/// subject, never what a caller says of itself.
 /// </remarks>
 public interface IGccOwnProjectRepository
 {
-    /// <summary>The person's own live projects, newest start date first.</summary>
-    Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(string userId, CancellationToken ct = default);
+    /// <summary>The live projects the viewer sees, newest start date first.</summary>
+    Task<IReadOnlyList<GccOwnProjectDto>> ListAsync(GccViewer viewer, CancellationToken ct = default);
 
-    /// <summary>The project, or null when there is no such live project or it is not this person's own.</summary>
-    Task<GccProjectDto?> GetAsync(Guid projectId, string userId, CancellationToken ct = default);
+    /// <summary>The project, or null when there is no such live project or the viewer does not see it.</summary>
+    Task<GccProjectDto?> GetAsync(Guid projectId, GccViewer viewer, CancellationToken ct = default);
+}
+
+/// <summary>Whether a person sees one client, project, create, page or version in Content Creator.</summary>
+public interface IGccTenancy
+{
+    /// <summary>
+    /// True when the thing exists and its client is one the viewer sees (<see cref="GccViewer"/>); false when there is no such
+    /// thing or it is under a client the viewer does not see. The two are one answer on purpose: a route answers both 404.
+    /// </summary>
+    Task<bool> SeesAsync(GccViewer viewer, GccHeld held, Guid id, CancellationToken ct = default);
 }

@@ -300,6 +300,10 @@ namespace GeekRepository.Data.Migrations.ContentCreator
                     b.Property<string>("Notes")
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("OwnerUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("owner_user_id");
+
                     b.Property<int>("PaymentTermsDays")
                         .HasColumnType("integer")
                         .HasColumnName("payment_terms_days");
@@ -354,7 +358,13 @@ namespace GeekRepository.Data.Migrations.ContentCreator
 
                     b.HasIndex("Name")
                         .IsUnique()
-                        .HasDatabaseName("ix_gcc_clients_name_unique");
+                        .HasDatabaseName("ix_gcc_clients_operator_name_unique")
+                        .HasFilter("owner_user_id IS NULL");
+
+                    b.HasIndex("OwnerUserId", "Name")
+                        .IsUnique()
+                        .HasDatabaseName("ix_gcc_clients_owner_name_unique")
+                        .HasFilter("owner_user_id IS NOT NULL");
 
                     b.ToTable("gcc_clients", "content_creator", t =>
                         {

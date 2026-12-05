@@ -552,7 +552,7 @@ public sealed class LinkedInDocumentPdfTests
     }
 
     private static GccController ControllerOver(GccArtifactExportService export, HttpGccRepository repo) =>
-        new(repo, null!, null!, Options.Create(Company), null!, null!, null!, null!, export, null!, null!, null!, null!, null!, null!,
+        new(repo, null!, null!, Options.Create(Company), null!, null!, null!, null!, export, null!, null!, null!, null!, null!, null!, null!,
             NullLogger<GccController>.Instance);
 
     [Fact]

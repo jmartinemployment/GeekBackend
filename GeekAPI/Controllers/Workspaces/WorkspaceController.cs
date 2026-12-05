@@ -1,5 +1,6 @@
 using GeekAPI.Auth;
 using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.Workspaces;
 using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.Workspaces;
 using Microsoft.AspNetCore.Authorization;
@@ -13,12 +14,14 @@ namespace GeekAPI.Controllers.Workspaces;
 /// api/workspace: the signed-in person's workspace, which Content Creator's runs and Publishing's posts both belong to, and where its
 /// Media Library is (<c>library</c>). Content Creator's scope or Geek-Social-v2's. A workspace is made only by the explicit sign-up,
 /// never on the way past a read. Whether it is the demo account's (<see cref="DemoSignIn"/>) is recorded on it from the sign-in: at the
-/// sign-up, or, for a workspace made before GeekAPI recorded it, the first time the demo reads it. Nothing unmarks it.
+/// sign-up, or, for a workspace made before GeekAPI recorded it, the first time the demo reads it. Nothing unmarks it. The first read of
+/// the demo's workspace also makes its own copy of the RAG owner's data (<see cref="IDemoData"/>), once.
 /// </summary>
 [ApiController]
 [Route("api/workspace")]
 [Authorize(Policy = MultiAgentAuthConstants.ManagePolicy)]
-public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibraryStore libraries, RepurposingRagAccess rag) : ControllerBase
+public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibraryStore libraries, RepurposingRagAccess rag, IDemoData demoData)
+    : ControllerBase
 {
     public sealed record CreateWorkspaceRequest(string? Name);
 
@@ -29,7 +32,9 @@ public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibrar
 
     /// <summary>
     /// The person's workspace (with whether it is the demo account's) and whether it may start project runs; 404 not_found before the
-    /// sign-up, 403 for a token that carries no email.
+    /// sign-up, 403 for a token that carries no email. The demo's workspace, the first time it is read without its copy of the RAG owner's
+    /// data, is answered once the copy is made; a copy that cannot be finished is answered with its reason and code instead (never
+    /// not_found), nothing is recorded, and the next read tries again.
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken ct)
@@ -41,6 +46,11 @@ public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibrar
         if (demo && !workspace.Value!.Demo)
         {
             workspace = await workspaces.MarkDemoAsync(workspace.Value.Id, ct);
+            if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        }
+        if (workspace.Value!.Demo && workspace.Value.DemoFilledAt is null)
+        {
+            workspace = await demoData.FillAsync(workspace.Value, ct);
             if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
         }
 

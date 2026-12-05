@@ -191,6 +191,12 @@ public class GccClient
     public string Name { get; set; } = string.Empty;
     public string? Notes { get; set; }
 
+    /// <summary>
+    /// The person who owns this client: whoever made it, from their token. Null for the clients made before clients had
+    /// owners, which are the operator's. Who sees what follows from this column alone (GccTenancy).
+    /// </summary>
+    public Guid? OwnerUserId { get; set; }
+
     public string ContactName { get; set; } = string.Empty;
     public string ContactEmail { get; set; } = string.Empty;
     public string? ContactPhone { get; set; }

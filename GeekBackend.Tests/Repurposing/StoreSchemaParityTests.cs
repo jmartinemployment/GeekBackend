@@ -29,9 +29,11 @@ public sealed class StoreSchemaParityTests
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
     /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
-    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName];
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName];
 
     private const string ShortFormName = "0116_short_form_types_and_places.sql";
+
+    private const string DemoDataName = "0117_demo_data.sql";
 
     private static string ScriptPath(string name) => Path.GetFullPath(Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", name));
@@ -768,6 +770,24 @@ public sealed class StoreSchemaParityTests
         Assert.Equal(
             "(demo AND access_token IS NULL AND refresh_token IS NULL) OR (NOT demo AND access_token IS NOT NULL AND length(access_token) > 0)",
             OneLine(Check("ck_social_accounts_access_token")));
+    }
+
+    // ----- 0117: the demo's data -----
+
+    [Fact]
+    public void The_demos_data_adds_when_it_was_filled_only_when_absent_holds_it_to_the_demos_workspace_and_writes_no_row()
+    {
+        var script = Script(DemoDataName);
+
+        Assert.Equal(
+            ["geek_workspaces.workspaces.demo_filled_at"],
+            Sorted(Regex.Matches(script, @"ALTER TABLE (\w+\.\w+) ADD COLUMN IF NOT EXISTS (\w+) timestamptz NULL;").Select(m => $"{m.Groups[1].Value}.{m.Groups[2].Value}")));
+        Assert.Equal(["ck_workspaces_demo_filled_at"], Regex.Matches(script, @"ADD CONSTRAINT (\w+) CHECK").Select(m => m.Groups[1].Value));
+        var drop = script.IndexOf("DROP CONSTRAINT IF EXISTS ck_workspaces_demo_filled_at;", StringComparison.Ordinal);
+        Assert.True(drop >= 0 && drop < script.IndexOf("ADD CONSTRAINT ck_workspaces_demo_filled_at CHECK", StringComparison.Ordinal));
+        Assert.Equal("demo_filled_at IS NULL OR demo", OneLine(Check("ck_workspaces_demo_filled_at")));
+        Assert.Contains("demo_filled_at", TableColumns("geek_workspaces", "workspaces"));
+        Assert.DoesNotMatch(@"(?m)^\s*(INSERT|UPDATE|DELETE|TRUNCATE|CREATE)\b", script);
     }
 
     // ----- 0116: short form with counts, and Where it goes -----

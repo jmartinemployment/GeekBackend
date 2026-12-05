@@ -49,6 +49,7 @@ public class GccController : ControllerBase
     private readonly IGeekCrawlerRagClient _rag;
     private readonly GccAngleQuoteProbe _angleQuote;
     private readonly GccMustMentionBlockBuilder _mustMention;
+    private readonly GccSight _sight;
     private readonly ILogger<GccController> _logger;
 
     public GccController(
@@ -67,6 +68,7 @@ public class GccController : ControllerBase
         IGeekCrawlerRagClient rag,
         GccAngleQuoteProbe angleQuote,
         GccMustMentionBlockBuilder mustMention,
+        GccSight sight,
         ILogger<GccController> logger)
     {
         _repo = repo;
@@ -84,19 +86,29 @@ public class GccController : ControllerBase
         _rag = rag;
         _angleQuote = angleQuote;
         _mustMention = mustMention;
+        _sight = sight;
         _logger = logger;
     }
 
     [HttpGet("creates")]
+    [GccSees(GccHeld.Client, "clientId")]
     public async Task<ActionResult<IReadOnlyList<GccCreateDto>>> ListCreates(
         [FromQuery] Guid? clientId,
         CancellationToken ct)
     {
         var list = await _repo.ListCreatesAsync(clientId, _user.UserId.ToString("D"), ct);
-        return Ok(list);
+        if (clientId is Guid named && named != Guid.Empty) return Ok(list);
+
+        // Every client's: only those under a client this person sees, asked once per client. A create made under a client
+        // before clients had owners stays the operator's, as its client does.
+        var seen = new HashSet<Guid>();
+        foreach (var client in list.Select(c => c.ClientId).Distinct())
+            if (await _sight.SeesAsync(GccHeld.Client, client, ct)) seen.Add(client);
+        return Ok(list.Where(c => seen.Contains(c.ClientId)).ToList());
     }
 
     [HttpGet("creates/{id:guid}")]
+    [GccSees(GccHeld.Create)]
     public async Task<ActionResult<object>> GetCreate(Guid id, CancellationToken ct)
     {
         var create = await _repo.GetCreateAsync(id, ct);
@@ -137,6 +149,7 @@ public class GccController : ControllerBase
     }
 
     [HttpPatch("creates/{id:guid}/brief-research")]
+    [GccSees(GccHeld.Create)]
     public async Task<ActionResult<GccCreateDto>> UpdateBriefResearch(
         Guid id,
         [FromBody] UpdateBriefResearchRequest request,
@@ -181,6 +194,7 @@ public class GccController : ControllerBase
     /// PeopleAlsoAsk .txt is parsed and returned for operator weeding, not dumped. Unlimited files.
     /// </summary>
     [HttpPost("creates/{id:guid}/keyword-sources")]
+    [GccSees(GccHeld.Create)]
     public async Task<ActionResult<object>> UploadKeywordSource(
         Guid id,
         [FromForm] IFormFile? file,
@@ -252,6 +266,7 @@ public class GccController : ControllerBase
     }
 
     [HttpGet("creates/{id:guid}/keyword-sources")]
+    [GccSees(GccHeld.Create)]
     public async Task<ActionResult<IReadOnlyList<GccKeywordSourceDetail>>> ListKeywordSources(
         Guid id, CancellationToken ct)
     {
@@ -269,6 +284,7 @@ public class GccController : ControllerBase
     }
 
     [HttpDelete("creates/{id:guid}/keyword-sources/{sourceId}")]
+    [GccSees(GccHeld.Create)]
     public async Task<IActionResult> DeleteKeywordSource(Guid id, string sourceId, CancellationToken ct)
     {
         var create = await _repo.GetCreateAsync(id, ct);
@@ -304,6 +320,10 @@ public class GccController : ControllerBase
     {
         if (request is null) return BadRequest("Body required");
         if (request.ClientId == Guid.Empty) return BadRequest("clientId required");
+        if (!_sight.HasViewer) return Unauthorized();
+        if (!await _sight.SeesAsync(GccHeld.Client, request.ClientId, ct)) return NotFound();
+        if (request.ProjectId is Guid named && named != Guid.Empty && !await _sight.SeesAsync(GccHeld.Project, named, ct))
+            return NotFound();
         if (string.IsNullOrWhiteSpace(request.StartingContentType)) return BadRequest("startingContentType required");
         if (string.IsNullOrWhiteSpace(request.Topic)) return BadRequest("topic required");
         // Notes are optional on an image prompt: the brief is its context, and the frontend never
@@ -350,6 +370,7 @@ public class GccController : ControllerBase
     // this client's record.
 
     [HttpGet("clients/{id:guid}")]
+    [GccSees(GccHeld.Client)]
     [Authorize(Policy = ContentCreatorAuthConstants.ManagePolicy)]
     public async Task<ActionResult<GccClientDto>> GetClient(Guid id, CancellationToken ct)
     {
@@ -371,12 +392,18 @@ public class GccController : ControllerBase
     [Authorize(Policy = ContentCreatorAuthConstants.ManagePolicy)]
     public async Task<ActionResult> GetClients([FromQuery] string? name, CancellationToken ct)
     {
+        if (!_sight.HasViewer) return Unauthorized();
+        var viewer = _sight.Viewer;
         if (string.IsNullOrWhiteSpace(name))
-            return Ok(await _repo.ListClientsAsync(ct));
+            return Ok(await _repo.ListClientsAsync(viewer, ct));
 
-        var client = await _repo.GetClientByNameAsync(name, ct);
-        if (client is null) return NotFound();
-        return Ok(client);
+        var named = await _repo.NamedClientsAsync(name, viewer, ct);
+        return named.Count switch
+        {
+            0 => NotFound(),
+            1 => Ok(named[0]),
+            _ => Conflict($"You have {named.Count} clients named \"{name.Trim()}\". Rename one, so a lookup by name can tell them apart."),
+        };
     }
 
     [HttpPost("clients")]
@@ -396,11 +423,14 @@ public class GccController : ControllerBase
             command.Rate);
         if (invalid is not null) return BadRequest(invalid);
 
-        var client = await _repo.CreateClientAsync(command, ct);
-        return CreatedAtAction(nameof(GetClient), new { id = client.Id }, client);
+        if (!_sight.HasViewer) return Unauthorized();
+        var written = await _repo.CreateClientAsync(command, _sight.Viewer, ct);
+        if (written.Refusal is { } refusal) return Conflict(refusal);
+        return CreatedAtAction(nameof(GetClient), new { id = written.Client!.Id }, written.Client);
     }
 
     [HttpPut("clients/{id:guid}")]
+    [GccSees(GccHeld.Client)]
     [Authorize(Policy = ContentCreatorAuthConstants.ManagePolicy)]
     public async Task<ActionResult<GccClientDto>> UpdateClient(
         Guid id,
@@ -420,7 +450,10 @@ public class GccController : ControllerBase
             command.Rate);
         if (invalid is not null) return BadRequest(invalid);
 
-        return Ok(await _repo.UpdateClientAsync(command, ct));
+        var written = await _repo.UpdateClientAsync(command, _sight.Viewer, ct);
+        if (written.NotFound) return NotFound();
+        if (written.Refusal is { } refusal) return Conflict(refusal);
+        return Ok(written.Client);
     }
 
     /// <summary>
@@ -433,6 +466,7 @@ public class GccController : ControllerBase
     /// than a refused button.
     /// </remarks>
     [HttpDelete("clients/{id:guid}")]
+    [GccSees(GccHeld.Client)]
     [Authorize(Policy = ContentCreatorAuthConstants.ManagePolicy)]
     public async Task<IActionResult> DeleteClient(Guid id, CancellationToken ct)
     {
@@ -476,6 +510,7 @@ public class GccController : ControllerBase
     }
 
     [HttpPost("creates/{id:guid}/generate")]
+    [GccSees(GccHeld.Create)]
     public async Task<IActionResult> Generate(Guid id, [FromBody] ProviderRequest? request, CancellationToken ct)
     {
         var create = await _repo.GetCreateAsync(id, ct);
@@ -548,6 +583,7 @@ public class GccController : ControllerBase
     /// store this path never writes, so exporting a create through it returned an empty archive.
     /// </remarks>
     [HttpGet("creates/{id:guid}/export/html")]
+    [GccSees(GccHeld.Create)]
     public async Task<IActionResult> ExportCreateHtml(Guid id, CancellationToken ct)
     {
         var create = await _repo.GetCreateAsync(id, ct);
@@ -624,6 +660,7 @@ public class GccController : ControllerBase
     }
 
     [HttpGet("versions")]
+    [GccSees(GccHeld.Artifact, "artifactId")]
     public async Task<ActionResult<IReadOnlyList<GccArtifactVersionDto>>> ListVersions([FromQuery] Guid artifactId, CancellationToken ct)
     {
         if (artifactId == Guid.Empty) return BadRequest("artifactId required");
@@ -631,6 +668,7 @@ public class GccController : ControllerBase
     }
 
     [HttpGet("versions/{id:guid}")]
+    [GccSees(GccHeld.Version)]
     public async Task<ActionResult<GccArtifactVersionDto>> GetVersion(Guid id, CancellationToken ct)
     {
         var v = await _repo.GetVersionAsync(id, ct);
@@ -646,6 +684,7 @@ public class GccController : ControllerBase
     /// one here are not: they ask only for a signed-in caller.
     /// </remarks>
     [HttpGet("versions/{id:guid}/pdf")]
+    [GccSees(GccHeld.Version)]
     [Authorize(Policy = ContentCreatorAuthConstants.ManagePolicy)]
     public async Task<IActionResult> GetVersionPdf(Guid id, CancellationToken ct)
     {
@@ -662,6 +701,7 @@ public class GccController : ControllerBase
     /// screen (Jeff, 2026-10-09: "Why can't I export just Pillar from this run?").
     /// </summary>
     [HttpGet("artifacts/{id:guid}/export/html")]
+    [GccSees(GccHeld.Artifact)]
     public async Task<IActionResult> ExportArtifactHtml(Guid id, CancellationToken ct)
     {
         var document = await _export.ExportArtifactAsync(id, ct);
@@ -683,6 +723,7 @@ public class GccController : ControllerBase
     }
 
     [HttpGet("versions/{id:guid}/seo")]
+    [GccSees(GccHeld.Version)]
     public async Task<ActionResult> Seo(Guid id, [FromQuery] string keyword, CancellationToken ct)
     {
         var version = await _repo.GetVersionAsync(id, ct);
@@ -710,6 +751,7 @@ public class GccController : ControllerBase
     }
 
     [HttpGet("versions/{id:guid}/polish")]
+    [GccSees(GccHeld.Version)]
     public async Task<ActionResult> Polish(Guid id, CancellationToken ct)
     {
         var version = await _repo.GetVersionAsync(id, ct);
@@ -731,6 +773,13 @@ public class GccController : ControllerBase
         if (request is null) return BadRequest("Body required");
         if (!TryParseProvider(request.Provider, out var provider, out var err))
             return BadRequest(err);
+
+        if (!_sight.HasViewer) return Unauthorized();
+        if (request.CreateId is Guid create && create != Guid.Empty && !await _sight.SeesAsync(GccHeld.Create, create, ct))
+            return NotFound();
+        if (request.SourceArtifactId is Guid source && source != Guid.Empty
+            && !await _sight.SeesAsync(GccHeld.Artifact, source, ct))
+            return NotFound();
 
         string? artifactContext = null;
         if (request.SourceArtifactId is Guid sid)
@@ -823,6 +872,7 @@ public class GccController : ControllerBase
             return BadRequest(new { error = "topic is required — it is the subject of the question." });
         if (request?.ProjectId is not { } projectId || projectId == Guid.Empty)
             return BadRequest(new { error = "projectId is required — it owns the declared partners." });
+        if (!await _sight.SeesAsync(GccHeld.Project, projectId, ct)) return NotFound();
         // The operator's provider when the workspace sends one; absent is LlmProviders:DefaultProvider,
         // the configured setting the probe always used. A value that is present and unknown is refused,
         // never read as absent.

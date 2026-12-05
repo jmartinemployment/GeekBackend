@@ -257,6 +257,7 @@ public class HttpStoreClientsTests
         var found = await rig.Workspaces.GetByOwnerAsync(owner);
         var referenced = await rig.Workspaces.IsMediaReferencedAsync(Workspace, media);
         await rig.Workspaces.MarkDemoAsync(Workspace);
+        await rig.Workspaces.MarkDemoFilledAsync(Workspace);
 
         Assert.Equal((Workspace, true, true), (found.Value!.Id, referenced.Value!.Referenced, referenced.Value.Used));
         Assert.Equal(
@@ -264,6 +265,7 @@ public class HttpStoreClientsTests
                 (HttpMethod.Get, $"/repo/workspaces/by-owner/{owner}", (string?)null),
                 (HttpMethod.Get, $"/repo/media/{media}/referenced", (string?)Workspace.ToString()),
                 (HttpMethod.Post, $"/repo/workspaces/{Workspace}/demo", (string?)null),
+                (HttpMethod.Post, $"/repo/workspaces/{Workspace}/demo-filled", (string?)null),
             ],
             rig.Handler.Requests);
     }

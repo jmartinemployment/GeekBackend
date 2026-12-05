@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using GeekAPI.Controllers.Workspaces;
 using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.Workspaces;
 using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
@@ -50,10 +51,29 @@ public sealed class DemoWorkspaceTests
             _row = _row! with { Demo = true };
             return Task.FromResult(Result<Workspace>.Success(_row));
         }
+
+        public Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default)
+        {
+            _row = _row! with { DemoFilledAt = _row.DemoFilledAt ?? DateTimeOffset.UnixEpoch };
+            return Task.FromResult(Result<Workspace>.Success(_row));
+        }
     }
 
-    private static WorkspaceController Routes(Store store, string? email, Guid? ragOwner = null) =>
-        new(store, new Libraries(), RepurposingRagAccess.From(name => name == RepurposingRagAccess.OwnerVariable ? ragOwner?.ToString() : null))
+    /// <summary>The demo's copy, made by recording it on the store as done; every workspace it is asked to fill is recorded.</summary>
+    private sealed class Fill(Store store) : IDemoData
+    {
+        public List<Guid> Filled { get; } = [];
+
+        public Task<Result<Workspace>> FillAsync(Workspace workspace, CancellationToken ct)
+        {
+            Filled.Add(workspace.Id);
+            return store.MarkDemoFilledAsync(workspace.Id, ct);
+        }
+    }
+
+    private static WorkspaceController Routes(Store store, string? email, Guid? ragOwner = null, Fill? fill = null) =>
+        new(store, new Libraries(), RepurposingRagAccess.From(name => name == RepurposingRagAccess.OwnerVariable ? ragOwner?.ToString() : null),
+            fill ?? new Fill(store))
         {
             ControllerContext = new ControllerContext
             {

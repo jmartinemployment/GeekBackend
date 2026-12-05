@@ -4,6 +4,9 @@ using GeekApplication.Models.ContentCreator;
 
 namespace GeekAPI.HttpClients;
 
+/// <summary>A client written (<see cref="Client"/>), refused for its name (<see cref="Refusal"/>, the words to show), or gone.</summary>
+public sealed record GccClientWrite(GccClientDto? Client, string? Refusal, bool NotFound = false);
+
 public class HttpGccRepository : IGccProjectReader, IGccPartnerExtractionBank
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -152,17 +155,50 @@ public class HttpGccRepository : IGccProjectReader, IGccPartnerExtractionBank
     public Task<GccClientDto?> GetClientByIdAsync(Guid id, CancellationToken ct = default) =>
         GetAsync<GccClientDto>($"repo/content-creator/clients/{id}", ct);
 
-    public Task<GccClientDto?> GetClientByNameAsync(string name, CancellationToken ct = default) =>
-        GetAsync<GccClientDto>($"repo/content-creator/clients?name={Uri.EscapeDataString(name)}", ct);
+    /// <summary>The clients the viewer sees with this name: none, one, or more only when two writes raced.</summary>
+    public Task<IReadOnlyList<GccClientDto>> NamedClientsAsync(string name, GccViewer viewer, CancellationToken ct = default) =>
+        GetListAsync<GccClientDto>($"repo/content-creator/clients?name={Uri.EscapeDataString(name)}&{GccViewerQuery.Of(viewer)}", ct);
 
-    public Task<GccClientDto> CreateClientAsync(CreateGccClientCommand command, CancellationToken ct = default) =>
-        PostAsync<GccClientDto>("repo/content-creator/clients", command, ct);
+    /// <summary>A new client owned by the viewer, or GeekRepository's refusal when the viewer already sees one of that name.</summary>
+    public Task<GccClientWrite> CreateClientAsync(CreateGccClientCommand command, GccViewer viewer, CancellationToken ct = default) =>
+        ClientWriteAsync(HttpMethod.Post, $"repo/content-creator/clients?{GccViewerQuery.Of(viewer)}", command, ct);
 
-    public Task<IReadOnlyList<GccClientDto>> ListClientsAsync(CancellationToken ct = default) =>
-        GetListAsync<GccClientDto>("repo/content-creator/clients/all", ct);
+    /// <summary>The clients the viewer sees, by name.</summary>
+    public Task<IReadOnlyList<GccClientDto>> ListClientsAsync(GccViewer viewer, CancellationToken ct = default) =>
+        GetListAsync<GccClientDto>($"repo/content-creator/clients/all?{GccViewerQuery.Of(viewer)}", ct);
 
-    public Task<GccClientDto> UpdateClientAsync(UpdateGccClientCommand command, CancellationToken ct = default) =>
-        PutAsync<GccClientDto>($"repo/content-creator/clients/{command.Id}", command, ct);
+    /// <summary>The client's new details, or the refusal when the new name is another client's the viewer sees.</summary>
+    public Task<GccClientWrite> UpdateClientAsync(UpdateGccClientCommand command, GccViewer viewer, CancellationToken ct = default) =>
+        ClientWriteAsync(HttpMethod.Put, $"repo/content-creator/clients/{command.Id}?{GccViewerQuery.Of(viewer)}", command, ct);
+
+    /// <summary>A 404 and a 409 are answers; anything else that is not a success throws.</summary>
+    private async Task<GccClientWrite> ClientWriteAsync(HttpMethod method, string path, object body, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(method, path)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(body, JsonOpts), Encoding.UTF8, "application/json"),
+        };
+        using var res = await _http.SendAsync(request, ct);
+        if (res.StatusCode == System.Net.HttpStatusCode.NotFound) return new GccClientWrite(null, null, NotFound: true);
+        if (res.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            // GeekRepository's Conflict(string): plain text, or a JSON string when the response was negotiated as JSON.
+            var said = (await res.Content.ReadAsStringAsync(ct)).Trim();
+            var refusal = res.Content.Headers.ContentType?.MediaType == "application/json" && said.StartsWith('"')
+                ? JsonSerializer.Deserialize<string>(said, JsonOpts)
+                : said;
+            if (string.IsNullOrWhiteSpace(refusal))
+                throw new HttpRequestException($"{method} {path} answered 409 without saying why.");
+            return new GccClientWrite(null, refusal);
+        }
+
+        res.EnsureSuccessStatusCode();
+        var json = await res.Content.ReadAsStringAsync(ct);
+        return new GccClientWrite(
+            JsonSerializer.Deserialize<GccClientDto>(json, JsonOpts)
+                ?? throw new InvalidOperationException($"Empty response from {path}"),
+            null);
+    }
 
     public Task<bool> DeleteClientAsync(Guid id, CancellationToken ct = default) =>
         DeleteAsync($"repo/content-creator/clients/{id}", ct);

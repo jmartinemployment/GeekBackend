@@ -83,8 +83,14 @@ public class GccProjectsControllerSaveTests
         }
     }
 
+    /// <summary>The person saving: their client is every client these tests name, unless a test says it sees none.</summary>
+    private static readonly Guid Person = Guid.Parse("44444444-4444-4444-4444-444444444444");
+
     private static (GccProjectsController Controller, RecordingHandler Repo, GccCompetitorAnalysisResolverTests.FakeRag Index) Build(
-        params GeekCrawlerRagHostIndex[] rows)
+        params GeekCrawlerRagHostIndex[] rows) => Build(seesTheClient: true, rows);
+
+    private static (GccProjectsController Controller, RecordingHandler Repo, GccCompetitorAnalysisResolverTests.FakeRag Index) Build(
+        bool seesTheClient, params GeekCrawlerRagHostIndex[] rows)
     {
         var handler = new RecordingHandler();
         var repo = new HttpGccRepository(
@@ -106,6 +112,7 @@ public class GccProjectsControllerSaveTests
             // Profile save reaches neither the generate runner nor the must-mention builder.
             null!,
             null!,
+            Sights.Of(Person, (_, _) => seesTheClient, op: null).Sight,
             NullLogger<GccProjectsController>.Instance)
         {
             ControllerContext = new ControllerContext
@@ -113,7 +120,7 @@ public class GccProjectsControllerSaveTests
                 HttpContext = new DefaultHttpContext
                 {
                     User = new ClaimsPrincipal(
-                        new ClaimsIdentity([new Claim("sub", "operator-1")], "test")),
+                        new ClaimsIdentity([new Claim("sub", Person.ToString())], "test")),
                 },
             },
         };
@@ -263,6 +270,20 @@ public class GccProjectsControllerSaveTests
 
         Assert.Equal(StatusCodes.Status200OK, StatusOf(result));
         Assert.Equal(1, repo.Calls);
+    }
+
+    // ---- whose client it is ---------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_project_under_a_client_the_person_does_not_see_is_404_and_the_repository_is_never_called()
+    {
+        // The same answer as for a client that does not exist, so a person cannot learn that another's does (GccTenancyTests).
+        var (controller, repo, _) = Build(seesTheClient: false, NothingIndexed);
+
+        var result = await controller.Create(CreateRequest(Partners, Competitors), CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status404NotFound, StatusOf(result));
+        Assert.Equal(0, repo.Calls);
     }
 
     // ---- what the save still refuses: no site URL, and URL syntax ----------------------------------

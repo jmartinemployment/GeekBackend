@@ -5,9 +5,12 @@ namespace GeekApplication.Models.Workspaces;
 /// and sends its id with every workspace-scoped call; GeekOAuth tokens carry no workspace claim. Content Creator's runs and Publishing's
 /// posts both belong to a workspace. <see cref="Demo"/> is the demo account's workspace (<c>demo@geekatyourspot.com</c>): its posts are
 /// never sent, it holds demo connections only, and it may start project runs. GeekAPI records it from the sign-in, because the sender
-/// and the run worker, which have no sign-in, read it from here.
+/// and the run worker, which have no sign-in, read it from here. <see cref="DemoFilledAt"/> is when the demo's own copy of the RAG
+/// owner's data was finished (Geek-Social-v2 plans/screens.md, "The demo's data"); null until then, and always null on any other
+/// workspace.
 /// </summary>
-public sealed record Workspace(Guid Id, Guid OwnerUserId, string Name, long StorageQuotaBytes, DateTimeOffset CreatedAt, bool Demo);
+public sealed record Workspace(
+    Guid Id, Guid OwnerUserId, string Name, long StorageQuotaBytes, DateTimeOffset CreatedAt, bool Demo, DateTimeOffset? DemoFilledAt = null);
 
 /// <summary>
 /// An explicit sign-up. A workspace is never made by reading; a second one for the same owner is a conflict. <see cref="Demo"/> is

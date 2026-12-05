@@ -135,6 +135,11 @@ builder.Services.AddScoped<GeekAPI.HttpClients.IGccProjectReader>(sp =>
     sp.GetRequiredService<GeekAPI.HttpClients.HttpGccRepository>());
 builder.Services.AddScoped<GeekAPI.HttpClients.IGccPartnerExtractionBank>(sp =>
     sp.GetRequiredService<GeekAPI.HttpClients.HttpGccRepository>());
+// Who sees what in Content Creator: the person's own clients, and the ownerless ones for the operator (GccViewer). Asked of
+// GeekRepository, which holds the one query for it; the operator is RepurposingRagAccess's setting.
+builder.Services.AddScoped<GeekApplication.Interfaces.ContentCreator.IGccTenancy>(sp =>
+    new GeekAPI.HttpClients.HttpGccTenancy(sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository")));
+builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccSight>();
 builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccGenerateService>();
 builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccTypedPassageReader>();
 builder.Services.AddScoped<GeekAPI.Services.ContentCreator.GccProjectSiteStructureReader>();

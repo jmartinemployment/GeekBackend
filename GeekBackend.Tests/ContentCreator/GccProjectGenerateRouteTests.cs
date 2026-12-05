@@ -414,6 +414,8 @@ public sealed class GccProjectGenerateRouteTests
         var controller = new ApiProjectsController(
             // With no project the route returns before the index is asked, so none is built.
             http, index ?? (repo.Project is null ? null! : Index(repo.Project)), runner, mustMention,
+            // Who sees the project is GccSeesAttribute's question, asked before the action (GccTenancyTests); these routes ask nothing more.
+            null!,
             NullLogger<ApiProjectsController>.Instance)
         {
             ControllerContext = new ControllerContext

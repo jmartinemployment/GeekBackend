@@ -14,7 +14,7 @@ public static class MultiAgentServiceRegistration
     /// <summary>
     /// Content Creator's multi-agent runs and the Publishing they hand drafts to, on GeekAPI's side: the store clients over
     /// GeekRepository (<see cref="StoreClientsRegistration"/>), account connecting, the RAG-owner gate (read once here, so a malformed
-    /// owner stops the start), the worker's wake queue, the hub notifiers, the run starter, the agents, their judge and the worker that
+    /// owner stops the start), the demo's copy of the RAG owner's data, the worker's wake queue, the hub notifiers, the run starter, the agents, their judge and the worker that
     /// runs them, the Scheduler and Publishing's senders, and the media server's settings, upload-token signer and clients, the announcement that GeekAPI started, and the staging rule with its pass at the start,
     /// and the drawn files: carousels' PDFs and graphics, with the image provider their pictures are made by.
     /// </summary>
@@ -27,6 +27,10 @@ public static class MultiAgentServiceRegistration
         PublishingAccountsRegistration.AddPublishingAccounts(services, readEnvironment);
 
         services.AddSingleton(RepurposingRagAccess.From(readEnvironment));
+        // The demo's own copy of the RAG owner's data, made the first time the demo reads its workspace, one fill at a time.
+        services.AddSingleton<GeekAPI.Services.Workspaces.DemoFillGate>();
+        services.AddScoped<GeekAPI.Services.Workspaces.DemoProjects>();
+        services.AddScoped<GeekAPI.Services.Workspaces.IDemoData, GeekAPI.Services.Workspaces.DemoData>();
         services.AddSingleton<RepurposeWorkQueue>();
         services.AddSingleton<IAgentRunNotifier, AgentRunNotifier>();
         services.AddSingleton<IPublishingNotifier, PublishingNotifier>();

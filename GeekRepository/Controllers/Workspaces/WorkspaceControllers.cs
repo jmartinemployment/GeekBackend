@@ -35,6 +35,14 @@ public sealed class WorkspacesController(IWorkspaceStore workspaces) : Controlle
     [HttpPost("{workspaceId:guid}/demo")]
     public async Task<IActionResult> MarkDemo(Guid workspaceId, CancellationToken ct) =>
         ToAction(this, await workspaces.MarkDemoAsync(workspaceId, ct));
+
+    /// <summary>
+    /// Records that the demo's copy of the RAG owner's data is finished; a time already recorded stays. 409 for a workspace that is not
+    /// the demo account's, 404 when there is no such workspace.
+    /// </summary>
+    [HttpPost("{workspaceId:guid}/demo-filled")]
+    public async Task<IActionResult> MarkDemoFilled(Guid workspaceId, CancellationToken ct) =>
+        ToAction(this, await workspaces.MarkDemoFilledAsync(workspaceId, ct));
 }
 
 /// <summary>repo/media: whether a file on the media server is still needed, asked before its clean-up deletes it.</summary>

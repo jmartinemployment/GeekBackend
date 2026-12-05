@@ -14,7 +14,8 @@ namespace GeekRepository.Repositories.Workspaces;
 
 /// <summary>
 /// geek_workspaces.workspaces over Dapper: one workspace per GeekOAuth user, made only by an explicit sign-up, and marked once as the
-/// demo account's when GeekAPI says so; never unmarked. Logs carry ids and codes, never a name.
+/// demo account's when GeekAPI says so; never unmarked. The demo's workspace is recorded once as holding its copy of the RAG owner's data
+/// (demo_filled_at), and never cleared. Logs carry ids and codes, never a name.
 /// </summary>
 public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<GeekWorkspaceRepository> logger) : IWorkspaceStore
 {
@@ -24,7 +25,8 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         name AS Name,
         storage_quota_bytes AS StorageQuotaBytes,
         created_at AS CreatedAt,
-        demo AS Demo
+        demo AS Demo,
+        demo_filled_at AS DemoFilledAt
         """;
 
     public async Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default)
@@ -90,6 +92,34 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         return Result<Workspace>.Success(row.ToModel());
     }
 
+    /// <summary>
+    /// Sets demo_filled_at on the demo account's workspace when it has none; a time already there stays. Only a workspace marked demo is
+    /// written, which 0117's check holds as well: any other is a conflict, and none at all is not_found.
+    /// </summary>
+    public async Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<Workspace>("A workspace is required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<WorkspaceRow>(new CommandDefinition($"""
+            UPDATE geek_workspaces.workspaces SET demo_filled_at = COALESCE(demo_filled_at, now())
+             WHERE id = @workspaceId
+               AND demo
+            RETURNING {Columns};
+            """, new { workspaceId }, cancellationToken: ct));
+        if (row is not null)
+        {
+            logger.LogInformation("Workspace {WorkspaceId} holds the demo's copy of the RAG owner's data.", workspaceId);
+            return Result<Workspace>.Success(row.ToModel());
+        }
+
+        var exists = await conn.ExecuteScalarAsync<bool>(new CommandDefinition(
+            "SELECT EXISTS (SELECT 1 FROM geek_workspaces.workspaces WHERE id = @workspaceId);", new { workspaceId }, cancellationToken: ct));
+        if (!exists) return NotFound<Workspace>("No workspace has that id.");
+        logger.LogWarning("Workspace {WorkspaceId} was not recorded as filled: it is not the demo account's.", workspaceId);
+        return Conflict<Workspace>("Only the demo account's workspace holds a copy of the RAG owner's data.");
+    }
+
     internal sealed class WorkspaceRow
     {
         public Guid Id { get; init; }
@@ -98,7 +128,8 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         public long StorageQuotaBytes { get; init; }
         public DateTime CreatedAt { get; init; }
         public bool Demo { get; init; }
+        public DateTime? DemoFilledAt { get; init; }
 
-        public Workspace ToModel() => new(Id, OwnerUserId, Name, StorageQuotaBytes, Utc(CreatedAt), Demo);
+        public Workspace ToModel() => new(Id, OwnerUserId, Name, StorageQuotaBytes, Utc(CreatedAt), Demo, Utc(DemoFilledAt));
     }
 }

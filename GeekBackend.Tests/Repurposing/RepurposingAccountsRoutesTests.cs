@@ -51,6 +51,8 @@ public sealed class RepurposingAccountsRoutesTests
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
 
         public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>A platform's connector the test scripts: its address names the state and the challenge, and its exchange answers what the test says.</summary>

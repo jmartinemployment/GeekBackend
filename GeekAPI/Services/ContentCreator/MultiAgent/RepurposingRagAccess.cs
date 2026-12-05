@@ -17,6 +17,16 @@ public sealed class RepurposingRagAccess
     /// <summary>Whether any owner is set. False means every RAG request is refused.</summary>
     public bool Configured => _owner is not null;
 
+    /// <summary>The RAG owner's user id, or null when none is set. The demo's data is a copy of this person's (<c>DemoData</c>).</summary>
+    public Guid? Owner => _owner;
+
+    /// <summary>
+    /// The person as Content Creator sees them (<see cref="GeekApplication.Models.ContentCreator.GccViewer"/>): this owner is its operator,
+    /// who also sees the clients that have no owner (Jeff, 2026-12-05). The one place GeekAPI builds a viewer, so every question it asks
+    /// GeekRepository about whose a thing is names the same operator.
+    /// </summary>
+    public GeekApplication.Models.ContentCreator.GccViewer ViewerOf(Guid userId) => new(userId, _owner);
+
     public bool Allows(Guid ownerUserId) => _owner is { } owner && ownerUserId != Guid.Empty && ownerUserId == owner;
 
     public static RepurposingRagAccess From(Func<string, string?> readEnvironment)

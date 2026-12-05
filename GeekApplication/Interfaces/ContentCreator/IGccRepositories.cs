@@ -105,13 +105,23 @@ public interface IGccApprovalEventRepository
 
 public interface IGccClientRepository
 {
+    /// <summary>
+    /// The client by its id, whoever owns it. Content Creator's routes ask <see cref="IGccTenancy"/> first and answer 404 for a
+    /// client the caller does not see.
+    /// </summary>
     Task<GccClientDto?> GetByIdAsync(Guid id, CancellationToken ct = default);
-    Task<GccClientDto?> GetByNameAsync(string name, CancellationToken ct = default);
 
-    /// <summary>Every client, by name. This is the list the operator picks from.</summary>
-    Task<IReadOnlyList<GccClientDto>> ListAsync(CancellationToken ct = default);
+    /// <summary>
+    /// The clients the viewer sees with this name, ignoring case and surrounding spaces. A create and a rename refuse a name the
+    /// person already sees, so more than one means two writes raced.
+    /// </summary>
+    Task<IReadOnlyList<GccClientDto>> NamedAsync(string name, GccViewer viewer, CancellationToken ct = default);
 
-    Task<GccClientDto> CreateAsync(CreateGccClientCommand command, CancellationToken ct = default);
+    /// <summary>The clients the viewer sees, by name (<see cref="GccViewer"/>). This is the list a person picks from.</summary>
+    Task<IReadOnlyList<GccClientDto>> ListAsync(GccViewer viewer, CancellationToken ct = default);
+
+    /// <summary>A new client, owned by <paramref name="ownerUserId"/>: the person who made it, from their token.</summary>
+    Task<GccClientDto> CreateAsync(CreateGccClientCommand command, Guid ownerUserId, CancellationToken ct = default);
 
     /// <summary>Null when the client does not exist.</summary>
     Task<GccClientDto?> UpdateAsync(UpdateGccClientCommand command, CancellationToken ct = default);

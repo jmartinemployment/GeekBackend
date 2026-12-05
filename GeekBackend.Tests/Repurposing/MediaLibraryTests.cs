@@ -523,6 +523,7 @@ public sealed class MediaLibraryTests
         public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private static ControllerContext SignedIn() => new()
@@ -834,7 +835,13 @@ public sealed class MediaLibraryTests
     private static (WorkspaceController Routes, Libraries Libraries) Library()
     {
         var libraries = new Libraries();
-        return (new WorkspaceController(new OwnWorkspace(), libraries, RepurposingRagAccess.From(_ => null)) { ControllerContext = SignedIn() }, libraries);
+        return (new WorkspaceController(new OwnWorkspace(), libraries, RepurposingRagAccess.From(_ => null), new NoDemoData()) { ControllerContext = SignedIn() }, libraries);
+    }
+
+    /// <summary>The library's routes never fill a demo's workspace.</summary>
+    private sealed class NoDemoData : GeekAPI.Services.Workspaces.IDemoData
+    {
+        public Task<Result<Workspace>> FillAsync(Workspace workspace, CancellationToken ct) => throw new NotSupportedException();
     }
 
     [Fact]

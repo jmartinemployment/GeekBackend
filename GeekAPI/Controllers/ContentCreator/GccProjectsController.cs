@@ -21,6 +21,10 @@ namespace GeekAPI.Controllers.ContentCreator;
 /// Every route requires the content-creator.manage scope. A valid GeekOAuth token is not enough:
 /// the authority is shared across Geek apps, and this data is a client's billing-adjacent record.
 ///
+/// And the scope is not enough either: a person sees only the projects under the clients they own
+/// (<see cref="GccViewer"/>). Every route naming a project or a client answers 404 for one the caller
+/// does not see (<see cref="GccSeesAttribute"/>), as for one that does not exist.
+///
 /// The actor on every write is the token's <c>sub</c>, read here and never from the body. A caller
 /// that could name the actor could attribute its changes to someone else, which would make the
 /// project log worthless as evidence.
@@ -34,6 +38,7 @@ public class GccProjectsController : ControllerBase
     private readonly GccDeclaredUrlValidator _declaredUrls;
     private readonly GccGenerateJobRunner _generateRunner;
     private readonly GccMustMentionBlockBuilder _mustMention;
+    private readonly GccSight _sight;
     private readonly ILogger<GccProjectsController> _logger;
 
     public GccProjectsController(
@@ -41,16 +46,19 @@ public class GccProjectsController : ControllerBase
         GccDeclaredUrlValidator declaredUrls,
         GccGenerateJobRunner generateRunner,
         GccMustMentionBlockBuilder mustMention,
+        GccSight sight,
         ILogger<GccProjectsController> logger)
     {
         _repo = repo;
         _declaredUrls = declaredUrls;
         _generateRunner = generateRunner;
         _mustMention = mustMention;
+        _sight = sight;
         _logger = logger;
     }
 
     [HttpGet]
+    [GccSees(GccHeld.Client, "clientId")]
     public async Task<ActionResult<IReadOnlyList<GccProjectDto>>> ListByClient(
         [FromQuery] Guid clientId,
         CancellationToken ct)
@@ -62,6 +70,7 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<GccProjectDto>> GetById(Guid id, CancellationToken ct)
     {
         var project = await _repo.GetProjectAsync(id, ct);
@@ -74,6 +83,7 @@ public class GccProjectsController : ControllerBase
     /// stored under does not appear in how the page asks for it.
     /// </summary>
     [HttpGet("{id:guid}/artifacts")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<IReadOnlyList<GccArtifactDto>>> ListArtifacts(Guid id, CancellationToken ct)
     {
         var project = await _repo.GetProjectAsync(id, ct);
@@ -104,6 +114,7 @@ public class GccProjectsController : ControllerBase
     /// What to read when a run is refused. 404 when the run is not this project's.
     /// </summary>
     [HttpGet("{id:guid}/generate/{jobId:guid}/events")]
+    [GccSees(GccHeld.Project)]
     public async Task<IActionResult> GenerateEvents(Guid id, Guid jobId, CancellationToken ct)
     {
         var job = await _repo.GetGenerateJobAsync(jobId, ct);
@@ -114,6 +125,7 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/generate/latest")]
+    [GccSees(GccHeld.Project)]
     public async Task<IActionResult> LatestGenerate(Guid id, CancellationToken ct)
     {
         var project = await _repo.GetProjectAsync(id, ct);
@@ -141,6 +153,7 @@ public class GccProjectsController : ControllerBase
     /// in their own tree -- the same files a create's export gives.
     /// </summary>
     [HttpGet("{id:guid}/export/html")]
+    [GccSees(GccHeld.Project)]
     public async Task<IActionResult> ExportHtml(
         Guid id, [FromServices] GccArtifactExportService export, CancellationToken ct)
     {
@@ -155,6 +168,7 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/log")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<IReadOnlyList<GccProjectLogEntryDto>>> GetLog(Guid id, CancellationToken ct)
     {
         var project = await _repo.GetProjectAsync(id, ct);
@@ -172,6 +186,8 @@ public class GccProjectsController : ControllerBase
 
         if (request.ClientId == Guid.Empty)
             return BadRequest("clientId is required.");
+        if (!_sight.HasViewer) return Unauthorized();
+        if (!await _sight.SeesAsync(GccHeld.Client, request.ClientId, ct)) return NotFound();
         if (request.IdempotencyKey == Guid.Empty)
             return BadRequest("idempotencyKey is required — it is what makes a repeat submit safe.");
         if (string.IsNullOrWhiteSpace(request.Name))
@@ -217,6 +233,7 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<GccProjectDto>> Update(
         Guid id,
         [FromBody] UpdateProjectRequest request,
@@ -264,6 +281,7 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpPut("{id:guid}/status")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<GccProjectDto>> ChangeStatus(
         Guid id,
         [FromBody] ChangeProjectStatusRequest request,
@@ -302,6 +320,7 @@ public class GccProjectsController : ControllerBase
     /// tab does not make an open brief stale. Only another brief Save does.
     /// </remarks>
     [HttpPatch("{id:guid}/brief")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<SaveBriefResponse>> SaveBrief(
         Guid id,
         [FromBody] SaveBriefRequest request,
@@ -363,6 +382,7 @@ public class GccProjectsController : ControllerBase
     /// </para>
     /// </remarks>
     [HttpPost("{id:guid}/generate")]
+    [GccSees(GccHeld.Project)]
     public async Task<IActionResult> Generate(Guid id, [FromBody] GenerateRequest? request, CancellationToken ct)
     {
         var actor = CurrentSubject();
@@ -471,6 +491,7 @@ public class GccProjectsController : ControllerBase
     /// </para>
     /// </remarks>
     [HttpPost("{id:guid}/pages/{pageId:guid}/repurpose")]
+    [GccSees(GccHeld.Project)]
     public async Task<IActionResult> Repurpose(
         Guid id, Guid pageId, [FromBody] RepurposeRequest? request, CancellationToken ct)
     {
@@ -528,6 +549,7 @@ public class GccProjectsController : ControllerBase
     /// the place of the last Generate's result.
     /// </summary>
     [HttpGet("{id:guid}/pages/{pageId:guid}/repurpose/latest")]
+    [GccSees(GccHeld.Project)]
     public async Task<IActionResult> LatestRepurpose(Guid id, Guid pageId, CancellationToken ct)
     {
         var project = await _repo.GetProjectAsync(id, ct);
@@ -666,6 +688,7 @@ public class GccProjectsController : ControllerBase
     /// log row that the append-only log can never lose.
     /// </summary>
     [HttpDelete("{id:guid}")]
+    [GccSees(GccHeld.Project)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
     {
         var actor = CurrentSubject();
@@ -683,6 +706,7 @@ public class GccProjectsController : ControllerBase
     /// the log still shows that something was removed and by whom.
     /// </summary>
     [HttpDelete("{id:guid}/log/{logEntryId:long}")]
+    [GccSees(GccHeld.Project)]
     public async Task<IActionResult> DeleteLogEntry(Guid id, long logEntryId, CancellationToken ct)
     {
         var actor = CurrentSubject();
@@ -693,10 +717,12 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/tasks")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<IReadOnlyList<GccTaskDto>>> ListTasks(Guid id, CancellationToken ct) =>
         Ok(await _repo.ListTasksAsync(id, ct));
 
     [HttpPost("{id:guid}/tasks")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<GccTaskDto>> CreateTask(
         Guid id,
         [FromBody] CreateTaskRequest request,
@@ -721,6 +747,7 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpPut("{id:guid}/tasks/{taskId:guid}")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<GccTaskDto>> UpdateTask(
         Guid id,
         Guid taskId,
@@ -750,10 +777,12 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/time")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<IReadOnlyList<GccTimeEntryDto>>> ListTime(Guid id, CancellationToken ct) =>
         Ok(await _repo.ListTimeAsync(id, ct));
 
     [HttpGet("{id:guid}/time/totals")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<GccProjectTimeTotals>> TimeTotals(Guid id, CancellationToken ct) =>
         Ok(await _repo.TimeTotalsAsync(id, ct));
 
@@ -766,6 +795,7 @@ public class GccProjectsController : ControllerBase
     /// rate" is something to read and act on, not a fault.
     /// </remarks>
     [HttpPost("{id:guid}/time")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<GccTimeEntryDto>> LogTime(
         Guid id,
         [FromBody] LogTimeRequest request,
@@ -791,6 +821,7 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/deliverables")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<IReadOnlyList<GccDeliverableDto>>> ListDeliverables(
         Guid id,
         CancellationToken ct) =>
@@ -804,6 +835,7 @@ public class GccProjectsController : ControllerBase
     /// deliverable somewhere else. Both are the operator's to resolve.
     /// </remarks>
     [HttpPost("{id:guid}/deliverables")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<GccDeliverableDto>> CreateDeliverable(
         Guid id,
         [FromBody] CreateDeliverableRequest request,
@@ -826,6 +858,7 @@ public class GccProjectsController : ControllerBase
     }
 
     [HttpPut("{id:guid}/deliverables/{deliverableId:guid}/status")]
+    [GccSees(GccHeld.Project)]
     public async Task<ActionResult<GccDeliverableDto>> ChangeDeliverableStatus(
         Guid id,
         Guid deliverableId,
