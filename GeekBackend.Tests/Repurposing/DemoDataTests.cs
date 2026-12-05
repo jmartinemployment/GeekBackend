@@ -717,15 +717,15 @@ public sealed class DemoDataTests
     }
 
     [Fact]
-    public async Task What_is_already_copied_is_found_by_its_natural_key_and_only_what_is_missing_is_written()
+    public async Task What_is_already_copied_is_found_again_and_only_what_is_missing_is_written()
     {
         var rig = new Rig();
-        // A copy made before: the demo's client (its name as the store keeps it, in other case), the project (planned, no brief) with its
-        // create and its pillar, one CTA and one demo connection.
+        // A copy made before: the demo's client (its name as the store keeps it, in other case), the project (planned, no brief, made with
+        // its source's copy key) with its create and its pillar, one CTA and one demo connection.
         var demoClient = rig.Repository.AddClient(" geek at your spot", DemoOwner);
         var copy = new Creator.Project(new GccProjectDto(
             Guid.NewGuid(), demoClient.Id, "Geek At Your Spot", null, null, GccProjectStatuses.Planned, Site, SiteRun, "marketing", [], [],
-            new DateOnly(2026, 11, 1), null, null, null, null, null, Now.UtcDateTime, Now.UtcDateTime), Guid.NewGuid());
+            new DateOnly(2026, 11, 1), null, null, null, null, null, Now.UtcDateTime, Now.UtcDateTime), DemoProjects.CopyKey(DemoOwner, Consulting));
         copy.Writers.Add(DemoOwner.ToString());
         rig.Repository.Projects[copy.Row.Id] = copy;
         var create = new GccCreateDto(Guid.NewGuid(), demoClient.Id, DemoOwner, "pillar", Topic, null, SiteRun, null, null, null, "draft", Now.UtcDateTime, Now.UtcDateTime,
@@ -870,19 +870,21 @@ public sealed class DemoDataTests
     }
 
     [Fact]
-    public async Task Two_of_the_rag_owners_projects_with_one_name_and_site_fail_the_copy_rather_than_be_guessed_between()
+    public async Task Two_of_the_rag_owners_projects_with_one_name_and_site_each_get_their_own_copy_found_again_by_source_not_name()
     {
         var rig = new Rig();
-        var twin = new Creator.Project(rig.Repository.Projects[MonthEnd].Row with { Id = Guid.NewGuid(), Name = "Geek At Your Spot" }, Guid.NewGuid());
+        var sources = rig.Repository.Projects.Values.Count(p => p.Writers.Contains(RagOwner.ToString()));
+        var twin = new Creator.Project(rig.Repository.Projects[MonthEnd].Row with { Id = Guid.NewGuid(), Code = null }, Guid.NewGuid());
         twin.Writers.Add(RagOwner.ToString());
         rig.Repository.Projects[twin.Row.Id] = twin;
 
-        var (status, error, code) = Refusal(await rig.ReadAsDemo());
+        Answer(await rig.ReadAsDemo());
+        Assert.Equal(sources + 1, rig.DemoProjects.Count);
+        Assert.Equal(2, rig.DemoProjects.Count(p => p.Name == rig.Repository.Projects[MonthEnd].Row.Name));
 
-        Assert.Equal((StatusCodes.Status409Conflict, StoreFailureCodes.Conflict), (status, code));
-        Assert.Contains("cannot tell them apart", error, StringComparison.Ordinal);
-        Assert.Empty(rig.Repository.Writes);
-        Assert.Empty(rig.Workspaces.Filled);
+        rig.Workspaces.Rows[DemoWorkspace] = rig.Workspaces.Rows[DemoWorkspace] with { DemoFilledAt = null };
+        Answer(await rig.ReadAsDemo());
+        Assert.Equal(sources + 1, rig.DemoProjects.Count);
     }
 
     [Theory]

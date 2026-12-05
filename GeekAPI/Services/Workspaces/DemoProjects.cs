@@ -23,11 +23,11 @@ namespace GeekAPI.Services.Workspaces;
 /// their own) share the one demo client.</item>
 /// <item><b>The project</b>: everything its row carries that a project is made with (name, code, description, site and the site's crawl
 /// run, department, partners, competitors, start and due dates, hours, budget), under the demo's client, then its status (with its
-/// finish date), then its brief and keyword as one brief save by the demo. Found again by its <b>natural key, the project's name and
-/// site address</b> (as stored, compared exactly), among the demo's live projects under that client. Two of the RAG owner's with one key
-/// under clients of one name, or two of the demo's matching one, cannot be told apart and fail the copy. It is made with an idempotency
-/// key derived from the demo and the source project (<see cref="CopyKey"/>), so a second making of the same copy returns the first
-/// instead of a double.</item>
+/// finish date), then its brief and keyword as one brief save by the demo. Found again by <b>the source project it copies</b>: it is
+/// made with an idempotency key derived from the demo and the source project's id (<see cref="CopyKey"/>), so every making of the same
+/// copy returns the first instead of a double. Names are not keys: two of the RAG owner's projects with one name and site (Jeff has
+/// two named "Ad Spend Optimization") are two sources, so each gets its own copy, and a project the demo makes itself is never taken
+/// for a copy.</item>
 /// <item><b>Its create</b>: the copy of the source project's backing create (the one its pages are stored under, and where research and
 /// the site section are kept), made under the copy once, when the copy has none.</item>
 /// <item><b>Its long-form pages</b> (<see cref="RepurposeWorkflowStarter.IsLongFormPage"/>) with their written text: the latest version's
@@ -63,9 +63,6 @@ public sealed class DemoProjects(
     /// </summary>
     public static Guid CopyKey(Guid demoOwner, Guid sourceProject) =>
         new(SHA256.HashData(Encoding.UTF8.GetBytes($"geek-demo-copy:{demoOwner:D}:{sourceProject:D}")).AsSpan(0, 16));
-
-    /// <summary>A project's natural key: its name and its site's address, as stored.</summary>
-    public static (string Name, string Site) KeyOf(GccProjectDto project) => (project.Name.Trim(), project.SiteUrl?.Trim() ?? "");
 
     /// <summary>A client's natural key among one person's clients: its name, trimmed, ignoring case as Content Creator compares names.</summary>
     public static string ClientKeyOf(GccClientDto client) => client.Name.Trim().ToLowerInvariant();
@@ -104,12 +101,6 @@ public sealed class DemoProjects(
             sourceClients[source.ClientId] = client;
         }
 
-        if (sources.GroupBy(s => (Client: ClientKeyOf(sourceClients[s.ClientId]), Project: KeyOf(s))).FirstOrDefault(g => g.Count() > 1) is { } twice)
-            return Result<int>.Failure(
-                $"{twice.Count()} of the RAG owner's projects are named \"{twice.Key.Project.Name}\" on {SiteOf(twice.Key.Project.Site)} under clients "
-                + $"named \"{sourceClients[twice.First().ClientId].Name.Trim()}\". The demo's copy finds a project by its client's name, its name and its "
-                + "site, so it cannot tell them apart. Rename one of them.", StoreFailureCodes.Conflict);
-
         var demoClients = new Dictionary<string, GccClientDto>(StringComparer.Ordinal);
         var made = 0;
         foreach (var source in sources)
@@ -123,24 +114,14 @@ public sealed class DemoProjects(
                 demoClient = demoClients[clientKey] = found.Value!;
             }
 
-            var key = KeyOf(source);
-            var matching = copies.Where(c => c.ClientId == demoClient.Id && KeyOf(c) == key).ToList();
-            if (matching.Count > 1)
+            // The copy is found by its source, never by name: making it again with the same key returns the copy already made.
+            var created = await projects.CreateProjectAsync(CopyOf(source, demoClient.Id, demoOwner), ct).ConfigureAwait(false);
+            if (created.Conflict || created.Project is null)
                 return Result<int>.Failure(
-                    $"The demo has {matching.Count} projects named \"{key.Name}\" on {SiteOf(key.Site)} under its client \"{demoClient.Name}\", so it "
-                    + "cannot tell which is the copy of the RAG owner's. Delete all but one of them.", StoreFailureCodes.Conflict);
-
-            var copy = matching.SingleOrDefault();
-            if (copy is null)
-            {
-                var created = await projects.CreateProjectAsync(CopyOf(source, demoClient.Id, demoOwner), ct).ConfigureAwait(false);
-                if (created.Conflict || created.Project is null)
-                    return Result<int>.Failure(
-                        $"Content Creator refused the copy of \"{source.Name}\": the demo's client \"{demoClient.Name}\" already has a project with its "
-                        + $"code ({source.Code ?? "none"}), or its key belongs to another client's project.", StoreFailureCodes.Conflict);
-                copy = created.Project;
-                made++;
-            }
+                    $"Content Creator refused the copy of \"{source.Name}\": the demo's client \"{demoClient.Name}\" already has a project with its "
+                    + $"code ({source.Code ?? "none"}), or its key belongs to another client's project.", StoreFailureCodes.Conflict);
+            var copy = created.Project;
+            if (!copies.Any(c => c.Id == copy.Id)) made++;
 
             var finished = await FinishAsync(source, copy, demoOwner, ct).ConfigureAwait(false);
             if (!finished.IsSuccess) return finished;
@@ -293,7 +274,6 @@ public sealed class DemoProjects(
         return Result<int>.Success(pieces.Count);
     }
 
-    private static string SiteOf(string site) => site.Length == 0 ? "no site" : site;
 
     /// <summary>Something changed while the copy read or wrote it: a conflict, which the next read of the workspace takes up again.</summary>
     private static Result<T> Changed<T>(string what) =>
