@@ -24,7 +24,6 @@ public sealed class NoTimerTicksSourceTests
     private static readonly IReadOnlyDictionary<string, string> ApprovedTimers = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [Path.Combine("GeekAPI", "Services", "Voice", "Billing", "OverageBillingHostedService.cs")] = "step 4: one timer per cycle end",
-        [Path.Combine("GeekAPI", "Services", "Visitors", "VisitorDailyReportHostedService.cs")] = "step 4: one timer per report day",
     };
 
     private static readonly string[] ScannedProjects = ["GeekAPI", "GeekRepository", "GeekApplication", "GeekMcpGateway"];
