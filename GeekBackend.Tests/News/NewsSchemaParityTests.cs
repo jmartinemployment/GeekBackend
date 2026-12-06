@@ -11,6 +11,9 @@ namespace GeekBackend.Tests.News;
 /// </summary>
 public class NewsSchemaParityTests
 {
+    private static readonly string[] AggregatorTables =
+        ["article_deliveries", "collection_run_feeds", "collection_runs", "discovered_articles", "feeds"];
+
     private static string Sql => Regex.Replace(
         File.ReadAllText(Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0118_news_schema.sql"))),
@@ -25,7 +28,7 @@ public class NewsSchemaParityTests
     {
         Assert.Contains("CREATE SCHEMA IF NOT EXISTS news;", Sql, StringComparison.Ordinal);
         var tables = Regex.Matches(Sql, @"CREATE TABLE IF NOT EXISTS news\.(\w+)").Select(m => m.Groups[1].Value).OrderBy(t => t, StringComparer.Ordinal);
-        Assert.Equal(new[] { "article_deliveries", "collection_run_feeds", "collection_runs", "discovered_articles", "feeds" }, tables);
+        Assert.Equal(AggregatorTables, tables);
     }
 
     [Fact]
@@ -43,9 +46,7 @@ public class NewsSchemaParityTests
         var entities = db.Model.GetEntityTypes().ToList();
         Assert.Equal(5, entities.Count);
         Assert.All(entities, e => Assert.Equal("news", e.GetSchema()));
-        Assert.Equal(
-            new[] { "article_deliveries", "collection_run_feeds", "collection_runs", "discovered_articles", "feeds" },
-            entities.Select(e => e.GetTableName()!).OrderBy(t => t, StringComparer.Ordinal));
+        Assert.Equal(AggregatorTables, entities.Select(e => e.GetTableName()!).OrderBy(t => t, StringComparer.Ordinal));
     }
 
     [Theory]
