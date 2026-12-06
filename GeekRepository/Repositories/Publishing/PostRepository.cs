@@ -132,16 +132,13 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
             if (!account.Renewable && Utc(account.AccessExpiresAt) is { } accessEnds && scheduledFor >= accessEnds)
                 return Invalid<Post>(
                     $"The account's access ends {accessEnds:yyyy-MM-dd HH:mm} UTC and {command.Platform} gave no way to renew it. Schedule the post before then, or connect the account again.");
-            var reel = PostTypes.IsReel(command.PostType, command.Platform);
-            var lead = reel ? PostTypes.ReelLead : TimeSpan.Zero;
-
             var row = await conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition($"""
                 INSERT INTO geek_publishing.posts (
                     workspace_id, draft_id, platform, post_type, title, body_text, media_id, carousel_slides, hashtags, account_id, status,
                     scheduled_for, youtube_privacy, youtube_made_for_kids, youtube_altered_content, link_url)
                 SELECT @workspaceId, @DraftId, @Platform, @PostType, @Title, @BodyText, @MediaId, @CarouselSlides::jsonb, @Hashtags::jsonb,
                        @AccountId, 'scheduled', @ScheduledFor, @YouTubePrivacy, @YouTubeMadeForKids, @YouTubeAlteredContent, @LinkUrl
-                 WHERE @ScheduledFor > now() + @lead
+                 WHERE @ScheduledFor > now()
                 RETURNING {Columns};
                 """,
                 new
@@ -157,17 +154,13 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
                     Hashtags = JsonText(command.Hashtags),
                     command.AccountId,
                     ScheduledFor = scheduledFor,
-                    lead,
                     YouTubePrivacy = youTubeShort ? command.YouTube!.Privacy : null,
                     YouTubeMadeForKids = youTubeShort ? command.YouTube!.MadeForKids : (bool?)null,
                     YouTubeAlteredContent = youTubeShort ? command.YouTube!.AlteredContent : (bool?)null,
                     command.LinkUrl,
                 },
                 tx, cancellationToken: ct));
-            if (row is null)
-                return Invalid<Post>(reel
-                    ? $"A Reel is scheduled at least {PostTypes.ReelLead.TotalMinutes:0} minutes ahead, so Meta has time to prepare it."
-                    : "That time has passed.");
+            if (row is null) return Invalid<Post>("That time has passed.");
 
             await tx.CommitAsync(ct);
             return Result<Post>.Success(row.ToModel());

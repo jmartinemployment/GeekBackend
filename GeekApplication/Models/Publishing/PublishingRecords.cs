@@ -41,8 +41,8 @@ public sealed record Post(
 /// <summary>
 /// A new scheduled post, as Publishing writes it: the draft's content (its link with it) copied as it stood when it was read, the account
 /// and the time.
-/// The store checks the kind is one that is sent, the account is the workspace's own and of the post's network, the time is ahead (a
-/// Reel's by its lead), a YouTube Short's answers, and that the draft has no other post under way to that account.
+/// The store checks the kind is one that is sent, the account is the workspace's own and of the post's network, the time is ahead, a
+/// YouTube Short's answers, and that the draft has no other post under way to that account.
 /// </summary>
 public sealed record NewPostCommand(
     Guid DraftId,
