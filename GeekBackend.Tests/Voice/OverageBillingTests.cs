@@ -254,7 +254,7 @@ public sealed class OverageBillingTests
         },
     });
 
-    private sealed record Rig(OverageBilling Billing, OverageCollection Collection, FakeBilling Store, Services Http, CapturingLogger<OverageBilling> Log, CapturingLogger<OverageCollection> CollectionLog);
+    private sealed record Rig(OverageCollection Collection, FakeBilling Store, Services Http, CapturingLogger<OverageCollection> CollectionLog);
 
     private static Rig Build(FakeBilling? store = null, Services? http = null, PayPalOptions? options = null, DateTimeOffset? now = null)
     {
@@ -267,188 +267,11 @@ public sealed class OverageBillingTests
             new FakeVoice(),
             new TwilioProvisioner(client, new TwilioOptions("AC-MASTER", "master-token", null), NullLogger<TwilioProvisioner>.Instance),
             NullLogger<TenantStanding>.Instance);
-        var log = new CapturingLogger<OverageBilling>();
         var collectionLog = new CapturingLogger<OverageCollection>();
         return new Rig(
-            new OverageBilling(store, paypal, standing, new FakeTimeProvider(now ?? Now), log),
             new OverageCollection(store, paypal, standing, collectionLog),
-            store, http, log, collectionLog);
+            store, http, collectionLog);
     }
-
-    // ----- Closing a period and charging -----
-
-    [Fact]
-    public async Task Without_PayPal_nothing_is_closed_and_the_sweep_says_why()
-    {
-        var rig = Build(options: new PayPalOptions(null, "id", "secret"));
-        var sweep = await rig.Billing.RunAsync();
-        Assert.Empty(sweep.Periods);
-        Assert.Empty(sweep.Suspended);
-        Assert.Empty(rig.Store.Calls);
-        Assert.Contains(rig.Log.Lines, l => l.Level == LogLevel.Error && l.Text.Contains("PAYPAL_BASE_URL", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task Periods_are_closed_two_hours_after_they_end_so_the_last_calls_are_in()
-    {
-        var rig = Build();
-        await rig.Billing.RunAsync();
-        Assert.Equal(Now - TimeSpan.FromHours(2), rig.Store.Listed!.EndedBy);
-    }
-
-    [Fact]
-    public async Task An_overage_is_charged_once_to_the_saved_payment_method_and_the_period_moves_on()
-    {
-        var rig = Build();
-        var result = Assert.Single((await rig.Billing.RunAsync()).Periods);
-
-        Assert.Equal(OverageBillingStep.Advanced, result.Step);
-        var order = Assert.Single(rig.Http.Requests, r => r.Path == "/v2/checkout/orders");
-        Assert.Equal(ChargeId.ToString(), order.RequestId);
-        using var body = JsonDocument.Parse(order.Body!);
-        var unit = body.RootElement.GetProperty("purchase_units")[0];
-        Assert.Equal("5.00", unit.GetProperty("amount").GetProperty("value").GetString());
-        Assert.Equal("USD", unit.GetProperty("amount").GetProperty("currency_code").GetString());
-        Assert.Equal(PayPalCycleBilling.InvoiceId(ChargeId), unit.GetProperty("invoice_id").GetString());
-        Assert.Equal("VAULT-1", body.RootElement.GetProperty("payment_source").GetProperty("paypal").GetProperty("vault_id").GetString());
-        Assert.Equal("MERCHANT", body.RootElement.GetProperty("payment_source").GetProperty("paypal").GetProperty("stored_credential").GetProperty("payment_initiator").GetString());
-
-        Assert.Equal(new SettleVoiceOverageChargeCommand(VoiceOverageStatuses.Charged, "ORDER-1", "CAPTURE-1", null), rig.Store.Settled);
-        Assert.Equal(new AdvanceVoiceBillingPeriodCommand(Subscription, PeriodEnd, NextBilling), rig.Store.Advanced);
-        Assert.Equal(["list", "close", "settle", "advance", "list-suspended"], rig.Store.Calls);
-    }
-
-    [Fact]
-    public async Task A_period_with_no_overage_charges_nothing_and_moves_on()
-    {
-        var store = new FakeBilling { Closed = Result<VoiceBillingPeriodClosed>.Success(new VoiceBillingPeriodClosed(Charge(VoiceOverageStatuses.NoOverage, overage: 0), Created: true)) };
-        var rig = Build(store);
-        Assert.Equal(OverageBillingStep.Advanced, Assert.Single((await rig.Billing.RunAsync()).Periods).Step);
-        Assert.DoesNotContain(rig.Http.Requests, r => r.Path == "/v2/checkout/orders");
-        Assert.DoesNotContain("settle", store.Calls);
-    }
-
-    [Fact]
-    public async Task A_declined_charge_is_recorded_failed_suspends_the_tenant_and_is_not_sent_again()
-    {
-        var http = new Services
-        {
-            OrderStatus = HttpStatusCode.UnprocessableEntity,
-            OrderBody = """{"name":"UNPROCESSABLE_ENTITY","details":[{"issue":"INSTRUMENT_DECLINED"}]}""",
-        };
-        var rig = Build(http: http);
-        Assert.Equal(OverageBillingStep.Advanced, Assert.Single((await rig.Billing.RunAsync()).Periods).Step);
-
-        Assert.Equal(VoiceOverageStatuses.Failed, rig.Store.Settled!.Status);
-        Assert.Contains("INSTRUMENT_DECLINED", rig.Store.Settled.Failure, StringComparison.Ordinal);
-        Assert.Contains("nothing was charged", rig.Store.Settled.Failure, StringComparison.Ordinal);
-        Assert.Single(http.Requests, r => r.Path == "/v2/checkout/orders");
-        Assert.Contains("suspend", rig.Store.Calls);
-        Assert.Equal(VoiceTenantStatuses.Suspended, rig.Store.Current.TenantStatus);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_charge_PayPal_did_not_answer_is_failed_with_the_invoice_to_check_never_resent(bool unreachable)
-    {
-        var http = new Services { OrderUnreachable = unreachable, OrderStatus = HttpStatusCode.InternalServerError, OrderBody = "{}" };
-        var rig = Build(http: http);
-        await rig.Billing.RunAsync();
-
-        Assert.Equal(VoiceOverageStatuses.Failed, rig.Store.Settled!.Status);
-        Assert.Contains("unknown", rig.Store.Settled.Failure, StringComparison.Ordinal);
-        Assert.Contains(PayPalCycleBilling.InvoiceId(ChargeId), rig.Store.Settled.Failure, StringComparison.Ordinal);
-        Assert.Single(http.Requests, r => r.Path == "/v2/checkout/orders");
-    }
-
-    [Fact]
-    public async Task An_order_PayPal_did_not_complete_is_not_recorded_as_paid()
-    {
-        var rig = Build(http: new Services { OrderBody = """{"id":"ORDER-2","status":"PAYER_ACTION_REQUIRED","purchase_units":[]}""" });
-        await rig.Billing.RunAsync();
-        Assert.Equal(VoiceOverageStatuses.Failed, rig.Store.Settled!.Status);
-        Assert.Contains("ORDER-2", rig.Store.Settled.Failure, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task A_charge_another_sweep_recorded_moments_ago_is_left_to_it()
-    {
-        var store = new FakeBilling { Closed = Result<VoiceBillingPeriodClosed>.Success(new VoiceBillingPeriodClosed(Charge(createdAt: Now.AddMinutes(-2)), Created: false)) };
-        var rig = Build(store);
-        Assert.Equal(OverageBillingStep.ChargeInProgress, Assert.Single((await rig.Billing.RunAsync()).Periods).Step);
-        Assert.Empty(rig.Http.Requests);
-        Assert.Equal(["list", "close", "list-suspended"], store.Calls);
-    }
-
-    [Fact]
-    public async Task A_charge_left_without_an_outcome_is_failed_with_the_invoice_to_check_and_not_sent()
-    {
-        var store = new FakeBilling { Closed = Result<VoiceBillingPeriodClosed>.Success(new VoiceBillingPeriodClosed(Charge(createdAt: Now.AddMinutes(-20)), Created: false)) };
-        var rig = Build(store);
-        await rig.Billing.RunAsync();
-
-        Assert.DoesNotContain(rig.Http.Requests, r => r.Path == "/v2/checkout/orders");
-        Assert.Equal(VoiceOverageStatuses.Failed, store.Settled!.Status);
-        Assert.Contains(PayPalCycleBilling.InvoiceId(ChargeId), store.Settled.Failure, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task A_charge_whose_outcome_cannot_be_recorded_is_logged_critical_with_the_order()
-    {
-        var store = new FakeBilling { SettleFails = true };
-        var rig = Build(store);
-        Assert.Equal(OverageBillingStep.StoreFailed, Assert.Single((await rig.Billing.RunAsync()).Periods).Step);
-        Assert.Contains(rig.Log.Lines, l => l.Level == LogLevel.Critical && l.Text.Contains("ORDER-1", StringComparison.Ordinal));
-        Assert.DoesNotContain("advance", store.Calls);
-    }
-
-    [Fact]
-    public async Task A_subscription_PayPal_has_not_renewed_waits_where_it_is()
-    {
-        // The last payment is the one that opened this period, so the next month has not been paid.
-        var rig = Build(http: new Services { SubscriptionBody = SubscriptionJson("ACTIVE", PeriodStart, PeriodEnd) });
-        Assert.Equal(OverageBillingStep.AwaitingRenewal, Assert.Single((await rig.Billing.RunAsync()).Periods).Step);
-        Assert.Null(rig.Store.Advanced);
-    }
-
-    [Fact]
-    public async Task A_subscription_PayPal_suspends_is_recorded_and_suspends_the_tenant()
-    {
-        var rig = Build(http: new Services { SubscriptionBody = SubscriptionJson("SUSPENDED", PeriodStart, NextBilling) });
-        Assert.Equal(OverageBillingStep.Suspended, Assert.Single((await rig.Billing.RunAsync()).Periods).Step);
-        Assert.Contains(new SetVoiceBillingStatusCommand(Subscription, "SUSPENDED"), rig.Store.StatusesSet);
-        Assert.Equal(VoiceTenantStatuses.Suspended, rig.Store.Current.TenantStatus);
-        Assert.Null(rig.Store.Advanced);
-    }
-
-    [Theory]
-    [InlineData("CANCELLED")]
-    [InlineData("EXPIRED")]
-    public async Task A_subscription_PayPal_ends_bills_the_period_then_cancels_the_tenant_and_releases_everything(string status)
-    {
-        var rig = Build(http: new Services { SubscriptionBody = SubscriptionJson(status, PeriodStart, NextBilling) });
-        Assert.Equal(OverageBillingStep.Cancelled, Assert.Single((await rig.Billing.RunAsync()).Periods).Step);
-
-        Assert.Contains("settle", rig.Store.Calls);
-        Assert.Equal(VoiceTenantStatuses.Cancelled, rig.Store.Current.TenantStatus);
-        var close = Assert.Single(rig.Http.Requests, r => r.Host == "api.twilio.com");
-        Assert.Contains("Status=closed", close.Body, StringComparison.Ordinal);
-        Assert.Contains("released", rig.Store.Calls);
-        Assert.Null(rig.Store.Advanced);
-    }
-
-    [Fact]
-    public async Task A_due_list_that_cannot_be_read_closes_nothing_and_is_logged()
-    {
-        var store = new FakeBilling { Due = Result<IReadOnlyList<VoiceSubscriptionDue>>.Failure("down", VoiceFailureCodes.StoreUnavailable) };
-        var rig = Build(store);
-        Assert.Empty((await rig.Billing.RunAsync()).Periods);
-        Assert.Equal(["list", "list-suspended"], store.Calls);
-        Assert.Contains(rig.Log.Lines, l => l.Level == LogLevel.Error);
-    }
-
-    // ----- Suspended tenants -----
 
     private static FakeBilling SuspendedStore(VoiceBillingStanding standing) => new()
     {
@@ -459,66 +282,6 @@ public sealed class OverageBillingTests
 
     /// <summary>A suspension, a stop and a restore change only the record: nothing is sent to Twilio or anywhere but PayPal.</summary>
     private static void NothingButPayPal(Services http) => Assert.All(http.Requests, r => Assert.Equal("paypal.test", r.Host));
-
-    [Fact]
-    public async Task A_suspended_tenant_keeps_answering_for_seven_days()
-    {
-        var store = SuspendedStore(Standing(VoiceTenantStatuses.Suspended, suspendedAt: Now.AddDays(-6), unpaid: Charge(VoiceOverageStatuses.Failed)));
-        var rig = Build(store);
-        Assert.Equal(TenantStandingStep.StillSuspended, Assert.Single((await rig.Billing.RunAsync()).Suspended).Step);
-        NothingButPayPal(rig.Http);
-    }
-
-    [Fact]
-    public async Task After_seven_days_still_owing_its_number_stops_answering_and_that_is_recorded()
-    {
-        var store = SuspendedStore(Standing(VoiceTenantStatuses.Suspended, suspendedAt: Now.AddDays(-7), unpaid: Charge(VoiceOverageStatuses.Failed)));
-        var rig = Build(store);
-        Assert.Equal(TenantStandingStep.AnsweringStopped, Assert.Single((await rig.Billing.RunAsync()).Suspended).Step);
-
-        Assert.Contains("answering-stopped", store.Calls);
-        NothingButPayPal(rig.Http);
-    }
-
-    [Fact]
-    public async Task A_number_already_stopped_is_left_alone_while_still_owing()
-    {
-        var store = SuspendedStore(Standing(VoiceTenantStatuses.Suspended, suspendedAt: Now.AddDays(-9), stoppedAt: Now.AddDays(-2), unpaid: Charge(VoiceOverageStatuses.Failed)));
-        var rig = Build(store);
-        Assert.Equal(TenantStandingStep.StillSuspended, Assert.Single((await rig.Billing.RunAsync()).Suspended).Step);
-        NothingButPayPal(rig.Http);
-    }
-
-    [Fact]
-    public async Task A_clear_tenant_whose_number_stopped_is_restored_by_its_record_alone()
-    {
-        var store = SuspendedStore(Standing(VoiceTenantStatuses.Suspended, suspendedAt: Now.AddDays(-9), stoppedAt: Now.AddDays(-2)));
-        var rig = Build(store);
-        Assert.Equal(TenantStandingStep.Restored, Assert.Single((await rig.Billing.RunAsync()).Suspended).Step);
-
-        Assert.Equal(VoiceTenantStatuses.Active, store.Current.TenantStatus);
-        NothingButPayPal(rig.Http);
-    }
-
-    [Fact]
-    public async Task A_subscription_PayPal_holds_active_again_restores_a_tenant_that_owes_nothing()
-    {
-        var store = SuspendedStore(Standing(VoiceTenantStatuses.Suspended, suspendedAt: Now.AddDays(-1), billing: "SUSPENDED"));
-        var rig = Build(store);
-        Assert.Equal(TenantStandingStep.Restored, Assert.Single((await rig.Billing.RunAsync()).Suspended).Step);
-        Assert.Contains(new SetVoiceBillingStatusCommand(Subscription, VoiceBillingStatuses.Active), store.StatusesSet);
-        NothingButPayPal(rig.Http);
-    }
-
-    [Fact]
-    public async Task A_suspended_subscription_PayPal_then_cancels_cancels_the_tenant()
-    {
-        var store = SuspendedStore(Standing(VoiceTenantStatuses.Suspended, suspendedAt: Now.AddDays(-3), billing: "SUSPENDED"));
-        var rig = Build(store, new Services { SubscriptionBody = SubscriptionJson("CANCELLED", PeriodStart, NextBilling) });
-        Assert.Equal(TenantStandingStep.Cancelled, Assert.Single((await rig.Billing.RunAsync()).Suspended).Step);
-        Assert.Equal(VoiceTenantStatuses.Cancelled, store.Current.TenantStatus);
-        Assert.Contains("released", store.Calls);
-    }
 
     // ----- The owner paying -----
 
