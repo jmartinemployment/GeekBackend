@@ -1,0 +1,156 @@
+namespace GeekRepository.Controllers.News;
+
+// The wire shapes of repo/news/*, which GeekAPI's api/news proxy forwards unchanged. They are the aggregator's Models.cs
+// records, camelCased. String members a store column requires are nullable here, so a JSON null is refused with a reason
+// rather than reaching EF as a null the model does not allow.
+
+/// <summary>POST repo/news/feeds. The feed's own record, plus whether it is read and when it was added.</summary>
+public sealed class NewsFeedRequest
+{
+    public Guid Id { get; set; }
+    public string? Name { get; set; }
+    public string? Topic { get; set; }
+    public string? Url { get; set; }
+    public string? Kind { get; set; }
+    public bool AllowArticleType { get; set; }
+    public bool Enabled { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+/// <summary>GET repo/news/feeds/enabled, one element. Exactly the aggregator's Feed record.</summary>
+public sealed class NewsFeedResponse
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Topic { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string Kind { get; set; } = "";
+    public bool AllowArticleType { get; set; }
+}
+
+/// <summary>POST repo/news/runs.</summary>
+public sealed class NewsRunStartRequest
+{
+    public Guid Id { get; set; }
+    public DateTimeOffset StartedAt { get; set; }
+}
+
+/// <summary>POST repo/news/runs/{id}/complete.</summary>
+public sealed class NewsRunCompleteRequest
+{
+    public DateTimeOffset FinishedAt { get; set; }
+    public NewsCounts? Counts { get; set; }
+}
+
+/// <summary>POST repo/news/runs/{id}/fail.</summary>
+public sealed class NewsRunFailRequest
+{
+    public DateTimeOffset FinishedAt { get; set; }
+    public string? Error { get; set; }
+    public NewsCounts? Counts { get; set; }
+}
+
+/// <summary>The aggregator's CollectionCounts.</summary>
+public sealed class NewsCounts
+{
+    public int FeedsRead { get; set; }
+    public int FeedsSkipped { get; set; }
+    public int ItemsSeen { get; set; }
+    public int ItemsNew { get; set; }
+    public int Verified { get; set; }
+    public int Skipped { get; set; }
+    public int HandedOff { get; set; }
+    public int HandoffRefused { get; set; }
+}
+
+/// <summary>POST repo/news/runs/{id}/feeds. The RunId must be the run in the route.</summary>
+public sealed class NewsRunFeedRequest
+{
+    public Guid RunId { get; set; }
+    public Guid FeedId { get; set; }
+    public string? Status { get; set; }
+    public string? SkipReason { get; set; }
+    public string? SkipDetail { get; set; }
+    public int? HttpStatus { get; set; }
+    public int Items { get; set; }
+    public int ItemsWithoutLink { get; set; }
+}
+
+/// <summary>POST repo/news/articles. UrlHash is the SHA-256 of the normalised URL, as base64 on the wire.</summary>
+public sealed class NewsArticleRequest
+{
+    public Guid Id { get; set; }
+    public byte[]? UrlHash { get; set; }
+    public string? Topic { get; set; }
+    public string? FeedItemUrl { get; set; }
+    public Guid FeedId { get; set; }
+    public Guid RunId { get; set; }
+    public DateTimeOffset DiscoveredAt { get; set; }
+}
+
+/// <summary>Answer of POST repo/news/articles. False when the URL was seen before, and nothing was written.</summary>
+public sealed class NewsInsertedResponse
+{
+    public bool Inserted { get; set; }
+}
+
+/// <summary>POST repo/news/articles/{id}/resolved-url.</summary>
+public sealed class NewsResolvedUrlRequest
+{
+    public string? ResolvedUrl { get; set; }
+    public byte[]? ResolvedUrlHash { get; set; }
+}
+
+/// <summary>Answer of POST repo/news/articles/{id}/resolved-url. False when another article already holds the address.</summary>
+public sealed class NewsClaimedResponse
+{
+    public bool Claimed { get; set; }
+}
+
+/// <summary>POST repo/news/articles/{id}/skipped.</summary>
+public sealed class NewsSkipRequest
+{
+    public string? Reason { get; set; }
+    public string? Detail { get; set; }
+    public int? HttpStatus { get; set; }
+}
+
+/// <summary>POST repo/news/articles/{id}/verified.</summary>
+public sealed class NewsVerifiedRequest
+{
+    public int HttpStatus { get; set; }
+    public NewsMetadataDto? Metadata { get; set; }
+}
+
+/// <summary>The aggregator's NewsMetadata. Used in both directions: written by verification, read back in a VerifiedArticle.</summary>
+public sealed class NewsMetadataDto
+{
+    public string? SchemaType { get; set; }
+    public string? Headline { get; set; }
+    public DateTimeOffset DatePublished { get; set; }
+    public string[]? AuthorNames { get; set; }
+    public string? PublisherName { get; set; }
+    public string? PublisherUrl { get; set; }
+    public string? JsonLd { get; set; }
+}
+
+/// <summary>One element of GET repo/news/runs/{id}/verified and GET repo/news/verified. RunId is the run that first found it.</summary>
+public sealed class NewsVerifiedArticleResponse
+{
+    public Guid Id { get; set; }
+    public string Topic { get; set; } = "";
+    public string ResolvedUrl { get; set; } = "";
+    public NewsMetadataDto Metadata { get; set; } = new();
+    public Guid RunId { get; set; }
+}
+
+/// <summary>One element of POST repo/news/deliveries.</summary>
+public sealed class NewsDeliveryRequest
+{
+    public Guid ArticleId { get; set; }
+    public string? Consumer { get; set; }
+    public string? Status { get; set; }
+    public string? ExternalRunId { get; set; }
+    public DateTimeOffset DeliveredAt { get; set; }
+    public string? Error { get; set; }
+}
