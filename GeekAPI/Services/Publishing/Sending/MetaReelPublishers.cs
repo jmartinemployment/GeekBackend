@@ -159,6 +159,30 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
             : PublishFailures.MaybeSent(Network, "Instagram accepted the Reel and returned no id for it.");
     }
 
+    internal async Task<Result<JsonElement>> PublishOnCallbackAsync(PostForSending post, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var opened = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
+        if (!opened.IsSuccess) return Result<JsonElement>.Failure(opened.Error!, opened.ErrorCode!);
+        var session = opened.Value!;
+
+        var made = await ContainerAsync(session, post.Post, ct).ConfigureAwait(false);
+        if (!made.IsSuccess) return Result<JsonElement>.Failure(made.Error!, made.ErrorCode!);
+
+        var accountPath = Uri.EscapeDataString(session.Account.PlatformAccountId);
+        var allowance = await InstagramAllowance.CheckAsync(session, accountPath, ct).ConfigureAwait(false);
+        if (allowance is not null) return Result<JsonElement>.Failure(allowance, SocialFailureCodes.PlatformRejected);
+
+        var published = await session.Graph.PostWriteAsync($"{accountPath}/media_publish", session.Token,
+            [new KeyValuePair<string, string>("creation_id", made.Value!)], ct).ConfigureAwait(false);
+
+        return published.IsSuccess
+            ? (Reels.StringOf(published.Value, "id") is { } id && Reels.IsMetaId(id)
+                ? Result<JsonElement>.Success(published.Value!)
+                : Result<JsonElement>.Failure("Instagram accepted the Reel and returned no id for it.", SocialFailureCodes.OutcomeUnknown))
+            : published;
+    }
+
     /// <summary>The container Meta prepares the Reel in: its id, or why Instagram did not make one.</summary>
     private async Task<Result<string>> ContainerAsync(Reels.Session session, Post post, CancellationToken ct)
     {
