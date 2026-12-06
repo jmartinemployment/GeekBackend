@@ -37,7 +37,6 @@ public sealed class PublishingAccountsController(
     ISocialAccountStore accounts,
     AccountConnectService connect,
     PublishingPlatformSettings settings,
-    IPublishSchedule publishing,
     IPublishingNotifier posts,
     IMediaStaging staging) : ControllerBase
 {
@@ -151,8 +150,8 @@ public sealed class PublishingAccountsController(
     }
 
     /// <summary>
-    /// Disconnects one of the workspace's accounts and answers the scheduled posts deleted with it (their drafts stay), whose timers are dropped here and each of
-    /// which is announced, and whether the platform was told to withdraw access. 409 while one of its posts is being sent, and then
+    /// Disconnects one of the workspace's accounts and answers the scheduled posts deleted with it (their drafts stay), each of which is
+    /// announced, and whether the platform was told to withdraw access. 409 while one of its posts is being sent, and then
     /// nothing is changed anywhere. The staging rule then runs for the files the deleted posts named; its outcome never changes this answer.
     /// </summary>
     [HttpDelete("{accountId:guid}")]
@@ -166,11 +165,7 @@ public sealed class PublishingAccountsController(
         var disconnected = await connect.DisconnectAsync(workspaceId, accountId, ct);
         if (disconnected.IsSuccess)
         {
-            foreach (var postId in disconnected.Value!.RemovedPostIds)
-            {
-                publishing.Forget(postId);
-                await posts.PostRemovedAsync(workspaceId, postId, ct);
-            }
+            foreach (var postId in disconnected.Value!.RemovedPostIds) await posts.PostRemovedAsync(workspaceId, postId, ct);
 
             await staging.ClearIfDoneAsync(workspaceId, disconnected.Value.RemovedMediaIds.Select(id => (Guid?)id), ct);
         }

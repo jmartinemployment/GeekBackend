@@ -366,8 +366,6 @@ public class HttpStoreClientsTests
         await ((ISocialAccountStore)store).ConnectDemoAsync(Workspace, new ConnectDemoAccountCommand(SocialAccountPlatforms.Facebook, "Juniper Ledger"));
         await ((ISocialAccountStore)store).GetTokensAsync(Workspace, account);
         await ((ISocialAccountStore)store).DisconnectAsync(Workspace, account);
-        await ((IPostSendingStore)store).ReadScheduledAsync(post, new ReadScheduledPostCommand(at));
-        await ((IPostSendingStore)store).PrepareAsync(post, new PreparePostCommand(at, "17900000000000001"));
         await ((IPostSendingStore)store).ClaimAsync(post, new ClaimPostCommand("sender-1", at, 90));
         await ((IPostSendingStore)store).FinishAsync(post, new FinishPostCommand("sender-1", PostStatuses.Failed, null, "Refused."));
         await ((ISocialAccountStore)store).GetTokensForSenderAsync(account);
@@ -383,8 +381,6 @@ public class HttpStoreClientsTests
                 (HttpMethod.Post, "/repo/publishing/accounts/demo", workspace),
                 (HttpMethod.Get, $"/repo/publishing/accounts/{account}/tokens", workspace),
                 (HttpMethod.Delete, $"/repo/publishing/accounts/{account}", workspace),
-                (HttpMethod.Post, $"/repo/publishing/sender/posts/{post}/read", (string?)null),
-                (HttpMethod.Post, $"/repo/publishing/sender/posts/{post}/prepare", (string?)null),
                 (HttpMethod.Post, $"/repo/publishing/sender/posts/{post}/claim", (string?)null),
                 (HttpMethod.Post, $"/repo/publishing/sender/posts/{post}/finish", (string?)null),
                 (HttpMethod.Get, $"/repo/publishing/sender/accounts/{account}/tokens", (string?)null),
@@ -395,18 +391,16 @@ public class HttpStoreClientsTests
     }
 
     [Fact]
-    public async Task The_senders_lists_are_read_on_their_own_routes()
+    public async Task The_sender_reads_its_stale_holds_on_its_own_route()
     {
         var rig = Build(_ => Json(Array.Empty<object>()));
 
-        Assert.True((await ((IPostSendingStore)rig.Publishing).ListForSenderAsync()).IsSuccess);
         Assert.True((await ((IPostSendingStore)rig.Publishing).FailStaleAsync(new FailStalePostsCommand("Stopped."))).IsSuccess);
         Assert.True((await ((ISocialAccountStore)rig.Publishing).ListAsync(Workspace)).IsSuccess);
         Assert.True((await ((IPostStore)rig.Publishing).ListAsync(Workspace, PostStatuses.Failed, 50)).IsSuccess);
 
         Assert.Equal(
             [
-                (HttpMethod.Get, "/repo/publishing/sender/posts", (string?)null),
                 (HttpMethod.Post, "/repo/publishing/sender/posts/fail-stale", (string?)null),
                 (HttpMethod.Get, "/repo/publishing/accounts", (string?)Workspace.ToString()),
                 (HttpMethod.Get, "/repo/publishing/posts?status=failed&limit=50", (string?)Workspace.ToString()),

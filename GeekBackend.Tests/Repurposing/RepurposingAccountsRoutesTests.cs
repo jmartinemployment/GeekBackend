@@ -125,24 +125,12 @@ public sealed class RepurposingAccountsRoutesTests
             Choices,
             NullLogger<AccountConnectService>.Instance);
 
-        /// <summary>The posts whose timers the routes dropped.</summary>
-        public List<Guid> Forgotten { get; } = [];
-
-        private sealed class Timers(List<Guid> forgotten) : GeekAPI.Services.Publishing.Sending.IPublishSchedule
-        {
-            public bool Sends(string network, string postType) => true;
-
-            public void Watch(SenderPost post) => throw new NotSupportedException();
-
-            public void Forget(Guid heldPostId) => forgotten.Add(heldPostId);
-        }
-
         public RepurposingMediaTests.Heard Heard { get; } = new();
 
         /// <summary>The files the routes put to the staging rule.</summary>
         public StagingCalls Staging { get; } = new();
 
-        public PublishingAccountsController Routes() => new(new OneWorkspace(WorkspaceExists, Demo), Store, Service(), Settings, new Timers(Forgotten), Heard, Staging)
+        public PublishingAccountsController Routes() => new(new OneWorkspace(WorkspaceExists, Demo), Store, Service(), Settings, Heard, Staging)
         {
             ControllerContext = new ControllerContext
             {
@@ -624,7 +612,6 @@ public sealed class RepurposingAccountsRoutesTests
         // The deleted post's file is put to the staging rule.
         Assert.Equal(new[] { clip }, outcome.RemovedMediaIds);
         Assert.Equal([(Workspace, clip)], rig.Staging.Asked);
-        Assert.Equal(new[] { post }, rig.Forgotten);
         Assert.Equal([post], rig.Heard.Removed);
         Assert.Empty(rig.Heard.Posts);
         Assert.True(outcome.AccessRevoked);

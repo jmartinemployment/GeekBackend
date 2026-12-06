@@ -74,18 +74,15 @@ public sealed class RepurposingPublishersRegistrationTests
             }.OrderBy(p => p.Item1, StringComparer.Ordinal).ThenBy(p => p.Item2, StringComparer.Ordinal),
             sent.Select(pair => (pair.account, pair.type)).OrderBy(p => p.account, StringComparer.Ordinal).ThenBy(p => p.type, StringComparer.Ordinal));
 
-        Assert.Equal(
-            new[] { nameof(FacebookReelPublisher), nameof(InstagramReelPublisher) },
-            publishers.Where(p => p.NeedsPreparation).Select(p => p.GetType().Name).OrderBy(n => n, StringComparer.Ordinal));
     }
 
     [Fact]
-    public void The_scheduler_runs_a_posts_send_and_a_reels_preparation_and_the_routes_schedule_through_it()
+    public void The_scheduler_runs_only_the_posts_startup_settle_and_the_routes_hold_no_timer()
     {
         using var provider = Registered();
 
         Assert.Equal(
-            [PostSendWork.KindName, ReelPrepareWork.KindName],
+            [PostSendWork.KindName],
             provider.GetRequiredService<IEnumerable<IScheduledWork>>().Select(w => w.Kind));
         Assert.Same(provider.GetRequiredService<Scheduler>(), provider.GetRequiredService<IScheduler>());
         Assert.IsType<PublishSchedule>(provider.GetRequiredService<IPublishSchedule>());

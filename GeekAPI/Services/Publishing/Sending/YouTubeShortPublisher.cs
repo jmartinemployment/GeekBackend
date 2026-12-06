@@ -47,10 +47,6 @@ public sealed partial class YouTubeShortPublisher(IServiceScopeFactory scopes) :
     public bool Sends(string accountPlatform, string postType) =>
         accountPlatform == SocialAccountPlatforms.YouTube && postType == PostTypes.ShortVideo;
 
-    public bool NeedsPreparation => false;
-
-    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
-
     public async Task<PublishOutcome> PublishAsync(PostForSending sending, CancellationToken ct)
     {
         var post = sending.Post;

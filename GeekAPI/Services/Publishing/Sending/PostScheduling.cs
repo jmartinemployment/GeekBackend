@@ -19,56 +19,41 @@ public sealed record PublishOutcome(bool Published, string? PlatformPostId, stri
 }
 
 /// <summary>
-/// Sends one kind of post through one kind of account (plan, Step 6: "What can be published, and how"). A publisher that needs Meta
-/// to prepare the post first (a Reel) says so, and is asked to prepare it <see cref="PublishTimes.PrepareLead"/> before its time; it
-/// answers Meta's id for what it prepared. Whatever it cannot do it throws or answers as failed, with the reason.
+/// Sends one kind of post through one kind of account (plan, Step 6: "What can be published, and how"), when the post is released.
+/// Whatever it cannot do it throws or answers as failed, with the reason.
 /// </summary>
 public interface IPostPublisher
 {
     /// <summary>Whether this publisher sends a <paramref name="postType"/> through an account of <paramref name="accountPlatform"/>.</summary>
     bool Sends(string accountPlatform, string postType);
 
-    bool NeedsPreparation { get; }
-
-    Task<string> PrepareAsync(PostForSending post, CancellationToken ct);
-
     Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct);
 }
 
-/// <summary>The publishing schedule as the routes see it: a post just scheduled is watched, one unscheduled is forgotten.</summary>
+/// <summary>The publishers as the routes see them. A scheduled post sets no timer: it is sent when it is released (<see cref="IPostRelease"/>).</summary>
 public interface IPublishSchedule
 {
     /// <summary>Whether GeekAPI has a publisher for a <paramref name="postType"/> on <paramref name="network"/> (a draft's platform).</summary>
     bool Sends(string network, string postType);
-
-    void Watch(SenderPost post);
-
-    void Forget(Guid heldPostId);
 }
 
 /// <summary>
-/// A person's release of a scheduled post: it is sent now, through the same claim, send and finish a timer would run, and answers the
-/// post as the send left it.
+/// A person's release of a scheduled post: it is sent now, through the claim, send and finish that the sender runs for every send, and
+/// answers the post as the send left it.
 /// </summary>
 public interface IPostRelease
 {
     /// <summary>
     /// Sends the post now and answers it published, failed or not sent (a demo post). A post no longer scheduled is a conflict, and
     /// sends nothing: the claim takes only a scheduled post. A send whose outcome cannot be written is a failure, and the post stays
-    /// publishing until its hold lapses, as a timer's does.
+    /// publishing until its hold lapses.
     /// </summary>
     Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct);
 }
 
-/// <summary>The publishing schedule's times, fixed by the plan.</summary>
+/// <summary>The publishing times, fixed by the plan.</summary>
 public static class PublishTimes
 {
-    /// <summary>A post this much past its time is not sent: it is failed as having missed its time.</summary>
-    public static readonly TimeSpan LateLimit = TimeSpan.FromMinutes(15);
-
-    /// <summary>How long before a Reel's time Meta is asked to fetch and prepare it.</summary>
-    public static readonly TimeSpan PrepareLead = TimeSpan.FromMinutes(30);
-
     /// <summary>
     /// Room for the calls around a send, beside the push itself: a token renewal, the channel check, the media lookup, opening the
     /// upload and the confirmation; or a LinkedIn or Meta send, a handful of calls each limited to two minutes at most.
@@ -94,55 +79,23 @@ public sealed class PostPublishers(IEnumerable<IPostPublisher> publishers)
     public bool Sends(string network, string postType) =>
         _all.Any(p => SocialAccountPlatforms.All.Any(a => SocialAccountPlatforms.Network(a) == network && p.Sends(a, postType)));
 
-    public bool NeedsPreparation(string network, string postType) =>
-        _all.Any(p => p.NeedsPreparation && SocialAccountPlatforms.All.Any(a => SocialAccountPlatforms.Network(a) == network && p.Sends(a, postType)));
-
     public IPostPublisher? For(string accountPlatform, string postType) => _all.FirstOrDefault(p => p.Sends(accountPlatform, postType));
 }
 
-/// <summary>
-/// The publishing schedule on GeekAPI's <see cref="IScheduler"/>. A scheduled post is two kinds of work:
-/// its send at its time (<see cref="PostSendWork"/>), and, for a post that needs preparing (a Reel), its preparation
-/// <see cref="PublishTimes.PrepareLead"/> before (<see cref="ReelPrepareWork"/>). Watching a post again or forgetting it moves or
-/// disposes both.
-/// </summary>
-public sealed class PublishSchedule(IScheduler scheduler, PostPublishers publishers) : IPublishSchedule
+/// <summary>The publishers as the routes ask them: whether a kind of post is sent at all.</summary>
+public sealed class PublishSchedule(PostPublishers publishers) : IPublishSchedule
 {
-    /// <summary>A post as the sender needs it.</summary>
-    public static SenderPost SenderOf(Post post) => new(
-        post.Id, post.WorkspaceId, post.Status, post.Platform, post.PostType, post.ScheduledFor, post.PreparedAt, post.ClaimedUntil);
-
-    /// <summary>The preparation's item for a scheduled post that needs one and has not had it; null otherwise.</summary>
-    public static ScheduledItem? PreparationOf(SenderPost post, PostPublishers publishers) =>
-        post.Status == PostStatuses.Scheduled && post.PreparedAt is null && publishers.NeedsPreparation(post.Platform, post.PostType)
-            ? new ScheduledItem(ReelPrepareWork.KindName, post.Id, post.ScheduledFor - PublishTimes.PrepareLead)
-            : null;
-
     public bool Sends(string network, string postType) => publishers.Sends(network, postType);
-
-    public void Watch(SenderPost post)
-    {
-        if (post.Status != PostStatuses.Scheduled) return;
-        scheduler.Watch(new ScheduledItem(PostSendWork.KindName, post.Id, post.ScheduledFor));
-        if (PreparationOf(post, publishers) is { } preparation) scheduler.Watch(preparation);
-        else scheduler.Forget(ReelPrepareWork.KindName, post.Id);
-    }
-
-    public void Forget(Guid heldPostId)
-    {
-        scheduler.Forget(PostSendWork.KindName, heldPostId);
-        scheduler.Forget(ReelPrepareWork.KindName, heldPostId);
-    }
 }
 
 /// <summary>
-/// A post's send at its time. Taken by one atomic claim on its state and its time (a reschedule moves the time, so an old timer takes
-/// nothing), held for <see cref="PublishTimes.Hold"/>, and finished by this sender alone: published, or failed with the reason. A post
-/// more than <see cref="PublishTimes.LateLimit"/> late is failed as having missed its time. Nothing is retried: a failed post says why,
-/// and a person schedules it again. A post in the demo account's workspace is never sent: before anything else its workspace is read,
-/// and a demo one ends <see cref="PostStatuses.NotSent"/> with no token read, no publisher asked and nothing sent anywhere; a workspace
-/// that cannot be read fails the post with why. Every change is told to the screen, and a published or not sent post's file is put to
-/// the staging rule.
+/// A post's send, by its release (<see cref="IPostRelease"/>): one atomic claim on its state and its time, held for
+/// <see cref="PublishTimes.Hold"/>, and finished by this sender alone: published, or failed with the reason. Nothing is retried: a failed
+/// post says why, and a person schedules it again. A post in the demo account's workspace is never sent: before anything else its
+/// workspace is read, and a demo one ends <see cref="PostStatuses.NotSent"/> with no token read, no publisher asked and nothing sent
+/// anywhere; a workspace that cannot be read fails the post with why. Every change is told to the screen, and a published or not sent
+/// post's file is put to the staging rule. At GeekAPI's start it fails the posts whose hold an earlier start left, which may have been
+/// sent, and arms nothing: no scheduled post is sent at a time.
 /// </summary>
 public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers publishers, ILogger<PostSendWork> logger) : IScheduledWork, IPostRelease
 {
@@ -155,12 +108,10 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
 
     public string Kind => KindName;
 
-    public string? TooLate(TimeSpan late) =>
-        late > PublishTimes.LateLimit
-            ? $"The post missed its time: GeekAPI reached it {Math.Round(late.TotalMinutes)} minutes late, and a post more than {PublishTimes.LateLimit.TotalMinutes:0} minutes late is not sent."
-            : null;
+    /// <summary>Nothing is armed for a post, so none is ever late: a release is sent when it is asked for.</summary>
+    public string? TooLate(TimeSpan late) => null;
 
-    /// <summary>Fails every post whose sender's hold lapsed (it may have reached the network), then answers every scheduled post's send.</summary>
+    /// <summary>Fails every post whose sender's hold lapsed (it may have reached the network). Arms nothing: a scheduled post waits for its release.</summary>
     public async Task<Result<IReadOnlyList<ScheduledItem>>> LoadAsync(CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -177,15 +128,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             await notifier.PostUpdatedAsync(post.WorkspaceId, post.Id, post.Status, ct).ConfigureAwait(false);
         }
 
-        var posts = await store.ListForSenderAsync(ct).ConfigureAwait(false);
-        if (!posts.IsSuccess)
-            return Result<IReadOnlyList<ScheduledItem>>.Failure($"The scheduled posts could not be read: {posts.Error}", posts.ErrorCode!);
-
-        IReadOnlyList<ScheduledItem> items = posts.Value!
-            .Where(p => p.Status == PostStatuses.Scheduled)
-            .Select(p => new ScheduledItem(KindName, p.Id, p.ScheduledFor))
-            .ToList();
-        return Result<IReadOnlyList<ScheduledItem>>.Success(items);
+        return Result<IReadOnlyList<ScheduledItem>>.Success(Array.Empty<ScheduledItem>());
     }
 
     public async Task<ScheduledClaim> ClaimAsync(ScheduledItem item, CancellationToken ct)
@@ -217,10 +160,10 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
     }
 
     /// <summary>
-    /// A release: the claim a timer takes, with the post's own time, which the caller has just read, so the claim takes only the post as
-    /// it is; then held, run and finished as a timer's is, with no late check, since a release is not a time. The claim is the only
-    /// thing the caller's read is trusted for: a post that moved on since, or a second release, is a conflict and sends nothing. Once
-    /// claimed the send runs to its outcome whoever asked for it, so the claim is always finished.
+    /// A release: the claim is taken with the post's own time, which the caller has just read, so it takes only the post as it is; then
+    /// the post is held, run and finished, with no late check, since a release is not a time. The caller's read is trusted for nothing
+    /// else: a post that moved on since, or a second release, is a conflict and sends nothing. Once claimed the send runs to its outcome
+    /// whoever asked for it, so the claim is always finished.
     /// </summary>
     public async Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct)
     {
@@ -243,7 +186,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
     }
 
     /// <summary>
-    /// A post this sender holds. Its run decides whether it is a demo post, and its finish writes that; the scheduler calls the two once
+    /// A post this sender holds. Its run decides whether it is a demo post, and its finish writes that; the sender calls the two once
     /// each, in that order.
     /// </summary>
     private sealed class ClaimedPost(
@@ -319,116 +262,6 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             // needs it.
             if (outcome.Done && post.MediaId is { } mediaId)
                 await scope.ServiceProvider.GetRequiredService<IMediaStaging>().ClearIfDoneAsync(post.WorkspaceId, mediaId, ct).ConfigureAwait(false);
-        }
-
-        public ValueTask DisposeAsync() => scope.DisposeAsync();
-    }
-}
-
-/// <summary>
-/// A Reel's preparation, <see cref="PublishTimes.PrepareLead"/> before its time: Meta is asked to fetch and prepare it, and Meta's id is
-/// kept. Taken only while the post is still scheduled for the time it was armed for; one moved, unscheduled or deleted since finishes
-/// as nothing to do. Kept only while the post is still scheduled for that time and unprepared, so a preparation that finishes after a
-/// reschedule keeps nothing. A preparation that fails is said, and the send prepares the Reel at its time instead. A Reel in the demo
-/// account's workspace is never prepared: Meta is not asked anything, and its send ends it not sent.
-/// </summary>
-public sealed class ReelPrepareWork(IServiceScopeFactory scopes, PostPublishers publishers, ILogger<ReelPrepareWork> logger) : IScheduledWork
-{
-    public const string KindName = "reel-prepare";
-
-    public string Kind => KindName;
-
-    /// <summary>However late, a preparation still runs: the send at the post's own time decides whether the post is late.</summary>
-    public string? TooLate(TimeSpan late) => null;
-
-    public async Task<Result<IReadOnlyList<ScheduledItem>>> LoadAsync(CancellationToken ct)
-    {
-        await using var scope = scopes.CreateAsyncScope();
-        var posts = await scope.ServiceProvider.GetRequiredService<IPostSendingStore>().ListForSenderAsync(ct).ConfigureAwait(false);
-        if (!posts.IsSuccess)
-            return Result<IReadOnlyList<ScheduledItem>>.Failure($"The posts to prepare could not be read: {posts.Error}", posts.ErrorCode!);
-
-        IReadOnlyList<ScheduledItem> items = posts.Value!
-            .Select(p => PublishSchedule.PreparationOf(p, publishers))
-            .OfType<ScheduledItem>()
-            .ToList();
-        return Result<IReadOnlyList<ScheduledItem>>.Success(items);
-    }
-
-    public async Task<ScheduledClaim> ClaimAsync(ScheduledItem item, CancellationToken ct)
-    {
-        var scope = scopes.CreateAsyncScope();
-        try
-        {
-            var store = scope.ServiceProvider.GetRequiredService<IPostSendingStore>();
-            var scheduledFor = item.At + PublishTimes.PrepareLead;
-            var read = await store.ReadScheduledAsync(item.Id, new ReadScheduledPostCommand(scheduledFor), ct).ConfigureAwait(false);
-            if (!read.IsSuccess)
-            {
-                await scope.DisposeAsync().ConfigureAwait(false);
-                return read.ErrorCode == StoreFailureCodes.NotFound
-                    ? ScheduledClaim.LeftAlone($"Post {item.Id} moved, was unscheduled or was deleted before it was prepared.")
-                    : ScheduledClaim.Failed(read.Error!);
-            }
-
-            return ScheduledClaim.Taken(new ClaimedPreparation(scope, store, publishers, read.Value!, scheduledFor, logger));
-        }
-        catch
-        {
-            await scope.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
-    }
-
-    private sealed class ClaimedPreparation(
-        AsyncServiceScope scope,
-        IPostSendingStore store,
-        PostPublishers publishers,
-        PostForSending post,
-        DateTimeOffset scheduledFor,
-        ILogger logger) : IClaimedItem
-    {
-        public async Task<ScheduledOutcome> RunAsync(CancellationToken ct)
-        {
-            var publisher = publishers.For(post.Account.Platform, post.Post.PostType);
-            if (publisher is not { NeedsPreparation: true }) return ScheduledOutcome.Succeeded(null);
-
-            var demo = await DemoPost.IsAsync(scope.ServiceProvider, post.Post.WorkspaceId, ct).ConfigureAwait(false);
-            if (!demo.IsSuccess)
-                return ScheduledOutcome.Failed($"Whether this Reel is the demo account's could not be read, so Meta was not asked to prepare it: {demo.Error}");
-            if (demo.Value) return ScheduledOutcome.Succeeded(null);
-
-            try
-            {
-                return ScheduledOutcome.Succeeded(await publisher.PrepareAsync(post, ct).ConfigureAwait(false));
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Preparing post {PostId} threw.", post.Post.Id);
-                return ScheduledOutcome.Failed($"{ex.GetType().Name}: {ex.Message}");
-            }
-        }
-
-        public async Task FinishAsync(ScheduledOutcome outcome, CancellationToken ct)
-        {
-            var id = post.Post.Id;
-            if (!outcome.Done)
-            {
-                logger.LogError("Post {PostId} could not be prepared: {Error}. It is prepared at its time instead.", id, outcome.Error);
-                return;
-            }
-
-            if (outcome.Result is not { } platformMediaId) return;
-            var kept = await store.PrepareAsync(id, new PreparePostCommand(scheduledFor, platformMediaId), ct).ConfigureAwait(false);
-            if (kept.IsSuccess) return;
-            if (kept.ErrorCode is StoreFailureCodes.Conflict or StoreFailureCodes.NotFound)
-                logger.LogInformation("Post {PostId} moved or was prepared while Meta prepared it as {PlatformMediaId}; nothing was kept: {Error}", id, platformMediaId, kept.Error);
-            else
-                logger.LogError("Post {PostId} was prepared at the network as {PlatformMediaId}, but that could not be kept: {Error}. It is prepared at its time instead.", id, platformMediaId, kept.Error);
         }
 
         public ValueTask DisposeAsync() => scope.DisposeAsync();

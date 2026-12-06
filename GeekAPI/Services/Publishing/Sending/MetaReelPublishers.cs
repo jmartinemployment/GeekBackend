@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Accounts;
@@ -13,15 +12,14 @@ using Post = GeekApplication.Models.Publishing.Post;
 namespace GeekAPI.Services.Publishing.Sending;
 
 /// <summary>
-/// What a Reel's two steps share (plan, Step 6: "What can be published, and how"). <b>30 minutes before its time</b> Meta is asked to
-/// fetch the clip from the media server's one-hour <c>/m/{token}</c> address and prepare it, and Meta's id is kept. <b>At its time</b> its
-/// status is read once: ready means it is published; anything else fails with Meta's status as the reason. There is no waiting loop and
-/// no retry (plan, "Retries": none decided). A Reel whose preparation did not happen is prepared at its time and read once, and one
-/// prepared late (after a restart) says how short its lead was when it is not ready.
+/// What a Reel's send shares (plan, Step 6: "What can be published, and how"). When a post is released, Meta is asked to fetch the clip
+/// from the media server's one-hour <c>/m/{token}</c> address and prepare it, in a container made at that moment. The container's status
+/// is read once, straight away: ready means it is published; anything else fails with Meta's status as the reason. There is no waiting
+/// loop and no retry: a failed Reel is released again by a person.
 /// </summary>
 internal static class Reels
 {
-    /// <summary>The account's usable token and the Graph API client, for one send or one preparation.</summary>
+    /// <summary>The account's usable token and the Graph API client, for one send.</summary>
     public sealed record Session(MetaGraphClient Graph, SocialAccountTokens Account, SocialToken Token);
 
     public static async Task<Result<Session>> OpenAsync(IServiceProvider services, PostForSending post, string network, CancellationToken ct)
@@ -47,24 +45,6 @@ internal static class Reels
     /// <summary>A Meta id as the Graph API writes one: digits only. Anything else is never put into an address.</summary>
     public static bool IsMetaId(string? id) => id is { Length: >= 1 and <= 64 } && id.All(char.IsAsciiDigit);
 
-    /// <summary>
-    /// Said when a Reel is not ready at its time and Meta had less than the usual lead to prepare it: it was prepared late, which only
-    /// happens when GeekAPI was not running at the preparation's time. Empty when the lead was the usual one.
-    /// </summary>
-    public static string LeadOf(Post post)
-    {
-        if (post.PreparedAt is not { } preparedAt) return string.Empty;
-        var lead = post.ScheduledFor - preparedAt;
-        var usual = PublishTimes.PrepareLead;
-        return lead >= usual - TimeSpan.FromMinutes(1)
-            ? string.Empty
-            : $" Meta was asked to prepare it only {Math.Max(0, Math.Round(lead.TotalMinutes)).ToString(CultureInfo.InvariantCulture)} minutes before its time, not {usual.TotalMinutes:0}, because GeekAPI was not running when it should have asked.";
-    }
-
-    /// <summary>Said when a Reel is not ready at its time because it was prepared only then: the preparation ahead of it did not happen.</summary>
-    public static string PreparedAtItsTime =>
-        $" Meta was asked to prepare it only at its time, because the preparation {PublishTimes.PrepareLead.TotalMinutes:0} minutes ahead did not happen.";
-
     public static string? StringOf(JsonElement element, string name) => PlatformAnswers.StringOf(element, name);
 
     /// <summary>True when Meta answered <c>{"success": true}</c>.</summary>
@@ -76,8 +56,8 @@ internal static class Reels
 /// A <c>short_video</c> through an Instagram professional account, as a Reel. Copied from GeekSocial's <c>InstagramPublisher</c> (the
 /// container, the allowance check and the publish, with <c>media_type=REELS</c>) without its waiting loop:
 /// <list type="bullet">
-/// <item>Prepare: <c>POST /{ig-user-id}/media</c> with <c>media_type=REELS</c>, <c>video_url</c> (the media server's fetch address) and
-/// the caption. Meta's answer is the container's id, which the scheduler keeps.</item>
+/// <item>Container: <c>POST /{ig-user-id}/media</c> with <c>media_type=REELS</c>, <c>video_url</c> (the media server's fetch address) and
+/// the caption. Meta's answer is the container's id.</item>
 /// <item>Publish: <c>GET /{container-id}?fields=status_code,status</c> once. <c>FINISHED</c> is ready: the account's
 /// <c>content_publishing_limit</c> is read, then <c>POST /{ig-user-id}/media_publish</c> with <c>creation_id</c>, and the published
 /// media's id is the answer. Any other status fails with it.</item>
@@ -90,17 +70,6 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
     public bool Sends(string accountPlatform, string postType) =>
         accountPlatform == SocialAccountPlatforms.Instagram && postType == PostTypes.ShortVideo;
 
-    public bool NeedsPreparation => true;
-
-    public async Task<string> PrepareAsync(PostForSending post, CancellationToken ct)
-    {
-        await using var scope = scopes.CreateAsyncScope();
-        var session = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
-        if (!session.IsSuccess) throw new PostPreparationException(session.Error!);
-        var container = await ContainerAsync(session.Value!, post.Post, ct).ConfigureAwait(false);
-        return container.IsSuccess ? container.Value! : throw new PostPreparationException(container.Error!);
-    }
-
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -108,20 +77,9 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
         if (!opened.IsSuccess) return PublishFailures.NotSent(opened.Error!);
         var session = opened.Value!;
 
-        string containerId;
-        string lead;
-        if (post.Post.PlatformMediaId is { } prepared)
-        {
-            if (!Reels.IsMetaId(prepared)) return PublishFailures.NotSent("The Reel's kept Instagram container id is not one Meta writes.");
-            (containerId, lead) = (prepared, Reels.LeadOf(post.Post));
-        }
-        else
-        {
-            var made = await ContainerAsync(session, post.Post, ct).ConfigureAwait(false);
-            if (!made.IsSuccess)
-                return PublishFailures.NotSent($"The Reel was not prepared ahead, and asking Instagram to prepare it at its time failed: {made.Error}");
-            (containerId, lead) = (made.Value!, Reels.PreparedAtItsTime);
-        }
+        var made = await ContainerAsync(session, post.Post, ct).ConfigureAwait(false);
+        if (!made.IsSuccess) return PublishFailures.NotSent(made.Error!);
+        var containerId = made.Value!;
 
         var status = await session.Graph.GetAsync(Uri.EscapeDataString(containerId), session.Token,
             [new KeyValuePair<string, string>("fields", "status_code,status")], ct).ConfigureAwait(false);
@@ -138,7 +96,7 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
             case "PUBLISHED":
                 return PublishFailures.MaybeSent(Network, "Instagram says the Reel's container was published already.");
             default:
-                return PublishFailures.NotSent($"Instagram had not finished preparing the Reel at its time: its status was {code ?? "not given"}{detail}.{lead}");
+                return PublishFailures.NotSent($"Instagram had not finished preparing the Reel: its status was {code ?? "not given"}{detail}.");
         }
 
         var accountPath = Uri.EscapeDataString(session.Account.PlatformAccountId);
@@ -208,7 +166,7 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
 /// A <c>short_video</c> through a Facebook Page, as a Reel, as Meta's Reels Publishing page describes it (read 2026-12-02); written new,
 /// GeekSocial has no Facebook Reel:
 /// <list type="bullet">
-/// <item>Prepare: <c>POST /{page-id}/video_reels</c> with <c>upload_phase=start</c>, which answers the video's id and its upload address,
+/// <item>Upload: <c>POST /{page-id}/video_reels</c> with <c>upload_phase=start</c>, which answers the video's id and its upload address,
 /// then the hosted-file upload: <c>POST</c> to that address on <c>rupload.facebook.com</c> with <c>Authorization: OAuth {page token}</c>
 /// and <c>file_url</c> (the media server's fetch address) as headers, answered <c>{"success": true}</c>. The video's id is the answer.</item>
 /// <item>Publish: <c>GET /{video-id}?fields=status</c> once. <c>video_status: ready</c> ("The video is ready to be published") is ready:
@@ -224,17 +182,6 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
     public bool Sends(string accountPlatform, string postType) =>
         accountPlatform == SocialAccountPlatforms.Facebook && postType == PostTypes.ShortVideo;
 
-    public bool NeedsPreparation => true;
-
-    public async Task<string> PrepareAsync(PostForSending post, CancellationToken ct)
-    {
-        await using var scope = scopes.CreateAsyncScope();
-        var session = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
-        if (!session.IsSuccess) throw new PostPreparationException(session.Error!);
-        var video = await UploadAsync(session.Value!, post.Post, ct).ConfigureAwait(false);
-        return video.IsSuccess ? video.Value! : throw new PostPreparationException(video.Error!);
-    }
-
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(post.Post.BodyText)) return PublishFailures.NotSent("The Reel has no description.");
@@ -244,20 +191,9 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
         if (!opened.IsSuccess) return PublishFailures.NotSent(opened.Error!);
         var session = opened.Value!;
 
-        string videoId;
-        string lead;
-        if (post.Post.PlatformMediaId is { } prepared)
-        {
-            if (!Reels.IsMetaId(prepared)) return PublishFailures.NotSent("The Reel's kept Facebook video id is not one Meta writes.");
-            (videoId, lead) = (prepared, Reels.LeadOf(post.Post));
-        }
-        else
-        {
-            var uploaded = await UploadAsync(session, post.Post, ct).ConfigureAwait(false);
-            if (!uploaded.IsSuccess)
-                return PublishFailures.NotSent($"The Reel was not prepared ahead, and asking Facebook to prepare it at its time failed: {uploaded.Error}");
-            (videoId, lead) = (uploaded.Value!, Reels.PreparedAtItsTime);
-        }
+        var uploaded = await UploadAsync(session, post.Post, ct).ConfigureAwait(false);
+        if (!uploaded.IsSuccess) return PublishFailures.NotSent(uploaded.Error!);
+        var videoId = uploaded.Value!;
 
         var read = await session.Graph.GetAsync(videoId, session.Token, [new KeyValuePair<string, string>("fields", "status")], ct).ConfigureAwait(false);
         if (!read.IsSuccess) return PublishFailures.NotSent($"Facebook did not say whether the Reel was ready. {read.Error}");
@@ -271,7 +207,7 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
             case "error" or "expired" or "upload_failed":
                 return PublishFailures.NotSent($"Facebook could not prepare the Reel ({Describe(status, videoStatus)}).");
             default:
-                return PublishFailures.NotSent($"Facebook had not finished preparing the Reel at its time: {Describe(status, videoStatus)}.{lead}");
+                return PublishFailures.NotSent($"Facebook had not finished preparing the Reel: {Describe(status, videoStatus)}.");
         }
 
         var finished = await session.Graph.PostWriteAsync($"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/video_reels", session.Token,

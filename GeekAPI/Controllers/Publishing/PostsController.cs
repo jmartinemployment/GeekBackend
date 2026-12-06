@@ -18,7 +18,7 @@ namespace GeekAPI.Controllers.Publishing;
 /// Publishing's posts (api/publishing/posts), Geek-Social-v2's scope. Scheduling reads a draft once, through Content Creator's draft
 /// store, and writes a post holding a copy of it, so a later edit to the draft never changes a post already scheduled. A draft may have
 /// several posts, one under way per account. Unscheduling deletes the post and the draft stays. Every change is announced on
-/// <c>/hubs/publishing</c> and arms or drops the post's timers on this instance.
+/// <c>/hubs/publishing</c>. A scheduled post is sent only when it is released, never at its time.
 /// </summary>
 [ApiController]
 [Route("api/publishing/posts")]
@@ -63,8 +63,8 @@ public sealed class PostsController(
     }
 
     /// <summary>
-    /// Schedules a draft to be sent through one of the workspace's connected accounts of its network at a time still ahead (a Reel at
-    /// least half an hour ahead), and arms its timer on this instance. Only a kind GeekAPI sends is scheduled; an article or a script is
+    /// Schedules a draft to be sent through one of the workspace's connected accounts of its network at a time still ahead, which is a
+    /// planning note: the post waits for its release, and nothing is sent at that time. Only a kind GeekAPI sends is scheduled; an article or a script is
     /// copied by hand, and so is an ad, into Meta Ads Manager or Google Ads. The draft's link is copied with it. A YouTube Short needs YouTube's three answers, each refused by its question when missing; any other post is refused
     /// with them. 409 while the draft already has a post scheduled or being sent through that account. Every other rule is
     /// GeekRepository's, checked with the draft and the account locked.
@@ -81,7 +81,7 @@ public sealed class PostsController(
         if (!read.IsSuccess) return Failure(this, read.Error, read.ErrorCode);
         var draft = read.Value!;
 
-        // Refused now, not at its time: a post nothing can send would otherwise wait for its time only to fail.
+        // Refused now: a post nothing can send would otherwise wait to be released only to fail.
         if (PostPlatforms.CopiedOut(draft.Platform) is { } copiedOut) return Failure(this, copiedOut, StoreFailureCodes.InvalidRequest);
         if (!PostTypes.Publishable.Contains(draft.PostType))
             return Failure(this, $"A {draft.PostType} is not published; copy it from the planner.", StoreFailureCodes.InvalidRequest);
@@ -105,17 +105,13 @@ public sealed class PostsController(
         var created = await posts.CreateAsync(workspace.Id, new NewPostCommand(
             draft.Id, draft.Platform, draft.PostType, draft.Title, draft.BodyText, draft.MediaId, draft.CarouselSlides, draft.Hashtags,
             accountId, scheduledFor, youTube, draft.LinkUrl), ct);
-        if (created.IsSuccess)
-        {
-            publishing.Watch(PublishSchedule.SenderOf(created.Value!));
-            await notifier.PostUpdatedAsync(workspace.Id, created.Value!.Id, created.Value.Status, ct);
-        }
+        if (created.IsSuccess) await notifier.PostUpdatedAsync(workspace.Id, created.Value!.Id, created.Value.Status, ct);
 
         return Answer(this, created);
     }
 
     /// <summary>
-    /// Deletes a post: a scheduled one (unscheduling it, its timers dropped) or a failed one. The draft stays. 409 for a post being sent
+    /// Deletes a post: a scheduled one (unscheduling it) or a failed one. The draft stays. 409 for a post being sent
     /// or sent. Then the staging rule runs for the post's file; its outcome never changes this answer.
     /// </summary>
     [HttpDelete("{postId:guid}")]
@@ -126,7 +122,6 @@ public sealed class PostsController(
         var deleted = await posts.DeleteAsync(workspace!.Id, postId, ct);
         if (deleted.IsSuccess)
         {
-            publishing.Forget(postId);
             await notifier.PostRemovedAsync(workspace.Id, postId, ct);
             if (deleted.Value!.MediaId is { } mediaId) await staging.ClearIfDoneAsync(workspace.Id, mediaId, ct);
         }
@@ -136,8 +131,8 @@ public sealed class PostsController(
 
     /// <summary>
     /// Sends a scheduled post now, through its account, and answers 200 with what the send left it: published (with the network's id),
-    /// failed (with why; a Reel or image the network has not finished preparing is failed too, and is released again), or not sent (a
-    /// demo workspace's post). The post is the caller's workspace's own: another workspace's, or an unknown one, is 404. A post that is
+    /// failed (with why; a Reel the network has not finished preparing is failed too, and its draft is scheduled again to try once more),
+    /// or not sent (a demo workspace's post). The post is the caller's workspace's own: another workspace's, or an unknown one, is 404. A post that is
     /// not scheduled (being sent, sent, failed) is 409 and nothing is sent, so a second release never sends twice.
     /// </summary>
     [HttpPost("{postId:guid}/release")]

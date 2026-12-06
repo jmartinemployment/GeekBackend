@@ -30,15 +30,6 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
 
     // ----- The sender -----
 
-    async Task<Result<IReadOnlyList<SenderPost>>> IPostSendingStore.ListForSenderAsync(CancellationToken ct) =>
-        AsReadOnly(await SendAsync<List<SenderPost>>(null, HttpMethod.Get, "repo/publishing/sender/posts", null, ct).ConfigureAwait(false));
-
-    Task<Result<PostForSending>> IPostSendingStore.ReadScheduledAsync(Guid postId, ReadScheduledPostCommand command, CancellationToken ct) =>
-        SendAsync<PostForSending>(null, HttpMethod.Post, $"repo/publishing/sender/posts/{postId}/read", command, ct);
-
-    Task<Result<Post>> IPostSendingStore.PrepareAsync(Guid postId, PreparePostCommand command, CancellationToken ct) =>
-        SendAsync<Post>(null, HttpMethod.Post, $"repo/publishing/sender/posts/{postId}/prepare", command, ct);
-
     Task<Result<PostForSending>> IPostSendingStore.ClaimAsync(Guid postId, ClaimPostCommand command, CancellationToken ct) =>
         SendAsync<PostForSending>(null, HttpMethod.Post, $"repo/publishing/sender/posts/{postId}/claim", command, ct);
 

@@ -1,9 +1,9 @@
 namespace GeekApplication.Models.Publishing;
 
 /// <summary>
-/// A post's state. A post is made scheduled, from a draft; the scheduler moves it to <see cref="Publishing"/> and then to
-/// <see cref="Published"/> or <see cref="Failed"/>, or, in the demo account's workspace, to <see cref="NotSent"/>: its time came and
-/// nothing was sent anywhere. Unscheduling deletes it, and the draft stays.
+/// A post's state. A post is made scheduled, from a draft, and waits there until it is released; the release moves it to
+/// <see cref="Publishing"/> and then to <see cref="Published"/> or <see cref="Failed"/>, or, in the demo account's workspace, to
+/// <see cref="NotSent"/>: it was released and nothing was sent anywhere. Unscheduling deletes it, and the draft stays.
 /// </summary>
 public static class PostStatuses
 {

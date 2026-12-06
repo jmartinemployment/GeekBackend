@@ -12,10 +12,10 @@ using Post = GeekApplication.Models.Publishing.Post;
 namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
-/// The Instagram and Facebook Reel publishers. Preparation hands Meta the media server's one-hour fetch address and answers Meta's id;
-/// at its time the status is read once, and only a ready Reel is published. A Reel not ready fails with Meta's status, a Reel whose
-/// preparation did not happen is prepared at its time and read once, and one prepared late says how short its lead was. Neither the
-/// token nor the signed fetch address reaches a failure or a log line.
+/// The Instagram and Facebook Reel publishers. A released Reel is sent in one go: Meta is handed the media server's one-hour fetch
+/// address and makes the Reel's container (or upload) at that moment, its status is read once, and only a ready Reel is published. A Reel
+/// not ready fails with Meta's status and is not published; nothing waits and nothing is retried. Neither the token nor the signed fetch
+/// address reaches a failure or a log line.
 /// </summary>
 public sealed class MetaReelPublishersTests
 {
@@ -54,12 +54,8 @@ public sealed class MetaReelPublishersTests
             .Where(a => a is not null).Select(a => a!).ToArray();
     }
 
-    private static Post Reel(string platform, string? preparedId = null, TimeSpan? lead = null) =>
-        Post(platform, PostTypes.ShortVideo, "Close in three days", "How a monthly close got shorter.", Clip) with
-        {
-            PlatformMediaId = preparedId,
-            PreparedAt = preparedId is null ? null : Time - (lead ?? PublishTimes.PrepareLead),
-        };
+    private static Post Reel(string platform) =>
+        Post(platform, PostTypes.ShortVideo, "Close in three days", "How a monthly close got shorter.", Clip);
 
     private static HttpResponseMessage Unexpected(Seen seen) => throw new InvalidOperationException($"No call expected: {seen.Method} {seen.Address}");
 
@@ -78,31 +74,33 @@ public sealed class MetaReelPublishersTests
         };
 
     [Fact]
-    public async Task Instagram_preparation_asks_for_a_reels_container_from_the_media_servers_fetch_address_and_answers_its_id()
+    public async Task An_instagram_reel_released_asks_for_a_reels_container_from_the_media_servers_fetch_address_first()
     {
-        var setup = new Setup(Instagram());
+        var setup = new Setup(Instagram("IN_PROGRESS"));
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
 
-        var prepared = await setup.Instagram().PrepareAsync(Sending(Reel(PostPlatforms.Instagram), account), default);
+        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram), account), default);
 
-        Assert.Equal(Container, prepared);
-        var call = Assert.Single(setup.Meta.Calls);
+        Assert.False(outcome.Published);
+        var call = setup.Meta.Calls[0];
         Assert.Equal((HttpMethod.Post, $"Bearer {AccessToken}"), (call.Method, call.Header("Authorization")));
         Assert.Equal(("REELS", "How a monthly close got shorter."), (call.Form("media_type"), call.Form("caption")));
         Assert.StartsWith($"{MediaServer}m/", call.Form("video_url"), StringComparison.Ordinal);
-        setup.Rig.AssertNothingCarries([], setup.FetchAddresses());
+        setup.Rig.AssertNothingCarries([outcome.Error!], setup.FetchAddresses());
     }
 
     [Fact]
-    public async Task Instagrams_refusal_to_prepare_is_thrown_in_words_that_carry_no_token_or_address()
+    public async Task Instagrams_refusal_to_make_the_container_fails_in_words_that_carry_no_token_or_address()
     {
         var setup = new Setup(_ => PlatformTestKit.Json(HttpStatusCode.BadRequest, """{"error":{"message":"Invalid parameter","type":"OAuthException","code":100,"error_subcode":2207026,"fbtrace_id":"AbC"}}"""));
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
 
-        var thrown = await Assert.ThrowsAsync<PostPreparationException>(() => setup.Instagram().PrepareAsync(Sending(Reel(PostPlatforms.Instagram), account), default));
+        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram), account), default);
 
-        Assert.Equal("Instagram did not take the Reel to prepare. Meta refused the call (HTTP 400, error 100, subcode 2207026, trace AbC).", thrown.Message);
-        setup.Rig.AssertNothingCarries([thrown.Message], setup.FetchAddresses());
+        Assert.Equal(
+            "Instagram did not take the Reel to prepare. Meta refused the call (HTTP 400, error 100, subcode 2207026, trace AbC). Nothing was published.",
+            outcome.Error);
+        setup.Rig.AssertNothingCarries([outcome.Error!], setup.FetchAddresses());
     }
 
     [Fact]
@@ -111,51 +109,31 @@ public sealed class MetaReelPublishersTests
         var setup = new Setup(Instagram());
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
 
-        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram, Container), account), default);
+        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram), account), default);
 
         Assert.Equal(PublishOutcome.Done("17950000000000099"), outcome);
         Assert.Equal(
-            [$"{Graph}{Container}?fields=status_code%2Cstatus", $"{Graph}{IgUser}/content_publishing_limit?fields=quota_usage%2Cconfig", $"{Graph}{IgUser}/media_publish"],
+            [
+                $"{Graph}{IgUser}/media",
+                $"{Graph}{Container}?fields=status_code%2Cstatus",
+                $"{Graph}{IgUser}/content_publishing_limit?fields=quota_usage%2Cconfig",
+                $"{Graph}{IgUser}/media_publish",
+            ],
             setup.Meta.Calls.Select(c => c.Address));
-        Assert.Equal(Container, setup.Meta.Calls[2].Form("creation_id"));
+        Assert.Equal(Container, setup.Meta.Calls[3].Form("creation_id"));
     }
 
     [Fact]
-    public async Task An_instagram_reel_not_finished_at_its_time_fails_naming_metas_status_and_is_not_published()
-    {
-        var setup = new Setup(Instagram("IN_PROGRESS"));
-        var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
-
-        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram, Container), account), default);
-
-        Assert.Equal("Instagram had not finished preparing the Reel at its time: its status was IN_PROGRESS: IN_PROGRESS. Nothing was published.", outcome.Error);
-        Assert.Single(setup.Meta.Calls);
-    }
-
-    [Fact]
-    public async Task An_instagram_reel_prepared_late_says_how_short_its_lead_was()
-    {
-        var setup = new Setup(Instagram("IN_PROGRESS"));
-        var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
-
-        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram, Container, TimeSpan.FromMinutes(4)), account), default);
-
-        Assert.Contains("Meta was asked to prepare it only 4 minutes before its time, not 30, because GeekAPI was not running when it should have asked.", outcome.Error, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task An_instagram_reel_never_prepared_is_prepared_at_its_time_and_read_once()
+    public async Task An_instagram_reel_not_finished_when_released_fails_naming_metas_status_and_is_not_published()
     {
         var setup = new Setup(Instagram("IN_PROGRESS"));
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
 
         var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram), account), default);
 
-        Assert.Equal([$"{Graph}{IgUser}/media", $"{Graph}{Container}?fields=status_code%2Cstatus"], setup.Meta.Calls.Select(c => c.Address));
-        Assert.Contains("its status was IN_PROGRESS", outcome.Error, StringComparison.Ordinal);
-        Assert.Contains("Meta was asked to prepare it only at its time, because the preparation 30 minutes ahead did not happen.", outcome.Error, StringComparison.Ordinal);
-        Assert.EndsWith("Nothing was published.", outcome.Error, StringComparison.Ordinal);
-        setup.Rig.AssertNothingCarries([outcome.Error], setup.FetchAddresses());
+        Assert.Equal("Instagram had not finished preparing the Reel: its status was IN_PROGRESS: IN_PROGRESS. Nothing was published.", outcome.Error);
+        Assert.Equal(2, setup.Meta.Calls.Count);
+        Assert.DoesNotContain(setup.Meta.Calls, c => c.Address.EndsWith("/media_publish", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -164,7 +142,7 @@ public sealed class MetaReelPublishersTests
         var setup = new Setup(Instagram("ERROR"));
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
 
-        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram, Container), account), default);
+        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram), account), default);
 
         Assert.Equal("Instagram could not prepare the Reel (ERROR: Error: The video format is not supported.). Nothing was published.", outcome.Error);
     }
@@ -175,7 +153,7 @@ public sealed class MetaReelPublishersTests
         var setup = new Setup(Instagram(publish: _ => PlatformTestKit.Json(HttpStatusCode.InternalServerError, """{"error":{"code":2,"message":"Service temporarily unavailable"}}""")));
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
 
-        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram, Container), account), default);
+        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram), account), default);
 
         Assert.StartsWith("Publishing the Reel on Instagram ended without a clear answer.", outcome.Error, StringComparison.Ordinal);
         Assert.EndsWith("It may have been published: check the Instagram account before scheduling it again.", outcome.Error, StringComparison.Ordinal);
@@ -188,21 +166,21 @@ public sealed class MetaReelPublishersTests
         var setup = new Setup(Instagram(used: 100));
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
 
-        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram, Container), account), default);
+        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram), account), default);
 
         Assert.Equal("This Instagram account has published 100 of the 100 posts Instagram allows in 24 hours. Nothing was published.", outcome.Error);
         Assert.DoesNotContain(setup.Meta.Calls, c => c.Address.EndsWith("/media_publish", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task A_reel_is_not_prepared_without_the_media_server()
+    public async Task A_reel_is_not_sent_without_the_media_server()
     {
         var setup = new Setup(Unexpected, NoMedia());
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
 
-        var thrown = await Assert.ThrowsAsync<PostPreparationException>(() => setup.Instagram().PrepareAsync(Sending(Reel(PostPlatforms.Instagram), account), default));
+        var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram), account), default);
 
-        Assert.Equal(RepurposingMediaSettings.Unconfigured, thrown.Message);
+        Assert.Equal($"{RepurposingMediaSettings.Unconfigured} Nothing was published.", outcome.Error);
         Assert.Empty(setup.Meta.Calls);
     }
 
@@ -223,20 +201,20 @@ public sealed class MetaReelPublishersTests
         };
 
     [Fact]
-    public async Task Facebook_preparation_starts_the_reels_upload_and_has_meta_fetch_the_clip_by_its_hosted_address()
+    public async Task A_facebook_reel_released_starts_the_upload_and_has_meta_fetch_the_clip_by_its_hosted_address()
     {
-        var setup = new Setup(Facebook());
+        var setup = new Setup(Facebook(new { video_status = "processing" }));
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
 
-        var prepared = await setup.Facebook().PrepareAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
 
-        Assert.Equal(Video, prepared);
-        Assert.Equal([$"{Graph}{Page}/video_reels", UploadAddress], setup.Meta.Calls.Select(c => c.Address));
+        Assert.False(outcome.Published);
+        Assert.Equal([$"{Graph}{Page}/video_reels", UploadAddress, $"{Graph}{Video}?fields=status"], setup.Meta.Calls.Select(c => c.Address));
         Assert.Equal(($"Bearer {AccessToken}", "start"), (setup.Meta.Calls[0].Header("Authorization"), setup.Meta.Calls[0].Form("upload_phase")));
         var upload = setup.Meta.Calls[1];
         Assert.Equal((HttpMethod.Post, $"OAuth {AccessToken}"), (upload.Method, upload.Header("Authorization")));
         Assert.StartsWith($"{MediaServer}m/", upload.Header("file_url"), StringComparison.Ordinal);
-        setup.Rig.AssertNothingCarries([], setup.FetchAddresses());
+        setup.Rig.AssertNothingCarries([outcome.Error!], setup.FetchAddresses());
     }
 
     [Fact]
@@ -245,9 +223,11 @@ public sealed class MetaReelPublishersTests
         var setup = new Setup(Facebook(uploadAddress: "https://uploads.example.test/video"));
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
 
-        var thrown = await Assert.ThrowsAsync<PostPreparationException>(() => setup.Facebook().PrepareAsync(Sending(Reel(PostPlatforms.Facebook), page), default));
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
 
-        Assert.Equal($"Facebook did not take the Reel's file. Meta named an upload address that is not https on {MetaGraphClient.UploadHost}, so nothing was sent to it.", thrown.Message);
+        Assert.Equal(
+            $"Facebook did not take the Reel's file. Meta named an upload address that is not https on {MetaGraphClient.UploadHost}, so nothing was sent to it. Nothing was published.",
+            outcome.Error);
         Assert.Single(setup.Meta.Calls);
     }
 
@@ -257,27 +237,29 @@ public sealed class MetaReelPublishersTests
         var setup = new Setup(Facebook());
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
 
-        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook, Video), page), default);
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
 
         Assert.Equal(PublishOutcome.Done(Video), outcome);
-        Assert.Equal([$"{Graph}{Video}?fields=status", $"{Graph}{Page}/video_reels"], setup.Meta.Calls.Select(c => c.Address));
-        var finish = setup.Meta.Calls[1];
+        Assert.Equal(
+            [$"{Graph}{Page}/video_reels", UploadAddress, $"{Graph}{Video}?fields=status", $"{Graph}{Page}/video_reels"],
+            setup.Meta.Calls.Select(c => c.Address));
+        var finish = setup.Meta.Calls[3];
         Assert.Equal(("finish", Video, "PUBLISHED", "How a monthly close got shorter."),
             (finish.Form("upload_phase"), finish.Form("video_id"), finish.Form("video_state"), finish.Form("description")));
     }
 
     [Fact]
-    public async Task A_facebook_reel_still_processing_at_its_time_fails_naming_its_status_and_phases()
+    public async Task A_facebook_reel_still_processing_when_released_fails_naming_its_status_and_phases_and_is_not_finished()
     {
         var setup = new Setup(Facebook(new { video_status = "processing", uploading_phase = new { status = "complete" }, processing_phase = new { status = "in_progress" } }));
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
 
-        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook, Video), page), default);
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
 
         Assert.Equal(
-            "Facebook had not finished preparing the Reel at its time: its status was processing, uploading phase complete, processing phase in_progress. Nothing was published.",
+            "Facebook had not finished preparing the Reel: its status was processing, uploading phase complete, processing phase in_progress. Nothing was published.",
             outcome.Error);
-        Assert.Single(setup.Meta.Calls);
+        Assert.Equal([$"{Graph}{Page}/video_reels", UploadAddress, $"{Graph}{Video}?fields=status"], setup.Meta.Calls.Select(c => c.Address));
     }
 
     [Fact]
@@ -286,13 +268,13 @@ public sealed class MetaReelPublishersTests
         var setup = new Setup(Facebook(new { video_status = "error", processing_phase = new { status = "error", error = new { message = "The video file is corrupt." } } }));
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
 
-        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook, Video), page), default);
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
 
         Assert.Equal("Facebook could not prepare the Reel (its status was error, processing phase error, Meta said: The video file is corrupt.). Nothing was published.", outcome.Error);
     }
 
     [Fact]
-    public async Task A_facebook_reel_never_prepared_is_prepared_at_its_time_and_read_once()
+    public async Task A_facebook_reel_released_is_uploaded_and_read_once_and_a_status_still_running_fails()
     {
         var setup = new Setup(Facebook(new { video_status = "upload_complete" }));
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
@@ -301,8 +283,8 @@ public sealed class MetaReelPublishersTests
 
         Assert.Equal([$"{Graph}{Page}/video_reels", UploadAddress, $"{Graph}{Video}?fields=status"], setup.Meta.Calls.Select(c => c.Address));
         Assert.Contains("its status was upload_complete", outcome.Error, StringComparison.Ordinal);
-        Assert.Contains("Meta was asked to prepare it only at its time", outcome.Error, StringComparison.Ordinal);
-        setup.Rig.AssertNothingCarries([outcome.Error], setup.FetchAddresses());
+        Assert.EndsWith("Nothing was published.", outcome.Error, StringComparison.Ordinal);
+        setup.Rig.AssertNothingCarries([outcome.Error!], setup.FetchAddresses());
     }
 
     [Fact]
@@ -311,7 +293,7 @@ public sealed class MetaReelPublishersTests
         var setup = new Setup(Facebook(finish: _ => throw new HttpRequestException("reset")));
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
 
-        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook, Video), page), default);
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
 
         Assert.Equal(
             "Publishing the Reel on Facebook ended without a clear answer. The connection to Meta broke during the call. It may have been applied: check the Page before doing it again. It may have been published: check the Facebook account before scheduling it again.",
@@ -325,19 +307,19 @@ public sealed class MetaReelPublishersTests
         var setup = new Setup(Facebook(finish: _ => PlatformTestKit.Json(HttpStatusCode.Forbidden, """{"error":{"code":200,"message":"Permissions error","fbtrace_id":"XyZ"}}""")));
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
 
-        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook, Video), page), default);
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
 
         Assert.Equal("Facebook refused to publish the Reel. Meta refused the call (HTTP 403, error 200, trace XyZ). Nothing was published.", outcome.Error);
     }
 
     [Fact]
-    public void Each_sends_a_short_video_through_its_own_network_and_needs_preparation()
+    public void Each_sends_a_short_video_through_its_own_network()
     {
         var setup = new Setup(Unexpected);
         IPostPublisher instagram = setup.Instagram(), facebook = setup.Facebook();
 
-        Assert.True(instagram.Sends(SocialAccountPlatforms.Instagram, PostTypes.ShortVideo) && instagram.NeedsPreparation);
-        Assert.True(facebook.Sends(SocialAccountPlatforms.Facebook, PostTypes.ShortVideo) && facebook.NeedsPreparation);
+        Assert.True(instagram.Sends(SocialAccountPlatforms.Instagram, PostTypes.ShortVideo));
+        Assert.True(facebook.Sends(SocialAccountPlatforms.Facebook, PostTypes.ShortVideo));
         Assert.False(instagram.Sends(SocialAccountPlatforms.Facebook, PostTypes.ShortVideo));
         Assert.False(facebook.Sends(SocialAccountPlatforms.Instagram, PostTypes.ShortVideo));
         Assert.False(facebook.Sends(SocialAccountPlatforms.Facebook, PostTypes.AuthorityPost));

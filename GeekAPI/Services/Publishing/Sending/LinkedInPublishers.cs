@@ -160,10 +160,6 @@ public sealed class LinkedInPostPublisher(IServiceScopeFactory scopes) : IPostPu
     public bool Sends(string accountPlatform, string postType) =>
         LinkedInPosting.IsLinkedIn(accountPlatform) && postType == PostTypes.AuthorityPost;
 
-    public bool NeedsPreparation => false;
-
-    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
-
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(post.Post.BodyText)) return PublishFailures.NotSent("The post has no text.");
@@ -195,10 +191,6 @@ public sealed class LinkedInGraphicPublisher(IServiceScopeFactory scopes) : IPos
 {
     public bool Sends(string accountPlatform, string postType) =>
         LinkedInPosting.IsLinkedIn(accountPlatform) && postType == PostTypes.Graphic;
-
-    public bool NeedsPreparation => false;
-
-    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
 
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
@@ -246,10 +238,6 @@ public sealed class LinkedInCarouselPublisher(IServiceScopeFactory scopes) : IPo
 
     public bool Sends(string accountPlatform, string postType) =>
         LinkedInPosting.IsLinkedIn(accountPlatform) && postType == PostTypes.CarouselPdf;
-
-    public bool NeedsPreparation => false;
-
-    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
 
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {

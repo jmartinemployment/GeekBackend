@@ -333,6 +333,5 @@ public sealed class ShortFormPublishersTests
         Assert.True(instagram.Sends(SocialAccountPlatforms.Instagram, PostTypes.Graphic));
         Assert.False(facebookPosts.Sends(SocialAccountPlatforms.Instagram, PostTypes.AuthorityPost));
         Assert.False(instagram.Sends(SocialAccountPlatforms.Instagram, PostTypes.AuthorityPost));
-        Assert.False(linkedIn.NeedsPreparation || facebookPosts.NeedsPreparation || facebookGraphics.NeedsPreparation || instagram.NeedsPreparation);
     }
 }

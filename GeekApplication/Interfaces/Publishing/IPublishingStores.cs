@@ -26,21 +26,12 @@ public interface IPostStore
 }
 
 /// <summary>
-/// The sender's side of geek_publishing.posts (GeekAPI's scheduler). Its calls name a post by id and carry no workspace: the sender
-/// serves every workspace and reads the workspace off the post. Every write is compare-and-set on the post's state, its time and the
-/// sender's claim, so a post is sent once.
+/// The sender's side of geek_publishing.posts (GeekAPI's sender: a release, and the start that fails the holds an earlier start left).
+/// Its calls name a post by id and carry no workspace: the sender serves every workspace and reads the workspace off the post. Every
+/// write is compare-and-set on the post's state, its time and the sender's claim, so a post is sent once.
 /// </summary>
 public interface IPostSendingStore
 {
-    /// <summary>Every post waiting for its time or being sent, soonest first.</summary>
-    Task<Result<IReadOnlyList<SenderPost>>> ListForSenderAsync(CancellationToken ct = default);
-
-    /// <summary>A scheduled post and its account's tokens, for preparing it before its time. Not found unless still scheduled for that time.</summary>
-    Task<Result<PostForSending>> ReadScheduledAsync(Guid postId, ReadScheduledPostCommand command, CancellationToken ct = default);
-
-    /// <summary>Keeps Meta's id for a Reel it was asked to prepare. A conflict when the post is gone or was prepared already.</summary>
-    Task<Result<Post>> PrepareAsync(Guid postId, PreparePostCommand command, CancellationToken ct = default);
-
     /// <summary>
     /// One atomic move from scheduled to publishing, held for the whole send; a conflict when the post is not scheduled for that time.
     /// </summary>

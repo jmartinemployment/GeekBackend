@@ -68,31 +68,14 @@ public sealed record YouTubeSettings(
     [property: JsonRequired] bool MadeForKids,
     [property: JsonRequired] bool AlteredContent);
 
-/// <summary>A post the sender must look at after a start: waiting for its time, or being sent (with when its sender's hold lapses).</summary>
-public sealed record SenderPost(
-    Guid Id,
-    Guid WorkspaceId,
-    string Status,
-    string Platform,
-    string PostType,
-    DateTimeOffset ScheduledFor,
-    DateTimeOffset? PreparedAt,
-    DateTimeOffset? ClaimedUntil);
-
 /// <summary>
 /// A sender takes a scheduled post to send it, holding it for <see cref="ClaimSeconds"/>. Only the post still scheduled for
-/// <see cref="ScheduledFor"/> is taken, so a timer armed before the post was deleted takes nothing.
+/// <see cref="ScheduledFor"/> is taken: a release passes the time it has just read, so a post changed since is not taken.
 /// </summary>
 public sealed record ClaimPostCommand(string ClaimId, DateTimeOffset ScheduledFor, int ClaimSeconds);
 
-/// <summary>A scheduled post read for preparing, only while it is still scheduled for <see cref="ScheduledFor"/>.</summary>
-public sealed record ReadScheduledPostCommand(DateTimeOffset ScheduledFor);
-
 /// <summary>A post and its account's tokens (ciphertext), as the sender needs them.</summary>
 public sealed record PostForSending(Post Post, SocialAccountTokens Account);
-
-/// <summary>Meta has been asked to prepare a scheduled Reel: its id, kept so a restart never asks again.</summary>
-public sealed record PreparePostCommand(DateTimeOffset ScheduledFor, string PlatformMediaId);
 
 /// <summary>
 /// The sender's outcome: <c>published</c>, with the platform's id for the post; <c>failed</c>, with why; or <c>not_sent</c>, a demo
