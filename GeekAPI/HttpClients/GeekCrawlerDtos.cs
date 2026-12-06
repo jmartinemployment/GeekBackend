@@ -24,13 +24,29 @@ public record GeekCrawlerRunDto(
     // positional callers, and inserting shifted every argument after it -- binding a
     // DateTimeOffset? to an int? one position along. Production never constructs this record, it
     // deserializes it by name, so position carries no meaning on the wire.
-    int? RagPagesSkippedUnusable = null);
+    int? RagPagesSkippedUnusable = null,
+    // Appended for the same reason as RagPagesSkippedUnusable above. Set only on a news run.
+    string? NewsBatchId = null,
+    GeekCrawlerNewsSourceDto? NewsSource = null);
 
 public record CreateGeekCrawlerRunCommand(
     string OwnerUserId,
     string CrawlType,
     string? SeedUrlsJson,
-    string? SeedKey = null);
+    string? SeedKey = null,
+    string? NewsBatchId = null,
+    GeekCrawlerNewsSourceDto? NewsSource = null);
+
+/// <summary>What the aggregator verified about a news run's article. Mirrors GeekRepository's GeekCrawlerNewsSource.</summary>
+public record GeekCrawlerNewsSourceDto(
+    string AggregatorArticleId,
+    string SchemaType,
+    string Headline,
+    string DatePublished,
+    List<string> Authors,
+    GeekCrawlerNewsPublisherDto Publisher);
+
+public record GeekCrawlerNewsPublisherDto(string Name, string? Url);
 
 public record PatchGeekCrawlerRunCommand(
     string? Status = null,

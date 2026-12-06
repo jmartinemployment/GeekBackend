@@ -134,20 +134,28 @@ public class GeekCrawlerRunsController : ControllerBase
             || string.IsNullOrWhiteSpace(command.CrawlType))
             return BadRequest("ownerUserId and crawlType are required");
 
-        var row = new GeekCrawlerRun
-        {
-            Id = Guid.NewGuid(),
-            OwnerUserId = command.OwnerUserId.Trim(),
-            CrawlType = command.CrawlType.Trim(),
-            Status = "pending",
-            SeedUrlsJson = string.IsNullOrWhiteSpace(command.SeedUrlsJson) ? "[]" : command.SeedUrlsJson,
-            SeedKey = string.IsNullOrWhiteSpace(command.SeedKey) ? null : command.SeedKey.Trim(),
-            CreatedAtUtc = DateTimeOffset.UtcNow,
-        };
+        var row = RowFor(command);
 
         var created = await _mongo.CreateRunAsync(row, ct);
         return Ok(created);
     }
+
+    /// <summary>
+    /// The stored row for a create. GeekAPI validates a news run's fields before it sends them; here they are only
+    /// copied, so a news run's <c>NewsBatchId</c> and <c>NewsSource</c> are set and every other crawl type's stay null.
+    /// </summary>
+    public static GeekCrawlerRun RowFor(CreateGeekCrawlerRunCommand command) => new()
+    {
+        Id = Guid.NewGuid(),
+        OwnerUserId = command.OwnerUserId.Trim(),
+        CrawlType = command.CrawlType.Trim(),
+        Status = "pending",
+        SeedUrlsJson = string.IsNullOrWhiteSpace(command.SeedUrlsJson) ? "[]" : command.SeedUrlsJson,
+        SeedKey = string.IsNullOrWhiteSpace(command.SeedKey) ? null : command.SeedKey.Trim(),
+        CreatedAtUtc = DateTimeOffset.UtcNow,
+        NewsBatchId = string.IsNullOrWhiteSpace(command.NewsBatchId) ? null : command.NewsBatchId.Trim(),
+        NewsSource = command.NewsSource,
+    };
 
     [HttpPatch("{id:guid}")]
     public async Task<ActionResult<GeekCrawlerRun>> Patch(
@@ -276,7 +284,9 @@ public class GeekCrawlerRunsController : ControllerBase
         string OwnerUserId,
         string CrawlType,
         string? SeedUrlsJson,
-        string? SeedKey = null);
+        string? SeedKey = null,
+        string? NewsBatchId = null,
+        GeekCrawlerNewsSource? NewsSource = null);
 
     public record PatchGeekCrawlerRunCommand(
         string? Status = null,

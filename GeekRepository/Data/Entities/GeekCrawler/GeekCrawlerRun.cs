@@ -43,4 +43,15 @@ public class GeekCrawlerRun
     public int? RagPagesSkippedUnusable { get; set; }
 
     public DateTimeOffset? RagIndexedAtUtc { get; set; }
+
+    /**
+     * The aggregator's collection run this news run belongs to (Geek-News-Aggregator's collectionRunId). Set only on a
+     * <c>news</c> run; null on every other crawl type.
+     */
+    public string? NewsBatchId { get; set; }
+
+    /**
+     * The verified article a <c>news</c> run crawls. Set only on a <c>news</c> run; null on every other crawl type.
+     */
+    public GeekCrawlerNewsSource? NewsSource { get; set; }
 }

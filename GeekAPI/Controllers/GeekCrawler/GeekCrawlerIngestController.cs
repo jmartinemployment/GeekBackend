@@ -84,6 +84,16 @@ public class GeekCrawlerIngestController : ControllerBase
         if (request is null || !CrawlTypes.IsValid(request.CrawlType))
             return BadRequest(CrawlTypes.ValidListMessage);
 
+        var rawSeedCount = request.Seeds?.Count(s => !string.IsNullOrWhiteSpace(s)) ?? 0;
+        if (GeekCrawlerNewsIngest.Refusal(
+                request.CrawlType.Trim(),
+                rawSeedCount,
+                request.NewsBatchId,
+                request.NewsSource) is { } newsRefusal)
+        {
+            return BadRequest(newsRefusal);
+        }
+
         // One unusable URL does not spoil the list; refuse only when none can be crawled.
         var admission = GeekCrawlerSeedNormalizer.AdmitSeeds(request.Seeds);
         var seeds = admission.Accepted;
@@ -104,6 +114,25 @@ public class GeekCrawlerIngestController : ControllerBase
 
         try
         {
+            // A news run is one verified article. A second create for its URL is refused before anything
+            // else is read or reclaimed, so a run already holding the URL is never retired by this request:
+            // the operator deletes it to crawl the article again. Scoped to news; any other type keeps its
+            // slot rules below.
+            string? newsBatchId = null;
+            GeekCrawlerNewsSourceDto? newsSource = null;
+            if (crawlType == CrawlTypes.News)
+            {
+                var existing = await _repo
+                    .GetRunForSlotAsync(ownerUserId, crawlType, seedKey, publishedOnly: false, ct)
+                    .ConfigureAwait(false);
+                if (existing is not null)
+                    return Conflict(GeekCrawlerNewsIngest.DuplicateProblem(seeds[0], existing.Id));
+
+                (newsBatchId, newsSource) = GeekCrawlerNewsIngest.Fields(
+                    request.NewsBatchId!,
+                    request.NewsSource!);
+            }
+
             // Atomic publish. A crawl writes into its own staging run; the run currently published
             // for this slot is never touched while that crawl is in flight.
             //
@@ -238,7 +267,9 @@ public class GeekCrawlerIngestController : ControllerBase
                     ownerUserId,
                     crawlType,
                     seedsJson,
-                    seedKey),
+                    seedKey,
+                    newsBatchId,
+                    newsSource),
                 ct).ConfigureAwait(false);
 
             // Repo create always starts as pending — flip immediately so workers never claim it.
@@ -1088,7 +1119,26 @@ public class GeekCrawlerIngestController : ControllerBase
             MaxFreeSpaceFraction);
     }
 
-    public record IngestCreateRunRequest(string CrawlType, string[]? Seeds);
+    /// <summary>
+    /// <c>newsBatchId</c> and <c>newsSource</c> are required when <c>crawlType</c> is <c>news</c> and refused
+    /// otherwise. See <see cref="GeekCrawlerNewsIngest"/>.
+    /// </summary>
+    public record IngestCreateRunRequest(
+        string CrawlType,
+        string[]? Seeds,
+        string? NewsBatchId = null,
+        IngestNewsSource? NewsSource = null);
+
+    /// <summary>What the aggregator verified about the article a news run crawls. Every field is checked before use.</summary>
+    public record IngestNewsSource(
+        string? AggregatorArticleId,
+        string? SchemaType,
+        string? Headline,
+        string? DatePublished,
+        string[]? Authors,
+        IngestNewsPublisher? Publisher);
+
+    public record IngestNewsPublisher(string? Name, string? Url);
 
     public record IngestPatchRunRequest(
         string? Status = null,

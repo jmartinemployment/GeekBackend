@@ -75,13 +75,15 @@ public class GeekCrawlerStartRulesTests
             CrawlTypes.ConsultancyCompetitors,
             CrawlTypes.Receptionist,
             CrawlTypes.Prospect,
+            CrawlTypes.News,
         ];
 
         Assert.All(accepted, t => Assert.True(CrawlTypes.IsValid(t)));
-        Assert.Equal(7, accepted.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(8, accepted.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal("consultancy-competitors", CrawlTypes.ConsultancyCompetitors);
         Assert.Equal("receptionist", CrawlTypes.Receptionist);
         Assert.Equal("prospect", CrawlTypes.Prospect);
+        Assert.Equal("news", CrawlTypes.News);
 
         foreach (var unknown in new[] { "project_site", "ProjectSite", "site", "own", "geo", "" })
             Assert.False(CrawlTypes.IsValid(unknown));

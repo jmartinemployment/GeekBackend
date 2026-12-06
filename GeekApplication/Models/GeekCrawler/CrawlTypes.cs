@@ -40,6 +40,14 @@ public static class CrawlTypes
     /// </summary>
     public const string Prospect = "prospect";
 
+    /// <summary>
+    /// One news article's own page, crawled from the URL a news aggregator verified (Geek-News-Aggregator, plan
+    /// geek-news-aggregator.md). The crawler fetches the seed and nothing it links to. A news run is created one per article through
+    /// the ingest route, which requires its <c>newsBatchId</c> and <c>newsSource</c>, and a second create for the same URL is refused
+    /// with 409 naming the run that holds it. Content Creator resolves runs by an exact type, so no existing evidence gate reads a news run.
+    /// </summary>
+    public const string News = "news";
+
     private static readonly HashSet<string> Valid = new(StringComparer.Ordinal)
     {
         Competitors,
@@ -49,6 +57,7 @@ public static class CrawlTypes
         ConsultancyCompetitors,
         Receptionist,
         Prospect,
+        News,
     };
 
     /// <summary>
