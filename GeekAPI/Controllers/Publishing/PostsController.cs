@@ -145,7 +145,7 @@ public sealed class PostsController(
         if (read.Value!.Status != PostStatuses.Scheduled)
             return Failure(this, $"The post is {read.Value.Status}, not scheduled, so nothing was sent.", StoreFailureCodes.Conflict);
 
-        var sent = await release.ReleaseAsync(read.Value, ct);
+        var sent = await release.ReleaseAsync(read.Value);
         return sent.IsSuccess
             ? Ok(new ReleaseAnswer(sent.Value!.Status, sent.Value.PlatformPostId, sent.Value.ErrorMessage))
             : Failure(this, sent.Error, sent.ErrorCode);

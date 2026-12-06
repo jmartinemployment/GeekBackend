@@ -48,7 +48,7 @@ public interface IPostRelease
     /// sends nothing: the claim takes only a scheduled post. A send whose outcome cannot be written is a failure, and the post stays
     /// publishing until its hold lapses.
     /// </summary>
-    Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct);
+    Task<Result<Post>> ReleaseAsync(Post post);
 }
 
 /// <summary>The publishing times, fixed by the plan.</summary>
@@ -165,9 +165,11 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
     /// else: a post that moved on since, or a second release, is a conflict and sends nothing. Once claimed the send runs to its outcome
     /// whoever asked for it, so the claim is always finished.
     /// </summary>
-    public async Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct)
+    public async Task<Result<Post>> ReleaseAsync(Post post)
     {
-        var claim = await ClaimAsync(new ScheduledItem(KindName, post.Id, post.ScheduledFor), ct).ConfigureAwait(false);
+        // Not tied to the request that asked: a claim the request's abort cancelled after GeekRepository committed would leave the post
+        // publishing with no sender, and the next start would fail it as possibly sent.
+        var claim = await ClaimAsync(new ScheduledItem(KindName, post.Id, post.ScheduledFor), CancellationToken.None).ConfigureAwait(false);
         if (claim.Left is { } left) return Result<Post>.Failure(left, StoreFailureCodes.Conflict);
         if (claim.Error is { } error) return Result<Post>.Failure(error, StoreFailureCodes.StoreUnavailable);
         if (claim.Claimed is not ClaimedPost held)
