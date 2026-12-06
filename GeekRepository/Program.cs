@@ -125,6 +125,12 @@ builder.Services.AddDbContext<GeekRepository.Data.CateringDbContext>(options => 
     .UseNpgsql(connectionString)
     .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
 
+// News (news): the aggregator's discovery and delivery state, served to GeekAPI's api/news proxy through repo/news/*.
+// Created by Migrations/Sql/0118_news_schema.sql. No EF migrations and no MigrationsHistoryTable, the same as geek_gtm.
+builder.Services.AddDbContext<GeekRepository.Data.NewsDbContext>(options => options
+    .UseNpgsql(connectionString)
+    .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
+
 builder.Services.AddGeekRepository(connectionString);
 builder.Services.AddGeekRepositoryAuth();
 builder.Services.AddExceptionHandler<GeekRepository.Infrastructure.DbUpdateConcurrencyExceptionHandler>();
