@@ -269,6 +269,18 @@ public sealed class HttpGeekCrawlerRepository : IGeekCrawlerResumeRepository, IG
             $"repo/geek-crawler/schedules/due?beforeUtc={Uri.EscapeDataString(beforeUtc.ToString("O"))}&limit={limit}",
             ct);
 
+    /// <summary>Every enabled schedule, one page after <paramref name="afterId"/>, for the startup rebuild of the schedule timers.</summary>
+    public Task<IReadOnlyList<GeekCrawlerScheduleDto>> ListEnabledSchedulesAsync(
+        Guid? afterId,
+        int limit,
+        CancellationToken ct = default)
+    {
+        var path = $"repo/geek-crawler/schedules/enabled?limit={limit}";
+        if (afterId is { } after)
+            path += $"&afterId={after:D}";
+        return GetListAsync<GeekCrawlerScheduleDto>(path, ct);
+    }
+
     public Task<IReadOnlyList<GeekCrawlerScheduleDto>> ListSchedulesForUserAsync(
         string ownerUserId,
         string? crawlType = null,

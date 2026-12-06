@@ -95,6 +95,7 @@ public interface IMongoGeekCrawlerService
     // READ: Schedules
     Task<List<GeekCrawlerSchedule>> ListSchedulesForUserAsync(string ownerUserId, string? crawlType = null, int limit = 50, CancellationToken ct = default);
     Task<List<GeekCrawlerSchedule>> ListDueSchedulesAsync(DateTimeOffset beforeUtc, int limit = 50, CancellationToken ct = default);
+    Task<List<GeekCrawlerSchedule>> ListEnabledSchedulesAsync(Guid? afterId, int limit = 200, CancellationToken ct = default);
     Task<GeekCrawlerSchedule?> GetScheduleByIdAsync(Guid id, CancellationToken ct = default);
 
     // WRITE: Runs
@@ -900,6 +901,28 @@ public sealed class MongoGeekCrawlerService : IMongoGeekCrawlerService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to list schedules for user {UserId}", ownerUserId);
+            throw;
+        }
+    }
+
+    public async Task<List<GeekCrawlerSchedule>> ListEnabledSchedulesAsync(Guid? afterId, int limit = 200, CancellationToken ct = default)
+    {
+        try
+        {
+            var collection = _db.GetCollection<GeekCrawlerSchedule>("crawl_schedules");
+            var fb = Builders<GeekCrawlerSchedule>.Filter;
+            var filter = fb.Eq(s => s.Enabled, true);
+            if (afterId is { } after)
+                filter = fb.And(filter, fb.Gt(s => s.Id, after));
+            return await collection
+                .Find(filter)
+                .Sort(Builders<GeekCrawlerSchedule>.Sort.Ascending(s => s.Id))
+                .Limit(limit)
+                .ToListAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to list enabled schedules");
             throw;
         }
     }

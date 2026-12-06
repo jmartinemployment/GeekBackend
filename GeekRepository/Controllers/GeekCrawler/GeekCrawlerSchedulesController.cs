@@ -46,6 +46,18 @@ public class GeekCrawlerSchedulesController : ControllerBase
         return Ok(rows);
     }
 
+    /// <summary>Every enabled schedule, one page at a time in id order. Used once at GeekAPI's start to arm each schedule's timer.</summary>
+    [HttpGet("enabled")]
+    public async Task<ActionResult<IReadOnlyList<GeekCrawlerSchedule>>> ListEnabled(
+        [FromQuery] Guid? afterId,
+        [FromQuery] int limit = 200,
+        CancellationToken ct = default)
+    {
+        limit = Math.Clamp(limit, 1, 200);
+        var rows = await _mongo.ListEnabledSchedulesAsync(afterId, limit, ct);
+        return Ok(rows);
+    }
+
     [HttpGet("for-user")]
     public async Task<ActionResult<IReadOnlyList<GeekCrawlerSchedule>>> ListForUser(
         [FromQuery] string ownerUserId,

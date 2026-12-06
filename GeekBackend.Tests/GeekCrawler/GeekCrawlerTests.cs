@@ -983,13 +983,6 @@ public class GeekCrawlerSitemapSeederTests
     }
 }
 
-public class GeekCrawlerScheduleTests
-{
-    [Fact]
-    public void ScheduleScanInterval_is_one_minute() =>
-        Assert.Equal(TimeSpan.FromMinutes(1), GeekCrawlerScheduleHostedService.ScanInterval);
-}
-
 public class GeekCrawlerUrlKeysTests
 {
     [Fact]

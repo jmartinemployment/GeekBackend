@@ -84,6 +84,10 @@ public static class GeekCrawlerServiceRegistration
 
         services.AddHostedService<GeekCrawlerConfigLogger>();
         services.AddHostedService<GeekCrawlerStallRecoveryHostedService>();
+        services.AddSingleton<IGeekCrawlerScheduleStore, ScopedGeekCrawlerScheduleStore>();
+        services.AddSingleton<IGeekCrawlerScheduleStarter, GeekCrawlerScheduleStarter>();
+        services.AddSingleton<GeekCrawlerScheduleTimers>();
+        services.AddSingleton<IGeekCrawlerSchedules>(sp => sp.GetRequiredService<GeekCrawlerScheduleTimers>());
         services.AddHostedService<GeekCrawlerScheduleHostedService>();
 
         return services;

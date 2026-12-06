@@ -15,19 +15,22 @@ public class GeekCrawlerController : ControllerBase
     private readonly HttpGeekCrawlerRepository _repo;
     private readonly GeekCrawlerService _crawler;
     private readonly IGeekCrawlerRagClient _rag;
+    private readonly IGeekCrawlerSchedules _schedules;
 
     public GeekCrawlerController(
         ICurrentUserContext user,
         HttpGeekCrawlerRepository repo,
         GeekCrawlerService crawler,
         IGeekCrawlerRagClient rag,
-        GeekCrawlerSeedReachability reachability)
+        GeekCrawlerSeedReachability reachability,
+        IGeekCrawlerSchedules schedules)
     {
         _user = user;
         _repo = repo;
         _crawler = crawler;
         _rag = rag;
         _reachability = reachability;
+        _schedules = schedules;
     }
 
     [HttpGet("health")]
@@ -408,6 +411,7 @@ public class GeekCrawlerController : ControllerBase
                 request.StartAtUtc ?? DateTimeOffset.UtcNow),
             ct).ConfigureAwait(false);
 
+        Arm(schedule);
         return Ok(schedule);
     }
 
@@ -428,6 +432,7 @@ public class GeekCrawlerController : ControllerBase
                 request.NextRunUtc),
             ct).ConfigureAwait(false);
 
+        Arm(schedule);
         return Ok(schedule);
     }
 
@@ -438,7 +443,17 @@ public class GeekCrawlerController : ControllerBase
         if (!await OwnsScheduleAsync(scheduleId, ct)) return NotFound();
 
         await _repo.DeleteScheduleAsync(scheduleId, ct).ConfigureAwait(false);
+        _schedules.Forget(scheduleId);
         return NoContent();
+    }
+
+    /// <summary>Arms a schedule's timer for its next run, or stops it when the schedule is disabled.</summary>
+    private void Arm(GeekCrawlerScheduleDto schedule)
+    {
+        if (schedule.Enabled)
+            _schedules.Watch(schedule.Id, schedule.NextRunUtc);
+        else
+            _schedules.Forget(schedule.Id);
     }
 
     private async Task<bool> OwnsScheduleAsync(Guid scheduleId, CancellationToken ct)
