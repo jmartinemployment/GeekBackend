@@ -56,6 +56,7 @@ public class GeekCrawlerIngestController : ControllerBase
     private readonly GeekCrawlerProgressNotifier _notifier;
     private readonly IGeekCrawlerRagClient _rag;
     private readonly GeekCrawlerRunOwnerCache _ownerCache;
+    private readonly IGeekCrawlerRunDeadlines _deadlines;
     private readonly ILogger<GeekCrawlerIngestController> _logger;
 
     public GeekCrawlerIngestController(
@@ -64,6 +65,7 @@ public class GeekCrawlerIngestController : ControllerBase
         GeekCrawlerProgressNotifier notifier,
         IGeekCrawlerRagClient rag,
         GeekCrawlerRunOwnerCache ownerCache,
+        IGeekCrawlerRunDeadlines deadlines,
         ILogger<GeekCrawlerIngestController> logger)
     {
         _user = user;
@@ -71,6 +73,7 @@ public class GeekCrawlerIngestController : ControllerBase
         _notifier = notifier;
         _rag = rag;
         _ownerCache = ownerCache;
+        _deadlines = deadlines;
         _logger = logger;
     }
 
@@ -281,6 +284,7 @@ public class GeekCrawlerIngestController : ControllerBase
                 ct).ConfigureAwait(false);
 
             var snapshot = GeekCrawlerService.ToSnapshot(run);
+            _deadlines.Arm(run.Id, GeekCrawlerRecovery.PendingWakeGrace);
             await _notifier.PushAsync(snapshot, run.Id, ownerUserId, ct).ConfigureAwait(false);
 
             // Rejected seeds travel with the run so the crawler can report what it will not fetch,
@@ -304,6 +308,7 @@ public class GeekCrawlerIngestController : ControllerBase
         [FromBody] IngestPatchRunRequest request,
         CancellationToken ct)
     {
+        _deadlines.Arm(runId, GeekCrawlerRecovery.PendingWakeGrace);
         if (!_user.IsAuthenticated) return Unauthorized();
         if (await DenyIfNotOwnedAsync(runId, ct).ConfigureAwait(false) is { } denied) return denied;
         if (request is null)
@@ -657,6 +662,7 @@ public class GeekCrawlerIngestController : ControllerBase
         [FromBody] IngestPagesBatchRequest request,
         CancellationToken ct)
     {
+        _deadlines.Arm(runId, GeekCrawlerRecovery.StalledRunningGrace);
         if (!_user.IsAuthenticated) return Unauthorized();
         if (await DenyIfNotOwnedAsync(runId, ct).ConfigureAwait(false) is { } denied) return denied;
         if (request?.Pages is null || request.Pages.Count == 0)
@@ -795,6 +801,7 @@ public class GeekCrawlerIngestController : ControllerBase
         [FromBody] IngestLinksBatchRequest request,
         CancellationToken ct)
     {
+        _deadlines.Arm(runId, GeekCrawlerRecovery.StalledRunningGrace);
         if (!_user.IsAuthenticated) return Unauthorized();
         if (await DenyIfNotOwnedAsync(runId, ct).ConfigureAwait(false) is { } denied) return denied;
         if (request?.Links is null || request.Links.Count == 0)

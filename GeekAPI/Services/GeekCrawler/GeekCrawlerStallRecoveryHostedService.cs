@@ -1,89 +1,44 @@
-using GeekAPI.HttpClients;
 using GeekAPI.Services;
 
 namespace GeekAPI.Services.GeekCrawler;
 
-/// <summary>Periodically resets running runs stalled beyond the grace window back to pending.</summary>
-public sealed class GeekCrawlerStallRecoveryHostedService : BackgroundService
+/// <summary>
+/// The stall check is one deadline per running run (plans/remove-polling.md, step 5), not a scan every two minutes. At startup every
+/// running run is armed once; after that each progress event re-arms its run. This service does the startup arming, then waits for the
+/// host to stop. A run this process has never seen is armed by the first event it gets here.
+/// </summary>
+public sealed class GeekCrawlerStallRecoveryHostedService(
+    GeekCrawlerRunDeadlines deadlines,
+    GeekCrawlerOptions options,
+    TimeProvider clock,
+    ILogger<GeekCrawlerStallRecoveryHostedService> logger) : BackgroundService
 {
-    public static readonly TimeSpan ScanInterval = TimeSpan.FromMinutes(2);
-
-    private readonly IServiceScopeFactory _scopeFactory;
-    private readonly GeekCrawlerWake _wake;
-    private readonly GeekCrawlerOptions _options;
-    private readonly ILogger<GeekCrawlerStallRecoveryHostedService> _logger;
-
-    public GeekCrawlerStallRecoveryHostedService(
-        IServiceScopeFactory scopeFactory,
-        GeekCrawlerWake wake,
-        GeekCrawlerOptions options,
-        ILogger<GeekCrawlerStallRecoveryHostedService> logger)
-    {
-        _scopeFactory = scopeFactory;
-        _wake = wake;
-        _options = options;
-        _logger = logger;
-    }
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (_options.SeedsOnly || _options.WakeZeroPagePendingOnly)
+        if (options.SeedsOnly || options.WakeZeroPagePendingOnly)
         {
-            _logger.LogInformation(
+            logger.LogInformation(
                 "Geek-Crawler stall recovery disabled (local/seeds-only — avoid stealing peer workers' runs).");
             return;
         }
 
-        using var timer = new PeriodicTimer(ScanInterval);
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        while (true)
         {
             try
             {
-                await ScanStalledRunsAsync(stoppingToken).ConfigureAwait(false);
+                await deadlines.RebuildAsync(stoppingToken).ConfigureAwait(false);
+                break;
             }
             catch (Exception ex) when (HostedServiceScan.ShouldLogAndContinue(ex, stoppingToken))
             {
-                _logger.LogError(ex, "Geek-Crawler stall recovery scan failed.");
+                logger.LogError(
+                    ex,
+                    "Geek-Crawler running runs could not be read at startup; trying again in {Minutes} minute(s).",
+                    GeekCrawlerRunDeadlines.RetryDelay.TotalMinutes);
+                await Task.Delay(GeekCrawlerRunDeadlines.RetryDelay, clock, stoppingToken).ConfigureAwait(false);
             }
         }
-    }
 
-    internal async Task ScanStalledRunsAsync(CancellationToken ct)
-    {
-        using var scope = _scopeFactory.CreateScope();
-        var repo = scope.ServiceProvider.GetRequiredService<HttpGeekCrawlerRepository>();
-        var now = DateTimeOffset.UtcNow;
-
-        var running = await repo.GetRunsByStatusAsync("running", limit: 200, ct).ConfigureAwait(false);
-        var recovered = 0;
-
-        foreach (var run in running)
-        {
-            var activity = await repo.GetPageActivityAsync(run.Id, ct).ConfigureAwait(false);
-            if (activity is null)
-                continue;
-
-            var shouldRecover = activity.PageCount == 0
-                ? GeekCrawlerRecovery.ShouldRecoverRunningOrphan(run, now, hasSavedPages: false)
-                : activity.LastCrawledAtUtc is DateTimeOffset last
-                    && GeekCrawlerRecovery.ShouldRecoverStalledRunning(run, now, last);
-
-            if (!shouldRecover)
-                continue;
-
-            await repo.PatchRunAsync(
-                run.Id,
-                new PatchGeekCrawlerRunCommand(Status: "pending"),
-                ct).ConfigureAwait(false);
-            _wake.Wake(run.Id);
-            recovered++;
-        }
-
-        if (recovered > 0)
-        {
-            _logger.LogInformation(
-                "Stall recovery reset and woke {Count} Geek-Crawler run(s) to pending.",
-                recovered);
-        }
+        await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken).ConfigureAwait(false);
     }
 }

@@ -795,10 +795,6 @@ public class GeekCrawlerRunCoordinatorTests
 public class GeekCrawlerStallRecoveryTests
 {
     [Fact]
-    public void ScanInterval_is_two_minutes() =>
-        Assert.Equal(TimeSpan.FromMinutes(2), GeekCrawlerStallRecoveryHostedService.ScanInterval);
-
-    [Fact]
     public void ShouldLogAndContinue_true_for_HttpClient_timeout_when_host_not_stopping()
     {
         // HttpClient.Timeout surfaces as TaskCanceledException (an OCE) with a non-cancelled token.
