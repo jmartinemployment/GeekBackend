@@ -218,7 +218,7 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
                     http_status = {body.HttpStatus},
                     schema_type = {metadata.SchemaType},
                     headline = {metadata.Headline},
-                    date_published = {metadata.DatePublished},
+                    date_published = {metadata.DatePublished.ToUniversalTime()},
                     author_names = {metadata.AuthorNames},
                     publisher_name = {metadata.PublisherName},
                     publisher_url = {metadata.PublisherUrl},
