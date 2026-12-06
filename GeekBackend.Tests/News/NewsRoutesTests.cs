@@ -36,13 +36,18 @@ public class NewsRoutesTests
         "POST deliveries",
     ];
 
+    /// <summary>The batch queue's routes: the aggregator's queue, and the crawl machine's claim and finish.</summary>
+    private static readonly string[] BatchRoutes = ["POST batches", "POST batches/claim", "POST batches/{id}/finish"];
+
     private static readonly string[] FeedRoutes = ["POST /repo/news/feeds", "GET /repo/news/feeds/enabled"];
 
     [Fact]
     public void The_store_declares_exactly_the_contract_routes_under_repo_news()
     {
         Assert.Equal("repo/news", RootOf(typeof(NewsController)));
-        Assert.Equal(Contract.OrderBy(r => r, StringComparer.Ordinal), Declared(typeof(NewsController)).OrderBy(r => r, StringComparer.Ordinal));
+        Assert.Equal(
+            Contract.Concat(BatchRoutes).OrderBy(r => r, StringComparer.Ordinal),
+            Declared(typeof(NewsController)).OrderBy(r => r, StringComparer.Ordinal));
     }
 
     [Fact]

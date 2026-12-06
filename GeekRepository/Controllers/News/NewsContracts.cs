@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace GeekRepository.Controllers.News;
 
 // The wire shapes of repo/news/*, which GeekAPI's api/news proxy forwards unchanged. They are the aggregator's Models.cs
@@ -153,4 +155,51 @@ public sealed class NewsDeliveryRequest
     public string? ExternalRunId { get; set; }
     public DateTimeOffset DeliveredAt { get; set; }
     public string? Error { get; set; }
+}
+
+/// <summary>POST repo/news/batches. One topic's batch of a collection run, as the aggregator sends it.</summary>
+public sealed class NewsBatchQueueRequest
+{
+    public Guid CollectionRunId { get; set; }
+    public string? Topic { get; set; }
+    public List<NewsBatchArticleRequest>? Articles { get; set; }
+}
+
+/// <summary>One article of a batch. Source is the verified schema.org object, kept as the aggregator sent it.</summary>
+public sealed class NewsBatchArticleRequest
+{
+    public string? Url { get; set; }
+    public string? AggregatorArticleId { get; set; }
+    public JsonElement Source { get; set; }
+}
+
+/// <summary>
+/// Answer of POST repo/news/batches. BatchId is the queued batch either way. Accepted is false when the collection run
+/// and topic were already queued, and nothing was written.
+/// </summary>
+public sealed class NewsBatchQueuedResponse
+{
+    public Guid BatchId { get; set; }
+    public bool Accepted { get; set; }
+}
+
+/// <summary>POST repo/news/batches/claim.</summary>
+public sealed class NewsBatchClaimRequest
+{
+    public string? ClaimedBy { get; set; }
+}
+
+/// <summary>200 of POST repo/news/batches/claim: the batch, now claimed by the caller. Articles is its articles array, as queued.</summary>
+public sealed class NewsBatchClaimedResponse
+{
+    public Guid Id { get; set; }
+    public Guid CollectionRunId { get; set; }
+    public string Topic { get; set; } = "";
+    public JsonElement Articles { get; set; }
+}
+
+/// <summary>POST repo/news/batches/{id}/finish.</summary>
+public sealed class NewsBatchFinishRequest
+{
+    public string? ClaimedBy { get; set; }
 }

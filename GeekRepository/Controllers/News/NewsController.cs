@@ -1,4 +1,7 @@
+using System.Data;
 using System.Globalization;
+using System.Text.Json;
+using Dapper;
 using GeekRepository.Data;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -289,6 +292,111 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
     }
 
     /// <summary>
+    /// Queues one batch of a collection run's articles for a topic. A run and topic already queued answers accepted: false,
+    /// and nothing is written. Starts nothing: the crawl machine claims the batch.
+    /// </summary>
+    [HttpPost("batches")]
+    public async Task<IActionResult> QueueBatch([FromBody] NewsBatchQueueRequest? body, CancellationToken ct)
+    {
+        if (body is null) return BadRequest("A batch is required.");
+        if (ValidateBatch(body) is { } problem) return BadRequest(problem);
+
+        var id = Guid.NewGuid();
+        var payload = JsonSerializer.Serialize(body, BatchJson);
+        try
+        {
+            var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                insert into news.batches (id, collection_run_id, topic, payload, received_at)
+                values ({id}, {body.CollectionRunId}, {body.Topic!}, {payload}::jsonb, {DateTimeOffset.UtcNow})
+                on conflict (collection_run_id, topic) do nothing
+                """, ct);
+            if (inserted == 1) return Ok(new NewsBatchQueuedResponse { BatchId = id, Accepted = true });
+
+            var queued = await db.Batches.AsNoTracking()
+                .Where(b => b.CollectionRunId == body.CollectionRunId && b.Topic == body.Topic)
+                .Select(b => b.Id)
+                .SingleAsync(ct);
+            return Ok(new NewsBatchQueuedResponse { BatchId = queued, Accepted = false });
+        }
+        catch (Exception ex) when (Refusal(ex) is { } refusal)
+        {
+            return refusal;
+        }
+    }
+
+    /// <summary>
+    /// Claims the oldest batch that is neither claimed nor finished, for the caller: 200 with the batch, or 204 when none
+    /// is queued. The statement is one UPDATE, and its subquery locks the row it claims and skips rows another claim holds,
+    /// so two claims never take the same batch.
+    /// </summary>
+    [HttpPost("batches/claim")]
+    public async Task<IActionResult> ClaimBatch([FromBody] NewsBatchClaimRequest? body, CancellationToken ct)
+    {
+        if (body is null) return BadRequest("A claim is required.");
+        if (string.IsNullOrWhiteSpace(body.ClaimedBy)) return BadRequest("A claim needs claimedBy.");
+
+        // The statement runs on the context's own connection, so it is the same connection EF would use.
+        var connection = db.Database.GetDbConnection();
+        var opened = connection.State != ConnectionState.Open;
+        if (opened) await db.Database.OpenConnectionAsync(ct);
+        try
+        {
+            var claimed = await connection.QueryFirstOrDefaultAsync<NewsBatchClaimRow>(new CommandDefinition(
+                ClaimBatchSql,
+                new { claimedBy = body.ClaimedBy, claimedAt = DateTimeOffset.UtcNow },
+                cancellationToken: ct));
+            if (claimed is null) return NoContent();
+
+            using var document = JsonDocument.Parse(claimed.Payload);
+            return Ok(new NewsBatchClaimedResponse
+            {
+                Id = claimed.Id,
+                CollectionRunId = claimed.CollectionRunId,
+                Topic = claimed.Topic,
+                Articles = document.RootElement.GetProperty("articles").Clone(),
+            });
+        }
+        finally
+        {
+            if (opened) await db.Database.CloseConnectionAsync();
+        }
+    }
+
+    /// <summary>
+    /// Records that the claimed batch is finished. Only the caller that claimed it may finish it: any other caller is
+    /// answered 409. A repeat by that same caller is answered 204 and changes nothing.
+    /// </summary>
+    [HttpPost("batches/{id:guid}/finish")]
+    public async Task<IActionResult> FinishBatch(Guid id, [FromBody] NewsBatchFinishRequest? body, CancellationToken ct)
+    {
+        if (body is null) return BadRequest("A finish is required.");
+        if (string.IsNullOrWhiteSpace(body.ClaimedBy)) return BadRequest("A finish needs claimedBy.");
+
+        try
+        {
+            var finished = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                update news.batches
+                set finished_at = {DateTimeOffset.UtcNow}
+                where id = {id} and claimed_by = {body.ClaimedBy} and finished_at is null
+                """, ct);
+            if (finished == 1) return NoContent();
+
+            var batch = await db.Batches.AsNoTracking()
+                .Where(b => b.Id == id)
+                .Select(b => new { b.ClaimedBy })
+                .FirstOrDefaultAsync(ct);
+            if (batch is null) return NotFound(UnknownBatch(id));
+            if (batch.ClaimedBy != body.ClaimedBy)
+                return Conflict($"Batch {id} is not claimed by {body.ClaimedBy}, so that caller cannot finish it.");
+            return NoContent();
+        }
+        catch (Exception ex) when (Refusal(ex) is { } refusal)
+        {
+            return refusal;
+        }
+    }
+
+    /// <summary>
     /// The refusal for a constraint the schema enforces, or null when the exception is not one: a database fault
     /// the caller should see as a 500.
     /// </summary>
@@ -346,6 +454,33 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
 
     private const string CountsRequired = "The run's counts are required.";
 
+    /// <summary>The batch payload is written in the wire shape the aggregator sent: camelCase, as the Web defaults write it.</summary>
+    private static readonly JsonSerializerOptions BatchJson = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// The claim: one statement. The subquery locks the oldest unclaimed, unfinished batch with FOR UPDATE SKIP LOCKED, so a
+    /// row another claim holds is passed over, and the outer update sets the claim on the row it locked.
+    /// </summary>
+    public const string ClaimBatchSql = """
+        UPDATE news.batches
+           SET claimed_at = @claimedAt,
+               claimed_by = @claimedBy
+         WHERE id = (
+               SELECT id
+                 FROM news.batches
+                WHERE claimed_at IS NULL
+                  AND finished_at IS NULL
+                ORDER BY received_at, id
+                  FOR UPDATE SKIP LOCKED
+                LIMIT 1)
+        RETURNING id,
+                  collection_run_id AS CollectionRunId,
+                  topic AS Topic,
+                  CAST(payload AS text) AS Payload;
+        """;
+
+    private static string UnknownBatch(Guid id) => $"Batch {id} does not exist.";
+
     private static string UnknownRun(Guid id) => $"Collection run {id} does not exist.";
 
     private static string UnknownArticle(Guid id) => $"Discovered article {id} does not exist.";
@@ -370,6 +505,23 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
         if (string.IsNullOrWhiteSpace(feed.Url)) return "A feed needs a url.";
         if (feed.Kind is null || !NewsFeedKinds.All.Contains(feed.Kind)) return "A feed's kind is rss, atom or search.";
         if (feed.AllowArticleType && feed.Kind == NewsFeedKinds.Search) return "A search feed never allows Article types.";
+        return null;
+    }
+
+    /// <summary>What is wrong with a batch, or null when it may be queued.</summary>
+    public static string? ValidateBatch(NewsBatchQueueRequest batch)
+    {
+        if (batch.CollectionRunId == Guid.Empty) return "A batch needs its collectionRunId.";
+        if (string.IsNullOrWhiteSpace(batch.Topic)) return "A batch needs its topic.";
+        if (batch.Articles is null || batch.Articles.Count == 0) return "A batch needs at least one article.";
+        foreach (var article in batch.Articles)
+        {
+            if (string.IsNullOrWhiteSpace(article.Url)) return "Every article needs its url.";
+            if (string.IsNullOrWhiteSpace(article.AggregatorArticleId)) return "Every article needs its aggregatorArticleId.";
+            if (article.Source.ValueKind != JsonValueKind.Object) return "Every article needs its source, as an object.";
+        }
+        if (batch.Articles.GroupBy(a => a.AggregatorArticleId).Any(g => g.Count() > 1))
+            return "The batch names one article more than once.";
         return null;
     }
 

@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using GeekRepository.Controllers.News;
 using GeekRepository.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,6 +11,12 @@ namespace GeekBackend.Tests.News;
 /// </summary>
 public class NewsBatchSchemaParityTests
 {
+    private static readonly string[] BatchesTable = ["batches"];
+    private static readonly string[] KeyColumn = ["id"];
+
+    /// <summary>The unique pair, as the one "a,b" entry the tests compare.</summary>
+    private static readonly string[] UniquePair = ["collection_run_id,topic"];
+
     private static string Sql => Regex.Replace(
         File.ReadAllText(Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0119_news_batch_queue.sql"))),
@@ -23,7 +30,7 @@ public class NewsBatchSchemaParityTests
     public void The_script_creates_exactly_the_batches_table_in_the_news_schema()
     {
         var tables = Regex.Matches(Sql, @"CREATE TABLE IF NOT EXISTS news\.(\w+)").Select(m => m.Groups[1].Value).ToArray();
-        Assert.Equal(new[] { "batches" }, tables);
+        Assert.Equal(BatchesTable, tables);
     }
 
     [Fact]
@@ -61,7 +68,7 @@ public class NewsBatchSchemaParityTests
         using var db = NewContext();
         var key = db.Model.FindEntityType(typeof(NewsBatchRow))!.FindPrimaryKey();
         Assert.NotNull(key);
-        Assert.Equal(new[] { "id" }, key!.Properties.Select(p => p.GetColumnName()));
+        Assert.Equal(KeyColumn, key!.Properties.Select(p => p.GetColumnName()));
         Assert.Matches(@"(?m)^ {4}id\s+uuid\s+PRIMARY KEY", TableBody());
     }
 
@@ -73,12 +80,12 @@ public class NewsBatchSchemaParityTests
             .Where(i => i.IsUnique)
             .Select(i => string.Join(",", i.Properties.Select(p => p.GetColumnName())))
             .ToArray();
-        Assert.Equal(new[] { "collection_run_id,topic" }, modelUnique);
+        Assert.Equal(UniquePair, modelUnique);
 
         var scriptUnique = Regex.Matches(TableBody(), @"UNIQUE \(([^)]*)\)")
             .Select(m => string.Join(",", m.Groups[1].Value.Split(',', StringSplitOptions.TrimEntries)))
             .ToArray();
-        Assert.Equal(new[] { "collection_run_id,topic" }, scriptUnique);
+        Assert.Equal(UniquePair, scriptUnique);
     }
 
     [Theory]
@@ -94,6 +101,19 @@ public class NewsBatchSchemaParityTests
         Assert.Matches(
             @"CREATE INDEX IF NOT EXISTS ix_batches_unclaimed\s+ON news\.batches \(received_at, id\)\s+WHERE claimed_at IS NULL AND finished_at IS NULL;",
             Sql);
+    }
+
+    [Fact]
+    public void The_claim_takes_the_oldest_unclaimed_unfinished_batch_and_locks_it_so_two_claims_never_share_one()
+    {
+        var claim = NewsController.ClaimBatchSql;
+        Assert.Contains("UPDATE news.batches", claim, StringComparison.Ordinal);
+        Assert.Contains("claimed_at IS NULL", claim, StringComparison.Ordinal);
+        Assert.Contains("finished_at IS NULL", claim, StringComparison.Ordinal);
+        Assert.Contains("ORDER BY received_at, id", claim, StringComparison.Ordinal);
+        Assert.Contains("FOR UPDATE SKIP LOCKED", claim, StringComparison.Ordinal);
+        Assert.Contains("LIMIT 1", claim, StringComparison.Ordinal);
+        Assert.Contains("RETURNING", claim, StringComparison.Ordinal);
     }
 
     private static string TableBody()

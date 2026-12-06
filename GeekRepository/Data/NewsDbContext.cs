@@ -127,6 +127,15 @@ public sealed class NewsBatchRow
     public DateTimeOffset? FinishedAt { get; set; }
 }
 
+/// <summary>The batch as the claim statement returns it: the row read raw, its payload as text.</summary>
+public sealed class NewsBatchClaimRow
+{
+    public Guid Id { get; set; }
+    public Guid CollectionRunId { get; set; }
+    public string Topic { get; set; } = "";
+    public string Payload { get; set; } = "";
+}
+
 /// <summary>
 /// The news schema, owned by GeekRepository. The aggregator's discovery and delivery state, served through
 /// repo/news/* to GeekAPI's api/news proxy. The aggregator never reaches Postgres itself.

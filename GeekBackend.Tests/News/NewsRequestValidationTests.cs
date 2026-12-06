@@ -1,3 +1,4 @@
+using System.Text.Json;
 using GeekRepository.Controllers.News;
 using GeekRepository.Data;
 
@@ -62,6 +63,72 @@ public class NewsRequestValidationTests
         var noUrl = Feed();
         noUrl.Url = "";
         Assert.Equal("A feed needs a url.", NewsController.ValidateFeed(noUrl));
+    }
+
+    private static NewsBatchQueueRequest Batch(params NewsBatchArticleRequest[] articles) => new()
+    {
+        CollectionRunId = Guid.Parse("9a4b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"),
+        Topic = "ai",
+        Articles = articles.ToList(),
+    };
+
+    private static NewsBatchArticleRequest Article(string aggregatorArticleId = "6f1c0d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f") => new()
+    {
+        Url = "https://example.com/ai/story",
+        AggregatorArticleId = aggregatorArticleId,
+        Source = JsonSerializer.Deserialize<JsonElement>("""{"schemaType":"NewsArticle","headline":"A headline"}"""),
+    };
+
+    [Fact]
+    public void A_complete_batch_is_accepted()
+    {
+        Assert.Null(NewsController.ValidateBatch(Batch(Article())));
+    }
+
+    [Fact]
+    public void A_batch_needs_its_collection_run_topic_and_at_least_one_article()
+    {
+        var noRun = Batch(Article());
+        noRun.CollectionRunId = Guid.Empty;
+        Assert.Equal("A batch needs its collectionRunId.", NewsController.ValidateBatch(noRun));
+
+        var noTopic = Batch(Article());
+        noTopic.Topic = " ";
+        Assert.Equal("A batch needs its topic.", NewsController.ValidateBatch(noTopic));
+
+        Assert.Equal("A batch needs at least one article.", NewsController.ValidateBatch(Batch()));
+
+        var noList = Batch(Article());
+        noList.Articles = null;
+        Assert.Equal("A batch needs at least one article.", NewsController.ValidateBatch(noList));
+    }
+
+    [Fact]
+    public void Every_article_needs_its_url_its_aggregator_id_and_a_source_object()
+    {
+        var noUrl = Article();
+        noUrl.Url = "";
+        Assert.Equal("Every article needs its url.", NewsController.ValidateBatch(Batch(noUrl)));
+
+        var noId = Article();
+        noId.AggregatorArticleId = null;
+        Assert.Equal("Every article needs its aggregatorArticleId.", NewsController.ValidateBatch(Batch(noId)));
+
+        var notObject = Article();
+        notObject.Source = JsonSerializer.Deserialize<JsonElement>("\"NewsArticle\"");
+        Assert.Equal("Every article needs its source, as an object.", NewsController.ValidateBatch(Batch(notObject)));
+
+        var absent = Article();
+        absent.Source = default;
+        Assert.Equal("Every article needs its source, as an object.", NewsController.ValidateBatch(Batch(absent)));
+    }
+
+    [Fact]
+    public void A_batch_names_each_article_once()
+    {
+        var first = Article("6f1c0d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f");
+        var again = Article("6f1c0d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f");
+        Assert.Equal("The batch names one article more than once.", NewsController.ValidateBatch(Batch(first, again)));
     }
 
     [Fact]
