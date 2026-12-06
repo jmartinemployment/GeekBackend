@@ -261,6 +261,10 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
         if (body.Count == 0) return NoContent();
         if (body.Any(d => string.IsNullOrWhiteSpace(d.Consumer))) return BadRequest("Every delivery needs its consumer.");
         if (body.Any(d => d.Status is null)) return BadRequest("Every delivery needs its status.");
+        // One article is recorded once per consumer. A batch that repeats a pair would be refused by the key anyway, but the
+        // change tracker would meet the repeat first and fail without a reason the caller can read.
+        if (body.GroupBy(d => (d.ArticleId, d.Consumer)).Any(g => g.Count() > 1))
+            return Conflict("The batch records one article more than once for the same consumer.");
 
         try
         {
