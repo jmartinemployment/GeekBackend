@@ -40,6 +40,7 @@ public sealed class PostSchedulingTests
         private readonly List<(Guid Post, string PlatformMediaId)> _prepared = [];
 
         public string? ClaimRefusal { get; set; }
+        public string? FinishRefusal { get; set; }
         public string? ListRefusal { get; set; }
         public List<Post> Stale { get; } = [];
 
@@ -135,8 +136,9 @@ public sealed class PostSchedulingTests
         {
             lock (_gate)
             {
+                if (FinishRefusal is { } code) return Task.FromResult(Result<Post>.Failure("GeekRepository did not answer.", code));
                 _finished.Add((heldPostId, command));
-                var finished = _rows[heldPostId].Post with { Status = command.Status };
+                var finished = _rows[heldPostId].Post with { Status = command.Status, PlatformPostId = command.PlatformPostId, ErrorMessage = command.Error };
                 _rows[heldPostId] = _rows[heldPostId] with { Post = finished };
                 return Task.FromResult(Result<Post>.Success(finished));
             }
@@ -204,7 +206,7 @@ public sealed class PostSchedulingTests
 
     private sealed record Built(
         PublishSchedule Schedule, Scheduler Scheduler, Posts Store, RepurposingMediaTests.Heard Heard, FakeTimeProvider Clock, Stops Stops, StagingCalls Staging,
-        Workspaces Workspaces);
+        Workspaces Workspaces, PostSendWork Sender);
 
     private static PostForSending Row(string network, string postType, string accountPlatform, DateTimeOffset at, string accountStatus = SocialAccountStatuses.Connected, DateTimeOffset? preparedAt = null)
     {
@@ -233,20 +235,154 @@ public sealed class PostSchedulingTests
             .BuildServiceProvider();
         var scopes = services.GetRequiredService<IServiceScopeFactory>();
         var lookup = new PostPublishers(publishers);
+        var sender = new PostSendWork(scopes, lookup, NullLogger<PostSendWork>.Instance);
         IScheduledWork[] works =
         [
-            new PostSendWork(scopes, lookup, NullLogger<PostSendWork>.Instance),
+            sender,
             new ReelPrepareWork(scopes, lookup, NullLogger<ReelPrepareWork>.Instance),
         ];
         // No start delay: from .NET 10 a hosted service's ExecuteAsync begins on a pool thread, so a test could not know when the delay
         // was set. That the delay is the worker's sweep delay is the registration's to show.
         var scheduler = new Scheduler(works, new SchedulerSettings(TimeSpan.Zero), clock, stops, NullLogger<Scheduler>.Instance);
-        return new Built(new PublishSchedule(scheduler, lookup), scheduler, store, heard, clock, stops, staging, workspaces);
+        return new Built(new PublishSchedule(scheduler, lookup), scheduler, store, heard, clock, stops, staging, workspaces, sender);
     }
 
     private static List<(Guid Post, string Status)> Told(RepurposingMediaTests.Heard heard)
     {
         lock (heard.Posts) return heard.Posts.ToList();
+    }
+
+    [Fact]
+    public async Task A_release_sends_the_post_once_now_records_the_outcome_and_tells_the_screen_as_a_timer_does()
+    {
+        var linkedIn = new Publisher(SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost);
+        var built = Build(linkedIn);
+        var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
+        built.Store.Put(row);
+
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
+
+        Assert.Equal((PostStatuses.Published, "urn:li:share:1", (string?)null), (released.Value!.Status, released.Value.PlatformPostId, released.Value.ErrorMessage));
+        var claim = Assert.Single(built.Store.Claims).Command;
+        Assert.Equal((Time, PublishTimes.HoldSeconds), (claim.ScheduledFor, claim.ClaimSeconds));
+        var (post, finish) = Assert.Single(built.Store.Finished);
+        Assert.Equal((row.Post.Id, claim.ClaimId, PostStatuses.Published, "urn:li:share:1", (string?)null), (post, finish.ClaimId, finish.Status, finish.PlatformPostId, finish.Error));
+        Assert.Equal([row.Post.Id], linkedIn.Published);
+        Assert.Equal([(row.Post.Id, PostStatuses.Publishing), (row.Post.Id, PostStatuses.Published)], Told(built.Heard));
+    }
+
+    [Fact]
+    public async Task A_release_sends_before_the_posts_time_and_the_time_passing_sends_nothing_more()
+    {
+        var linkedIn = new Publisher(SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost);
+        var built = Build(linkedIn);
+        var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
+        built.Store.Put(row);
+
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
+        Assert.Equal(PostStatuses.Published, released.Value!.Status);
+        Assert.True(built.Clock.GetUtcNow() < Time);
+
+        built.Clock.Advance(Time - Noon);
+        await built.Scheduler.IdleAsync();
+        Assert.Equal(1, built.Store.CallCount("claim"));
+        Assert.Single(linkedIn.Published);
+    }
+
+    [Fact]
+    public async Task A_second_release_of_a_post_already_sent_is_a_conflict_and_sends_nothing()
+    {
+        var linkedIn = new Publisher(SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost);
+        var built = Build(linkedIn);
+        var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
+        built.Store.Put(row);
+        Assert.True((await built.Sender.ReleaseAsync(row.Post, default)).IsSuccess);
+
+        // The second caller read the post before the first finished, so it still holds it as scheduled.
+        var second = await built.Sender.ReleaseAsync(row.Post, default);
+
+        Assert.Equal(StoreFailureCodes.Conflict, second.ErrorCode);
+        Assert.Single(linkedIn.Published);
+        Assert.Single(built.Store.Finished);
+        Assert.Equal(PostStatuses.Published, built.Store.Row(row.Post.Id).Status);
+    }
+
+    [Fact]
+    public async Task A_reel_not_ready_at_release_is_failed_with_its_reason_and_the_draft_scheduled_again_is_sent_by_its_next_release()
+    {
+        var answers = new Queue<PublishOutcome>(
+        [
+            PublishOutcome.Failed("Instagram had not finished preparing the Reel: its status was IN_PROGRESS. Nothing was published."),
+            PublishOutcome.Done("17900000000000009"),
+        ]);
+        var reels = new Publisher(SocialAccountPlatforms.Instagram, PostTypes.ShortVideo) { Publish = _ => Task.FromResult(answers.Dequeue()) };
+        var built = Build(reels);
+        var notReady = Row(PostPlatforms.Instagram, PostTypes.ShortVideo, SocialAccountPlatforms.Instagram, Time);
+        built.Store.Put(notReady);
+
+        var failed = await built.Sender.ReleaseAsync(notReady.Post, default);
+
+        Assert.Equal(
+            (PostStatuses.Failed, "Instagram had not finished preparing the Reel: its status was IN_PROGRESS. Nothing was published."),
+            (failed.Value!.Status, failed.Value.ErrorMessage));
+        Assert.Equal(PostStatuses.Failed, built.Store.Row(notReady.Post.Id).Status);
+
+        // A failed post is not released again; its draft is scheduled again, as a failed post always is, and that post is released.
+        var again = Row(PostPlatforms.Instagram, PostTypes.ShortVideo, SocialAccountPlatforms.Instagram, Time);
+        built.Store.Put(again);
+        var sent = await built.Sender.ReleaseAsync(again.Post, default);
+        Assert.Equal((PostStatuses.Published, "17900000000000009"), (sent.Value!.Status, sent.Value.PlatformPostId));
+        Assert.Equal([notReady.Post.Id, again.Post.Id], reels.Published);
+    }
+
+    [Fact]
+    public async Task A_demo_release_ends_not_sent_reaches_no_publisher_and_its_file_goes_to_the_staging_rule()
+    {
+        var shorts = new Publisher(SocialAccountPlatforms.YouTube, PostTypes.ShortVideo);
+        var built = Build(shorts);
+        built.Workspaces.Demo = true;
+        var row = Row(PostPlatforms.YouTube, PostTypes.ShortVideo, SocialAccountPlatforms.YouTube, Time);
+        built.Store.Put(row);
+
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
+
+        Assert.Equal((PostStatuses.NotSent, (string?)null, (string?)null), (released.Value!.Status, released.Value.PlatformPostId, released.Value.ErrorMessage));
+        Assert.Empty(shorts.Published);
+        Assert.Equal([(row.Post.Id, PostStatuses.Publishing), (row.Post.Id, PostStatuses.NotSent)], Told(built.Heard));
+        Assert.Equal([(Workspace, row.Post.MediaId!.Value)], built.Staging.Asked);
+    }
+
+    [Fact]
+    public async Task A_release_whose_claim_the_store_cannot_answer_is_unavailable_and_sends_nothing()
+    {
+        var linkedIn = new Publisher(SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost);
+        var built = Build(linkedIn);
+        var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
+        built.Store.Put(row);
+        built.Store.ClaimRefusal = StoreFailureCodes.StoreUnavailable;
+
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
+
+        Assert.Equal(StoreFailureCodes.StoreUnavailable, released.ErrorCode);
+        Assert.Empty(linkedIn.Published);
+        Assert.Equal(PostStatuses.Scheduled, built.Store.Row(row.Post.Id).Status);
+    }
+
+    [Fact]
+    public async Task A_release_whose_outcome_cannot_be_written_is_unavailable_and_the_post_stays_publishing_for_its_hold()
+    {
+        var linkedIn = new Publisher(SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost);
+        var built = Build(linkedIn);
+        var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
+        built.Store.Put(row);
+        built.Store.FinishRefusal = StoreFailureCodes.StoreUnavailable;
+
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
+
+        Assert.Equal(StoreFailureCodes.StoreUnavailable, released.ErrorCode);
+        Assert.Single(linkedIn.Published);
+        Assert.Empty(built.Store.Finished);
+        Assert.Equal(PostStatuses.Publishing, built.Store.Row(row.Post.Id).Status);
     }
 
     [Fact]

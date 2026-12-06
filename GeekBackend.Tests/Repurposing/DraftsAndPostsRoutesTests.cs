@@ -136,8 +136,28 @@ public class DraftsAndPostsRoutesTests
             return Task.FromResult(Result<Post>.Success(post));
         }
 
-        public Task<Result<Post>> GetAsync(Guid workspaceId, Guid postId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<Post>> GetAsync(Guid workspaceId, Guid postId, CancellationToken ct = default)
+        {
+            var post = Stored.SingleOrDefault(p => p.WorkspaceId == workspaceId && p.Id == postId);
+            return Task.FromResult(post is null
+                ? Result<Post>.Failure("No post has that id.", StoreFailureCodes.NotFound)
+                : Result<Post>.Success(post));
+        }
+
         public Task<Result<IReadOnlyList<Post>>> ListAsync(Guid workspaceId, string? status, int limit, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    /// <summary>The release the route hands to the sender: what it was asked, and the answer it gives.</summary>
+    private sealed class Release : IPostRelease
+    {
+        public List<Post> Released { get; } = [];
+        public Result<Post>? Answer { get; set; }
+
+        public Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct)
+        {
+            Released.Add(post);
+            return Task.FromResult(Answer ?? Result<Post>.Success(post with { Status = PostStatuses.Published, PlatformPostId = "urn:li:share:9" }));
+        }
     }
 
     /// <summary>What the routes asked of the publishing schedule.</summary>
@@ -152,6 +172,75 @@ public class DraftsAndPostsRoutesTests
         public void Watch(SenderPost post) => Watched.Add(post);
 
         public void Forget(Guid postId) => Forgotten.Add(postId);
+    }
+
+    private static Post StoredPost(string status = PostStatuses.Scheduled, Guid? workspace = null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return new Post(
+            Guid.NewGuid(), workspace ?? WorkspaceId, null, PostPlatforms.LinkedIn, PostTypes.AuthorityPost, null, "A post.", null, null, null,
+            status, now.AddHours(3), null, null, now, now, Guid.NewGuid());
+    }
+
+    [Fact]
+    public async Task A_release_sends_the_scheduled_post_now_and_answers_what_the_send_left_it()
+    {
+        var posts = new Posts();
+        var post = StoredPost();
+        posts.Stored.Add(post);
+        var release = new Release();
+
+        var answer = Assert.IsType<OkObjectResult>(await PostRoutes(new OneDraft(Carousel()), posts, release: release).Release(post.Id, default));
+
+        Assert.Equal(new PostsController.ReleaseAnswer(PostStatuses.Published, "urn:li:share:9", null), answer.Value);
+        Assert.Equal(post.Id, Assert.Single(release.Released).Id);
+    }
+
+    [Theory]
+    [InlineData(PostStatuses.Publishing)]
+    [InlineData(PostStatuses.Published)]
+    [InlineData(PostStatuses.Failed)]
+    [InlineData(PostStatuses.NotSent)]
+    public async Task A_release_of_a_post_that_is_not_scheduled_is_409_and_sends_nothing(string status)
+    {
+        var posts = new Posts();
+        var post = StoredPost(status);
+        posts.Stored.Add(post);
+        var release = new Release();
+
+        var refused = await PostRoutes(new OneDraft(Carousel()), posts, release: release).Release(post.Id, default);
+
+        Assert.Equal(409, StatusOf(refused));
+        Assert.Empty(release.Released);
+    }
+
+    [Fact]
+    public async Task A_release_of_an_unknown_or_another_workspaces_post_is_404_and_sends_nothing()
+    {
+        var posts = new Posts();
+        var foreign = StoredPost(workspace: Guid.NewGuid());
+        posts.Stored.Add(foreign);
+        var release = new Release();
+        var routes = PostRoutes(new OneDraft(Carousel()), posts, release: release);
+
+        Assert.Equal(404, StatusOf(await routes.Release(Guid.NewGuid(), default)));
+        Assert.Equal(404, StatusOf(await routes.Release(foreign.Id, default)));
+        Assert.Empty(release.Released);
+    }
+
+    [Theory]
+    [InlineData(StoreFailureCodes.Conflict, 409)]
+    [InlineData(StoreFailureCodes.StoreUnavailable, 503)]
+    public async Task A_release_the_sender_refuses_is_answered_with_its_reason_and_code(string code, int status)
+    {
+        var posts = new Posts();
+        var post = StoredPost();
+        posts.Stored.Add(post);
+        var release = new Release { Answer = Result<Post>.Failure("The post is publishing, not scheduled.", code) };
+
+        var refused = await PostRoutes(new OneDraft(Carousel()), posts, release: release).Release(post.Id, default);
+
+        Assert.Equal((status, "The post is publishing, not scheduled."), (StatusOf(refused), ErrorOf(refused)));
     }
 
     private static ControllerContext SignedIn() => new()
@@ -172,8 +261,10 @@ public class DraftsAndPostsRoutesTests
     }
 
     private static PostsController PostRoutes(
-        OneDraft drafts, Posts? posts = null, Publishing? publishing = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null) =>
-        new(new OneWorkspace(), drafts, posts ?? new Posts(), publishing ?? new Publishing(), heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls())
+        OneDraft drafts, Posts? posts = null, Publishing? publishing = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null,
+        Release? release = null) =>
+        new(new OneWorkspace(), drafts, posts ?? new Posts(), publishing ?? new Publishing(), heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls(),
+            release ?? new Release())
         {
             ControllerContext = SignedIn(),
         };

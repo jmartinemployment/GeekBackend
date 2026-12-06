@@ -46,6 +46,20 @@ public interface IPublishSchedule
     void Forget(Guid heldPostId);
 }
 
+/// <summary>
+/// A person's release of a scheduled post: it is sent now, through the same claim, send and finish a timer would run, and answers the
+/// post as the send left it.
+/// </summary>
+public interface IPostRelease
+{
+    /// <summary>
+    /// Sends the post now and answers it published, failed or not sent (a demo post). A post no longer scheduled is a conflict, and
+    /// sends nothing: the claim takes only a scheduled post. A send whose outcome cannot be written is a failure, and the post stays
+    /// publishing until its hold lapses, as a timer's does.
+    /// </summary>
+    Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct);
+}
+
 /// <summary>The publishing schedule's times, fixed by the plan.</summary>
 public static class PublishTimes
 {
@@ -130,7 +144,7 @@ public sealed class PublishSchedule(IScheduler scheduler, PostPublishers publish
 /// that cannot be read fails the post with why. Every change is told to the screen, and a published or not sent post's file is put to
 /// the staging rule.
 /// </summary>
-public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers publishers, ILogger<PostSendWork> logger) : IScheduledWork
+public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers publishers, ILogger<PostSendWork> logger) : IScheduledWork, IPostRelease
 {
     public const string KindName = "post-send";
 
@@ -203,6 +217,32 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
     }
 
     /// <summary>
+    /// A release: the claim a timer takes, with the post's own time, which the caller has just read, so the claim takes only the post as
+    /// it is; then held, run and finished as a timer's is, with no late check, since a release is not a time. The claim is the only
+    /// thing the caller's read is trusted for: a post that moved on since, or a second release, is a conflict and sends nothing. Once
+    /// claimed the send runs to its outcome whoever asked for it, so the claim is always finished.
+    /// </summary>
+    public async Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct)
+    {
+        var claim = await ClaimAsync(new ScheduledItem(KindName, post.Id, post.ScheduledFor), ct).ConfigureAwait(false);
+        if (claim.Left is { } left) return Result<Post>.Failure(left, StoreFailureCodes.Conflict);
+        if (claim.Error is { } error) return Result<Post>.Failure(error, StoreFailureCodes.StoreUnavailable);
+        if (claim.Claimed is not ClaimedPost held)
+            return Result<Post>.Failure("The post could not be claimed for its release.", StoreFailureCodes.StoreUnavailable);
+
+        await using (held.ConfigureAwait(false))
+        {
+            var outcome = await held.RunAsync(CancellationToken.None).ConfigureAwait(false);
+            await held.FinishAsync(outcome, CancellationToken.None).ConfigureAwait(false);
+            return held.Finished is { } finished
+                ? Result<Post>.Success(finished)
+                : Result<Post>.Failure(
+                    "The send's outcome could not be written, so the post stays publishing until its hold lapses. Nothing else was written.",
+                    StoreFailureCodes.StoreUnavailable);
+        }
+    }
+
+    /// <summary>
     /// A post this sender holds. Its run decides whether it is a demo post, and its finish writes that; the scheduler calls the two once
     /// each, in that order.
     /// </summary>
@@ -216,6 +256,9 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
         ILogger logger) : IClaimedItem
     {
         private bool _notSent;
+
+        /// <summary>The post as its finish wrote it; null until the finish is written.</summary>
+        public Post? Finished { get; private set; }
 
         public async Task<ScheduledOutcome> RunAsync(CancellationToken ct)
         {
@@ -266,6 +309,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
                 return;
             }
 
+            Finished = finished.Value;
             if (notSent) logger.LogInformation("Post {PostId} is the demo account's: its time came and it was not sent.", post.Id);
             else if (outcome.Done) logger.LogInformation("Post {PostId} was published as {PlatformPostId}.", post.Id, outcome.Result);
             else logger.LogWarning("Post {PostId} failed: {Error}", post.Id, outcome.Error);

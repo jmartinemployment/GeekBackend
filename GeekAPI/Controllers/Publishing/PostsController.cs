@@ -29,8 +29,12 @@ public sealed class PostsController(
     IPostStore posts,
     IPublishSchedule publishing,
     IPublishingNotifier notifier,
-    IMediaStaging staging) : ControllerBase
+    IMediaStaging staging,
+    IPostRelease release) : ControllerBase
 {
+    /// <summary>A released post as the send left it: its status, the network's id when it was published, and why when it was not.</summary>
+    public sealed record ReleaseAnswer(string Status, string? PlatformPostId, string? Error);
+
     /// <summary>
     /// A YouTube Short's three answers as the form sends them. Each is nullable so a missing answer is refused with its question, never
     /// read as false or as a privacy.
@@ -128,5 +132,27 @@ public sealed class PostsController(
         }
 
         return Answer(this, deleted);
+    }
+
+    /// <summary>
+    /// Sends a scheduled post now, through its account, and answers 200 with what the send left it: published (with the network's id),
+    /// failed (with why; a Reel or image the network has not finished preparing is failed too, and is released again), or not sent (a
+    /// demo workspace's post). The post is the caller's workspace's own: another workspace's, or an unknown one, is 404. A post that is
+    /// not scheduled (being sent, sent, failed) is 409 and nothing is sent, so a second release never sends twice.
+    /// </summary>
+    [HttpPost("{postId:guid}/release")]
+    public async Task<IActionResult> Release(Guid postId, CancellationToken ct)
+    {
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+        var read = await posts.GetAsync(workspace!.Id, postId, ct);
+        if (!read.IsSuccess) return Failure(this, read.Error, read.ErrorCode);
+        if (read.Value!.Status != PostStatuses.Scheduled)
+            return Failure(this, $"The post is {read.Value.Status}, not scheduled, so nothing was sent.", StoreFailureCodes.Conflict);
+
+        var sent = await release.ReleaseAsync(read.Value, ct);
+        return sent.IsSuccess
+            ? Ok(new ReleaseAnswer(sent.Value!.Status, sent.Value.PlatformPostId, sent.Value.ErrorMessage))
+            : Failure(this, sent.Error, sent.ErrorCode);
     }
 }

@@ -29,7 +29,9 @@ public static class PublishingSendingRegistration
         services.AddSingleton<IPostPublisher, FacebookGraphicPublisher>();
         services.AddSingleton<IPostPublisher, InstagramGraphicPublisher>();
         services.AddSingleton<PostPublishers>();
-        services.AddSingleton<IScheduledWork, PostSendWork>();
+        services.AddSingleton<PostSendWork>();
+        services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<PostSendWork>());
+        services.AddSingleton<IPostRelease>(sp => sp.GetRequiredService<PostSendWork>());
         services.AddSingleton<IScheduledWork, ReelPrepareWork>();
         services.AddSingleton<IPublishSchedule, PublishSchedule>();
         return services;
