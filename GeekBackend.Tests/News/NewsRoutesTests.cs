@@ -1,6 +1,7 @@
 using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.News;
@@ -54,7 +55,9 @@ public class NewsRoutesTests
     public void The_proxy_declares_exactly_the_contract_routes_under_api_news()
     {
         Assert.Equal("api/news", RootOf(typeof(NewsProxyController)));
-        Assert.Equal(Contract.OrderBy(r => r, StringComparer.Ordinal), Declared(typeof(NewsProxyController)).OrderBy(r => r, StringComparer.Ordinal));
+        Assert.Equal(
+            Contract.Concat(BatchRoutes).OrderBy(r => r, StringComparer.Ordinal),
+            Declared(typeof(NewsProxyController)).OrderBy(r => r, StringComparer.Ordinal));
     }
 
     [Fact]
@@ -71,6 +74,13 @@ public class NewsRoutesTests
         Assert.Equal("geek-news-aggregator", NewsProxyController.Caller);
     }
 
+    [Fact]
+    public void The_crawler_is_a_caller_of_its_own_and_is_named_geek_crawler_news()
+    {
+        Assert.Equal("geek-crawler-news", NewsProxyController.CrawlerCaller);
+        Assert.NotEqual(NewsProxyController.Caller, NewsProxyController.CrawlerCaller);
+    }
+
     [Theory]
     [InlineData("POST", "/api/news/feeds")]
     [InlineData("GET", "/api/news/feeds/enabled")]
@@ -79,6 +89,9 @@ public class NewsRoutesTests
     [InlineData("POST", "/api/news/articles/3f2c0a6e-1b7d-4c1e-9a55-0c3d2e8f1a10/verified")]
     [InlineData("GET", "/api/news/verified")]
     [InlineData("POST", "/api/news/deliveries")]
+    [InlineData("POST", "/api/news/batches")]
+    [InlineData("POST", "/api/news/batches/claim")]
+    [InlineData("POST", "/api/news/batches/3f2c0a6e-1b7d-4c1e-9a55-0c3d2e8f1a10/finish")]
     public void The_contract_paths_match_a_declared_route_under_their_verb(string verb, string path)
     {
         // Routing matches a request by verb and path, so a route declared under another verb would not match here.
@@ -167,9 +180,169 @@ public class NewsRoutesTests
         Assert.Empty(recorder.Calls);
     }
 
+    private static readonly Guid BatchId = Guid.Parse("3f2c0a6e-1b7d-4c1e-9a55-0c3d2e8f1a10");
+
+    private const string CollectionRunId = "9a4b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d";
+
+    /// <summary>A batch as the aggregator sends it: two articles, each with its url, aggregatorArticleId and source.</summary>
+    private const string QueuedBatch =
+        """{"collectionRunId":"9a4b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d","topic":"ai","articles":[""" +
+        """{"url":"https://example.com/ai/one","aggregatorArticleId":"6f1c0d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f","source":{"schemaType":"NewsArticle","headline":"One"}},""" +
+        """{"url":"https://example.com/ai/two","aggregatorArticleId":"7a2d1e3f-4b5c-4d6e-9f70-8b9c0d1e2f3a","source":{"schemaType":"NewsArticle","headline":"Two"}}]}""";
+
+    private static readonly string[] QueuedArticleIds =
+        ["6f1c0d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f", "7a2d1e3f-4b5c-4d6e-9f70-8b9c0d1e2f3a"];
+
+    [Theory]
+    [InlineData("geek-crawler-news")]
+    [InlineData("geek-crawler")]
+    [InlineData("")]
+    public async Task Only_the_news_aggregator_queues_a_batch(string caller)
+    {
+        var recorder = new Recorder(HttpStatusCode.OK);
+        var context = caller.Length == 0 ? new DefaultHttpContext() : Caller(caller);
+
+        await NewProxy(recorder, context, QueuedBatch).QueueBatch(CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
+        Assert.Empty(recorder.Calls);
+    }
+
+    [Theory]
+    [InlineData("geek-news-aggregator")]
+    [InlineData("geek-receptionist")]
+    [InlineData("")]
+    public async Task Only_the_crawler_claims_and_finishes_a_batch(string caller)
+    {
+        var recorder = new Recorder(HttpStatusCode.NoContent);
+        var claimContext = caller.Length == 0 ? new DefaultHttpContext() : Caller(caller);
+        var finishContext = caller.Length == 0 ? new DefaultHttpContext() : Caller(caller);
+
+        await NewProxy(recorder, claimContext, """{"claimedBy":"crawl-1"}""").ClaimBatch(CancellationToken.None);
+        await NewProxy(recorder, finishContext, """{"claimedBy":"crawl-1"}""").FinishBatch(BatchId, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, claimContext.Response.StatusCode);
+        Assert.Equal(StatusCodes.Status403Forbidden, finishContext.Response.StatusCode);
+        Assert.Empty(recorder.Calls);
+    }
+
+    [Fact]
+    public async Task The_crawler_claims_a_batch_and_finishes_it_through_the_store_routes()
+    {
+        var recorder = new Recorder(HttpStatusCode.NoContent);
+        var claimed = Caller("geek-crawler-news");
+        var finished = Caller("geek-crawler-news");
+
+        await NewProxy(recorder, claimed, """{"claimedBy":"crawl-1"}""").ClaimBatch(CancellationToken.None);
+        await NewProxy(recorder, finished, """{"claimedBy":"crawl-1"}""").FinishBatch(BatchId, CancellationToken.None);
+
+        Assert.Equal(
+            new[] { "POST /repo/news/batches/claim", $"POST /repo/news/batches/{BatchId}/finish" },
+            recorder.Calls.Select(c => $"{c.Method} {c.PathAndQuery}"));
+        Assert.Equal("""{"claimedBy":"crawl-1"}""", recorder.Calls[0].Body);
+        Assert.Equal(StatusCodes.Status204NoContent, claimed.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_finish_the_store_refuses_is_passed_back_with_its_status()
+    {
+        var recorder = new Recorder(HttpStatusCode.Conflict);
+        var context = Caller("geek-crawler-news");
+
+        await NewProxy(recorder, context, """{"claimedBy":"crawl-2"}""").FinishBatch(BatchId, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status409Conflict, context.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_queued_batch_is_forwarded_unchanged_and_answered_202_with_each_article_accepted_under_the_batch()
+    {
+        var queued = Guid.Parse("c0ffee00-0000-4000-8000-000000000001");
+        var recorder = new Recorder(HttpStatusCode.OK, $$"""{"batchId":"{{queued}}","accepted":true}""");
+        var context = Caller("geek-news-aggregator");
+
+        await NewProxy(recorder, context, QueuedBatch).QueueBatch(CancellationToken.None);
+
+        var forwarded = recorder.Calls.Single();
+        Assert.Equal("POST /repo/news/batches", $"{forwarded.Method} {forwarded.PathAndQuery}");
+        Assert.Equal(QueuedBatch, forwarded.Body);
+
+        Assert.Equal(StatusCodes.Status202Accepted, context.Response.StatusCode);
+        var answer = await ReadAnswer(context);
+        Assert.Equal(CollectionRunId, answer.GetProperty("newsBatchId").GetString());
+        Assert.Equal(
+            QueuedArticleIds,
+            answer.GetProperty("accepted").EnumerateArray().Select(a => a.GetProperty("aggregatorArticleId").GetString()));
+        Assert.All(
+            answer.GetProperty("accepted").EnumerateArray(),
+            a => Assert.Equal(queued.ToString("D"), a.GetProperty("runId").GetString()));
+        Assert.Empty(answer.GetProperty("duplicates").EnumerateArray());
+        Assert.Empty(answer.GetProperty("rejected").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task A_batch_already_queued_is_answered_202_with_its_articles_as_duplicates_under_the_queued_batch()
+    {
+        var queued = Guid.Parse("c0ffee00-0000-4000-8000-000000000002");
+        var recorder = new Recorder(HttpStatusCode.OK, $$"""{"batchId":"{{queued}}","accepted":false}""");
+        var context = Caller("geek-news-aggregator");
+
+        await NewProxy(recorder, context, QueuedBatch).QueueBatch(CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status202Accepted, context.Response.StatusCode);
+        var answer = await ReadAnswer(context);
+        Assert.Empty(answer.GetProperty("accepted").EnumerateArray());
+        Assert.Equal(2, answer.GetProperty("duplicates").GetArrayLength());
+        Assert.All(
+            answer.GetProperty("duplicates").EnumerateArray(),
+            d => Assert.Equal(queued.ToString("D"), d.GetProperty("runId").GetString()));
+    }
+
+    [Fact]
+    public async Task A_batch_the_store_refuses_is_answered_with_the_store_refusal_and_is_not_queued()
+    {
+        const string refusal = "\"A batch needs its topic.\"";
+        var recorder = new Recorder(HttpStatusCode.BadRequest, refusal);
+        var context = Caller("geek-news-aggregator");
+
+        await NewProxy(recorder, context, QueuedBatch).QueueBatch(CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+        Assert.Equal(refusal, await ReadText(context));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("""{"topic":"ai","articles":[{"aggregatorArticleId":"6f1c0d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f"}]}""")]
+    [InlineData("""{"collectionRunId":"9a4b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d","topic":"ai","articles":[{"url":"https://example.com"}]}""")]
+    [InlineData("""{"collectionRunId":"9a4b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d","topic":"ai","articles":[]}""")]
+    public async Task A_batch_the_proxy_cannot_answer_for_is_refused_before_the_store_is_called(string body)
+    {
+        var recorder = new Recorder(HttpStatusCode.OK);
+        var context = Caller("geek-news-aggregator");
+
+        await NewProxy(recorder, context, body).QueueBatch(CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+        Assert.Empty(recorder.Calls);
+        var error = JsonDocument.Parse(await ReadText(context)).RootElement;
+        Assert.Equal("invalid_request", error.GetProperty("code").GetString());
+    }
+
+    private static async Task<JsonElement> ReadAnswer(DefaultHttpContext context) =>
+        JsonDocument.Parse(await ReadText(context)).RootElement.Clone();
+
+    private static async Task<string> ReadText(DefaultHttpContext context)
+    {
+        context.Response.Body.Seek(0, SeekOrigin.Begin);
+        using var reader = new StreamReader(context.Response.Body, leaveOpen: true);
+        return await reader.ReadToEndAsync();
+    }
+
     private sealed record Call(HttpMethod Method, string PathAndQuery, string? Body, string? ContentType);
 
-    private sealed class Recorder(HttpStatusCode status) : HttpMessageHandler
+    private sealed class Recorder(HttpStatusCode status, string? responseBody = null) : HttpMessageHandler
     {
         public List<Call> Calls { get; } = [];
 
@@ -177,7 +350,10 @@ public class NewsRoutesTests
         {
             var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
             Calls.Add(new Call(request.Method, request.RequestUri!.PathAndQuery, body, request.Content?.Headers.ContentType?.MediaType));
-            return new HttpResponseMessage(status);
+            var response = new HttpResponseMessage(status);
+            if (responseBody is not null)
+                response.Content = new StringContent(responseBody, Encoding.UTF8, "application/json");
+            return response;
         }
     }
 
@@ -189,6 +365,8 @@ public class NewsRoutesTests
 
     private static NewsProxyController NewProxy(Recorder recorder, HttpContext context, string? body = null)
     {
+        // DefaultHttpContext discards the response body unless one is set, and the answers are read back from it.
+        context.Response.Body = new MemoryStream();
         if (body is not null)
         {
             var bytes = Encoding.UTF8.GetBytes(body);

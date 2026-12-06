@@ -187,9 +187,10 @@ GEEK_API_REPOSITORY_SIGNING_KEY="base64 PKCS#8, on GeekAPI only"
 GEEK_API_PUBLIC_KEY="base64 SubjectPublicKeyInfo, on GeekRepository only"
 
 # Callers of GeekAPI: one X-API-Key per caller (ApiCallerKeys)
-GEEK_API_CALLERS="geekatyourspot,geek-crawler,geek-crawler-rag,geek-receptionist,geek-reports,geek-news-aggregator"
+GEEK_API_CALLERS="geekatyourspot,geek-crawler,geek-crawler-rag,geek-receptionist,geek-reports,geek-news-aggregator,geek-crawler-news"
 GEEK_API_KEY_GEEK_CRAWLER_RAG="one key per listed caller, GEEK_API_KEY_<NAME>"
-# geek-news-aggregator opens only the api/news store (GEEK_API_KEY_GEEK_NEWS_AGGREGATOR)
+# geek-news-aggregator opens only the api/news store (GEEK_API_KEY_GEEK_NEWS_AGGREGATOR): it queues batches
+# geek-crawler-news claims and finishes them, and nothing else (GEEK_API_KEY_GEEK_CRAWLER_NEWS)
 # GEEK_BACKEND_API_KEY is the legacy shared key: accepted as "legacy", with a warning on every use, until it is removed
 CORS_ORIGINS="https://www.geekatyourspot.com,http://127.0.0.1"
 
