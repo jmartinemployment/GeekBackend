@@ -860,11 +860,55 @@ public sealed class StoreSchemaParityTests
         Assert.Equal(Sorted(PostStatuses.Deletable), Quoted(delete.Groups[1].Value));
 
         var references = Repository("Workspaces", "MediaReferenceRepository.cs");
-        var holding = Regex.Match(references, @"FROM geek_publishing\.posts\s+WHERE workspace_id = @workspaceId\s+AND media_id = @mediaId\s+AND status IN \(([^)]*)\)\)");
-        var done = Regex.Match(references, @"WHERE p\.draft_id = d\.id\s+AND p\.status IN \(([^)]*)\)");
-        Assert.True(holding.Success && done.Success, "MediaReferenceRepository's state lists are gone.");
-        Assert.Equal(Sorted(PostStatuses.HoldingMedia), Quoted(holding.Groups[1].Value));
+        Assert.Contains("p.status = ANY (@done::text[])", references, StringComparison.Ordinal);
+        Assert.Contains("done = DoneStatuses", references, StringComparison.Ordinal);
         // A draft's file is let go once one of its posts is past needing it: every state but those holding media and those under way.
-        Assert.Equal(Sorted(PostStatuses.All.Except(PostStatuses.HoldingMedia).Except(PostStatuses.UnderWay)), Quoted(done.Groups[1].Value));
+        Assert.Equal(Sorted(PostStatuses.All.Except(PostStatuses.HoldingMedia).Except(PostStatuses.UnderWay)), Sorted(MediaReferenceRepository.DoneStatuses));
+    }
+
+    // ----- What still needs a staged file -----
+
+    /// <summary>The tables the reasons query reads, by the alias it gives each.</summary>
+    private static readonly Dictionary<string, (string Schema, string Table)> UseAliases = new(StringComparer.Ordinal)
+    {
+        ["r"] = ("content_creator", "agent_runs"),
+        ["d"] = ("content_creator", "agent_run_drafts"),
+        ["p"] = ("geek_publishing", "posts"),
+    };
+
+    private static string[] Aliases(string select) => Sorted(Regex.Matches(select, @"\bAS\s+([A-Z]\w*)").Select(m => m.Groups[1].Value));
+
+    [Fact]
+    public void What_still_needs_a_staged_file_is_read_from_columns_its_tables_have_into_row_properties_of_the_same_name()
+    {
+        var uses = ConstantOf(typeof(MediaReferenceRepository), "UsesSql");
+        foreach (Match column in Regex.Matches(uses, @"\b([rdp])\.(\w+)"))
+        {
+            var (schema, table) = UseAliases[column.Groups[1].Value];
+            Assert.True(TableColumns(schema, table).Contains(column.Groups[2].Value), $"{schema}.{table} has no column {column.Groups[2].Value}.");
+        }
+
+        var selects = uses.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(3, selects.Length);
+        Assert.Equal(Properties(NestedRow(typeof(MediaReferenceRepository), "RunRow")), Aliases(selects[0]));
+        Assert.Equal(Properties(NestedRow(typeof(MediaReferenceRepository), "DraftRow")), Aliases(selects[1]));
+        Assert.Equal(Properties(NestedRow(typeof(MediaReferenceRepository), "PostRow")), Aliases(selects[2]));
+
+        var staged = ConstantOf(typeof(MediaReferenceRepository), "StagedSql");
+        var media = MediaColumns("content_creator.media");
+        foreach (var (column, _) in SelectList(staged)) Assert.True(media.ContainsKey(column), $"content_creator.media has no column {column}.");
+        Assert.Equal(Properties(NestedRow(typeof(MediaReferenceRepository), "StagedRow")), Aliases(staged));
+    }
+
+    [Fact]
+    public void Whether_a_staged_file_is_still_needed_is_decided_in_one_place_and_never_by_a_state_written_into_the_query()
+    {
+        var uses = ConstantOf(typeof(MediaReferenceRepository), "UsesSql");
+
+        Assert.DoesNotMatch(@"'\w+'", uses);
+        Assert.DoesNotMatch(@"\bstatus\s+IN\b", uses);
+        Assert.Equal(
+            Sorted(AgentRunStatuses.All.Except([AgentRunStatuses.Completed, AgentRunStatuses.Failed])),
+            Sorted(AgentRunStatuses.Unfinished));
     }
 }

@@ -242,6 +242,9 @@ public sealed class RepurposingMediaTests
                 ? Result<MediaReference>.Success(new MediaReference(mediaId, referenced, Used: true))
                 : Result<MediaReference>.Failure("The store is down.", failure));
         }
+
+        public Task<Result<IReadOnlyList<StagedMediaUse>>> ListStagedUsesAsync(Guid workspaceId, CancellationToken ct = default) =>
+            throw new NotSupportedException("These tests never list the staged files.");
     }
 
     /// <summary>The media server as GeekAPI sees it: a list it answers or a failure, and every delete it was asked for.</summary>

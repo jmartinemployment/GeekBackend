@@ -7,6 +7,7 @@ using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using Microsoft.AspNetCore.Http;
@@ -242,6 +243,9 @@ public sealed class MediaLibraryTests
     private sealed class Throwing : IMediaReferenceStore
     {
         public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default) =>
+            throw new HttpRequestException("The connection was reset.");
+
+        public Task<Result<IReadOnlyList<StagedMediaUse>>> ListStagedUsesAsync(Guid workspaceId, CancellationToken ct = default) =>
             throw new HttpRequestException("The connection was reset.");
     }
 
@@ -692,6 +696,33 @@ public sealed class MediaLibraryTests
     public async Task An_unsaved_list_the_store_cannot_read_is_its_failure_never_an_empty_list()
     {
         var answer = await Media(new StagedFiles { ListRefusal = StoreFailureCodes.StoreUnavailable }).Routes.Unsaved(CancellationToken.None);
+
+        Assert.Equal((StatusCodes.Status503ServiceUnavailable, StoreFailureCodes.StoreUnavailable), Refusal(answer));
+    }
+
+    [Fact]
+    public async Task The_staged_list_says_what_still_needs_each_file_of_the_signed_in_workspace()
+    {
+        var rig = Media();
+        var post = new MediaPostUse(Guid.NewGuid(), PostPlatforms.LinkedIn, "carousel_pdf", PostStatuses.Scheduled, new DateTimeOffset(2027, 5, 1, 9, 0, 0, TimeSpan.Zero));
+        var deck = new StagedMediaUse(Guid.NewGuid(), "Documents/Spring.pdf", Used: true, [], [], [post]);
+        var talk = new StagedMediaUse(Guid.NewGuid(), LibraryName: null, Used: false, [], [], []);
+        rig.Needed.Staged.AddRange([deck, talk]);
+
+        var answer = await rig.Routes.Staged(CancellationToken.None);
+
+        var view = Assert.IsType<MultiAgentMediaController.StagedView>(Assert.IsType<OkObjectResult>(answer).Value);
+        Assert.Equal([deck, talk], view.Media);
+        Assert.Equal([Workspace], rig.Needed.StagedAskedFor);
+    }
+
+    [Fact]
+    public async Task A_staged_list_the_store_cannot_read_is_its_failure_never_an_empty_list()
+    {
+        var rig = Media();
+        rig.Needed.Failure = StoreFailureCodes.StoreUnavailable;
+
+        var answer = await rig.Routes.Staged(CancellationToken.None);
 
         Assert.Equal((StatusCodes.Status503ServiceUnavailable, StoreFailureCodes.StoreUnavailable), Refusal(answer));
     }

@@ -56,6 +56,9 @@ public sealed class MultiAgentMediaController(
 
     public sealed record UnsavedView(IReadOnlyList<UnsavedMedia> Media);
 
+    /// <summary>Every file on staging that GeekAPI recorded, newest first, with its library name and what still needs it.</summary>
+    public sealed record StagedView(IReadOnlyList<StagedMediaUse> Media);
+
     /// <summary>The file's path inside the library, relative to its location.</summary>
     public sealed record SavedRequest(string? LibraryName);
 
@@ -138,6 +141,22 @@ public sealed class MultiAgentMediaController(
                 fetch.Address.AbsoluteUri, fetch.ExpiresAt);
         }).ToList();
         return Ok(new UnsavedView(files));
+    }
+
+    /// <summary>
+    /// Why each file is still on staging: whether it is in the Media Library, whether any run, draft or post has used it, and each run that
+    /// has not finished, draft not yet published and post not yet published that still needs it. The staging rule decides by the same
+    /// answer, so a file listed with nothing needing it, saved and used, is one the rule clears at its next event.
+    /// </summary>
+    [HttpGet("staged")]
+    public async Task<IActionResult> Staged(CancellationToken ct)
+    {
+        if (!settings.Configured) return Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        var (workspace, refusal) = await WorkspaceAsync(ct);
+        if (refusal is not null) return refusal;
+
+        var uses = await references.ListStagedUsesAsync(workspace!.Id, ct);
+        return uses.IsSuccess ? Ok(new StagedView(uses.Value!)) : Failure(uses.Error, uses.ErrorCode);
     }
 
     /// <summary>

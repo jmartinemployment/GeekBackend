@@ -307,6 +307,7 @@ public sealed class StoreValidationTests
     {
         await AssertInvalid(References().IsMediaReferencedAsync(Workspace, Guid.Empty));
         await AssertInvalid(References().IsMediaReferencedAsync(Guid.Empty, Media));
+        await AssertInvalid(References().ListStagedUsesAsync(Guid.Empty));
     }
 
     // ----- Step logs -----

@@ -407,6 +407,19 @@ internal sealed class NeededFiles(params Guid[] needed) : IMediaReferenceStore
             ? Result<MediaReference>.Success(new MediaReference(mediaId, isNeeded, isNeeded || Used.Contains(mediaId)))
             : Result<MediaReference>.Failure("The store is down.", Failure));
     }
+
+    /// <summary>What the staged list answers, as a test sets it, and the workspaces it was asked for.</summary>
+    public List<StagedMediaUse> Staged { get; } = [];
+
+    public List<Guid> StagedAskedFor { get; } = [];
+
+    public Task<Result<IReadOnlyList<StagedMediaUse>>> ListStagedUsesAsync(Guid workspaceId, CancellationToken ct = default)
+    {
+        StagedAskedFor.Add(workspaceId);
+        return Task.FromResult(Failure is null
+            ? Result<IReadOnlyList<StagedMediaUse>>.Success(Staged.ToList())
+            : Result<IReadOnlyList<StagedMediaUse>>.Failure("The store is down.", Failure));
+    }
 }
 
 /// <summary>
