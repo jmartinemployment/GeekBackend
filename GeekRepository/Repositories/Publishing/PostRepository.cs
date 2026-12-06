@@ -128,6 +128,18 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
                 return Conflict<Post>($"The account must be connected again: {account.StatusReason}");
             if (SocialAccountPlatforms.Network(account.Platform) != command.Platform)
                 return Invalid<Post>($"A {command.Platform} post is not sent through a {account.Platform} account.");
+
+            // A failed send is not sent again until its cause is fixed. Deleting the failed post is the step that says it was fixed.
+            var lastFailure = await conn.QueryFirstOrDefaultAsync<string>(new CommandDefinition("""
+                SELECT error_message
+                  FROM geek_publishing.posts
+                 WHERE workspace_id = @workspaceId AND draft_id = @DraftId AND account_id = @AccountId AND status = 'failed'
+                 ORDER BY scheduled_for DESC
+                 LIMIT 1;
+                """, new { workspaceId, command.DraftId, command.AccountId }, tx, cancellationToken: ct));
+            if (lastFailure is not null)
+                return Conflict<Post>($"This draft's last send to that account failed: {lastFailure} Fix the cause, delete the failed post, and then schedule again.");
+
             var scheduledFor = command.ScheduledFor.ToUniversalTime();
             if (!account.Renewable && Utc(account.AccessExpiresAt) is { } accessEnds && scheduledFor >= accessEnds)
                 return Invalid<Post>(
