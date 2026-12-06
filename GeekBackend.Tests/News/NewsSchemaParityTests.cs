@@ -14,6 +14,9 @@ public class NewsSchemaParityTests
     private static readonly string[] AggregatorTables =
         ["article_deliveries", "collection_run_feeds", "collection_runs", "discovered_articles", "feeds"];
 
+    /// <summary>The batch queue (0119) is a sixth table in the same schema. NewsBatchSchemaParityTests reads its script.</summary>
+    private static readonly string[] ModelTables = [.. AggregatorTables, "batches"];
+
     private static string Sql => Regex.Replace(
         File.ReadAllText(Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0118_news_schema.sql"))),
@@ -40,13 +43,15 @@ public class NewsSchemaParityTests
     }
 
     [Fact]
-    public void The_model_maps_exactly_the_five_tables_in_the_news_schema()
+    public void The_model_maps_exactly_the_five_aggregator_tables_and_the_batch_queue()
     {
         using var db = NewContext();
         var entities = db.Model.GetEntityTypes().ToList();
-        Assert.Equal(5, entities.Count);
+        Assert.Equal(ModelTables.Length, entities.Count);
         Assert.All(entities, e => Assert.Equal("news", e.GetSchema()));
-        Assert.Equal(AggregatorTables, entities.Select(e => e.GetTableName()!).OrderBy(t => t, StringComparer.Ordinal));
+        Assert.Equal(
+            ModelTables.OrderBy(t => t, StringComparer.Ordinal),
+            entities.Select(e => e.GetTableName()!).OrderBy(t => t, StringComparer.Ordinal));
     }
 
     [Theory]

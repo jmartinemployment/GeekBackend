@@ -114,14 +114,28 @@ public sealed class NewsArticleDeliveryRow
     public string? Error { get; set; }
 }
 
+/// <summary>One queued batch of a collection run's articles for a topic. Payload is the batch as received, as jsonb.</summary>
+public sealed class NewsBatchRow
+{
+    public Guid Id { get; set; }
+    public Guid CollectionRunId { get; set; }
+    public string Topic { get; set; } = "";
+    public string Payload { get; set; } = "";
+    public DateTimeOffset ReceivedAt { get; set; }
+    public DateTimeOffset? ClaimedAt { get; set; }
+    public string? ClaimedBy { get; set; }
+    public DateTimeOffset? FinishedAt { get; set; }
+}
+
 /// <summary>
 /// The news schema, owned by GeekRepository. The aggregator's discovery and delivery state, served through
 /// repo/news/* to GeekAPI's api/news proxy. The aggregator never reaches Postgres itself.
 /// </summary>
 /// <remarks>
-/// No EF migrations and no MigrationsHistoryTable: the schema is created by Migrations/Sql/0118_news_schema.sql
-/// through SqlMigrationRunner, the same way geek_gtm and geek_visitors are. Every column is the snake_case of its
-/// property, applied once below, so the script and the model are read against each other by NewsSchemaParityTests.
+/// No EF migrations and no MigrationsHistoryTable: the schema is created by Migrations/Sql/0118_news_schema.sql and
+/// 0119_news_batch_queue.sql through SqlMigrationRunner, the same way geek_gtm and geek_visitors are. Every column is the
+/// snake_case of its property, applied once below, so each script and the model are read against each other by the
+/// NewsSchemaParityTests and NewsBatchSchemaParityTests.
 /// </remarks>
 public sealed class NewsDbContext(DbContextOptions<NewsDbContext> options) : DbContext(options)
 {
@@ -132,6 +146,7 @@ public sealed class NewsDbContext(DbContextOptions<NewsDbContext> options) : DbC
     public DbSet<NewsCollectionRunFeedRow> CollectionRunFeeds => Set<NewsCollectionRunFeedRow>();
     public DbSet<NewsDiscoveredArticleRow> DiscoveredArticles => Set<NewsDiscoveredArticleRow>();
     public DbSet<NewsArticleDeliveryRow> ArticleDeliveries => Set<NewsArticleDeliveryRow>();
+    public DbSet<NewsBatchRow> Batches => Set<NewsBatchRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -171,6 +186,14 @@ public sealed class NewsDbContext(DbContextOptions<NewsDbContext> options) : DbC
         {
             e.ToTable("article_deliveries", Schema);
             e.HasKey(x => new { x.ArticleId, x.Consumer });
+        });
+
+        modelBuilder.Entity<NewsBatchRow>(e =>
+        {
+            e.ToTable("batches", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.CollectionRunId, x.Topic }).IsUnique();
+            e.Property(x => x.Payload).HasColumnType("jsonb");
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
