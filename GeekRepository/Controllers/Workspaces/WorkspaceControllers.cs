@@ -45,7 +45,10 @@ public sealed class WorkspacesController(IWorkspaceStore workspaces) : Controlle
         ToAction(this, await workspaces.MarkDemoFilledAsync(workspaceId, ct));
 }
 
-/// <summary>repo/media: whether a file on the media server is still needed, asked before its clean-up deletes it.</summary>
+/// <summary>
+/// repo/media: whether a file on the media server is still needed, asked before its clean-up deletes it, and what still needs each staged
+/// file, for the Media Server page.
+/// </summary>
 [ApiController]
 [Route("repo/media")]
 [Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
@@ -56,5 +59,12 @@ public sealed class MediaReferencesController(IMediaReferenceStore media) : Cont
     {
         if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
         return ToAction(this, await media.IsMediaReferencedAsync(workspaceId, mediaId, ct));
+    }
+
+    [HttpGet("staged-uses")]
+    public async Task<IActionResult> StagedUses(CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await media.ListStagedUsesAsync(workspaceId, ct));
     }
 }

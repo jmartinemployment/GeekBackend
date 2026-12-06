@@ -271,6 +271,25 @@ public class HttpStoreClientsTests
     }
 
     [Fact]
+    public async Task What_still_needs_each_staged_file_is_asked_with_its_workspace_and_read_whole()
+    {
+        var run = new MediaRunUse(Guid.NewGuid(), AgentRunStatuses.InProgress);
+        var draft = new MediaDraftUse(Guid.NewGuid(), PostPlatforms.LinkedIn, "carousel_pdf", null, Done: false);
+        var post = new MediaPostUse(Guid.NewGuid(), PostPlatforms.LinkedIn, "carousel_pdf", PostStatuses.Scheduled, new DateTimeOffset(2027, 5, 1, 9, 0, 0, TimeSpan.Zero));
+        var use = new StagedMediaUse(Guid.NewGuid(), "Documents/Spring.pdf", Used: true, [run], [draft], [post]);
+        var rig = Build(_ => Json(new[] { use }));
+
+        var answer = await rig.Workspaces.ListStagedUsesAsync(Workspace);
+
+        var read = Assert.Single(answer.Value!);
+        Assert.Equal((use.MediaId, "Documents/Spring.pdf", true, true), (read.MediaId, read.LibraryName, read.Used, read.Needed));
+        Assert.Equal([run], read.Runs);
+        Assert.Equal([draft], read.Drafts);
+        Assert.Equal([post], read.Posts);
+        Assert.Equal([(HttpMethod.Get, "/repo/media/staged-uses", (string?)Workspace.ToString())], rig.Handler.Requests);
+    }
+
+    [Fact]
     public async Task The_media_librarys_calls_carry_the_workspace_and_the_start_pass_reads_every_workspaces_files_without_one()
     {
         var media = Guid.NewGuid();

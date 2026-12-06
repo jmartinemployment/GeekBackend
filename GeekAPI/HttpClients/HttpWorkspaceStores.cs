@@ -29,6 +29,9 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
     public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default) =>
         SendAsync<MediaReference>(workspaceId, HttpMethod.Get, $"repo/media/{mediaId}/referenced", null, ct);
 
+    public async Task<Result<IReadOnlyList<StagedMediaUse>>> ListStagedUsesAsync(Guid workspaceId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<StagedMediaUse>>(workspaceId, HttpMethod.Get, "repo/media/staged-uses", null, ct).ConfigureAwait(false));
+
     // ----- The Media Library's location -----
 
     Task<Result<MediaLibrary>> IMediaLibraryStore.GetAsync(Guid workspaceId, CancellationToken ct) =>

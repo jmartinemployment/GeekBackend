@@ -118,6 +118,9 @@ public static class AgentRunStatuses
 
     /// <summary>The states a worker may claim from. A held row whose lease has lapsed is claimable: its worker stopped.</summary>
     public static readonly IReadOnlyList<string> Claimable = [Queued, InProgress];
+
+    /// <summary>The states of a run that has not finished: it still needs its source and the clips it made.</summary>
+    public static readonly IReadOnlyList<string> Unfinished = [Queued, WaitingForVps, InProgress];
 }
 
 /// <summary>

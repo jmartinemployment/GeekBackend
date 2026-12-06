@@ -42,4 +42,11 @@ public interface IMediaReferenceStore
     /// cuts, or any draft or post holds it, whatever their state. Both are answered by one query.
     /// </summary>
     Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Every file still on the media server (recorded, and not deleted from staging), newest first, each with its library name and the
+    /// runs, drafts and posts that still need it, read by the same query and decided by the same rule as
+    /// <see cref="IsMediaReferencedAsync"/> (<see cref="StagedMediaUse.From"/>).
+    /// </summary>
+    Task<Result<IReadOnlyList<StagedMediaUse>>> ListStagedUsesAsync(Guid workspaceId, CancellationToken ct = default);
 }
