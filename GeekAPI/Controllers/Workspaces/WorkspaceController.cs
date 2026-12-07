@@ -91,6 +91,32 @@ public sealed class WorkspaceController(
         return library.IsSuccess ? Ok(ViewOf(library.Value!)) : Failure(this, library.Error, library.ErrorCode);
     }
 
+    /// <summary>
+    /// What is posted to each kind of account must be (Geek-Social-v2 plans/workflow-ready-to-test.md Step 2a, Phase E): the Ad's size,
+    /// format and logo, and the logo's own size and format; the workspace's own rule where it edited one, else the published default.
+    /// </summary>
+    [HttpGet("account-rules")]
+    public async Task<IActionResult> AccountRules([FromServices] IAccountRuleStore rules, CancellationToken ct)
+    {
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+        var listed = await rules.ListRulesAsync(workspace!.Id, ct);
+        return listed.IsSuccess ? Ok(listed.Value) : Failure(this, listed.Error, listed.ErrorCode);
+    }
+
+    /// <summary>Keeps the workspace's own rule for one kind of account, edited on the Accounts page; 400 for one that cannot be.</summary>
+    [HttpPut("account-rules/{accountKind}")]
+    public async Task<IActionResult> SetAccountRule(
+        string accountKind, [FromBody] GeekApplication.Models.Publishing.SetAccountRuleCommand? request, [FromServices] IAccountRuleStore rules, CancellationToken ct)
+    {
+        if (GeekApplication.Models.Publishing.AccountRuleLimits.Problem(accountKind, request) is { } problem)
+            return Failure(this, problem, StoreFailureCodes.InvalidRequest);
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+        var kept = await rules.SetRuleAsync(workspace!.Id, accountKind, request!, ct);
+        return kept.IsSuccess ? Ok(kept.Value) : Failure(this, kept.Error, kept.ErrorCode);
+    }
+
     /// <summary>The workspace's logos, white first: which stored file each colour is, its name and type. None chosen is an empty list.</summary>
     [HttpGet("logos")]
     public async Task<IActionResult> Logos([FromServices] IWorkspaceLogoStore logos, CancellationToken ct)

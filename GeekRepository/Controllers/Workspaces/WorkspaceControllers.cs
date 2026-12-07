@@ -15,7 +15,8 @@ namespace GeekRepository.Controllers.Workspaces;
 [ApiController]
 [Route("repo/workspaces")]
 [Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
-public sealed class WorkspacesController(IWorkspaceStore workspaces, IOperatorWorkspaces operators, IWorkspaceLogoStore logos) : ControllerBase
+public sealed class WorkspacesController(
+    IWorkspaceStore workspaces, IOperatorWorkspaces operators, IWorkspaceLogoStore logos, IAccountRuleStore rules) : ControllerBase
 {
     /// <summary>The operator's workspace (GeekOAuth's operator role), the most recently marked; 404 when there is none.</summary>
     [HttpGet("operator")]
@@ -26,6 +27,17 @@ public sealed class WorkspacesController(IWorkspaceStore workspaces, IOperatorWo
     [HttpPut("{workspaceId:guid}/operator")]
     public async Task<IActionResult> SetOperator(Guid workspaceId, [FromBody] SetOperatorCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "Whether the workspace is an operator's") : ToAction(this, await operators.SetOperatorAsync(workspaceId, command.Operator, ct));
+
+    /// <summary>The rule for every kind of account, as it holds for the workspace: its own, else the published default.</summary>
+    [HttpGet("{workspaceId:guid}/account-rules")]
+    public async Task<IActionResult> AccountRules(Guid workspaceId, CancellationToken ct) =>
+        ToAction(this, await rules.ListRulesAsync(workspaceId, ct));
+
+    /// <summary>Keeps the workspace's own rule for one kind of account; 400 for a rule that cannot be.</summary>
+    [HttpPut("{workspaceId:guid}/account-rules/{accountKind}")]
+    public async Task<IActionResult> SetAccountRule(
+        Guid workspaceId, string accountKind, [FromBody] GeekApplication.Models.Publishing.SetAccountRuleCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A rule") : ToAction(this, await rules.SetRuleAsync(workspaceId, accountKind, command, ct));
 
     /// <summary>The workspace's logos, white first.</summary>
     [HttpGet("{workspaceId:guid}/logos")]

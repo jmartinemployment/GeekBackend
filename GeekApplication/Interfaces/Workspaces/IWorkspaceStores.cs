@@ -31,6 +31,20 @@ public interface IWorkspaceStore
 }
 
 /// <summary>
+/// geek_publishing.account_rules: what is posted to each kind of account must be. The published defaults, with the workspace's own
+/// rule in place of a kind's default once it edits one.
+/// </summary>
+public interface IAccountRuleStore
+{
+    /// <summary>The rule for every kind of account, as it holds for this workspace.</summary>
+    Task<Result<IReadOnlyList<GeekApplication.Models.Publishing.AccountRule>>> ListRulesAsync(Guid workspaceId, CancellationToken ct = default);
+
+    /// <summary>Keeps the workspace's own rule for one kind; invalid_request for one <c>AccountRuleLimits</c> refuses.</summary>
+    Task<Result<GeekApplication.Models.Publishing.AccountRule>> SetRuleAsync(
+        Guid workspaceId, string accountKind, GeekApplication.Models.Publishing.SetAccountRuleCommand command, CancellationToken ct = default);
+}
+
+/// <summary>
 /// geek_workspaces.workspace_logos: which stored file is the workspace's white logo and which its black. Choosing replaces the colour's
 /// last one; the file itself stays on the media server and in the person's Media Library.
 /// </summary>
