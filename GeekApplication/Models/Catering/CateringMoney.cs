@@ -71,7 +71,8 @@ public sealed record CateringAccount(
     int? CreditLimitCents,
     bool TaxExempt,
     string? TaxCertificate,
-    DateOnly? TaxCertificateExpiresOn);
+    DateOnly? TaxCertificateExpiresOn,
+    string? AccountGoCustomerId = null);
 
 public sealed record UpdateCateringAccountCommand(
     string? Terms,

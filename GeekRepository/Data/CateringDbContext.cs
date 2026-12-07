@@ -6,7 +6,7 @@ namespace GeekRepository.Data;
 
 /// <summary>
 /// The geek_catering schema, served to GeekAPI through repo/catering/*.
-/// No EF migrations: Migrations/Sql/0103, 0104, 0106, 0107, 0108, and 0111 create it, like geek_crm.
+/// No EF migrations: Migrations/Sql/0103, 0104, 0106, 0107, 0108, 0111, 0112, and 0120 create it, like geek_crm.
 /// </summary>
 public sealed class CateringDbContext(DbContextOptions<CateringDbContext> options) : DbContext(options)
 {
@@ -32,6 +32,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringRecipeRow> Recipes => Set<CateringRecipeRow>();
     public DbSet<CateringPrepItemRow> PrepItems => Set<CateringPrepItemRow>();
     public DbSet<CateringDeliveryProofRow> DeliveryProofs => Set<CateringDeliveryProofRow>();
+    public DbSet<CateringAccountGoDocumentRow> AccountGoDocuments => Set<CateringAccountGoDocumentRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -57,6 +58,12 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.ToTable("accounts", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.LocationId);
+        });
+        modelBuilder.Entity<CateringAccountGoDocumentRow>(e =>
+        {
+            e.ToTable("account_go_documents", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.FulfillmentId, x.Kind, x.Revision }).IsUnique();
         });
         modelBuilder.Entity<CateringContactRow>(e =>
         {

@@ -62,6 +62,25 @@ public sealed class CateringLedgerController(ICateringLedgerStore store) : Contr
     [HttpGet("documents/{id:guid}")]
     public async Task<IActionResult> GetDocument(Guid id, CancellationToken ct) => ToAction(await store.GetDocumentAsync(id, ct));
 
+    [HttpPut("accounts/{id:guid}/account-go-customer")]
+    public async Task<IActionResult> LinkAccountGoCustomer(Guid id, [FromBody] LinkAccountGoCustomerCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A Geek Accounting customer id is required.");
+        return ToAction(await store.LinkAccountGoCustomerAsync(id, command, ct));
+    }
+
+    [HttpGet("jobs/{id:guid}/books-documents")]
+    public async Task<IActionResult> BooksDocuments(Guid id, CancellationToken ct) =>
+        ToAction(await store.ListBooksDocumentsAsync(id, ct));
+
+    [HttpPost("books-documents")]
+    public async Task<IActionResult> SaveBooksDocument([FromBody] SaveCateringBooksDocumentCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A Geek Accounting record is required.");
+        var result = await store.SaveBooksDocumentAsync(command, ct);
+        return result.IsSuccess ? Created($"/repo/catering/books-documents/{result.Value!.Id}", result.Value) : ToAction(result);
+    }
+
     private IActionResult ToAction<T>(Result<T> result)
     {
         if (result.IsSuccess) return Ok(result.Value);

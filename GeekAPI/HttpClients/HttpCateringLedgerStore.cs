@@ -45,6 +45,15 @@ public sealed class HttpCateringLedgerStore(HttpClient http, ILogger<HttpCaterin
     public Task<Result<CateringDocumentFile>> GetDocumentAsync(Guid id, CancellationToken ct = default) =>
         Send<CateringDocumentFile>(HttpMethod.Get, $"repo/catering/documents/{id}", null, ct);
 
+    public Task<Result<CateringAccount>> LinkAccountGoCustomerAsync(Guid accountId, LinkAccountGoCustomerCommand command, CancellationToken ct = default) =>
+        Send<CateringAccount>(HttpMethod.Put, $"repo/catering/accounts/{accountId}/account-go-customer", command, ct);
+
+    public Task<Result<IReadOnlyList<CateringBooksDocument>>> ListBooksDocumentsAsync(Guid fulfillmentId, CancellationToken ct = default) =>
+        SendList<CateringBooksDocument>(HttpMethod.Get, $"repo/catering/jobs/{fulfillmentId}/books-documents", null, ct);
+
+    public Task<Result<CateringBooksDocument>> SaveBooksDocumentAsync(SaveCateringBooksDocumentCommand command, CancellationToken ct = default) =>
+        Send<CateringBooksDocument>(HttpMethod.Post, "repo/catering/books-documents", command, ct);
+
     private async Task<Result<IReadOnlyList<T>>> SendList<T>(HttpMethod method, string path, object? body, CancellationToken ct)
     {
         var result = await Send<List<T>>(method, path, body, ct);
@@ -68,6 +77,7 @@ public sealed class HttpCateringLedgerStore(HttpClient http, ILogger<HttpCaterin
                 {
                     HttpStatusCode.NotFound => CateringFailureCodes.NotFound,
                     HttpStatusCode.BadRequest => CateringFailureCodes.InvalidRequest,
+                    HttpStatusCode.Conflict => CateringFailureCodes.Conflict,
                     _ => CateringFailureCodes.StoreUnavailable,
                 };
                 if (code == CateringFailureCodes.StoreUnavailable)

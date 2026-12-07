@@ -11,6 +11,19 @@ public sealed class CateringAccountRow
     public bool TaxExempt { get; set; }
     public string? TaxCertificate { get; set; }
     public DateOnly? TaxCertificateExpiresOn { get; set; }
+    public string? AccountGoCustomerId { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>An AccountGo record sent for one job revision (0120_geek_catering_account_go_links.sql).</summary>
+public sealed class CateringAccountGoDocumentRow
+{
+    public Guid Id { get; set; }
+    public Guid FulfillmentId { get; set; }
+    public int Revision { get; set; }
+    public string Kind { get; set; } = "";
+    public string AccountGoId { get; set; } = "";
+    public string? AccountGoNumber { get; set; }
     public DateTime CreatedAt { get; set; }
 }
 

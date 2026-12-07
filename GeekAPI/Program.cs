@@ -250,6 +250,15 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringProducti
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringProductionStore>>()));
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringDocumentIssuer>();
+// Geek Accounting (AccountGo), reached over its HTTP API. Unset ACCOUNTGO_API_URL leaves it disconnected; the routes then say so.
+Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
+builder.Services.AddSingleton(GeekAPI.HttpClients.AccountGoSettings.FromEnvironment());
+builder.Services.AddSingleton<GeekAPI.HttpClients.AccountGoSessionCache>();
+builder.Services.AddHttpClient<GeekApplication.Interfaces.Catering.IAccountGoBooks, GeekAPI.HttpClients.HttpAccountGoBooks>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+builder.Services.AddScoped<GeekAPI.Services.Catering.CateringBooksService>();
 // The voice AI behind the consent step: GeekAPI's configured default LLM provider (LlmProviders__DefaultProvider), no default.
 builder.Services.AddReceptionistRelay();
 
