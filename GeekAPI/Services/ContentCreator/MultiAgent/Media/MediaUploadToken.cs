@@ -44,7 +44,7 @@ public static class MediaUploadToken
 
     /// <summary>
     /// Every kind of file staging takes, each with its kind: videos, images (an ad is a PNG or JPEG) and PDFs. The media server's
-    /// <c>geek-social-vps/media/token.js</c> <c>CONTENT_TYPES</c> is this same list, and a test on each side holds it to these nine.
+    /// <c>geek-social-vps/media/token.js</c> <c>CONTENT_TYPES</c> is this same list, and a test on each side holds it to these ten.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> KindByContentType = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -56,6 +56,8 @@ public static class MediaUploadToken
         ["image/webp"] = MediaFileKinds.Image,
         ["image/avif"] = MediaFileKinds.Image,
         ["image/gif"] = MediaFileKinds.Image,
+        // A logo, kept in the Media Library's Logos folder (Geek-Social-v2 plans/workflow-ready-to-test.md Step 2a, Phase D).
+        ["image/svg+xml"] = MediaFileKinds.Image,
         ["application/pdf"] = MediaFileKinds.Pdf,
     };
 

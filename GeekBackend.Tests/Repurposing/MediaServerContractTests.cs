@@ -167,10 +167,11 @@ public sealed class MediaServerContractTests
     /// held there by <c>test/token.test.js</c>; a type added on one side and not the other is refused by the other.
     /// </summary>
     [Fact]
-    public void Staging_takes_the_nine_content_types_the_media_server_takes()
+    public void Staging_takes_the_ten_content_types_the_media_server_takes()
     {
+        // SVG is a logo's, kept in the Media Library's Logos folder (Geek-Social-v2 plans/workflow-ready-to-test.md Step 2a, Phase D).
         Assert.Equal(
-            ["application/pdf", "image/avif", "image/gif", "image/jpeg", "image/png", "image/webp", "video/mp4", "video/quicktime", "video/webm"],
+            ["application/pdf", "image/avif", "image/gif", "image/jpeg", "image/png", "image/svg+xml", "image/webp", "video/mp4", "video/quicktime", "video/webm"],
             MediaUploadToken.ContentTypes.Order(StringComparer.Ordinal));
         Assert.Equal(MediaUploadToken.ContentTypes.Order(StringComparer.Ordinal), MediaUploadToken.KindByContentType.Keys.Order(StringComparer.Ordinal));
         Assert.All(MediaUploadToken.KindByContentType, pair => Assert.Contains(pair.Value, MediaFileKinds.All));
