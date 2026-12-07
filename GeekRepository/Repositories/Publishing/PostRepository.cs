@@ -43,7 +43,8 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         youtube_privacy AS YouTubePrivacy,
         youtube_made_for_kids AS YouTubeMadeForKids,
         youtube_altered_content AS YouTubeAlteredContent,
-        link_url AS LinkUrl
+        link_url AS LinkUrl,
+        failure_kind AS FailureKind
         """;
 
     public async Task<Result<IReadOnlyList<Post>>> ListAsync(Guid workspaceId, string? status, int limit, CancellationToken ct = default)
@@ -129,16 +130,24 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
             if (SocialAccountPlatforms.Network(account.Platform) != command.Platform)
                 return Invalid<Post>($"A {command.Platform} post is not sent through a {account.Platform} account.");
 
-            // A failed send is not sent again until its cause is fixed. Deleting the failed post is the step that says it was fixed.
-            var lastFailure = await conn.QueryFirstOrDefaultAsync<string>(new CommandDefinition("""
-                SELECT error_message
+            // A failed send is not sent again until its cause is fixed. Deleting the failed post is the step that says it was fixed. A
+            // failure of a try-again kind (it missed its time, or the network was still processing) has no cause left to fix: scheduling
+            // the draft again replaces it, so the draft never has two posts to that account.
+            var failures = (await conn.QueryAsync<FailedSend>(new CommandDefinition("""
+                SELECT id AS Id, error_message AS ErrorMessage, failure_kind AS FailureKind
                   FROM geek_publishing.posts
                  WHERE workspace_id = @workspaceId AND draft_id = @DraftId AND account_id = @AccountId AND status = 'failed'
-                 ORDER BY scheduled_for DESC
-                 LIMIT 1;
-                """, new { workspaceId, command.DraftId, command.AccountId }, tx, cancellationToken: ct));
-            if (lastFailure is not null)
-                return Conflict<Post>($"This draft's last send to that account failed: {lastFailure} Fix the cause, delete the failed post, and then schedule again.");
+                 ORDER BY scheduled_for DESC;
+                """, new { workspaceId, command.DraftId, command.AccountId }, tx, cancellationToken: ct))).ToList();
+            if (failures.FirstOrDefault(f => !PostFailureKinds.IsTryAgain(f.FailureKind)) is { } blocking)
+                return Conflict<Post>($"This draft's last send to that account failed: {blocking.ErrorMessage} Fix the cause, delete the failed post, and then schedule again.");
+            if (failures.Count > 0)
+            {
+                await conn.ExecuteAsync(new CommandDefinition("""
+                    DELETE FROM geek_publishing.posts
+                     WHERE id = ANY(@Ids) AND status = 'failed';
+                    """, new { Ids = failures.Select(f => f.Id).ToArray() }, tx, cancellationToken: ct));
+            }
 
             var scheduledFor = command.ScheduledFor.ToUniversalTime();
             if (!account.Renewable && Utc(account.AccessExpiresAt) is { } accessEnds && scheduledFor >= accessEnds)
@@ -281,11 +290,19 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         public bool? YouTubeMadeForKids { get; init; }
         public bool? YouTubeAlteredContent { get; init; }
         public string? LinkUrl { get; init; }
+        public string? FailureKind { get; init; }
 
         public Post ToModel() => new(
             Id, WorkspaceId, DraftId, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags), Status,
             Utc(ScheduledFor), Utc(PublishedAt), ErrorMessage, Utc(CreatedAt), Utc(UpdatedAt), AccountId, PlatformMediaId, Utc(PreparedAt),
-            PlatformPostId, ClaimId, Utc(ClaimedUntil), YouTubePrivacy, YouTubeMadeForKids, YouTubeAlteredContent, LinkUrl);
+            PlatformPostId, ClaimId, Utc(ClaimedUntil), YouTubePrivacy, YouTubeMadeForKids, YouTubeAlteredContent, LinkUrl, FailureKind);
+    }
+
+    private sealed class FailedSend
+    {
+        public Guid Id { get; init; }
+        public string? ErrorMessage { get; init; }
+        public string? FailureKind { get; init; }
     }
 
     private sealed class DraftKind

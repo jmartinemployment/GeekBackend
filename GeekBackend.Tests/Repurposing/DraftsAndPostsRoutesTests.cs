@@ -153,7 +153,7 @@ public class DraftsAndPostsRoutesTests
         public List<Post> Released { get; } = [];
         public Result<Post>? Answer { get; set; }
 
-        public Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct)
+        public Task<Result<Post>> ReleaseAsync(Post post)
         {
             Released.Add(post);
             return Task.FromResult(Answer ?? Result<Post>.Success(post with { Status = PostStatuses.Published, PlatformPostId = "urn:li:share:9" }));
@@ -166,20 +166,24 @@ public class DraftsAndPostsRoutesTests
         public List<SenderPost> Watched { get; } = [];
         public List<Guid> Forgotten { get; } = [];
         public bool SendsAll { get; set; } = true;
+        public bool PreparesAll { get; set; }
 
         public bool Sends(string network, string postType) => SendsAll;
+
+        public bool NeedsPreparation(string network, string postType) => PreparesAll;
 
         public void Watch(SenderPost post) => Watched.Add(post);
 
         public void Forget(Guid postId) => Forgotten.Add(postId);
     }
 
-    private static Post StoredPost(string status = PostStatuses.Scheduled, Guid? workspace = null)
+    private static Post StoredPost(string status = PostStatuses.Scheduled, Guid? workspace = null, string? failureKind = null, DateTimeOffset? preparedAt = null)
     {
         var now = DateTimeOffset.UtcNow;
         return new Post(
             Guid.NewGuid(), workspace ?? WorkspaceId, null, PostPlatforms.LinkedIn, PostTypes.AuthorityPost, null, "A post.", null, null, null,
-            status, now.AddHours(3), null, null, now, now, Guid.NewGuid());
+            status, now.AddHours(3), null, status == PostStatuses.Failed ? "It failed." : null, now, now, Guid.NewGuid(),
+            PreparedAt: preparedAt, FailureKind: failureKind);
     }
 
     [Fact]
@@ -189,11 +193,65 @@ public class DraftsAndPostsRoutesTests
         var post = StoredPost();
         posts.Stored.Add(post);
         var release = new Release();
+        var publishing = new Publishing();
 
-        var answer = Assert.IsType<OkObjectResult>(await PostRoutes(new OneDraft(Carousel()), posts, release: release).Release(post.Id, default));
+        var answer = Assert.IsType<OkObjectResult>(await PostRoutes(new OneDraft(Carousel()), posts, publishing, release: release).Release(post.Id, default));
 
         Assert.Equal(new PostsController.ReleaseAnswer(PostStatuses.Published, "urn:li:share:9", null), answer.Value);
         Assert.Equal(post.Id, Assert.Single(release.Released).Id);
+        // Sent now, it is forgotten by the schedule: nothing fires at its old time.
+        Assert.Equal([post.Id], publishing.Forgotten);
+    }
+
+    [Theory]
+    [InlineData(PostFailureKinds.MissedTime)]
+    [InlineData(PostFailureKinds.StillProcessing)]
+    public async Task Send_now_takes_a_failed_post_of_a_try_again_kind(string kind)
+    {
+        var posts = new Posts();
+        var post = StoredPost(PostStatuses.Failed, failureKind: kind);
+        posts.Stored.Add(post);
+        var release = new Release();
+
+        Assert.IsType<OkObjectResult>(await PostRoutes(new OneDraft(Carousel()), posts, release: release).Release(post.Id, default));
+        Assert.Equal(post.Id, Assert.Single(release.Released).Id);
+    }
+
+    [Theory]
+    [InlineData(PostFailureKinds.Rejected)]
+    [InlineData(PostFailureKinds.Other)]
+    public async Task Send_now_on_a_post_whose_failure_must_be_fixed_first_is_409_and_says_so(string kind)
+    {
+        var posts = new Posts();
+        var post = StoredPost(PostStatuses.Failed, failureKind: kind);
+        posts.Stored.Add(post);
+        var release = new Release();
+
+        var refused = await PostRoutes(new OneDraft(Carousel()), posts, release: release).Release(post.Id, default);
+
+        Assert.Equal(409, StatusOf(refused));
+        Assert.Contains("delete the failed post", ErrorOf(refused));
+        Assert.Empty(release.Released);
+    }
+
+    [Fact]
+    public async Task Send_now_on_a_reel_not_yet_prepared_is_409_and_sends_nothing_and_a_prepared_one_is_sent()
+    {
+        var posts = new Posts();
+        var unprepared = StoredPost();
+        var prepared = StoredPost(preparedAt: DateTimeOffset.UtcNow);
+        posts.Stored.AddRange([unprepared, prepared]);
+        var release = new Release();
+        var publishing = new Publishing { PreparesAll = true };
+        var routes = PostRoutes(new OneDraft(Carousel()), posts, publishing, release: release);
+
+        var refused = await routes.Release(unprepared.Id, default);
+        Assert.Equal(409, StatusOf(refused));
+        Assert.Contains("has not been prepared yet", ErrorOf(refused));
+        Assert.Empty(publishing.Forgotten);
+
+        Assert.IsType<OkObjectResult>(await routes.Release(prepared.Id, default));
+        Assert.Equal(prepared.Id, Assert.Single(release.Released).Id);
     }
 
     [Theory]
@@ -237,10 +295,12 @@ public class DraftsAndPostsRoutesTests
         var post = StoredPost();
         posts.Stored.Add(post);
         var release = new Release { Answer = Result<Post>.Failure("The post is publishing, not scheduled.", code) };
+        var publishing = new Publishing();
 
-        var refused = await PostRoutes(new OneDraft(Carousel()), posts, release: release).Release(post.Id, default);
+        var refused = await PostRoutes(new OneDraft(Carousel()), posts, publishing, release: release).Release(post.Id, default);
 
         Assert.Equal((status, "The post is publishing, not scheduled."), (StatusOf(refused), ErrorOf(refused)));
+        Assert.Empty(publishing.Forgotten);
     }
 
     private static ControllerContext SignedIn() => new()

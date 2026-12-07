@@ -36,7 +36,8 @@ public sealed record Post(
     string? YouTubePrivacy = null,
     bool? YouTubeMadeForKids = null,
     bool? YouTubeAlteredContent = null,
-    string? LinkUrl = null);
+    string? LinkUrl = null,
+    string? FailureKind = null);
 
 /// <summary>
 /// A new scheduled post, as Publishing writes it: the draft's content (its link with it) copied as it stood when it was read, the account
@@ -81,9 +82,11 @@ public sealed record SenderPost(
 
 /// <summary>
 /// A sender takes a scheduled post to send it, holding it for <see cref="ClaimSeconds"/>. Only the post still scheduled for
-/// <see cref="ScheduledFor"/> is taken, so a timer armed before the post was deleted takes nothing.
+/// <see cref="ScheduledFor"/> is taken, so a timer armed before the post was deleted takes nothing. <see cref="Again"/> is a person's
+/// Send now on a failed post: it also takes a failed post of a try-again kind (<see cref="PostFailureKinds.IsTryAgain"/>), at any
+/// time. A timer never asks for that.
 /// </summary>
-public sealed record ClaimPostCommand(string ClaimId, DateTimeOffset ScheduledFor, int ClaimSeconds);
+public sealed record ClaimPostCommand(string ClaimId, DateTimeOffset ScheduledFor, int ClaimSeconds, bool Again = false);
 
 /// <summary>A scheduled post read for preparing, only while it is still scheduled for <see cref="ScheduledFor"/>.</summary>
 public sealed record ReadScheduledPostCommand(DateTimeOffset ScheduledFor);
@@ -95,10 +98,11 @@ public sealed record PostForSending(Post Post, SocialAccountTokens Account);
 public sealed record PreparePostCommand(DateTimeOffset ScheduledFor, string PlatformMediaId);
 
 /// <summary>
-/// The sender's outcome: <c>published</c>, with the platform's id for the post; <c>failed</c>, with why; or <c>not_sent</c>, a demo
-/// post, with neither. Only the sender holding the post writes it.
+/// The sender's outcome: <c>published</c>, with the platform's id for the post; <c>failed</c>, with why in words and as a
+/// <see cref="PostFailureKinds"/> kind (<see cref="PostFailureKinds.Other"/> when none is given); or <c>not_sent</c>, a demo post, with
+/// neither. Only the sender holding the post writes it.
 /// </summary>
-public sealed record FinishPostCommand(string ClaimId, string Status, string? PlatformPostId, string? Error);
+public sealed record FinishPostCommand(string ClaimId, string Status, string? PlatformPostId, string? Error, string? FailureKind = null);
 
 /// <summary>Posts whose sender's hold lapsed are failed with <see cref="Error"/>: they may have been sent, and are never sent again.</summary>
 public sealed record FailStalePostsCommand(string Error);

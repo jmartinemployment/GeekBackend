@@ -182,7 +182,7 @@ public sealed class SchedulerTests
         clock.Advance(TimeSpan.Zero);
         await scheduler.IdleAsync();
 
-        Assert.Equal(ScheduledOutcome.Failed("Reached 16 minutes late."), store.Finished.Single(f => f.Id == late).Outcome);
+        Assert.Equal(ScheduledOutcome.Missed("Reached 16 minutes late."), store.Finished.Single(f => f.Id == late).Outcome);
         Assert.Equal(ScheduledOutcome.Succeeded("made"), store.Finished.Single(f => f.Id == onTime).Outcome);
         Assert.Equal(1, store.Runs);
     }

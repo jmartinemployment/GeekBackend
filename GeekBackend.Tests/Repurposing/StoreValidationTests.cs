@@ -659,6 +659,9 @@ public sealed class StoreValidationTests
         new FinishPostCommand("", PostStatuses.Failed, null, "LinkedIn refused it."),
         new FinishPostCommand("sender-1", PostStatuses.NotSent, null, "It was a demo post."),
         new FinishPostCommand("sender-1", PostStatuses.NotSent, "urn:li:share:1", null),
+        new FinishPostCommand("sender-1", PostStatuses.Published, "urn:li:share:1", null, PostFailureKinds.Other),
+        new FinishPostCommand("sender-1", PostStatuses.NotSent, null, null, PostFailureKinds.MissedTime),
+        new FinishPostCommand("sender-1", PostStatuses.Failed, null, "LinkedIn refused it.", "unknown_kind"),
     };
 
     [Theory]

@@ -10,12 +10,15 @@ using GeekApplication.Results;
 
 namespace GeekAPI.Services.Publishing.Sending;
 
-/// <summary>What a publisher answers for one post: published with the network's id for it, or failed with why.</summary>
-public sealed record PublishOutcome(bool Published, string? PlatformPostId, string? Error)
+/// <summary>
+/// What a publisher answers for one post: published with the network's id for it, or failed with why, in words and as a
+/// <see cref="PostFailureKinds"/> kind (<see cref="PostFailureKinds.Other"/> when it names none).
+/// </summary>
+public sealed record PublishOutcome(bool Published, string? PlatformPostId, string? Error, string? FailureKind = null)
 {
     public static PublishOutcome Done(string? platformPostId) => new(true, platformPostId, null);
 
-    public static PublishOutcome Failed(string error) => new(false, null, error);
+    public static PublishOutcome Failed(string error, string? failureKind = null) => new(false, null, error, failureKind);
 }
 
 /// <summary>
@@ -41,23 +44,27 @@ public interface IPublishSchedule
     /// <summary>Whether GeekAPI has a publisher for a <paramref name="postType"/> on <paramref name="network"/> (a draft's platform).</summary>
     bool Sends(string network, string postType);
 
+    /// <summary>Whether a <paramref name="postType"/> on <paramref name="network"/> is prepared ahead of its time (a Reel).</summary>
+    bool NeedsPreparation(string network, string postType);
+
     void Watch(SenderPost post);
 
     void Forget(Guid heldPostId);
 }
 
 /// <summary>
-/// A person's release of a scheduled post: it is sent now, through the same claim, send and finish a timer would run, and answers the
-/// post as the send left it.
+/// A person's Send now: the post is sent now, through the same claim, send and finish a timer would run, and the post is answered as the
+/// send left it. It takes a scheduled post, or a failed one of a try-again kind (<see cref="PostFailureKinds.IsTryAgain"/>).
 /// </summary>
 public interface IPostRelease
 {
     /// <summary>
-    /// Sends the post now and answers it published, failed or not sent (a demo post). A post no longer scheduled is a conflict, and
-    /// sends nothing: the claim takes only a scheduled post. A send whose outcome cannot be written is a failure, and the post stays
-    /// publishing until its hold lapses, as a timer's does.
+    /// Sends the post now and answers it published, failed or not sent (a demo post). A post the claim does not take (moved on, sent,
+    /// or failed in a way whose cause must be fixed) is a conflict, and sends nothing. A send whose outcome cannot be written is a
+    /// failure, and the post stays publishing until its hold lapses, as a timer's does. Not tied to the request that asked: see
+    /// <see cref="PostSendWork.ReleaseAsync"/>.
     /// </summary>
-    Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct);
+    Task<Result<Post>> ReleaseAsync(Post post);
 }
 
 /// <summary>The publishing schedule's times, fixed by the plan.</summary>
@@ -119,6 +126,8 @@ public sealed class PublishSchedule(IScheduler scheduler, PostPublishers publish
             : null;
 
     public bool Sends(string network, string postType) => publishers.Sends(network, postType);
+
+    public bool NeedsPreparation(string network, string postType) => publishers.NeedsPreparation(network, postType);
 
     public void Watch(SenderPost post)
     {
@@ -188,7 +197,10 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
         return Result<IReadOnlyList<ScheduledItem>>.Success(items);
     }
 
-    public async Task<ScheduledClaim> ClaimAsync(ScheduledItem item, CancellationToken ct)
+    public Task<ScheduledClaim> ClaimAsync(ScheduledItem item, CancellationToken ct) => ClaimAsync(item, again: false, ct);
+
+    /// <summary>A timer's claim, or with <paramref name="again"/> a Send now's on a failed post of a try-again kind.</summary>
+    private async Task<ScheduledClaim> ClaimAsync(ScheduledItem item, bool again, CancellationToken ct)
     {
         var scope = scopes.CreateAsyncScope();
         try
@@ -197,7 +209,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             var notifier = scope.ServiceProvider.GetRequiredService<IPublishingNotifier>();
             var claimId = $"{_instance}-{Guid.NewGuid():N}";
 
-            var claimed = await store.ClaimAsync(item.Id, new ClaimPostCommand(claimId, item.At, PublishTimes.HoldSeconds), ct).ConfigureAwait(false);
+            var claimed = await store.ClaimAsync(item.Id, new ClaimPostCommand(claimId, item.At, PublishTimes.HoldSeconds, again), ct).ConfigureAwait(false);
             if (!claimed.IsSuccess)
             {
                 await scope.DisposeAsync().ConfigureAwait(false);
@@ -217,14 +229,18 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
     }
 
     /// <summary>
-    /// A release: the claim a timer takes, with the post's own time, which the caller has just read, so the claim takes only the post as
-    /// it is; then held, run and finished as a timer's is, with no late check, since a release is not a time. The claim is the only
-    /// thing the caller's read is trusted for: a post that moved on since, or a second release, is a conflict and sends nothing. Once
-    /// claimed the send runs to its outcome whoever asked for it, so the claim is always finished.
+    /// A Send now: the claim a timer takes, with the post's own time, which the caller has just read, so the claim takes only the post as
+    /// it is (or, for a failed post, only while it is still failed of a try-again kind); then held, run and finished as a timer's is,
+    /// with no late check, since a Send now is not a time. The claim is the only thing the caller's read is trusted for: a post that moved
+    /// on since, or a second Send now, is a conflict and sends nothing. Once claimed the send runs to its outcome whoever asked for it, so
+    /// the claim is always finished.
     /// </summary>
-    public async Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct)
+    public async Task<Result<Post>> ReleaseAsync(Post post)
     {
-        var claim = await ClaimAsync(new ScheduledItem(KindName, post.Id, post.ScheduledFor), ct).ConfigureAwait(false);
+        // Not tied to the request that asked: a claim the request's abort cancelled after GeekRepository committed would leave the post
+        // publishing with no sender, and the next start would fail it as possibly sent.
+        var again = post.Status == PostStatuses.Failed;
+        var claim = await ClaimAsync(new ScheduledItem(KindName, post.Id, post.ScheduledFor), again, CancellationToken.None).ConfigureAwait(false);
         if (claim.Left is { } left) return Result<Post>.Failure(left, StoreFailureCodes.Conflict);
         if (claim.Error is { } error) return Result<Post>.Failure(error, StoreFailureCodes.StoreUnavailable);
         if (claim.Claimed is not ClaimedPost held)
@@ -281,7 +297,7 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             try
             {
                 var sent = await publisher.PublishAsync(claimed, ct).ConfigureAwait(false);
-                return sent.Published ? ScheduledOutcome.Succeeded(sent.PlatformPostId) : ScheduledOutcome.Failed(sent.Error!);
+                return sent.Published ? ScheduledOutcome.Succeeded(sent.PlatformPostId) : ScheduledOutcome.Failed(sent.Error!, sent.FailureKind);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -300,7 +316,8 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             var notSent = _notSent && outcome.Done;
             var status = notSent ? PostStatuses.NotSent : outcome.Done ? PostStatuses.Published : PostStatuses.Failed;
             var finished = await store.FinishAsync(post.Id, new FinishPostCommand(
-                claimId, status, outcome.Done && !notSent ? outcome.Result : null, outcome.Done ? null : outcome.Error), ct).ConfigureAwait(false);
+                claimId, status, outcome.Done && !notSent ? outcome.Result : null, outcome.Done ? null : outcome.Error,
+                outcome.Done ? null : KindOf(outcome)), ct).ConfigureAwait(false);
             if (!finished.IsSuccess)
             {
                 logger.LogCritical(
@@ -320,6 +337,14 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             if (outcome.Done && post.MediaId is { } mediaId)
                 await scope.ServiceProvider.GetRequiredService<IMediaStaging>().ClearIfDoneAsync(post.WorkspaceId, mediaId, ct).ConfigureAwait(false);
         }
+
+        /// <summary>A failure's kind as the post keeps it: a missed time, the publisher's own kind, or other.</summary>
+        private static string KindOf(ScheduledOutcome outcome) => outcome.Kind switch
+        {
+            ScheduledOutcome.MissedTime => PostFailureKinds.MissedTime,
+            { } kind when PostFailureKinds.All.Contains(kind) => kind,
+            _ => PostFailureKinds.Other,
+        };
 
         public ValueTask DisposeAsync() => scope.DisposeAsync();
     }

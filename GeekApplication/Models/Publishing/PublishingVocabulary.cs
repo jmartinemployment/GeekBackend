@@ -267,3 +267,32 @@ public static class YouTubeShortRules
     /// <summary>Why the Short's words cannot be sent to YouTube as they are, or null when they can.</summary>
     public static string? WordsProblem(string? title, string? description) => TitleProblem(title) ?? DescriptionProblem(description);
 }
+
+/// <summary>
+/// Why a post failed (<c>geek_publishing.posts.failure_kind</c>, migration 0121); null for a post that has not failed. Two kinds are
+/// try-again kinds, whose cause has passed: Send now takes such a post again, and scheduling its draft again replaces it. The other two
+/// keep the rule that a failed post is deleted once its cause is fixed. A failure written before the column reads as null and counts as
+/// <see cref="Other"/>.
+/// </summary>
+public static class PostFailureKinds
+{
+    /// <summary>GeekAPI reached the post more than its late limit after its time: it was not running then.</summary>
+    public const string MissedTime = "missed_time";
+
+    /// <summary>The network had not finished preparing the post's media at its time.</summary>
+    public const string StillProcessing = "still_processing";
+
+    /// <summary>The network refused the media, or the media it had prepared expired.</summary>
+    public const string Rejected = "rejected";
+
+    /// <summary>Anything else, including a send that may have reached the network.</summary>
+    public const string Other = "other";
+
+    public static readonly IReadOnlyList<string> All = [MissedTime, StillProcessing, Rejected, Other];
+
+    /// <summary>The kinds whose cause has passed, so the post may be sent again as it is.</summary>
+    public static readonly IReadOnlyList<string> TryAgain = [MissedTime, StillProcessing];
+
+    /// <summary>Whether a failure of <paramref name="kind"/> may be sent again as it is: its cause has passed.</summary>
+    public static bool IsTryAgain(string? kind) => kind is not null && TryAgain.Contains(kind);
+}

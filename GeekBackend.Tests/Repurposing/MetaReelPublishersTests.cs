@@ -128,7 +128,8 @@ public sealed class MetaReelPublishersTests
 
         var outcome = await setup.Instagram().PublishAsync(Sending(Reel(PostPlatforms.Instagram, Container), account), default);
 
-        Assert.Equal("Instagram had not finished preparing the Reel at its time: its status was IN_PROGRESS: IN_PROGRESS. Nothing was published.", outcome.Error);
+        Assert.Equal("Instagram had not finished preparing the Reel: its status was IN_PROGRESS: IN_PROGRESS. Nothing was published. Try Send now in a few minutes.", outcome.Error);
+        Assert.Equal(PostFailureKinds.StillProcessing, outcome.FailureKind);
         Assert.Single(setup.Meta.Calls);
     }
 
@@ -154,7 +155,8 @@ public sealed class MetaReelPublishersTests
         Assert.Equal([$"{Graph}{IgUser}/media", $"{Graph}{Container}?fields=status_code%2Cstatus"], setup.Meta.Calls.Select(c => c.Address));
         Assert.Contains("its status was IN_PROGRESS", outcome.Error, StringComparison.Ordinal);
         Assert.Contains("Meta was asked to prepare it only at its time, because the preparation 30 minutes ahead did not happen.", outcome.Error, StringComparison.Ordinal);
-        Assert.EndsWith("Nothing was published.", outcome.Error, StringComparison.Ordinal);
+        Assert.EndsWith("Nothing was published. Try Send now in a few minutes.", outcome.Error, StringComparison.Ordinal);
+        Assert.Equal(PostFailureKinds.StillProcessing, outcome.FailureKind);
         setup.Rig.AssertNothingCarries([outcome.Error], setup.FetchAddresses());
     }
 
@@ -275,7 +277,7 @@ public sealed class MetaReelPublishersTests
         var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook, Video), page), default);
 
         Assert.Equal(
-            "Facebook had not finished preparing the Reel at its time: its status was processing, uploading phase complete, processing phase in_progress. Nothing was published.",
+            "Facebook had not finished preparing the Reel: its status was processing, uploading phase complete, processing phase in_progress. Nothing was published. Try Send now in a few minutes.",
             outcome.Error);
         Assert.Single(setup.Meta.Calls);
     }

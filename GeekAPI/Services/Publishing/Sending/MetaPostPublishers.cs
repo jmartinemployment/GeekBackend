@@ -168,7 +168,9 @@ public sealed class InstagramGraphicPublisher(IServiceScopeFactory scopes, Repur
         if (code != "FINISHED")
         {
             var detail = Reels.StringOf(status.Value, "status") is { } said ? $": {said}" : string.Empty;
-            return PublishFailures.NotSent($"Instagram had not finished taking the graphic: its status was {code ?? "not given"}{detail}.");
+            return code is "ERROR" or "EXPIRED"
+                ? PublishFailures.Rejected($"Instagram could not take the graphic ({code}{detail}).")
+                : PublishFailures.StillProcessing($"Instagram had not finished taking the graphic: its status was {code ?? "not given"}{detail}.");
         }
 
         var published = await session.Graph.PostWriteAsync($"{accountPath}/media_publish", session.Token,

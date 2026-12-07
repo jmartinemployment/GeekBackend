@@ -300,7 +300,8 @@ public sealed class ShortFormPublishersTests
 
         var outcome = await setup.InstagramGraphics().PublishAsync(Sending(Graphic(PostPlatforms.Instagram), account), default);
 
-        Assert.Equal("Instagram had not finished taking the graphic: its status was IN_PROGRESS: IN_PROGRESS. Nothing was published.", outcome.Error);
+        Assert.Equal("Instagram had not finished taking the graphic: its status was IN_PROGRESS: IN_PROGRESS. Nothing was published. Try Send now in a few minutes.", outcome.Error);
+        Assert.Equal(PostFailureKinds.StillProcessing, outcome.FailureKind);
         Assert.DoesNotContain(setup.Platform.Calls, c => c.Address.EndsWith("/media_publish", StringComparison.Ordinal));
         Assert.Single(setup.Platform.Calls, c => c.Address.Contains("status_code", StringComparison.Ordinal));
     }

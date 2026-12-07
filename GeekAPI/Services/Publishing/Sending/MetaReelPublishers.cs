@@ -134,11 +134,11 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
             case "FINISHED":
                 break;
             case "ERROR" or "EXPIRED":
-                return PublishFailures.NotSent($"Instagram could not prepare the Reel ({code}{detail}).");
+                return PublishFailures.Rejected($"Instagram could not prepare the Reel ({code}{detail}).");
             case "PUBLISHED":
                 return PublishFailures.MaybeSent(Network, "Instagram says the Reel's container was published already.");
             default:
-                return PublishFailures.NotSent($"Instagram had not finished preparing the Reel at its time: its status was {code ?? "not given"}{detail}.{lead}");
+                return PublishFailures.StillProcessing($"Instagram had not finished preparing the Reel: its status was {code ?? "not given"}{detail}.{lead}");
         }
 
         var accountPath = Uri.EscapeDataString(session.Account.PlatformAccountId);
@@ -269,9 +269,9 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
             case "ready":
                 break;
             case "error" or "expired" or "upload_failed":
-                return PublishFailures.NotSent($"Facebook could not prepare the Reel ({Describe(status, videoStatus)}).");
+                return PublishFailures.Rejected($"Facebook could not prepare the Reel ({Describe(status, videoStatus)}).");
             default:
-                return PublishFailures.NotSent($"Facebook had not finished preparing the Reel at its time: {Describe(status, videoStatus)}.{lead}");
+                return PublishFailures.StillProcessing($"Facebook had not finished preparing the Reel: {Describe(status, videoStatus)}.{lead}");
         }
 
         var finished = await session.Graph.PostWriteAsync($"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/video_reels", session.Token,

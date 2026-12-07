@@ -132,6 +132,8 @@ public sealed class RepurposingAccountsRoutesTests
         {
             public bool Sends(string network, string postType) => true;
 
+            public bool NeedsPreparation(string network, string postType) => false;
+
             public void Watch(SenderPost post) => throw new NotSupportedException();
 
             public void Forget(Guid heldPostId) => forgotten.Add(heldPostId);

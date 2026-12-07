@@ -29,7 +29,7 @@ public sealed class StoreSchemaParityTests
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
     /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
-    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName];
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql"];
 
     private const string ShortFormName = "0116_short_form_types_and_places.sql";
 
@@ -417,6 +417,10 @@ public sealed class StoreSchemaParityTests
         Assert.Equal(Sorted(PostPlatforms.Posted), CheckList("ck_posts_platform"));
         Assert.Equal(Sorted(PostTypes.Publishable), CheckList("ck_posts_post_type"));
         Assert.Equal(Sorted(YouTubePrivacies.All), CheckList("ck_posts_youtube_privacy"));
+
+        var failureKind = Regex.Match(Check("ck_posts_failure_kind"), @"failure_kind\s+IS\s+NULL\s+OR\s+failure_kind\s+IN\s*\(([^)]*)\)");
+        Assert.True(failureKind.Success, "ck_posts_failure_kind is not failure_kind IS NULL OR failure_kind IN (...).");
+        Assert.Equal(Sorted(PostFailureKinds.All), Quoted(failureKind.Groups[1].Value));
 
         var failureStep = Regex.Match(Check("ck_agent_runs_failure_step"), @"failure_step\s+IS\s+NULL\s+OR\s+failure_step\s+IN\s*\(([^)]*)\)");
         Assert.True(failureStep.Success, "ck_agent_runs_failure_step is not failure_step IS NULL OR failure_step IN (...).");

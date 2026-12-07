@@ -16,10 +16,17 @@ namespace GeekAPI.Services.Publishing.Sending;
 /// </summary>
 internal static class PublishFailures
 {
-    public static PublishOutcome NotSent(string reason) => PublishOutcome.Failed($"{reason.TrimEnd()} Nothing was published.");
+    public static PublishOutcome NotSent(string reason) => PublishOutcome.Failed($"{reason.TrimEnd()} Nothing was published.", PostFailureKinds.Other);
+
+    /// <summary>The network had not finished preparing the media when it was sent. Nothing was published; Send now tries again.</summary>
+    public static PublishOutcome StillProcessing(string reason) =>
+        PublishOutcome.Failed($"{reason.TrimEnd()} Nothing was published. Try Send now in a few minutes.", PostFailureKinds.StillProcessing);
+
+    /// <summary>The network refused the media, or what it had prepared expired. Nothing was published.</summary>
+    public static PublishOutcome Rejected(string reason) => PublishOutcome.Failed($"{reason.TrimEnd()} Nothing was published.", PostFailureKinds.Rejected);
 
     public static PublishOutcome MaybeSent(string network, string reason) =>
-        PublishOutcome.Failed($"{reason.TrimEnd()} It may have been published: check the {network} account before scheduling it again.");
+        PublishOutcome.Failed($"{reason.TrimEnd()} It may have been published: check the {network} account before scheduling it again.", PostFailureKinds.Other);
 
     /// <summary>
     /// A publisher that needs no preparation is never asked for one (the scheduler asks only one whose <see cref="IPostPublisher.NeedsPreparation"/>

@@ -33,7 +33,7 @@ public sealed class PostsController(
     IPostRelease release) : ControllerBase
 {
     /// <summary>A released post as the send left it: its status, the network's id when it was published, and why when it was not.</summary>
-    public sealed record ReleaseAnswer(string Status, string? PlatformPostId, string? Error);
+    public sealed record ReleaseAnswer(string Status, string? PlatformPostId, string? Error, string? FailureKind = null);
 
     /// <summary>
     /// A YouTube Short's three answers as the form sends them. Each is nullable so a missing answer is refused with its question, never
@@ -135,10 +135,13 @@ public sealed class PostsController(
     }
 
     /// <summary>
-    /// Sends a scheduled post now, through its account, and answers 200 with what the send left it: published (with the network's id),
-    /// failed (with why; a Reel or image the network has not finished preparing is failed too, and is released again), or not sent (a
-    /// demo workspace's post). The post is the caller's workspace's own: another workspace's, or an unknown one, is 404. A post that is
-    /// not scheduled (being sent, sent, failed) is 409 and nothing is sent, so a second release never sends twice.
+    /// Send now: sends a post now, through its account, before its time, and answers 200 with what the send left it: published (with the
+    /// network's id), failed (with why and its kind), or not sent (a demo workspace's post). It takes a scheduled post, or a failed one
+    /// of a try-again kind (it missed its time, or the network was still processing). The post is the caller's workspace's own: another
+    /// workspace's, or an unknown one, is 404. Any other post (being sent, sent, or failed in a way whose cause must be fixed) is 409 and
+    /// nothing is sent, so a second Send now never sends twice. A Reel is 409 until it has been prepared (it is prepared
+    /// <see cref="PublishTimes.PrepareLead"/> before its time), so Send now and its preparation never run at once. A post sent is
+    /// forgotten by the schedule, so nothing fires at its old time.
     /// </summary>
     [HttpPost("{postId:guid}/release")]
     public async Task<IActionResult> Release(Guid postId, CancellationToken ct)
@@ -147,12 +150,26 @@ public sealed class PostsController(
         if (refusal is not null) return refusal;
         var read = await posts.GetAsync(workspace!.Id, postId, ct);
         if (!read.IsSuccess) return Failure(this, read.Error, read.ErrorCode);
-        if (read.Value!.Status != PostStatuses.Scheduled)
-            return Failure(this, $"The post is {read.Value.Status}, not scheduled, so nothing was sent.", StoreFailureCodes.Conflict);
+        var post = read.Value!;
 
-        var sent = await release.ReleaseAsync(read.Value, ct);
-        return sent.IsSuccess
-            ? Ok(new ReleaseAnswer(sent.Value!.Status, sent.Value.PlatformPostId, sent.Value.ErrorMessage))
-            : Failure(this, sent.Error, sent.ErrorCode);
+        var tryAgain = post.Status == PostStatuses.Failed && PostFailureKinds.IsTryAgain(post.FailureKind);
+        if (post.Status != PostStatuses.Scheduled && !tryAgain)
+        {
+            return Failure(this, post.Status == PostStatuses.Failed
+                ? $"The post failed in a way whose cause must be fixed first, so nothing was sent: {post.ErrorMessage} Fix the cause, delete the failed post, and schedule its draft again."
+                : $"The post is {post.Status}, not scheduled, so nothing was sent.", StoreFailureCodes.Conflict);
+        }
+
+        if (publishing.NeedsPreparation(post.Platform, post.PostType) && post.PreparedAt is null)
+        {
+            return Failure(this,
+                $"A Reel is prepared {PublishTimes.PrepareLead.TotalMinutes:0} minutes before its time, and this one has not been prepared yet, so nothing was sent. Send now opens once it has been.",
+                StoreFailureCodes.Conflict);
+        }
+
+        var sent = await release.ReleaseAsync(post);
+        if (!sent.IsSuccess) return Failure(this, sent.Error, sent.ErrorCode);
+        publishing.Forget(postId);
+        return Ok(new ReleaseAnswer(sent.Value!.Status, sent.Value.PlatformPostId, sent.Value.ErrorMessage, sent.Value.FailureKind));
     }
 }

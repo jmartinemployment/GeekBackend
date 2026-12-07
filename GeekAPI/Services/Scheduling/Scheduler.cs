@@ -5,12 +5,20 @@ namespace GeekAPI.Services.Scheduling;
 /// <summary>One item waiting for its time: which kind of work it is, which one, and when it runs.</summary>
 public sealed record ScheduledItem(string Kind, Guid Id, DateTimeOffset At);
 
-/// <summary>What running an item came to: done, with what it made, or failed, with why.</summary>
-public sealed record ScheduledOutcome(bool Done, string? Result, string? Error)
+/// <summary>
+/// What running an item came to: done, with what it made, or failed, with why in words and, where its work names one, the kind of
+/// failure. An item reached too late is <see cref="MissedTime"/>.
+/// </summary>
+public sealed record ScheduledOutcome(bool Done, string? Result, string? Error, string? Kind = null)
 {
+    /// <summary>The kind of an item the scheduler reached after its work's late limit: it was not run.</summary>
+    public const string MissedTime = "missed_time";
+
     public static ScheduledOutcome Succeeded(string? result) => new(true, result, null);
 
-    public static ScheduledOutcome Failed(string error) => new(false, null, error);
+    public static ScheduledOutcome Failed(string error, string? kind = null) => new(false, null, error, kind);
+
+    public static ScheduledOutcome Missed(string why) => new(false, null, why, MissedTime);
 }
 
 /// <summary>
@@ -256,7 +264,7 @@ public sealed class Scheduler : BackgroundService, IScheduler
             await using (claimed.ConfigureAwait(false))
             {
                 var outcome = work.TooLate(_clock.GetUtcNow() - item.At) is { } late
-                    ? ScheduledOutcome.Failed(late)
+                    ? ScheduledOutcome.Missed(late)
                     : await claimed.RunAsync(ct).ConfigureAwait(false);
                 await claimed.FinishAsync(outcome, CancellationToken.None).ConfigureAwait(false);
             }

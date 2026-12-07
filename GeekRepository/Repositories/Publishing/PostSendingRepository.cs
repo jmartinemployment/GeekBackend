@@ -90,20 +90,24 @@ public sealed class PostSendingRepository(IDbConnectionFactory db) : IPostSendin
             UPDATE geek_publishing.posts
                SET status = 'publishing',
                    claim_id = @ClaimId,
-                   claimed_until = now() + @ClaimSeconds * interval '1 second'
+                   claimed_until = now() + @ClaimSeconds * interval '1 second',
+                   error_message = NULL,
+                   failure_kind = NULL
              WHERE id = @postId
-               AND status = 'scheduled'
-               AND scheduled_for = @ScheduledFor
+               AND ((status = 'scheduled' AND scheduled_for = @ScheduledFor)
+                    OR (@Again AND status = 'failed' AND failure_kind = ANY(@TryAgain)))
             RETURNING {PostRepository.Columns};
-            """, new { postId, command.ClaimId, command.ClaimSeconds, ScheduledFor = command.ScheduledFor.ToUniversalTime() },
+            """, new { postId, command.ClaimId, command.ClaimSeconds, ScheduledFor = command.ScheduledFor.ToUniversalTime(), command.Again, TryAgain = PostFailureKinds.TryAgain.ToArray() },
             tx, cancellationToken: ct));
         if (post is null)
         {
             await tx.RollbackAsync(ct);
             var current = await ReadAsync(conn, postId, ct);
             if (current is null) return NotFound<PostForSending>("No post has that id.");
-            return current.Status == PostStatuses.Scheduled
-                ? Conflict<PostForSending>("The post was moved to another time. Nothing was written.")
+            if (current.Status == PostStatuses.Scheduled)
+                return Conflict<PostForSending>("The post was moved to another time. Nothing was written.");
+            return command.Again && current.Status == PostStatuses.Failed
+                ? Conflict<PostForSending>("The post failed in a way whose cause must be fixed first: delete it, and schedule its draft again. Nothing was written.")
                 : Conflict<PostForSending>($"The post is {current.Status}, not scheduled. Nothing was written.");
         }
 
@@ -123,6 +127,10 @@ public sealed class PostSendingRepository(IDbConnectionFactory db) : IPostSendin
         if (postId == Guid.Empty) return Invalid<Post>("A post is required.");
         if (command is null) return Invalid<Post>("An outcome is required.");
         if (LockProblem(command.ClaimId) is { } claimProblem) return Invalid<Post>(claimProblem);
+        if (command.Status != PostStatuses.Failed && command.FailureKind is not null)
+            return Invalid<Post>("Only a failed post says why it failed.");
+        if (command.FailureKind is not null && !PostFailureKinds.All.Contains(command.FailureKind))
+            return Invalid<Post>($"A failure is {string.Join(", ", PostFailureKinds.All)}.");
         if (command.Status == PostStatuses.Published)
         {
             if (!Blank(command.Error)) return Invalid<Post>("A published post carries no error.");
@@ -151,6 +159,7 @@ public sealed class PostSendingRepository(IDbConnectionFactory db) : IPostSendin
                    published_at = CASE WHEN @Status = 'published' THEN now() END,
                    platform_post_id = @PlatformPostId,
                    error_message = @Error,
+                   failure_kind = @FailureKind,
                    claim_id = NULL,
                    claimed_until = NULL
              WHERE id = @postId
@@ -165,6 +174,7 @@ public sealed class PostSendingRepository(IDbConnectionFactory db) : IPostSendin
                 command.Status,
                 PlatformPostId = command.PlatformPostId?.Trim(),
                 Error = Blank(command.Error) ? null : command.Error!.Trim(),
+                FailureKind = command.Status == PostStatuses.Failed ? command.FailureKind ?? PostFailureKinds.Other : null,
             },
             cancellationToken: ct));
         if (row is not null) return Result<Post>.Success(row.ToModel());
@@ -180,6 +190,7 @@ public sealed class PostSendingRepository(IDbConnectionFactory db) : IPostSendin
             UPDATE geek_publishing.posts
                SET status = 'failed',
                    error_message = @Error,
+                   failure_kind = 'other',
                    claim_id = NULL,
                    claimed_until = NULL
              WHERE status = 'publishing'
