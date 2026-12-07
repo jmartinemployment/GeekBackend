@@ -4,6 +4,7 @@ using GeekAPI.Controllers.ContentCreator.MultiAgent;
 using GeekAPI.Controllers.Publishing;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Workflow.Services;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
@@ -322,9 +323,9 @@ public class DraftsAndPostsRoutesTests
 
     private static PostsController PostRoutes(
         OneDraft drafts, Posts? posts = null, Publishing? publishing = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null,
-        Release? release = null) =>
+        Release? release = null, AccountAds? ads = null) =>
         new(new OneWorkspace(), drafts, posts ?? new Posts(), publishing ?? new Publishing(), heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls(),
-            release ?? new Release())
+            release ?? new Release(), ads ?? new AccountAds(new Accounts(), new Rules(), new ChosenLogos(), CarouselPdfKit.Drawn(new StagedFiles(), new StagingServer())))
         {
             ControllerContext = SignedIn(),
         };
@@ -962,5 +963,126 @@ public class DraftsAndPostsRoutesTests
         Assert.Equal(400, StatusOf(refused));
         Assert.StartsWith("Only a YouTube Short is asked YouTube's questions", ErrorOf(refused), StringComparison.Ordinal);
         Assert.Empty(posts.Created);
+    }
+
+    // ----- An Ad drawn for the account it is posted to (Geek-Social-v2 plans/workflow-ready-to-test.md Step 2a, Phase E) -----
+
+    private sealed class Accounts(params SocialAccount[] accounts) : ISocialAccountStore
+    {
+        public Task<Result<IReadOnlyList<SocialAccount>>> ListAsync(Guid workspaceId, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<SocialAccount>>.Success(accounts.Where(a => a.WorkspaceId == workspaceId).ToList()));
+        public Task<Result<SocialAccount>> ConnectAsync(Guid workspaceId, ConnectSocialAccountCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<SocialAccount>> ConnectDemoAsync(Guid workspaceId, ConnectDemoAccountCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<DisconnectedSocialAccount>> DisconnectAsync(Guid workspaceId, Guid accountId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<SocialAccountTokens>> GetTokensAsync(Guid workspaceId, Guid accountId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<SocialAccountTokens>> GetTokensForSenderAsync(Guid accountId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<SocialAccountTokens>> RenewAsync(Guid accountId, RenewSocialAccountCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<SocialAccount>> MarkNeedsReconnectAsync(Guid accountId, SocialAccountProblemCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class Rules(params AccountRule[] rules) : IAccountRuleStore
+    {
+        public Task<Result<IReadOnlyList<AccountRule>>> ListRulesAsync(Guid workspaceId, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<AccountRule>>.Success(rules.ToList()));
+        public Task<Result<AccountRule>> SetRuleAsync(Guid workspaceId, string accountKind, SetAccountRuleCommand command, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+    }
+
+    private static SocialAccount Account(string kind, string name) => new(
+        Guid.NewGuid(), WorkspaceId, kind, "platform-1", name, false, true, null, null, SocialAccountStatuses.Connected, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+
+    private static AccountRule Rule(string kind, int? width = 1200, int? height = 627, string? format = "png", string? logo = WorkspaceLogoColours.White) =>
+        new(kind, width, height, format, logo, 300, 300, "png", true, DateTimeOffset.UtcNow);
+
+    /// <summary>An Ad's draft that keeps its picture and what it is made of, with the picture on the stand-in media server.</summary>
+    private sealed record KeptAd(AgentRunDraft Draft, StagingServer Server, StagedFiles Staged, AccountAds Ads);
+
+    private static KeptAd AdFor(SocialAccount account, AccountRule rule, bool whiteLogo = true)
+    {
+        var server = new StagingServer();
+        var staged = new StagedFiles();
+        var picture = Guid.NewGuid();
+        server.Keep(picture, GeekBackend.Tests.Social.SocialGraphicRendererTests.WebpPicture);
+        var content = new GeekAPI.Services.Social.Graphics.SocialGraphicContent
+        {
+            Headline = "Close in 4 days", OrangeWords = "not 12", Line = "Daily matching cut the close.", Target = "site.test/close-faster",
+        };
+        var draft = Graphic() with
+        {
+            PictureMediaId = picture, Graphic = JsonSerializer.SerializeToElement(content, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+        };
+        var logos = whiteLogo ? ChosenLogos.WhiteOn(server, WorkspaceId) : new ChosenLogos();
+        return new(draft, server, staged, new AccountAds(new Accounts(account), new Rules(rule), logos, CarouselPdfKit.Drawn(staged, server)));
+    }
+
+    [Fact]
+    public async Task A_scheduled_Ad_is_drawn_for_its_account_at_its_kinds_rule_and_its_post_names_that_file()
+    {
+        var page = Account(SocialAccountPlatforms.LinkedInOrganization, "Geek @ Your Spot");
+        var ad = AdFor(page, Rule(SocialAccountPlatforms.LinkedInOrganization, 1200, 627, "png"));
+        var posts = new Posts();
+
+        var answer = await PostRoutes(new OneDraft(ad.Draft), posts, ads: ad.Ads).Schedule(Request(ad.Draft.Id, page.Id, DateTimeOffset.UtcNow.AddHours(3)), default);
+
+        Assert.IsType<OkObjectResult>(answer);
+        var copied = Assert.Single(posts.Created);
+        Assert.True(copied.DrawnForAccount);
+        Assert.NotEqual(ad.Draft.MediaId, copied.MediaId);
+        var upload = Assert.Single(ad.Server.Uploads);
+        Assert.Equal((copied.MediaId!.Value, "image/png", "Close in 4 days linkedin_organization 1200x627.png"), (upload.Media, upload.ContentType, upload.Name));
+
+        // A PNG of the rule's size: its header's width and height.
+        var png = ad.Server.Bytes(upload.Media)!;
+        Assert.Equal([0x89, 0x50, 0x4E, 0x47], png[..4]);
+        Assert.Equal((1200, 627), (System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16)), System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20))));
+
+        // Recorded for the draft's run and not yet stored: the post's own write marks it stored.
+        var row = ad.Staged.Row(upload.Media)!;
+        Assert.Equal((ad.Draft.RunId, MediaFileKinds.Image, (DateTimeOffset?)null), (row.RunId, row.Kind, row.StoredAt));
+    }
+
+    [Theory]
+    [InlineData(false, true, "Geek on YouTube takes no Ads, as the Accounts page says. Change that there to post Ads to it.")]
+    [InlineData(true, false, "Ads to Geek on YouTube carry your white logo, and none is chosen. Choose it in Media Library settings.")]
+    public async Task An_account_that_takes_no_Ads_or_whose_logo_is_not_chosen_is_refused_before_anything_is_drawn(bool takesAds, bool whiteLogo, string refusal)
+    {
+        var account = Account(SocialAccountPlatforms.LinkedInOrganization, "Geek on YouTube");
+        var rule = takesAds ? Rule(account.Platform) : Rule(account.Platform, null, null, null, null);
+        var ad = AdFor(account, rule, whiteLogo);
+        var posts = new Posts();
+
+        var answer = await PostRoutes(new OneDraft(ad.Draft), posts, ads: ad.Ads).Schedule(Request(ad.Draft.Id, account.Id, DateTimeOffset.UtcNow.AddHours(3)), default);
+
+        Assert.Equal((400, refusal), (StatusOf(answer), ErrorOf(answer)));
+        Assert.Empty(posts.Created);
+        Assert.Empty(ad.Server.Uploads);
+    }
+
+    [Fact]
+    public async Task An_Ad_whose_post_is_refused_is_taken_back_from_the_media_server()
+    {
+        var page = Account(SocialAccountPlatforms.Facebook, "Geek @ Your Spot");
+        var ad = AdFor(page, Rule(SocialAccountPlatforms.Facebook, 1080, 1080, "jpeg"));
+        var posts = new Posts { CreateAnswer = Result<Post>.Failure("This draft already has a post scheduled through that account.", StoreFailureCodes.Conflict) };
+
+        var answer = await PostRoutes(new OneDraft(ad.Draft), posts, ads: ad.Ads).Schedule(Request(ad.Draft.Id, page.Id, DateTimeOffset.UtcNow.AddHours(3)), default);
+
+        Assert.Equal(409, StatusOf(answer));
+        var upload = Assert.Single(ad.Server.Uploads);
+        Assert.Equal("image/jpeg", upload.ContentType);
+        Assert.Null(ad.Staged.Row(upload.Media));
+        Assert.Contains((WorkspaceId, upload.Media), ad.Server.Deleted);
+    }
+
+    [Fact]
+    public async Task An_Ad_drafted_before_drafts_kept_its_picture_goes_with_the_file_it_was_drawn_with()
+    {
+        var graphic = Graphic();
+        var posts = new Posts();
+
+        Assert.IsType<OkObjectResult>(await PostRoutes(new OneDraft(graphic), posts).Schedule(Request(graphic.Id, Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3)), default));
+
+        var copied = Assert.Single(posts.Created);
+        Assert.Equal((graphic.MediaId, false), (copied.MediaId, copied.DrawnForAccount));
     }
 }

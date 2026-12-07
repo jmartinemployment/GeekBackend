@@ -1,6 +1,7 @@
 using Dapper;
 using GeekApplication.Interfaces.Publishing;
 using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using GeekRepository.Infrastructure;
 using GeekRepository.Repositories.ContentCreator.MultiAgent;
@@ -106,13 +107,18 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
 
             // Shared, so a draft delete (which locks the draft for update) waits for this post or this post finds the draft gone.
             var draft = await conn.QuerySingleOrDefaultAsync<DraftKind>(new CommandDefinition("""
-                SELECT platform AS Platform, post_type AS PostType, media_id AS MediaId, link_url AS LinkUrl
+                SELECT platform AS Platform, post_type AS PostType, media_id AS MediaId, link_url AS LinkUrl, run_id AS RunId,
+                       picture_media_id AS PictureMediaId
                   FROM content_creator.agent_run_drafts
                  WHERE id = @DraftId AND workspace_id = @workspaceId
                    FOR KEY SHARE;
                 """, new { workspaceId, command.DraftId }, tx, cancellationToken: ct));
             if (draft is null) return NotFound<Post>("No draft has that id.");
-            if (draft.Platform != command.Platform || draft.PostType != command.PostType || draft.MediaId != command.MediaId
+            // An Ad drawn for this post's account carries its own file, drawn from what the draft keeps; every other post the draft's.
+            var sameMedia = command.DrawnForAccount
+                ? draft.PostType == PostTypes.Graphic && draft.PictureMediaId is not null && command.MediaId is not null
+                : draft.MediaId == command.MediaId;
+            if (draft.Platform != command.Platform || draft.PostType != command.PostType || !sameMedia
                 || !string.Equals(draft.LinkUrl, command.LinkUrl, StringComparison.Ordinal))
                 return Invalid<Post>("The post is not a copy of its draft: the draft's network, kind, media or link differ.");
 
@@ -189,6 +195,15 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
                 return Invalid<Post>(reel
                     ? $"A Reel is scheduled at least {PostTypes.ReelLead.TotalMinutes:0} minutes ahead, so Meta has time to prepare it."
                     : "That time has passed.");
+
+            // The Ad drawn for this account is marked stored only here, in the write that has its post name it, as a draft's files are.
+            if (command.DrawnForAccount
+                && !await AgentRunDraftRepository.MarkDrawnFileStoredAsync(
+                    conn, tx, workspaceId, command.MediaId!.Value, MediaFileKinds.Image, draft.RunId, ct))
+            {
+                await tx.RollbackAsync(ct);
+                return Conflict<Post>("The Ad drawn for this account is not one drawn for this draft and waiting for its post. Nothing was written.");
+            }
 
             await tx.CommitAsync(ct);
             return Result<Post>.Success(row.ToModel());
@@ -311,6 +326,8 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         public string PostType { get; init; } = "";
         public Guid? MediaId { get; init; }
         public string? LinkUrl { get; init; }
+        public Guid? RunId { get; init; }
+        public Guid? PictureMediaId { get; init; }
     }
 
     private sealed class AccountState

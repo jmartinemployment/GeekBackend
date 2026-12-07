@@ -172,7 +172,8 @@ public sealed partial class StagedMediaRepository(IDbConnectionFactory db, ILogg
              WHERE m.workspace_id = @workspaceId AND m.id = @mediaId
                AND m.origin = 'ai'
                AND m.stored_at IS NULL
-               AND NOT EXISTS (SELECT 1 FROM content_creator.agent_run_drafts d WHERE d.workspace_id = m.workspace_id AND d.media_id = m.id)
+               AND NOT EXISTS (SELECT 1 FROM content_creator.agent_run_drafts d
+                                WHERE d.workspace_id = m.workspace_id AND (d.media_id = m.id OR d.picture_media_id = m.id))
                AND NOT EXISTS (SELECT 1 FROM geek_publishing.posts p WHERE p.workspace_id = m.workspace_id AND p.media_id = m.id)
             RETURNING {Columns};
             """, new { workspaceId, mediaId }, cancellationToken: ct));

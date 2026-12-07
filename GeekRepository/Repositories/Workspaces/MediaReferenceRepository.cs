@@ -49,7 +49,8 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
                d.platform AS Platform,
                d.post_type AS PostType,
                d.title AS Title,
-               EXISTS (
+               -- An Ad's picture is needed while its draft is there: it is drawn again for each account the Ad is posted to.
+               d.picture_media_id IS DISTINCT FROM m.id AND EXISTS (
                    SELECT 1
                      FROM geek_publishing.posts p
                     WHERE p.draft_id = d.id

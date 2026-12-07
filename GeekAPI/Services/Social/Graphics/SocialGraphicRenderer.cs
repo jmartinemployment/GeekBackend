@@ -142,14 +142,24 @@ public static class SocialGraphicRenderer
     /// <summary>The graphic as a JPEG of <paramref name="size"/>, or why it cannot be drawn at that size.</summary>
     /// <param name="picture">The picture's bytes (JPEG, PNG or WebP), or null for none.</param>
     /// <param name="mark">The mark at its head, or null for none.</param>
-    public static Result<byte[]> Render(SocialGraphicContent content, byte[]? picture, SocialGraphicMark? mark, SocialGraphicSize size)
+    public static Result<byte[]> Render(SocialGraphicContent content, byte[]? picture, SocialGraphicMark? mark, SocialGraphicSize size) =>
+        Render(content, picture, mark, size, Jpeg);
+
+    /// <summary>The graphic as a <paramref name="format"/> (<c>jpeg</c> or <c>png</c>) of <paramref name="size"/>, or why it cannot be drawn.</summary>
+    public static Result<byte[]> Render(SocialGraphicContent content, byte[]? picture, SocialGraphicMark? mark, SocialGraphicSize size, string format)
     {
         ArgumentNullException.ThrowIfNull(size);
+        var settings = format switch
+        {
+            Jpeg => Drawn,
+            Png => DrawnPng,
+            _ => throw new ArgumentException($"\"{format}\" is not a format a graphic is drawn in.", nameof(format)),
+        };
         if (Refusal(content) is { } refusal) return Result<byte[]>.Failure(refusal, SocialFailureCodes.InvalidRequest);
 
         foreach (var (headline, line) in Steps)
         {
-            if (OnOnePage(content, picture, mark, size, headline, line, Drawn) is { } drawn) return Result<byte[]>.Success(drawn);
+            if (OnOnePage(content, picture, mark, size, headline, line, settings) is { } drawn) return Result<byte[]>.Success(drawn);
         }
 
         return Result<byte[]>.Failure(DoNotFit(size), SocialFailureCodes.InvalidRequest);
@@ -193,6 +203,12 @@ public static class SocialGraphicRenderer
     {
         ImageFormat = ImageFormat.Jpeg, RasterDpi = 72, ImageCompressionQuality = ImageCompressionQuality.VeryHigh,
     };
+
+    private static readonly ImageGenerationSettings DrawnPng = new() { ImageFormat = ImageFormat.Png, RasterDpi = 72 };
+
+    /// <summary>The formats a graphic is drawn in, as an account's rule names them.</summary>
+    public const string Jpeg = "jpeg";
+    public const string Png = "png";
 
     private static readonly ImageGenerationSettings Measured = new()
     {

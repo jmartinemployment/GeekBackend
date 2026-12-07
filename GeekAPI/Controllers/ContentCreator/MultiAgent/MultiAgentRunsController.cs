@@ -222,7 +222,7 @@ public sealed class MultiAgentRunsController(
         if (deleted.IsSuccess)
         {
             await notifier.DraftRemovedAsync(workspace.Id, draftId, ct);
-            if (deleted.Value!.MediaId is { } mediaId) await staging.ClearIfDoneAsync(workspace.Id, mediaId, ct);
+            await staging.ClearIfDoneAsync(workspace.Id, [deleted.Value!.MediaId, deleted.Value.PictureMediaId], ct);
         }
 
         return Answer(this, deleted);

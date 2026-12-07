@@ -44,6 +44,8 @@ public sealed record Post(
 /// and the time.
 /// The store checks the kind is one that is sent, the account is the workspace's own and of the post's network, the time is ahead (a
 /// Reel's by its lead), a YouTube Short's answers, and that the draft has no other post under way to that account.
+/// <see cref="DrawnForAccount"/>: <see cref="MediaId"/> is an Ad GeekAPI drew for this post's account from what its draft keeps, not the
+/// draft's own file (Geek-Social-v2 plans/workflow-ready-to-test.md Step 2a, Phase E); the post's write marks it stored.
 /// </summary>
 public sealed record NewPostCommand(
     Guid DraftId,
@@ -57,7 +59,8 @@ public sealed record NewPostCommand(
     Guid AccountId,
     DateTimeOffset ScheduledFor,
     YouTubeSettings? YouTube = null,
-    string? LinkUrl = null);
+    string? LinkUrl = null,
+    bool DrawnForAccount = false);
 
 /// <summary>
 /// A YouTube Short's three answers, which are the person's own declarations and never defaulted: who can see it

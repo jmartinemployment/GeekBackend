@@ -80,6 +80,8 @@ public static class MultiAgentServiceRegistration
         services.AddScoped<CarouselPdfs>();
         services.AddSingleton(RepurposingImageSettings.From(readEnvironment));
         services.AddScoped<RunGraphics>();
+        // An Ad drawn for the account it is posted to, from its account kind's rule, when it is scheduled (Step 2a, Phase E).
+        services.AddScoped<AccountAds>();
         services.AddHostedService<MediaStagingStartPass>();
 
         // The push to YouTube lasts as long as the upload, so it has a client of its own with no HttpClient timeout; each push is held
