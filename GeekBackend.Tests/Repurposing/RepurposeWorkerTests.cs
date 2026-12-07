@@ -828,7 +828,7 @@ public class RepurposeWorkerTests
             .On(RepurposeSpecialists.Orchestrator,
                 RoutedModel.Turn(Delegate(RepurposeSpecialists.RagBrief)), RoutedModel.Submit(Done),
                 RoutedModel.Turn(Delegate(RepurposeSpecialists.Article), Delegate(RepurposeSpecialists.Script)),
-                RoutedModel.Turn(Delegate(RepurposeSpecialists.TextPost), Delegate(RepurposeSpecialists.Graphic), Delegate(RepurposeSpecialists.Carousel)),
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.TextPost), Delegate(RepurposeSpecialists.Ad), Delegate(RepurposeSpecialists.Carousel)),
                 RoutedModel.Submit(Done))
             .On(RepurposeSpecialists.RagBrief,
                 RoutedModel.Turn(("rag-search_passages", """{"need":"closing faster","corpus":"site"}""")),
@@ -837,7 +837,7 @@ public class RepurposeWorkerTests
             .On(RepurposeSpecialists.Article, RoutedModel.Submit(ArticleJson))
             .On(RepurposeSpecialists.Script, RoutedModel.Submit(Scripts(ScriptJson)))
             .On(RepurposeSpecialists.TextPost, RoutedModel.Submit(TextPosts(6)))
-            .On(RepurposeSpecialists.Graphic, RoutedModel.Submit(Graphics(4)))
+            .On(RepurposeSpecialists.Ad, RoutedModel.Submit(Graphics(4)))
             .On(RepurposeSpecialists.Carousel, RoutedModel.Submit(Carousels(CarouselJson, CarouselJson)));
         var store = new Store(ProjectWorkflow() with { Pieces = pieces.ToJson() });
         var server = new StagingServer();
@@ -935,10 +935,10 @@ public class RepurposeWorkerTests
         var model = new RoutedModel()
             .On(RepurposeSpecialists.Orchestrator,
                 RoutedModel.Turn(Delegate(RepurposeSpecialists.SourceBrief)), RoutedModel.Submit(Done),
-                RoutedModel.Turn(Delegate(RepurposeSpecialists.Article)), RoutedModel.Turn(Delegate(RepurposeSpecialists.Graphic)), RoutedModel.Submit(Done))
+                RoutedModel.Turn(Delegate(RepurposeSpecialists.Article)), RoutedModel.Turn(Delegate(RepurposeSpecialists.Ad)), RoutedModel.Submit(Done))
             .On(RepurposeSpecialists.SourceBrief, RoutedModel.Submit(TextBrief))
             .On(RepurposeSpecialists.Article, RoutedModel.Submit(ArticleJson))
-            .On(RepurposeSpecialists.Graphic, RoutedModel.Submit($$"""{"graphics":[{{OnLinkedIn(null)}},{{OnLinkedIn("4 days")}},{{OnLinkedIn("4 days")}}]}"""));
+            .On(RepurposeSpecialists.Ad, RoutedModel.Submit($$"""{"graphics":[{{OnLinkedIn(null)}},{{OnLinkedIn("4 days")}},{{OnLinkedIn("4 days")}}]}"""));
         var workflow = TextWorkflow(AgentRunSteps.IngestionAgent) with { Pieces = Asked(AgentRunSourceTypes.Text, "graphic=3", "linkedin").ToJson() };
         var store = new Store(workflow)
         {
@@ -1014,7 +1014,7 @@ public class RepurposeWorkerTests
 
         var fail = Assert.Single(store.Fails);
         Assert.Equal(AgentRunSteps.PlannerInsertion, fail.FailureStep);
-        Assert.StartsWith("Graphic 2's picture could not be made by the Image Generator: image-generator returned 500", fail.Error, StringComparison.Ordinal);
+        Assert.StartsWith("Ad 2's picture could not be made by the Image Generator: image-generator returned 500", fail.Error, StringComparison.Ordinal);
         Assert.Null(store.Completed);
         // The carousel's PDF and graphic 1's three files (its square, and its Meta ad's two sizes) were staged, and all are taken back.
         Assert.Equal(4, server.Uploads.Count);

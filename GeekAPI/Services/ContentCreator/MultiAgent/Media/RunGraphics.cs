@@ -60,10 +60,10 @@ public sealed class RunGraphics(
     public async Task<IReadOnlyList<DrawnGraphic>> DrawAsync(
         AgentRun workflow, RunPieces pieces, RepurposeOutputs outputs, ICollection<Guid> staged, CancellationToken ct)
     {
-        var graphics = outputs.Graphics ?? throw new RepurposeStepException("The run has no graphics to draw.");
+        var graphics = outputs.Graphics ?? throw new RepurposeStepException("The batch has no ads to draw.");
         var provider = settings.Provider
             ?? throw new RepurposeStepException(settings.Unconfigured);
-        var brand = outputs.Brand ?? throw new RepurposeStepException("Whose mark the graphics carry was not kept with the run's brief.");
+        var brand = outputs.Brand ?? throw new RepurposeStepException("Whose mark the ads carry was not kept with the batch's brief.");
         var social = pieces.GraphicSocialPlaces;
         var ads = pieces.GraphicAdPlaces;
         if (ads.Count > 0 && outputs.AdsCta is null) throw new RepurposeStepException("The ads' CTA was not kept with the run's brief.");
@@ -77,14 +77,14 @@ public sealed class RunGraphics(
         {
             var graphic = graphics[i];
             var number = i + 1;
-            var picture = await PictureAsync($"Graphic {number}'s picture", PicturePrompt(graphic.PicturePrompt), provider, PictureSize, PictureSize, robot, null, ct)
+            var picture = await PictureAsync($"Ad {number}'s picture", PicturePrompt(graphic.PicturePrompt), provider, PictureSize, PictureSize, robot, null, ct)
                 .ConfigureAwait(false);
             var content = new SocialGraphicContent
             {
                 Headline = graphic.Headline,
                 OrangeWords = graphic.OrangeWords,
                 Line = graphic.Line,
-                Shape = graphic.Violator ?? throw new RepurposeStepException($"Graphic {number} has no violator."),
+                Shape = graphic.Violator ?? throw new RepurposeStepException($"Ad {number} has no violator."),
                 ShapeWords = graphic.ViolatorWords,
             };
 

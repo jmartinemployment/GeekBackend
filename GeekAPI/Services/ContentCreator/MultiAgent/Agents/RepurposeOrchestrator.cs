@@ -142,9 +142,9 @@ public sealed class RepurposeOrchestrator(
 
         if (pieces.Makes(AgentRunPieceKinds.Graphic))
         {
-            delegations.Add(RepurposeSpecialists.Graphic, "Has the graphics written from the long-form piece: their drawn words, their pictures' prompts, their captions and their ad words.", async (instructions, token) =>
+            delegations.Add(RepurposeSpecialists.Ad, "Has the ads written from the long-form piece: their drawn words, their pictures' prompts, their captions and their ad words.", async (instructions, token) =>
             {
-                var spec = RepurposeSpecialists.GraphicSpec(tools.Brief, tools.Channel, facts, run.RagOwnerWorkspace);
+                var spec = RepurposeSpecialists.AdSpec(tools.Brief, tools.Channel, facts, run.RagOwnerWorkspace);
                 var output = await SpecialistAsync(run, Step, spec, 1,
                     Message(instructions, ("The brief", Json(brief)), ProjectBriefFor(run, spec.AgentName), ("The long-form piece", LongForm(run, outputs))),
                     new { brief, count = pieces.CountOf(AgentRunPieceKinds.Graphic), violators = facts.Violators }, null, token).ConfigureAwait(false);
@@ -196,7 +196,7 @@ public sealed class RepurposeOrchestrator(
             "This is the generation phase. Direct every delegation you have, each once, with instructions on what that writer's pieces should "
             + "stress for their places and reader. "
             + (run.WritesArticle
-                ? "The article comes first: the text posts, the graphics and the carousels are written from it. The scripts and the Shorts "
+                ? "The article comes first: the text posts, the ads and the carousels are written from it. The scripts and the Shorts "
                   + "may run beside the article. Calls you make in one turn run side by side. "
                 : "The run starts from a published page, which is the long-form piece: no article is written. ")
             + "When every writer has reported back, submit a one-line note.",
@@ -205,7 +205,7 @@ public sealed class RepurposeOrchestrator(
         var missing = new List<string>();
         if (run.WritesArticle && outputs.Article is null) missing.Add("the article");
         if (pieces.Makes(AgentRunPieceKinds.TextPost) && outputs.TextPosts is null) missing.Add("the text posts");
-        if (pieces.Makes(AgentRunPieceKinds.Graphic) && outputs.Graphics is null) missing.Add("the graphics");
+        if (pieces.Makes(AgentRunPieceKinds.Graphic) && outputs.Graphics is null) missing.Add("the ads");
         if (pieces.Makes(AgentRunPieceKinds.Carousel) && outputs.Carousels is null) missing.Add("the carousels");
         if (pieces.Makes(AgentRunPieceKinds.VideoScript) && outputs.Scripts is null) missing.Add("the scripts");
         if (pieces.Makes(AgentRunPieceKinds.ShortVideo) && outputs.Shorts is null) missing.Add("the Shorts");
@@ -277,7 +277,7 @@ public sealed class RepurposeOrchestrator(
                     ("Your piece as it stands", outputs.Read(KindOf(agent))),
                     ("The brief", Json(brief)),
                     ProjectBriefFor(run, agent),
-                    ("The long-form piece", agent is RepurposeSpecialists.TextPost or RepurposeSpecialists.Graphic or RepurposeSpecialists.Carousel ? LongForm(run, outputs) : null),
+                    ("The long-form piece", agent is RepurposeSpecialists.TextPost or RepurposeSpecialists.Ad or RepurposeSpecialists.Carousel ? LongForm(run, outputs) : null),
                     ("The video's transcript, one numbered segment a line", agent == RepurposeSpecialists.Shorts ? run.Transcript?.Lines : null));
                 var output = await SpecialistAsync(run, Step, spec, 2, message, new { violations = mine }, revision, token).ConfigureAwait(false);
                 Revised(agent, output, outputs, facts);
@@ -317,7 +317,7 @@ public sealed class RepurposeOrchestrator(
         {
             case RepurposeSpecialists.Article: outputs.Article = RepurposingSchemas.Parse<ArticleOutput>(output, agent); break;
             case RepurposeSpecialists.TextPost: outputs.TextPosts = RepurposingSchemas.Parse<TextPostsOutput>(output, agent).Posts ?? []; break;
-            case RepurposeSpecialists.Graphic:
+            case RepurposeSpecialists.Ad:
                 outputs.Graphics = WithViolators(RepurposingSchemas.Parse<GraphicsOutput>(output, agent).Graphics ?? [], facts.Violators);
                 break;
             case RepurposeSpecialists.Carousel: outputs.Carousels = RepurposingSchemas.Parse<CarouselsOutput>(output, agent).Carousels ?? []; break;
@@ -331,7 +331,7 @@ public sealed class RepurposeOrchestrator(
     {
         RepurposeSpecialists.Article => RepurposeOutputs.ArticleKind,
         RepurposeSpecialists.TextPost => RepurposeOutputs.TextPostsKind,
-        RepurposeSpecialists.Graphic => RepurposeOutputs.GraphicsKind,
+        RepurposeSpecialists.Ad => RepurposeOutputs.GraphicsKind,
         RepurposeSpecialists.Carousel => RepurposeOutputs.CarouselsKind,
         RepurposeSpecialists.Script => RepurposeOutputs.ScriptsKind,
         RepurposeSpecialists.Shorts => RepurposeOutputs.ShortsKind,
@@ -484,7 +484,7 @@ public sealed class RepurposeOrchestrator(
             RepurposeSpecialists.RagBrief or RepurposeSpecialists.SourceBrief => ProjectBrief.Piece.Brief,
             RepurposeSpecialists.Article => ProjectBrief.Piece.Article,
             RepurposeSpecialists.Carousel => ProjectBrief.Piece.Deck,
-            RepurposeSpecialists.TextPost or RepurposeSpecialists.Graphic or RepurposeSpecialists.Script or RepurposeSpecialists.Shorts => ProjectBrief.Piece.Short,
+            RepurposeSpecialists.TextPost or RepurposeSpecialists.Ad or RepurposeSpecialists.Script or RepurposeSpecialists.Shorts => ProjectBrief.Piece.Short,
             _ => throw new InvalidOperationException($"{agent} writes no piece the project's brief is put to."),
         }));
 

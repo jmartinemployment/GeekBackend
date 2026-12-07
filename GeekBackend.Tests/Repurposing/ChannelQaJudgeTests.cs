@@ -268,7 +268,7 @@ public class ChannelQaJudgeTests
         var report = Judge(Run(Pieces(2, 1, AgentRunPlaces.LinkedIn, AgentRunPlaces.Facebook), [TextPost()], [Graphic(1), Graphic(2)]));
 
         Assert.Contains(report.Violations, v => v is { Agent: ChannelQaJudge.AgentTextPost, Rule: "piece_count" } && v.Detail.Contains("asked for 2 text posts", StringComparison.Ordinal));
-        Assert.Contains(report.Violations, v => v is { Agent: ChannelQaJudge.AgentGraphic, Rule: "piece_count" } && v.Detail.Contains("asked for 1 graphics", StringComparison.Ordinal));
+        Assert.Contains(report.Violations, v => v is { Agent: ChannelQaJudge.AgentAd, Rule: "piece_count" } && v.Detail.Contains("asked for 1 graphics", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -300,7 +300,7 @@ public class ChannelQaJudgeTests
             [Graphic() with { Captions = new GraphicCaptions(null, null, "Daily matching cut it to 4 days. Read more at geekatyourspot.com/close."), Ads = null }]));
 
         var link = Assert.Single(report.Violations, v => v.Rule != "link_by_model");
-        Assert.Equal((ChannelQaJudge.AgentGraphic, "instagram_link", AgentRunPlaces.Instagram), (link.Agent, link.Rule, link.Place));
+        Assert.Equal((ChannelQaJudge.AgentAd, "instagram_link", AgentRunPlaces.Instagram), (link.Agent, link.Rule, link.Place));
     }
 
     [Fact]
@@ -310,7 +310,7 @@ public class ChannelQaJudgeTests
 
         var report = Judge(Run(Pieces(0, 1, AgentRunPlaces.LinkedIn), graphics: [Graphic(headline: long_) with { Captions = new GraphicCaptions("Daily matching cut the close to 4 days.", null, null), Ads = null }]));
 
-        Assert.Contains(report.Violations, v => v is { Agent: ChannelQaJudge.AgentGraphic, Rule: "graphic_words" });
+        Assert.Contains(report.Violations, v => v is { Agent: ChannelQaJudge.AgentAd, Rule: "graphic_words" });
     }
 
     [Fact]
@@ -329,7 +329,7 @@ public class ChannelQaJudgeTests
         var report = Judge(Run(Pieces(0, 1, AgentRunPlaces.LinkedIn), graphics:
             [Graphic() with { Violator = Violators[1], Captions = new GraphicCaptions("Daily matching cut the close to 4 days.", null, null), Ads = null }]));
 
-        Assert.Contains(report.Violations, v => v is { Agent: ChannelQaJudge.AgentGraphic, Rule: "violator" });
+        Assert.Contains(report.Violations, v => v is { Agent: ChannelQaJudge.AgentAd, Rule: "violator" });
     }
 
     [Fact]

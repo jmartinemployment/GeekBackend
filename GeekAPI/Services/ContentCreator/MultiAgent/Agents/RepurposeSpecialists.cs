@@ -75,7 +75,7 @@ public static class RepurposeSpecialists
     public const string SourceBrief = ChannelQaJudge.AgentSourceBrief;
     public const string Article = ChannelQaJudge.AgentArticle;
     public const string TextPost = ChannelQaJudge.AgentTextPost;
-    public const string Graphic = ChannelQaJudge.AgentGraphic;
+    public const string Ad = ChannelQaJudge.AgentAd;
     public const string Carousel = ChannelQaJudge.AgentCarousel;
     public const string Script = ChannelQaJudge.AgentScript;
     public const string Shorts = ChannelQaJudge.AgentShorts;
@@ -87,7 +87,7 @@ public static class RepurposeSpecialists
     public const int RevisionRounds = 2;
 
     /// <summary>The writers whose output the judge can fail and the QA pass can have revised.</summary>
-    public static readonly IReadOnlyList<string> Writers = [Article, TextPost, Graphic, Carousel, Script, Shorts];
+    public static readonly IReadOnlyList<string> Writers = [Article, TextPost, Ad, Carousel, Script, Shorts];
 
     /// <summary>The rules every piece of text is held to, as each writer is told them.</summary>
     public static string TextRules(bool ragOwnerWorkspace) =>
@@ -174,7 +174,7 @@ public static class RepurposeSpecialists
             rounds);
     }
 
-    public static AgentSpec GraphicSpec(BriefTools brief, ChannelTools channel, PieceFacts facts, bool ragOwnerWorkspace, int rounds = WritingRounds)
+    public static AgentSpec AdSpec(BriefTools brief, ChannelTools channel, PieceFacts facts, bool ragOwnerWorkspace, int rounds = WritingRounds)
     {
         var count = facts.Pieces.CountOf(AgentRunPieceKinds.Graphic);
         var social = facts.Pieces.GraphicSocialPlaces;
@@ -215,7 +215,7 @@ public static class RepurposeSpecialists
         }
 
         return new(
-            Graphic,
+            Ad,
             $"You write {count} {(count == 1 ? "graphic" : "graphics")} from the long-form piece below and its brief, in graphics, in order. A "
             + "graphic is the brand's card: the mark at its head, the headline and its orange words, the Robot's picture beside a violator with "
             + "its words, the line under them, and the address at its foot. Each graphic makes one point from the piece, a different one from "
@@ -292,7 +292,7 @@ public static class RepurposeSpecialists
     {
         Article => ArticleSpec(brief, ctas, ragOwnerWorkspace, rounds),
         TextPost => TextPostSpec(brief, channel, facts, ragOwnerWorkspace, rounds),
-        Graphic => GraphicSpec(brief, channel, facts, ragOwnerWorkspace, rounds),
+        Ad => AdSpec(brief, channel, facts, ragOwnerWorkspace, rounds),
         Carousel => CarouselSpec(brief, channel, facts.Pieces.CountOf(AgentRunPieceKinds.Carousel), ragOwnerWorkspace, rounds),
         Script => ScriptSpec(brief, channel, facts.Pieces.CountOf(AgentRunPieceKinds.VideoScript), ragOwnerWorkspace, rounds),
         Shorts => ShortsSpec(brief, transcript ?? throw new ArgumentNullException(nameof(transcript), "The Shorts agent revises from the transcript."), facts, ragOwnerWorkspace, rounds),

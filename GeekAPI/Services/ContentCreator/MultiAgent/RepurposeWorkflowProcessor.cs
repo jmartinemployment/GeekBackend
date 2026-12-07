@@ -415,7 +415,7 @@ public sealed class RepurposeWorkflowProcessor(
                     run.Corpora.SiteUrl)
                 : run.RagOwnerWorkspace
                     ? new RunBrand(null, GeekAtYourSpot, GeekAtYourSpotSite)
-                    : throw new RepurposeStepException("A graphic carries its project's mark, and this run has no project. Start it from a project to make graphics.");
+                    : throw new RepurposeStepException("An ad carries its project's mark, and this batch has no project. Start it from a project to make ads.");
         }
 
         outputs.AdsCta = null;
@@ -518,8 +518,8 @@ public sealed class RepurposeWorkflowProcessor(
 
         if (pieces.Makes(AgentRunPieceKinds.Graphic))
         {
-            var written = outputs.Graphics ?? throw new RepurposeStepException("The run has no graphics to hold.");
-            if (graphics.Count != written.Count) throw new RepurposeStepException($"The run drew {graphics.Count} graphics for {written.Count}.");
+            var written = outputs.Graphics ?? throw new RepurposeStepException("The batch has no ads to hold.");
+            if (graphics.Count != written.Count) throw new RepurposeStepException($"The batch drew {graphics.Count} ads for {written.Count}.");
             var adsLink = pieces.GraphicAdPlaces.Count > 0
                 ? (outputs.AdsCta ?? throw new RepurposeStepException("The ads' CTA was not kept with the run's brief.")).TargetUrl
                 : null;
@@ -534,7 +534,7 @@ public sealed class RepurposeWorkflowProcessor(
                         PostPlatforms.LinkedIn => graphic.Captions?.LinkedIn,
                         PostPlatforms.Facebook => graphic.Captions?.Facebook,
                         _ => graphic.Captions?.Instagram,
-                    } ?? throw new RepurposeStepException($"Graphic {i + 1} has no {AgentRunPlaces.NameOf(place)} caption.");
+                    } ?? throw new RepurposeStepException($"Ad {i + 1} has no {AgentRunPlaces.NameOf(place)} caption.");
                     drafts.Add(new NewAgentRunDraft(place, PostTypes.Graphic, title, caption, FileOf(graphics[i], place, SocialGraphicSize.Square, i), null, null, link));
                 }
 
@@ -584,7 +584,7 @@ public sealed class RepurposeWorkflowProcessor(
     private static Guid FileOf(DrawnGraphic graphic, string place, SocialGraphicSize size, int index) =>
         graphic.Files.TryGetValue((place, size), out var mediaId)
             ? mediaId
-            : throw new RepurposeStepException($"Graphic {index + 1} was not drawn at {size.Width} by {size.Height} for {AgentRunPlaces.NameOf(place)}.");
+            : throw new RepurposeStepException($"Ad {index + 1} was not drawn at {size.Width} by {size.Height} for {AgentRunPlaces.NameOf(place)}.");
 
     private static string? Titled(string? title) => string.IsNullOrWhiteSpace(title) || title.Trim().Length > 255 ? null : title.Trim();
 
@@ -594,11 +594,11 @@ public sealed class RepurposeWorkflowProcessor(
         var heading = $"{AgentRunPlaces.NameOf(place)}, {size.Width} by {size.Height}";
         if (place == PostPlatforms.MetaAds)
         {
-            var meta = graphic.Ads?.MetaAds ?? throw new RepurposeStepException($"Graphic {number} has no words for its Meta ad.");
+            var meta = graphic.Ads?.MetaAds ?? throw new RepurposeStepException($"Ad {number} has no words for its Meta ad.");
             return (meta.Headline, $"{heading}\n\nPrimary text: {meta.PrimaryText.Trim()}\nHeadline: {meta.Headline.Trim()}");
         }
 
-        var google = graphic.Ads?.GoogleAds ?? throw new RepurposeStepException($"Graphic {number} has no words for its Google ad.");
+        var google = graphic.Ads?.GoogleAds ?? throw new RepurposeStepException($"Ad {number} has no words for its Google ad.");
         return (google.Headline,
             $"{heading}\n\nHeadline: {google.Headline.Trim()}\nLong headline: {google.LongHeadline.Trim()}\nDescription: {google.Description.Trim()}");
     }

@@ -86,7 +86,9 @@ public sealed partial class ChannelQaJudge(ICarouselFitter fitter)
     public const string AgentArticle = "article_agent";
     /// <summary>The text posts' writer. Before Stage 2 it was <c>linkedin_post_agent</c>, the name old step logs keep.</summary>
     public const string AgentTextPost = "text_post_agent";
-    public const string AgentGraphic = "graphic_agent";
+    /// <summary>The Ad specialist: writes each ad's drawn words, its picture's prompt, its captions and its Meta and Google ad words. Batches
+    /// written before 7 Dec 2026 logged it as <c>graphic_agent</c>; the stored piece type is still <c>graphic</c>.</summary>
+    public const string AgentAd = "ad_agent";
     public const string AgentCarousel = "carousel_agent";
     public const string AgentScript = "script_agent";
     public const string AgentShorts = "shorts_agent";
@@ -134,7 +136,7 @@ public sealed partial class ChannelQaJudge(ICarouselFitter fitter)
         if (input.Pieces is { } pieces)
         {
             JudgeCount(pieces, AgentRunPieceKinds.TextPost, AgentTextPost, input.TextPosts?.Count, violations);
-            JudgeCount(pieces, AgentRunPieceKinds.Graphic, AgentGraphic, input.Graphics?.Count, violations);
+            JudgeCount(pieces, AgentRunPieceKinds.Graphic, AgentAd, input.Graphics?.Count, violations);
             JudgeCount(pieces, AgentRunPieceKinds.Carousel, AgentCarousel, input.Carousels?.Count, violations);
             JudgeCount(pieces, AgentRunPieceKinds.VideoScript, AgentScript, input.Scripts?.Count, violations);
             for (var i = 0; i < (input.TextPosts?.Count ?? 0); i++) JudgeTextPost(input, pieces, i + 1, input.TextPosts![i], evidence, violations);
@@ -205,7 +207,7 @@ public sealed partial class ChannelQaJudge(ICarouselFitter fitter)
     /// </summary>
     private static void JudgeGraphic(JudgeInput input, RunPieces pieces, int number, GraphicOutput graphic, string evidence, List<JudgeViolation> violations)
     {
-        const string Agent = AgentGraphic;
+        const string Agent = AgentAd;
         var social = pieces.GraphicSocialPlaces;
         var ads = pieces.GraphicAdPlaces;
         var captions = graphic.Captions;
