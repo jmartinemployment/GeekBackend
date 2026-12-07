@@ -701,7 +701,7 @@ public class RepurposeWorkflowStarterTests
 
         Assert.Equal((StoreFailureCodes.NotFound, "linkPageId is not one of this project's long-form pages."), (other.ErrorCode, other.Error));
         Assert.Equal(StoreFailureCodes.InvalidRequest, noAddress.ErrorCode);
-        Assert.StartsWith("The crawl of your site holds no one page that is \"Cloud costs for accountants\"", noAddress.Error, StringComparison.Ordinal);
+        Assert.StartsWith("The newest crawl of your site holds no one page that is \"Cloud costs for accountants\"", noAddress.Error, StringComparison.Ordinal);
         AssertNothingStarted(notFound);
         AssertNothingStarted(unpublished);
     }

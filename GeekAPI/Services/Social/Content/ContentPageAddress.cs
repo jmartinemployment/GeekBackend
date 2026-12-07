@@ -20,14 +20,21 @@ public interface IContentPageAddress
     /// in the run worker, which has no token.
     /// </summary>
     Task<Result<string?>> OfAsync(GccViewer viewer, Guid projectId, Guid pageId, CancellationToken ct);
+
+    /// <summary>
+    /// When the crawl a page of the project is looked for in was made, for a refusal to say; null when the project has no crawl or it
+    /// cannot be read. Only a lookup that reads crawls knows it.
+    /// </summary>
+    Task<DateTimeOffset?> CrawledAtAsync(GccViewer viewer, Guid projectId, CancellationToken ct) => Task.FromResult<DateTimeOffset?>(null);
 }
 
 /// <summary>
-/// Reads it from the crawl of the person's site (<see cref="GccPublishedAddresses"/>). Never from a browser: a post may
-/// carry this address, so whoever asks for the post does not say what it is.
+/// Reads it from the newest finished crawl of the person's site (<see cref="ISiteCrawls"/>, Step 2b), not only the crawl the project
+/// was made with (<see cref="GccPublishedAddresses"/>). Never from a browser: a post may carry this address, so whoever asks for the
+/// post does not say what it is.
 /// </summary>
 public sealed class ContentPageAddress(
-    IGccOwnProjectRepository own, HttpGccRepository projects, GccPublishedAddresses published, IMemoryCache found)
+    IGccOwnProjectRepository own, HttpGccRepository projects, GccPublishedAddresses published, IMemoryCache found, ISiteCrawls crawls)
     : IContentPageAddress
 {
     /// <summary>A crawl and a version do not change, so an address found in them does not either. Only a found one is kept.</summary>
@@ -44,8 +51,9 @@ public sealed class ContentPageAddress(
             var page = await projects.GetArtifactAsync(pageId, ct).ConfigureAwait(false);
             if (page is null || page.ProjectId != projectId)
                 return Result<string?>.Failure("That page is not one of this project's pages.", SocialFailureCodes.NotFound);
-            if (project.ProjectSiteRunId is not Guid siteRun)
+            if (project.ProjectSiteRunId is not Guid projectRun)
                 return Result<string?>.Success(null);
+            var siteRun = (await crawls.NewestAsync(projectRun, ct).ConfigureAwait(false)).RunId;
 
             var written = (await projects.ListVersionsAsync(pageId, ct).ConfigureAwait(false)).FirstOrDefault();
             var (source, unusable) = GccRepurpose.SourceOf(page, written?.BodyDocumentJson);
@@ -64,6 +72,21 @@ public sealed class ContentPageAddress(
         {
             return Result<string?>.Failure(
                 $"Where the page is published could not be read just now ({ex.GetType().Name}). Nothing was changed.", SocialFailureCodes.StoreUnavailable);
+        }
+    }
+
+    public async Task<DateTimeOffset?> CrawledAtAsync(GccViewer viewer, Guid projectId, CancellationToken ct)
+    {
+        try
+        {
+            if (viewer.UserId == Guid.Empty
+                || await own.GetAsync(projectId, viewer, ct).ConfigureAwait(false) is not { ProjectSiteRunId: Guid projectRun })
+                return null;
+            return (await crawls.NewestAsync(projectRun, ct).ConfigureAwait(false)).MadeAt;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            return null;
         }
     }
 }

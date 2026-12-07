@@ -148,6 +148,8 @@ public static class SocialServiceRegistration
             new HttpGccOwnProjectRepository(sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository")));
         services.AddSingleton<ContentRunWatch>();
         services.AddMemoryCache();
+        // The newest finished crawl of the person's site, not only the project's own (Step 2b).
+        services.AddScoped<ISiteCrawls, SiteCrawls>();
         services.AddScoped<IContentPageAddress, ContentPageAddress>();
         // Content Creator's own Repurpose, so a script written from GeekSocial passes every gate one written there does.
         services.AddTransient<GeekAPI.Controllers.ContentCreator.GccProjectsController>();

@@ -219,7 +219,8 @@ public sealed class RepurposeWorkflowStarter(
 
         var address = await addresses.OfAsync(rag.ViewerOf(ownerUserId), projectId, pageId.Value, ct).ConfigureAwait(false);
         if (!address.IsSuccess) return Result<AgentRun>.Failure(AddressFailure(address.Error), AddressFailureCode(address.ErrorCode));
-        if (address.Value is null) return Invalid(NoAddress(pageName));
+        if (address.Value is null)
+            return Invalid(NoAddress(pageName, await addresses.CrawledAtAsync(rag.ViewerOf(ownerUserId), projectId, ct).ConfigureAwait(false)));
         return null;
     }
 
@@ -228,9 +229,10 @@ public sealed class RepurposeWorkflowStarter(
     /// whose short pieces link to it, is refused with this; GET rag-projects/{id}/pages answers it beside the page, so New run says it
     /// before a start is refused.
     /// </summary>
-    public static string NoAddress(string pageName) =>
-        $"The crawl of your site holds no one page that is \"{pageName}\", so the short pieces would have nothing to link to. "
-        + "Crawl the site again once the page is published, then start the run.";
+    public static string NoAddress(string pageName, DateTimeOffset? crawledAt = null) =>
+        $"The newest crawl of your site{(crawledAt is { } at ? $" (made {at.ToString("MMMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture)})" : "")} "
+        + $"holds no one page that is \"{pageName}\", so the short pieces would have nothing to link to. "
+        + "Once the page is published and the site is crawled again, write the pieces again.";
 
     /// <summary>A failed address lookup's own sentence, or one that says it failed when it gave none.</summary>
     public static string AddressFailure(string? error) => error ?? "Where the page is published could not be found.";

@@ -627,7 +627,7 @@ public sealed class ContentProjectsControllerTests
             new ContentPageAddress(
                 own, http,
                 new GccPublishedAddresses(new GccCompetitorAnalysisResolverTests.FakePages([]), Options.Create(new CompanyProfileOptions())),
-                new MemoryCache(new MemoryCacheOptions())),
+                new MemoryCache(new MemoryCacheOptions()), ProjectCrawlOnly.Instance),
             jobs,
             repo is Repo routes
                 ? Routes.Controller(routes, index)

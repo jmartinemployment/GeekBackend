@@ -378,6 +378,9 @@ public sealed class MultiAgentRagProjectsController(
             .OrderBy(page => page.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         var pages = new List<RagPageView>(listed.Count);
+        // Read once, and only when a page is not found: when the crawl its pages are looked for in was made.
+        DateTimeOffset? crawledAt = null;
+        var crawlRead = false;
         foreach (var page in listed)
         {
             var address = await addresses.OfAsync(viewer, projectId, page.Id, ct);
@@ -387,8 +390,14 @@ public sealed class MultiAgentRagProjectsController(
                     RepurposeWorkflowStarter.AddressFailureCode(address.ErrorCode));
             }
 
+            if (address.Value is null && !crawlRead)
+            {
+                crawledAt = await addresses.CrawledAtAsync(viewer, projectId, ct);
+                crawlRead = true;
+            }
+
             pages.Add(new RagPageView(page.Id, page.Type, page.Name, page.LatestVersionAtUtc ?? page.CreatedAtUtc, address.Value,
-                address.Value is null ? RepurposeWorkflowStarter.NoAddress(page.Name) : null));
+                address.Value is null ? RepurposeWorkflowStarter.NoAddress(page.Name, crawledAt) : null));
         }
 
         return Ok(new { pages });

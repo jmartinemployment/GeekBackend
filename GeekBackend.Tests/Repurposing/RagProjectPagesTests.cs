@@ -149,8 +149,8 @@ public sealed class RagProjectPagesTests
         Assert.Equal(Blog, blog.GetProperty("id").GetGuid());
         Assert.Equal(JsonValueKind.Null, blog.GetProperty("address").ValueKind);
         Assert.Equal(
-            "The crawl of your site holds no one page that is \"Close your books in five days\", so the short pieces would have nothing to link to. "
-            + "Crawl the site again once the page is published, then start the run.",
+            "The newest crawl of your site holds no one page that is \"Close your books in five days\", so the short pieces would have nothing to link to. "
+            + "Once the page is published and the site is crawled again, write the pieces again.",
             blog.GetProperty("noAddress").GetString());
         Assert.Equal(RepurposeWorkflowStarter.NoAddress("Close your books in five days"), blog.GetProperty("noAddress").GetString());
         Assert.Equal(PillarAddress, pages[1].GetProperty("address").GetString());

@@ -639,7 +639,7 @@ public sealed class DemoDataTests
         var addresses = new ContentPageAddress(
             rig.Own(), rig.Http(),
             new GccPublishedAddresses(new GccCompetitorAnalysisResolverTests.FakePages([crawled]), Options.Create(new CompanyProfileOptions())),
-            new MemoryCache(new MemoryCacheOptions()));
+            new MemoryCache(new MemoryCacheOptions()), ProjectCrawlOnly.Instance);
         var copy = rig.CopyOf("Geek At Your Spot");
         var copiedPillar = Assert.Single(rig.Repository.PagesOf(copy.Id), p => p.Type == "pillar");
 
