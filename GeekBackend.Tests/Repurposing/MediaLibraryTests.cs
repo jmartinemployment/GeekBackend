@@ -705,8 +705,8 @@ public sealed class MediaLibraryTests
     {
         var rig = Media();
         var post = new MediaPostUse(Guid.NewGuid(), PostPlatforms.LinkedIn, "carousel_pdf", PostStatuses.Scheduled, new DateTimeOffset(2027, 5, 1, 9, 0, 0, TimeSpan.Zero));
-        var deck = new StagedMediaUse(Guid.NewGuid(), "Documents/Spring.pdf", Used: true, [], [], [post]);
-        var talk = new StagedMediaUse(Guid.NewGuid(), LibraryName: null, Used: false, [], [], []);
+        var deck = new StagedMediaUse(Guid.NewGuid(), "Documents/Spring.pdf", Used: true, [], [], [post], []);
+        var talk = new StagedMediaUse(Guid.NewGuid(), LibraryName: null, Used: false, [], [], [], []);
         rig.Needed.Staged.AddRange([deck, talk]);
 
         var answer = await rig.Routes.Staged(CancellationToken.None);

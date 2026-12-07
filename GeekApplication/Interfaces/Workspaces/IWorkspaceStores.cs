@@ -31,6 +31,19 @@ public interface IWorkspaceStore
 }
 
 /// <summary>
+/// geek_workspaces.workspace_logos: which stored file is the workspace's white logo and which its black. Choosing replaces the colour's
+/// last one; the file itself stays on the media server and in the person's Media Library.
+/// </summary>
+public interface IWorkspaceLogoStore
+{
+    /// <summary>The workspace's logos, white first; none chosen is an empty list.</summary>
+    Task<Result<IReadOnlyList<WorkspaceLogo>>> ListLogosAsync(Guid workspaceId, CancellationToken ct = default);
+
+    /// <summary>Keeps the stored file as the colour's logo; invalid_request for one <see cref="WorkspaceLogoLimits"/> refuses.</summary>
+    Task<Result<WorkspaceLogo>> ChooseLogoAsync(Guid workspaceId, string colour, ChooseWorkspaceLogoCommand command, CancellationToken ct = default);
+}
+
+/// <summary>
 /// Which workspaces are an operator's: their owner holds GeekOAuth's operator role, who sees Jeff's Content Creator projects. GeekAPI
 /// sets the mark from the token on every read of the person's workspace; the run worker and the demo copy, which have no token, read it.
 /// </summary>

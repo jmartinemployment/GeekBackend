@@ -198,7 +198,7 @@ public class RepurposeWorkflowStarterTests
 
     private static Harness Build(
         Guid? ragOwner = null, GccArtifactDto? page = null, string? address = "https://www.geekatyourspot.com/cloud-costs", bool storeFails = false,
-        string? agentProvider = "OpenAi", string? mediaFailure = null, bool mediaServer = true, bool imageProvider = true)
+        string? agentProvider = "OpenAi", string? mediaFailure = null, bool mediaServer = true, bool imageProvider = true, bool whiteLogo = true)
     {
         var ctas = new Library();
         var records = TheRecords();
@@ -212,7 +212,7 @@ public class RepurposeWorkflowStarterTests
             NullLogger<HttpGccRepository>.Instance);
         var agents = GeekAPI.Services.ContentCreator.MultiAgent.Agents.RepurposingAgentSettings.From(_ => agentProvider);
         var starter = new RepurposeWorkflowStarter(
-            workflows, rag, agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), records, ctas, MediaServer(mediaServer),
+            workflows, rag, whiteLogo ? ChosenLogos.WhiteOn(new StagingServer()) : new ChosenLogos(), agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), records, ctas, MediaServer(mediaServer),
             imageProvider ? GraphicsKit.OpenAi() : GraphicsKit.NoProvider(), queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance);
         return new Harness(starter, workflows, projects, addresses, queue, notifier, records, ctas);
     }
@@ -665,16 +665,16 @@ public class RepurposeWorkflowStarterTests
     }
 
     [Fact]
-    public async Task Graphics_from_text_need_a_project_unless_the_workspace_is_geek_at_your_spots()
+    public async Task Ads_from_any_start_carry_the_white_logo_and_are_refused_until_one_is_chosen()
     {
-        var h = Build(ragOwner: Jeff);
+        // Every Ad carries the workspace's own white logo (Step 2a, Phase D), so a run from text makes them for anyone.
+        var withLogo = await Build().Starter.StartAsync(Workspace, Other, false, Text("graphic=1", "linkedin"), default);
+        Assert.True(withLogo.IsSuccess, withLogo.Error);
 
-        var other = await h.Starter.StartAsync(Workspace, Other, false, Text("graphic=1", "linkedin"), default);
-        Assert.Equal("counts.graphic needs a project: a graphic carries its project's mark, and this run has none. Start the run from a project to make graphics.", other.Error);
+        var h = Build(whiteLogo: false);
+        var none = await h.Starter.StartAsync(Workspace, Other, false, Text("graphic=1", "linkedin"), default);
+        Assert.Equal("Ads carry your white logo, and none is chosen. Choose it in Media Library settings, then write the pieces again.", none.Error);
         AssertNothingStarted(h);
-
-        var owner = await h.Starter.StartAsync(Workspace, Jeff, false, Text("graphic=1", "linkedin"), default);
-        Assert.True(owner.IsSuccess, owner.Error);
     }
 
     [Fact]

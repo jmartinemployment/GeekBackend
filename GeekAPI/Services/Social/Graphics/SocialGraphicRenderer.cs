@@ -62,8 +62,8 @@ public sealed record SocialGraphicSize(int Width, int Height)
 }
 
 /// <summary>
-/// The mark at the head of a graphic, the logo always: a site's own logo as SVG (<see cref="SocialGraphicRenderer.LogoOf"/>), or a
-/// project's wordmark as a picture (a WebP, PNG or JPEG the Image Generator made).
+/// The mark at the head of a graphic, the logo always: the workspace's chosen logo (Media Library settings), drawn as SVG, or as a
+/// picture (PNG, JPEG or WebP; an AVIF is turned into PNG first).
 /// </summary>
 public sealed record SocialGraphicMark
 {
@@ -132,14 +132,6 @@ public static class SocialGraphicRenderer
 
     private static readonly IReadOnlyDictionary<string, string> Drawings =
         Shapes.Where(shape => shape != NoShape).ToDictionary(shape => shape, Asset, StringComparer.Ordinal);
-
-    /// <summary>The logo of the site a project is for, as SVG; null for a site that has none here.</summary>
-    public static string? LogoOf(string? siteUrl)
-    {
-        if (!Uri.TryCreate(siteUrl, UriKind.Absolute, out var site)) return null;
-        var host = site.Host.StartsWith("www.", StringComparison.Ordinal) ? site.Host[4..] : site.Host;
-        return host == "geekatyourspot.com" ? Asset("geekatyourspot-white") : null;
-    }
 
     /// <summary>The graphic as a 1080 by 1080 JPEG, or why it cannot be drawn.</summary>
     /// <param name="picture">The picture's bytes, or null for none.</param>

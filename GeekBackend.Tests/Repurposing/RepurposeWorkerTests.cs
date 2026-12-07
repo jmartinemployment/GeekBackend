@@ -228,16 +228,18 @@ public class RepurposeWorkerTests
     private static (RepurposeWorkflowProcessor Processor, Notices Notices) Processor(
         Store store, RoutedModel model, GeekAPI.Services.ContentCreator.MultiAgent.Media.IVpsMediaClient? media = null, TimeProvider? clock = null, Stops? stops = null,
         StagingServer? pdfServer = null, IGccOwnProjectRepository? projects = null, bool ragOwner = true, bool demo = false,
-        ImageGeneratorServer? images = null, KeptMarks? marks = null, PublishedPages? pages = null)
+        ImageGeneratorServer? images = null, ChosenLogos? logos = null, PublishedPages? pages = null)
     {
         var (orchestrator, _) = Build(model);
         var notices = new Notices();
-        var drawn = CarouselPdfKit.Drawn(store.Staged, pdfServer ?? new StagingServer());
+        var server = pdfServer ?? new StagingServer();
+        var drawn = CarouselPdfKit.Drawn(store.Staged, server);
+        logos ??= ChosenLogos.WhiteOn(server);
         var processor = new RepurposeWorkflowProcessor(
             store, new Workspaces(demo, ragOwner), new Ctas(), projects ?? new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), new StagingCalls(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
-            new StagingCalls(), CarouselPdfKit.Pdfs(drawn), GraphicsKit.Graphics(drawn, images, marks), drawn, pages ?? new PublishedPages(),
+            new StagingCalls(), CarouselPdfKit.Pdfs(drawn), GraphicsKit.Graphics(drawn, logos, images), drawn, pages ?? new PublishedPages(),
             Settings, clock ?? TimeProvider.System, stops ?? new Stops(),
             NullLogger<RepurposeWorkflowProcessor>.Instance);
         notices.Timeline = store.Timeline;
@@ -843,9 +845,9 @@ public class RepurposeWorkerTests
         var store = new Store(ProjectWorkflow() with { Pieces = pieces.ToJson() });
         var server = new StagingServer();
         var images = new ImageGeneratorServer();
-        var marks = new KeptMarks();
+        var logos = ChosenLogos.WhiteOn(server);
         var pages = new PublishedPages(PageLink);
-        var (processor, notices) = Processor(store, model, pdfServer: server, projects: new OneProject(ProjectBriefTests.Finished), images: images, marks: marks, pages: pages);
+        var (processor, notices) = Processor(store, model, pdfServer: server, projects: new OneProject(ProjectBriefTests.Finished), images: images, logos: logos, pages: pages);
 
         await processor.ProcessAsync(store.Workflow.Id, default);
 
@@ -906,14 +908,13 @@ public class RepurposeWorkerTests
         Assert.Equal(20, notices.Made.Count(m => m.Kind == MediaFileKinds.Image));
         Assert.Equal(22, server.Uploads.Count);
 
-        // A picture per graphic from the Robot by OpenAI, and the project's one mark, made once and kept.
+        // A picture per graphic from the Robot by OpenAI, and no mark made: every Ad carries the workspace's white logo, read from the
+        // media server (Step 2a, Phase D).
         var asked = images.Asked;
-        Assert.Equal(5, asked.Count);
+        Assert.Equal(4, asked.Count);
         Assert.All(asked, call => Assert.Equal("openai", call.GetProperty("provider").GetString()));
-        var mark = Assert.Single(asked, call => !call.TryGetProperty("referenceImageBase64", out _));
-        Assert.Contains("\"Juniper Ledger\"", mark.GetProperty("prompt").GetString(), StringComparison.Ordinal);
-        Assert.Equal(1, marks.Saves);
-        Assert.NotNull(marks.Of(TheProject));
+        Assert.All(asked, call => Assert.True(call.TryGetProperty("referenceImageBase64", out _)));
+        Assert.Contains(logos.WhiteMediaId, server.Fetched.Select(fetched => fetched.Media));
         Assert.Equal((AgentRunStatuses.Completed, AgentRunSteps.Done), notices.Progress[^1]);
     }
 
@@ -952,8 +953,7 @@ public class RepurposeWorkerTests
             ],
         };
         var images = new ImageGeneratorServer();
-        var marks = new KeptMarks();
-        var (processor, _) = Processor(store, model, images: images, marks: marks);
+        var (processor, _) = Processor(store, model, images: images);
 
         await processor.ProcessAsync(store.Workflow.Id, default);
 
@@ -963,13 +963,12 @@ public class RepurposeWorkerTests
         Assert.Equal(RepurposeWorkflowProcessor.GeekAtYourSpot, brief.GetProperty("brand").GetProperty("name").GetString());
         Assert.Equal(JsonValueKind.Null, brief.GetProperty("link").ValueKind);
 
-        // The RAG owner's run from text carries Geek @ Your Spot's own logo: no mark is made, and each call is a picture from the Robot.
+        // A run from text carries the workspace's white logo, like any other: no mark is made, and each call is a picture from the Robot.
         var graphics = store.Completed!.Drafts.Where(d => d.PostType == PostTypes.Graphic).ToList();
         Assert.Equal(3, graphics.Count);
         Assert.All(graphics, d => Assert.Equal((PostPlatforms.LinkedIn, (string?)null), (d.Platform, d.LinkUrl)));
         Assert.Equal(3, images.Asked.Count);
         Assert.All(images.Asked, call => Assert.Equal(Convert.ToBase64String(SocialGraphicRenderer.Robot), call.GetProperty("referenceImageBase64").GetString()));
-        Assert.Equal(0, marks.Saves);
     }
 
     [Fact]
@@ -1007,7 +1006,8 @@ public class RepurposeWorkerTests
     public async Task A_graphic_that_cannot_be_made_fails_the_step_and_takes_back_every_file_staged_before_it()
     {
         var server = new StagingServer();
-        var images = new ImageGeneratorServer { FailCall = 3 };
+        // No mark is made any more (every Ad carries the chosen white logo), so Ad 2's picture is the Image Generator's second call.
+        var images = new ImageGeneratorServer { FailCall = 2 };
         var store = new Store(PassedWithGraphics(Written()));
         var (processor, notices) = Processor(store, new RoutedModel(), pdfServer: server, images: images);
 
@@ -1022,31 +1022,56 @@ public class RepurposeWorkerTests
         Assert.Equal(server.Uploads.Select(u => u.Media).Order(), server.Deleted.Select(d => d.Media).Order());
         Assert.Empty(store.Staged.Rows);
         Assert.Empty(notices.Made);
-        Assert.Equal(3, images.Asked.Count);
+        Assert.Equal(2, images.Asked.Count);
     }
 
     [Fact]
-    public async Task A_projects_mark_already_kept_is_reused_and_none_is_made()
+    public async Task Every_ad_carries_the_workspaces_white_logo_read_from_the_media_server_and_no_mark_is_made()
     {
         var server = new StagingServer();
         var images = new ImageGeneratorServer();
-        var marks = new KeptMarks();
-        marks.Keep(WorkspaceId, TheProject, GeekBackend.Tests.Social.SocialGraphicRendererTests.WebpPicture);
+        var logos = ChosenLogos.WhiteOn(server);
         var store = new Store(PassedWithGraphics(Written()));
-        var (processor, _) = Processor(store, new RoutedModel(), pdfServer: server, images: images, marks: marks);
+        var (processor, _) = Processor(store, new RoutedModel(), pdfServer: server, images: images, logos: logos);
 
         await processor.ProcessAsync(store.Workflow.Id, default);
 
         Assert.Empty(store.Fails);
+        Assert.Contains(logos.WhiteMediaId, server.Fetched.Select(fetched => fetched.Media));
         Assert.Equal(2, images.Asked.Count);
         var robot = Convert.ToBase64String(SocialGraphicRenderer.Robot);
         Assert.All(images.Asked, call =>
         {
             Assert.Equal(robot, call.GetProperty("referenceImageBase64").GetString());
-            Assert.Equal(("openai", 1024, 1024), (call.GetProperty("provider").GetString(), call.GetProperty("width").GetInt32(), call.GetProperty("height").GetInt32()));
             Assert.StartsWith("Make a picture with the robot in the reference image", call.GetProperty("prompt").GetString(), StringComparison.Ordinal);
         });
-        Assert.Equal(0, marks.Saves);
+    }
+
+    [Fact]
+    public async Task An_avif_white_logo_is_turned_into_png_to_be_drawn()
+    {
+        var server = new StagingServer();
+        using var avif = new ImageMagick.MagickImage(GeekBackend.Tests.Social.SocialGraphicRendererTests.WebpPicture);
+        var logos = ChosenLogos.WhiteOn(server, contentType: GeekApplication.Models.Workspaces.WorkspaceLogoLimits.Avif, bytes: avif.ToByteArray(ImageMagick.MagickFormat.Avif));
+        var store = new Store(PassedWithGraphics(Written()));
+        var (processor, _) = Processor(store, new RoutedModel(), pdfServer: server, logos: logos);
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        Assert.Empty(store.Fails);
+        Assert.NotNull(store.Completed);
+    }
+
+    [Fact]
+    public async Task With_no_white_logo_chosen_the_drawing_fails_saying_where_to_choose_it()
+    {
+        var store = new Store(PassedWithGraphics(Written()));
+        var (processor, _) = Processor(store, new RoutedModel(), logos: new ChosenLogos());
+
+        await processor.ProcessAsync(store.Workflow.Id, default);
+
+        var fail = Assert.Single(store.Fails);
+        Assert.Equal("Ads carry your white logo, and none is chosen. Choose it in Media Library settings, then write the pieces again.", fail.Error);
     }
 
     private sealed class OneAgentFactory(OneAgentModel model) : IContentProviderFactory

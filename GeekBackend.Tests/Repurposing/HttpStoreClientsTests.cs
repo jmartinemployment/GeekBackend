@@ -276,7 +276,7 @@ public class HttpStoreClientsTests
         var run = new MediaRunUse(Guid.NewGuid(), AgentRunStatuses.InProgress);
         var draft = new MediaDraftUse(Guid.NewGuid(), PostPlatforms.LinkedIn, "carousel_pdf", null, Done: false);
         var post = new MediaPostUse(Guid.NewGuid(), PostPlatforms.LinkedIn, "carousel_pdf", PostStatuses.Scheduled, new DateTimeOffset(2027, 5, 1, 9, 0, 0, TimeSpan.Zero));
-        var use = new StagedMediaUse(Guid.NewGuid(), "Documents/Spring.pdf", Used: true, [run], [draft], [post]);
+        var use = new StagedMediaUse(Guid.NewGuid(), "Documents/Spring.pdf", Used: true, [run], [draft], [post], [WorkspaceLogoColours.White]);
         var rig = Build(_ => Json(new[] { use }));
 
         var answer = await rig.Workspaces.ListStagedUsesAsync(Workspace);

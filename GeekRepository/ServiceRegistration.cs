@@ -139,6 +139,7 @@ public static class ServiceRegistration
         services.AddScoped<GeekWorkspaceRepository>();
         services.AddScoped<IWorkspaceStore>(sp => sp.GetRequiredService<GeekWorkspaceRepository>());
         services.AddScoped<IOperatorWorkspaces>(sp => sp.GetRequiredService<GeekWorkspaceRepository>());
+        services.AddScoped<IWorkspaceLogoStore, WorkspaceLogoRepository>();
         services.AddScoped<IMediaReferenceStore, MediaReferenceRepository>();
         // The Media Library's location and the record of each staged file. Geek-Social-v2/plans/media-library.md, 1a.
         services.AddScoped<IMediaLibraryStore, MediaLibraryRepository>();

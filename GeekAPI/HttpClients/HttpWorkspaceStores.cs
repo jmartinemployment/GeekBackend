@@ -9,7 +9,7 @@ namespace GeekAPI.HttpClients;
 /// Media Library's location and the record of each staged file.
 /// </summary>
 public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceStores> logger)
-    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IMediaReferenceStore, IMediaLibraryStore, IStagedMediaStore
+    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IMediaReferenceStore, IMediaLibraryStore, IStagedMediaStore
 {
     public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
         SendAsync<Workspace>(null, HttpMethod.Get, $"repo/workspaces/by-owner/{ownerUserId}", null, ct);
@@ -31,6 +31,12 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
 
     public Task<Result<Workspace>> GetOperatorAsync(CancellationToken ct = default) =>
         SendAsync<Workspace>(null, HttpMethod.Get, "repo/workspaces/operator", null, ct);
+
+    public async Task<Result<IReadOnlyList<WorkspaceLogo>>> ListLogosAsync(Guid workspaceId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<WorkspaceLogo>>(null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/logos", null, ct).ConfigureAwait(false));
+
+    public Task<Result<WorkspaceLogo>> ChooseLogoAsync(Guid workspaceId, string colour, ChooseWorkspaceLogoCommand command, CancellationToken ct = default) =>
+        SendAsync<WorkspaceLogo>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/logos/{Uri.EscapeDataString(colour)}", command, ct);
 
     public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default) =>
         SendAsync<MediaReference>(workspaceId, HttpMethod.Get, $"repo/media/{mediaId}/referenced", null, ct);

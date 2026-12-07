@@ -69,6 +69,13 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
          WHERE p.workspace_id = @workspaceId
            AND p.media_id = ANY (@mediaIds)
          ORDER BY p.scheduled_for, p.id;
+
+        SELECT l.media_id AS MediaId,
+               l.colour AS Colour
+          FROM geek_workspaces.workspace_logos l
+         WHERE l.workspace_id = @workspaceId
+           AND l.media_id = ANY (@mediaIds)
+         ORDER BY l.colour;
         """;
 
     public async Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default)
@@ -102,10 +109,11 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
         var runs = (await grid.ReadAsync<RunRow>()).ToList();
         var drafts = (await grid.ReadAsync<DraftRow>()).ToList();
         var posts = (await grid.ReadAsync<PostRow>()).ToList();
-        return new Uses(runs, drafts, posts);
+        var logos = (await grid.ReadAsync<LogoRow>()).ToList();
+        return new Uses(runs, drafts, posts, logos);
     }
 
-    private sealed record Uses(IReadOnlyList<RunRow> Runs, IReadOnlyList<DraftRow> Drafts, IReadOnlyList<PostRow> Posts)
+    private sealed record Uses(IReadOnlyList<RunRow> Runs, IReadOnlyList<DraftRow> Drafts, IReadOnlyList<PostRow> Posts, IReadOnlyList<LogoRow> Logos)
     {
         public StagedMediaUse Of(Guid mediaId, string? libraryName) => StagedMediaUse.From(
             mediaId,
@@ -114,7 +122,8 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
             Drafts.Where(row => row.MediaId == mediaId)
                 .Select(row => new MediaDraftUse(row.DraftId, row.Platform, row.PostType, row.Title, row.Done)).ToList(),
             Posts.Where(row => row.MediaId == mediaId)
-                .Select(row => new MediaPostUse(row.PostId, row.Platform, row.PostType, row.Status, Utc(row.ScheduledFor))).ToList());
+                .Select(row => new MediaPostUse(row.PostId, row.Platform, row.PostType, row.Status, Utc(row.ScheduledFor))).ToList(),
+            Logos.Where(row => row.MediaId == mediaId).Select(row => row.Colour).ToList());
     }
 
     internal sealed class StagedRow
@@ -138,6 +147,12 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
         public string PostType { get; init; } = "";
         public string? Title { get; init; }
         public bool Done { get; init; }
+    }
+
+    internal sealed class LogoRow
+    {
+        public Guid MediaId { get; init; }
+        public string Colour { get; init; } = "";
     }
 
     internal sealed class PostRow

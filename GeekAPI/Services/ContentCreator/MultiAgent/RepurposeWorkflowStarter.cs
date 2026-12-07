@@ -64,6 +64,7 @@ public sealed record StartRepurposeRequest(
 public sealed class RepurposeWorkflowStarter(
     IAgentRunStore workflows,
     RepurposingRagAccess rag,
+    IWorkspaceLogoStore logos,
     RepurposingAgentSettings agents,
     IGccOwnProjectRepository ownProjects,
     HttpGccRepository projects,
@@ -101,8 +102,12 @@ public sealed class RepurposeWorkflowStarter(
         if (pieces.Makes(AgentRunPieceKinds.Graphic))
         {
             if (images.Provider is null) return Result<AgentRun>.Failure(images.Unconfigured, StoreFailureCodes.NotConfigured);
-            if (request.SourceType != AgentRunSourceTypes.RagProject && !rag.Allows(ownerUserId))
-                return Invalid("counts.graphic needs a project: a graphic carries its project's mark, and this run has none. Start the run from a project to make graphics.");
+            // Every Ad carries the workspace's white logo, chosen in Media Library settings (Step 2a, Phase D): refused here, before
+            // anything is written or paid for, rather than at the drawing.
+            var chosen = await logos.ListLogosAsync(workspaceId, ct).ConfigureAwait(false);
+            if (!chosen.IsSuccess) return Result<AgentRun>.Failure($"Your logos could not be read: {chosen.Error}", chosen.ErrorCode);
+            if (!chosen.Value!.Any(logo => logo.Colour == WorkspaceLogoColours.White))
+                return Invalid("Ads carry your white logo, and none is chosen. Choose it in Media Library settings, then write the pieces again.");
         }
         if (pieces.LinkPageId is not null)
         {

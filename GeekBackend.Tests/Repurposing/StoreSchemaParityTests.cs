@@ -29,7 +29,7 @@ public sealed class StoreSchemaParityTests
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
     /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
-    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql"];
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql"];
 
     private const string ShortFormName = "0116_short_form_types_and_places.sql";
 
@@ -878,6 +878,7 @@ public sealed class StoreSchemaParityTests
         ["r"] = ("content_creator", "agent_runs"),
         ["d"] = ("content_creator", "agent_run_drafts"),
         ["p"] = ("geek_publishing", "posts"),
+        ["l"] = ("geek_workspaces", "workspace_logos"),
     };
 
     private static string[] Aliases(string select) => Sorted(Regex.Matches(select, @"\bAS\s+([A-Z]\w*)").Select(m => m.Groups[1].Value));
@@ -886,17 +887,18 @@ public sealed class StoreSchemaParityTests
     public void What_still_needs_a_staged_file_is_read_from_columns_its_tables_have_into_row_properties_of_the_same_name()
     {
         var uses = ConstantOf(typeof(MediaReferenceRepository), "UsesSql");
-        foreach (Match column in Regex.Matches(uses, @"\b([rdp])\.(\w+)"))
+        foreach (Match column in Regex.Matches(uses, @"\b([rdpl])\.(\w+)"))
         {
             var (schema, table) = UseAliases[column.Groups[1].Value];
             Assert.True(TableColumns(schema, table).Contains(column.Groups[2].Value), $"{schema}.{table} has no column {column.Groups[2].Value}.");
         }
 
         var selects = uses.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        Assert.Equal(3, selects.Length);
+        Assert.Equal(4, selects.Length);
         Assert.Equal(Properties(NestedRow(typeof(MediaReferenceRepository), "RunRow")), Aliases(selects[0]));
         Assert.Equal(Properties(NestedRow(typeof(MediaReferenceRepository), "DraftRow")), Aliases(selects[1]));
         Assert.Equal(Properties(NestedRow(typeof(MediaReferenceRepository), "PostRow")), Aliases(selects[2]));
+        Assert.Equal(Properties(NestedRow(typeof(MediaReferenceRepository), "LogoRow")), Aliases(selects[3]));
 
         var staged = ConstantOf(typeof(MediaReferenceRepository), "StagedSql");
         var media = MediaColumns("content_creator.media");

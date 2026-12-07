@@ -1,3 +1,5 @@
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekApplication.Results;
 using GeekAPI.Auth;
 using GeekAPI.Services.ContentCreator.MultiAgent;
@@ -87,6 +89,52 @@ public sealed class WorkspaceController(
         if (refusal is not null) return refusal;
         var library = await libraries.SetAsync(workspace!.Id, new SetMediaLibraryCommand(request.Location, request.VolumeId), ct);
         return library.IsSuccess ? Ok(ViewOf(library.Value!)) : Failure(this, library.Error, library.ErrorCode);
+    }
+
+    /// <summary>The workspace's logos, white first: which stored file each colour is, its name and type. None chosen is an empty list.</summary>
+    [HttpGet("logos")]
+    public async Task<IActionResult> Logos([FromServices] IWorkspaceLogoStore logos, CancellationToken ct)
+    {
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+        var listed = await logos.ListLogosAsync(workspace!.Id, ct);
+        return listed.IsSuccess ? Ok(listed.Value) : Failure(this, listed.Error, listed.ErrorCode);
+    }
+
+    /// <summary>
+    /// Chooses a file the person sent from their Media Library's Logos folder as the white or black logo (Geek-Social-v2
+    /// plans/workflow-ready-to-test.md Step 2a, Phase D). The file is read from the media server and must be what it is said to be: an
+    /// SVG with no script, embedded page, entities or outside references, or a PNG, JPEG, WebP or AVIF; at most 5 MB. 400 otherwise;
+    /// 404 when the media server has no such file of the workspace's.
+    /// </summary>
+    [HttpPut("logos/{colour}")]
+    public async Task<IActionResult> ChooseLogo(
+        string colour, [FromBody] ChooseWorkspaceLogoCommand? request, [FromServices] IWorkspaceLogoStore logos, [FromServices] DrawnMedia files, CancellationToken ct)
+    {
+        if (WorkspaceLogoLimits.Problem(colour, request) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+
+        var file = await files.ReadAsync(workspace!.Id, request!.MediaId, MediaFileKinds.Image, ct);
+        if (!file.IsSuccess) return Failure(this, $"The logo's file could not be read from the media server: {file.Error}", file.ErrorCode);
+        if (WorkspaceLogoLimits.FileProblem(request.ContentType, file.Value!) is { } wrong) return Failure(this, wrong, StoreFailureCodes.InvalidRequest);
+
+        var chosen = await logos.ChooseLogoAsync(workspace.Id, colour, request, ct);
+        return chosen.IsSuccess ? Ok(chosen.Value) : Failure(this, chosen.Error, chosen.ErrorCode);
+    }
+
+    /// <summary>The chosen logo's file itself, for Media Library settings to show; 404 when that colour has none.</summary>
+    [HttpGet("logos/{colour}/file")]
+    public async Task<IActionResult> LogoFile(string colour, [FromServices] IWorkspaceLogoStore logos, [FromServices] DrawnMedia files, CancellationToken ct)
+    {
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+        var listed = await logos.ListLogosAsync(workspace!.Id, ct);
+        if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+        if (listed.Value!.FirstOrDefault(logo => logo.Colour == colour) is not { } logo)
+            return Failure(this, $"No {colour} logo is chosen.", StoreFailureCodes.NotFound);
+        var file = await files.ReadAsync(workspace.Id, logo.MediaId, MediaFileKinds.Image, ct);
+        return file.IsSuccess ? File(file.Value!, logo.ContentType) : Failure(this, file.Error, file.ErrorCode);
     }
 
     private static MediaLibraryView ViewOf(MediaLibrary library) => new(library.Location, library.VolumeId, library.SetAt);

@@ -1,3 +1,4 @@
+using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator;
 using System.Net;
 using System.Text;
@@ -64,34 +65,45 @@ internal sealed class ImageGeneratorServer : HttpMessageHandler
     }
 }
 
-/// <summary>Each project's mark, kept in memory as GeekRepository keeps it: the first one saved is the project's.</summary>
-internal sealed class KeptMarks : IProjectMarkStore
+/// <summary>
+/// The workspace's logos as GeekRepository keeps them: which stored file is each colour's. <see cref="WhiteOn"/> puts a white SVG logo on
+/// the stand-in media server and chooses it, as a person does in Media Library settings.
+/// </summary>
+internal sealed class ChosenLogos : IWorkspaceLogoStore
 {
-    private readonly Dictionary<Guid, ProjectMark> _marks = [];
+    /// <summary>A small white logo, drawn as SVG.</summary>
+    public const string WhiteSvg = """<svg xmlns="http://www.w3.org/2000/svg" width="300" height="92" viewBox="0 0 300 92"><rect width="300" height="92" fill="#FFFFFF"/></svg>""";
 
-    public int Saves { get; private set; }
+    private readonly List<WorkspaceLogo> _logos = [];
 
     public string? ReadFailure { get; set; }
 
-    public void Keep(Guid workspaceId, Guid projectId, byte[] image) =>
-        _marks[projectId] = new ProjectMark(projectId, workspaceId, image, "image/webp", "A wordmark.", StagedFiles.Noon);
-
-    public ProjectMark? Of(Guid projectId) => _marks.GetValueOrDefault(projectId);
-
-    public Task<Result<ProjectMark>> GetAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default)
+    /// <summary>Puts the logo file on <paramref name="server"/> and chooses it as the workspace's <paramref name="colour"/> logo.</summary>
+    public static ChosenLogos WhiteOn(StagingServer server, Guid? workspaceId = null, string contentType = WorkspaceLogoLimits.Svg, byte[]? bytes = null)
     {
-        if (ReadFailure is { } code) return Task.FromResult(Result<ProjectMark>.Failure("GeekRepository did not answer.", code));
-        return Task.FromResult(_marks.TryGetValue(projectId, out var mark) && mark.WorkspaceId == workspaceId
-            ? Result<ProjectMark>.Success(mark)
-            : Result<ProjectMark>.Failure("This project has no mark yet.", StoreFailureCodes.NotFound));
+        var logos = new ChosenLogos();
+        var mediaId = Guid.NewGuid();
+        server.Keep(mediaId, bytes ?? Encoding.UTF8.GetBytes(WhiteSvg));
+        logos._logos.Add(new WorkspaceLogo(workspaceId ?? Guid.Empty, WorkspaceLogoColours.White, mediaId, "white.svg", contentType, StagedFiles.Noon));
+        return logos;
     }
 
-    public Task<Result<ProjectMark>> SaveAsync(Guid workspaceId, Guid projectId, SaveProjectMarkCommand command, CancellationToken ct = default)
+    /// <summary>The white logo's stored file.</summary>
+    public Guid WhiteMediaId => _logos.Single(logo => logo.Colour == WorkspaceLogoColours.White).MediaId;
+
+    public Task<Result<IReadOnlyList<WorkspaceLogo>>> ListLogosAsync(Guid workspaceId, CancellationToken ct = default)
     {
-        Saves++;
-        if (!_marks.ContainsKey(projectId))
-            _marks[projectId] = new ProjectMark(projectId, workspaceId, command.Image, command.ContentType, command.Prompt, StagedFiles.Noon);
-        return GetAsync(workspaceId, projectId, ct);
+        if (ReadFailure is { } code) return Task.FromResult(Result<IReadOnlyList<WorkspaceLogo>>.Failure("GeekRepository did not answer.", code));
+        IReadOnlyList<WorkspaceLogo> logos = _logos.ToList();
+        return Task.FromResult(Result<IReadOnlyList<WorkspaceLogo>>.Success(logos));
+    }
+
+    public Task<Result<WorkspaceLogo>> ChooseLogoAsync(Guid workspaceId, string colour, ChooseWorkspaceLogoCommand command, CancellationToken ct = default)
+    {
+        _logos.RemoveAll(logo => logo.Colour == colour);
+        var logo = new WorkspaceLogo(workspaceId, colour, command.MediaId, command.FileName, command.ContentType, StagedFiles.Noon);
+        _logos.Add(logo);
+        return Task.FromResult(Result<WorkspaceLogo>.Success(logo));
     }
 }
 
@@ -107,7 +119,7 @@ internal sealed class PublishedPages(string? address = "https://site.test/close-
     }
 }
 
-/// <summary>A run's graphics over the fake Image Generator, the in-memory marks and the media server the test gives.</summary>
+/// <summary>A run's graphics over the fake Image Generator, the chosen logos and the media server the test gives.</summary>
 internal static class GraphicsKit
 {
     public static RepurposingImageSettings OpenAi() => RepurposingImageSettings.From(name => name == RepurposingImageSettings.ProviderVariable ? "openai" : null);
@@ -115,6 +127,6 @@ internal static class GraphicsKit
     public static RepurposingImageSettings NoProvider() => RepurposingImageSettings.From(_ => null);
 
     public static RunGraphics Graphics(
-        DrawnMedia drawn, ImageGeneratorServer? images = null, KeptMarks? marks = null, RepurposingImageSettings? settings = null, ILogger<RunGraphics>? logger = null) =>
-        new((images ?? new ImageGeneratorServer()).Client(), settings ?? OpenAi(), marks ?? new KeptMarks(), drawn, logger ?? NullLogger<RunGraphics>.Instance);
+        DrawnMedia drawn, ChosenLogos logos, ImageGeneratorServer? images = null, RepurposingImageSettings? settings = null, ILogger<RunGraphics>? logger = null) =>
+        new((images ?? new ImageGeneratorServer()).Client(), settings ?? OpenAi(), logos, drawn, logger ?? NullLogger<RunGraphics>.Instance);
 }

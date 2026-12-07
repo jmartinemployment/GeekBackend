@@ -416,7 +416,8 @@ public sealed class RepurposeWorkflowProcessor(
                     run.Corpora.SiteUrl)
                 : run.RagOwnerWorkspace
                     ? new RunBrand(null, GeekAtYourSpot, GeekAtYourSpotSite)
-                    : throw new RepurposeStepException("An ad carries its project's mark, and this batch has no project. Start it from a project to make ads.");
+                    // Ads carry the workspace's own white logo (Step 2a, Phase D), so a batch with no project makes them too.
+                    : null;
         }
 
         outputs.AdsCta = null;

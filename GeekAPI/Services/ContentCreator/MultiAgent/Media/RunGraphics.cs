@@ -3,6 +3,7 @@ using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.Gcw;
 using GeekAPI.Services.Social.Graphics;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
@@ -19,16 +20,16 @@ public sealed record DrawnGraphic(IReadOnlyDictionary<(string Place, SocialGraph
 /// graphic drawn by <see cref="SocialGraphicRenderer"/> at each size its places take, with the mark at its head and what it links to at
 /// its foot, each staged as a JPEG like a carousel's PDF (<see cref="DrawnMedia"/>: kind image, origin ai).
 /// <para>
-/// The mark is the logo always: a site with a logo here uses it (<see cref="SocialGraphicRenderer.LogoOf"/>); any other project's is made
-/// once by the Image Generator, as a wordmark of the business's name in a face like Geek @ Your Spot's, kept with the project
-/// (<see cref="IProjectMarkStore"/>) and reused. A mark, a picture or a file that cannot be made fails the step: each file staged is put in
-/// the caller's list the moment it is staged, so the caller takes every one back.
+/// The mark is the workspace's white logo (Ads are navy): a file the person keeps in their Media Library's Logos folder and chose in
+/// its settings, read from the media server (<see cref="IWorkspaceLogoStore"/>, Geek-Social-v2 plans/workflow-ready-to-test.md Step 2a,
+/// Phase D). Nothing is built in and nothing is made. A mark, a picture or a file that cannot be read or made fails the step: each file
+/// staged is put in the caller's list the moment it is staged, so the caller takes every one back.
 /// </para>
 /// </summary>
 public sealed class RunGraphics(
     HttpImageGeneratorClient images,
     RepurposingImageSettings settings,
-    IProjectMarkStore marks,
+    IWorkspaceLogoStore logos,
     DrawnMedia drawn,
     ILogger<RunGraphics> logger)
 {
@@ -37,21 +38,12 @@ public sealed class RunGraphics(
     /// <summary>The size every picture is made at: the Image Generator's square, which OpenAI draws at 1024 by 1024.</summary>
     public const int PictureSize = 1024;
 
-    /// <summary>The size a made mark is asked for: OpenAI's landscape, so a name on one line fills it.</summary>
-    public const int MarkWidth = 1536;
-    public const int MarkHeight = 1024;
-
     /// <summary>What each picture's prompt is held to around the agent's own words: the Robot, in its style, and no lettering.</summary>
     internal static string PicturePrompt(string prompt) =>
         "Make a picture with the robot in the reference image as its main character, drawn in the same cartoon style and colours. "
         + prompt.Trim()
         + " Square picture. No words, letters, numbers, signs or logos anywhere in it.";
 
-    /// <summary>The wordmark prompt for a business that has no logo here (Jeff, 4 Dec 2026: "Would prefer similar to Geek @ Your Spot font").</summary>
-    internal static string MarkPrompt(string name) =>
-        $"A wordmark logo that spells exactly \"{name.Trim()}\" and nothing else, in white letters on a transparent background. A bold, "
-        + "rounded geometric sans-serif face like Sora Bold, the face of the Geek @ Your Spot wordmark. The letters are on one line, centred, "
-        + "and fill the width of the picture. Flat: no icon, no tagline, no shadow, no outline, no other words.";
 
     /// <summary>
     /// Draws each graphic at each size each of its places takes and stages every file, in the graphics' order. <paramref name="staged"/>
@@ -63,14 +55,13 @@ public sealed class RunGraphics(
         var graphics = outputs.Graphics ?? throw new RepurposeStepException("The batch has no ads to draw.");
         var provider = settings.Provider
             ?? throw new RepurposeStepException(settings.Unconfigured);
-        var brand = outputs.Brand ?? throw new RepurposeStepException("Whose mark the ads carry was not kept with the batch's brief.");
         var social = pieces.GraphicSocialPlaces;
         var ads = pieces.GraphicAdPlaces;
         if (ads.Count > 0 && outputs.AdsCta is null) throw new RepurposeStepException("The ads' CTA was not kept with the run's brief.");
         var socialTarget = GraphicTargets.Printed(outputs.Link);
         var adsTarget = GraphicTargets.Printed(outputs.AdsCta?.TargetUrl);
 
-        var mark = await MarkAsync(workflow.WorkspaceId, brand, provider, ct).ConfigureAwait(false);
+        var mark = await MarkAsync(workflow.WorkspaceId, ct).ConfigureAwait(false);
         var robot = Convert.ToBase64String(SocialGraphicRenderer.Robot);
         var result = new List<DrawnGraphic>(graphics.Count);
         for (var i = 0; i < graphics.Count; i++)
@@ -119,27 +110,38 @@ public sealed class RunGraphics(
     }
 
     /// <summary>
-    /// The mark at the head of the run's graphics: the site's own logo when it has one here; else the project's kept mark; else one made
-    /// now and kept (or the one kept first by a run that made one at the same moment). A run with no project and no logo has none, and
-    /// fails.
+    /// The white logo at the head of every Ad, read from the media server. SVG is drawn as SVG; WebP, PNG and JPEG as they are; an AVIF is
+    /// turned into PNG first, since the drawing cannot read AVIF. No white logo chosen, or a file that cannot be read, fails the step.
     /// </summary>
-    private async Task<SocialGraphicMark> MarkAsync(Guid workspaceId, RunBrand brand, string provider, CancellationToken ct)
+    private async Task<SocialGraphicMark> MarkAsync(Guid workspaceId, CancellationToken ct)
     {
-        if (SocialGraphicRenderer.LogoOf(brand.SiteUrl) is { } logo) return SocialGraphicMark.OfSvg(logo);
-        var projectId = brand.ProjectId
-            ?? throw new RepurposeStepException($"{brand.Name} has no logo here and no project to keep a mark with, so its graphics cannot carry one.");
+        var chosen = await logos.ListLogosAsync(workspaceId, ct).ConfigureAwait(false);
+        if (!chosen.IsSuccess)
+            throw new RepurposeStepException($"Your logos could not be read: {chosen.Error}", chosen.ErrorCode == StoreFailureCodes.LockLost);
+        var white = chosen.Value!.FirstOrDefault(logo => logo.Colour == WorkspaceLogoColours.White)
+            ?? throw new RepurposeStepException("Ads carry your white logo, and none is chosen. Choose it in Media Library settings, then write the pieces again.");
+        var file = await drawn.ReadAsync(workspaceId, white.MediaId, MediaFileKinds.Image, ct).ConfigureAwait(false);
+        if (!file.IsSuccess)
+            throw new RepurposeStepException($"Your white logo ({white.FileName}) could not be read from the media server: {file.Error}");
+        if (WorkspaceLogoLimits.FileProblem(white.ContentType, file.Value!) is { } problem)
+            throw new RepurposeStepException($"Your white logo ({white.FileName}) cannot be drawn: {problem} Choose it again in Media Library settings.");
+        return MarkOf(white.ContentType, white.FileName, file.Value!);
+    }
 
-        var kept = await marks.GetAsync(workspaceId, projectId, ct).ConfigureAwait(false);
-        if (kept.IsSuccess) return SocialGraphicMark.OfPicture(kept.Value!.Image);
-        if (kept.ErrorCode != StoreFailureCodes.NotFound)
-            throw new RepurposeStepException($"The project's mark could not be read: {kept.Error}", kept.ErrorCode == StoreFailureCodes.LockLost);
-
-        var prompt = MarkPrompt(brand.Name);
-        var (image, contentType) = await WebpAsync($"{brand.Name}'s mark", prompt, provider, MarkWidth, MarkHeight, null, true, ct).ConfigureAwait(false);
-        var saved = await marks.SaveAsync(workspaceId, projectId, new SaveProjectMarkCommand(image, contentType, prompt), ct).ConfigureAwait(false);
-        if (!saved.IsSuccess) throw new RepurposeStepException($"{brand.Name}'s mark was made but could not be kept: {saved.Error}");
-        logger.LogInformation("A mark was made for project {ProjectId} of workspace {WorkspaceId}.", projectId, workspaceId);
-        return SocialGraphicMark.OfPicture(saved.Value!.Image);
+    /// <summary>A logo file as the drawing takes it.</summary>
+    internal static SocialGraphicMark MarkOf(string contentType, string fileName, byte[] bytes)
+    {
+        if (contentType == WorkspaceLogoLimits.Svg) return SocialGraphicMark.OfSvg(System.Text.Encoding.UTF8.GetString(bytes));
+        if (contentType != WorkspaceLogoLimits.Avif) return SocialGraphicMark.OfPicture(bytes);
+        try
+        {
+            using var avif = new ImageMagick.MagickImage(bytes);
+            return SocialGraphicMark.OfPicture(avif.ToByteArray(ImageMagick.MagickFormat.Png));
+        }
+        catch (ImageMagick.MagickException ex)
+        {
+            throw new RepurposeStepException($"Your logo ({fileName}) is an AVIF that could not be read. Choose it again in Media Library settings.", inner: ex);
+        }
     }
 
     private async Task<byte[]> PictureAsync(

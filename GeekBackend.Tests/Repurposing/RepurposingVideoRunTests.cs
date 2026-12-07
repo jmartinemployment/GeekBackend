@@ -299,12 +299,13 @@ public sealed class RepurposingVideoRunTests
         store.Staged = records;
         var staging = new StagingCalls();
         var (orchestrator, _) = RepurposeOrchestratorTests.Build(model);
-        var drawn = CarouselPdfKit.Drawn(records, new StagingServer());
+        var mediaServer = new StagingServer();
+        var drawn = CarouselPdfKit.Drawn(records, mediaServer);
         var processor = new RepurposeWorkflowProcessor(
             store, new Workspaces(), new Ctas(), new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, logs, media, notices, new WatchedWaits(), staging, NullLogger<RepurposeVpsHandoff>.Instance), notices, staging,
-            CarouselPdfKit.Pdfs(drawn), GraphicsKit.Graphics(drawn), drawn, new PublishedPages(),
+            CarouselPdfKit.Pdfs(drawn), GraphicsKit.Graphics(drawn, ChosenLogos.WhiteOn(mediaServer)), drawn, new PublishedPages(),
             new RepurposeWorkerSettings(RepurposeWorkerSettings.DefaultPhaseLimit, TimeSpan.Zero, 1), TimeProvider.System, new Stops(), NullLogger<RepurposeWorkflowProcessor>.Instance);
 
         var context = new DefaultHttpContext();

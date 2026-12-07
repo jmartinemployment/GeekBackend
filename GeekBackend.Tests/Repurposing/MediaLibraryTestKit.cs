@@ -353,6 +353,12 @@ internal sealed class StagingServer(IReadOnlyList<MediaItem>? files = null) : IV
         return Result<bool>.Success(true);
     }
 
+    /// <summary>Holds a file as stored, without an upload: one the person sent earlier, such as a chosen logo.</summary>
+    public void Keep(Guid mediaId, byte[] bytes)
+    {
+        lock (_stored) _stored[mediaId] = bytes.ToArray();
+    }
+
     public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct)
     {
         lock (_fetched) _fetched.Add((workspaceId, mediaId));

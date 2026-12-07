@@ -216,8 +216,8 @@ public sealed class RepurposeOutputs
 }
 
 /// <summary>
-/// Whose mark a run's graphics carry: a project's (its id, name and site), or, for the RAG owner's runs from text or a video, Geek @ Your
-/// Spot's (no project id). A site with a logo here uses it (<c>SocialGraphicRenderer.LogoOf</c>); any other project's mark is made once.
+/// Whose run it is, kept with the brief: a project's (its id, name and site), or, for the RAG owner's runs from text or a video, Geek @ Your
+/// Spot's (no project id). Ads no longer read it: every Ad carries the workspace's white logo, chosen in Media Library settings.
 /// </summary>
 public sealed record RunBrand(Guid? ProjectId, string Name, string? SiteUrl);
 

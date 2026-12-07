@@ -14,7 +14,8 @@ public sealed class SocialGraphicRendererTests
         Target = "Rippling · geekatyourspot.com",
     };
 
-    private static string? Logo => SocialGraphicRenderer.LogoOf("https://geekatyourspot.com/");
+    /// <summary>A white logo, as a person chooses one in Media Library settings.</summary>
+    private static string? Logo => GeekBackend.Tests.Repurposing.ChosenLogos.WhiteSvg;
 
     [Fact]
     public void Every_shape_is_drawn_at_1080_by_1080_as_a_jpeg()
@@ -67,15 +68,6 @@ public sealed class SocialGraphicRendererTests
         Assert.Equal(SocialFailureCodes.InvalidRequest, refused.ErrorCode);
         Assert.Contains(why, refused.Error);
     }
-
-    [Theory]
-    [InlineData("https://geekatyourspot.com/blog", true)]
-    [InlineData("https://www.geekatyourspot.com", true)]
-    [InlineData("https://example.test", false)]
-    [InlineData("https://geekatyourspot.com.example.test", false)]
-    [InlineData(null, false)]
-    public void Only_a_project_on_its_own_site_carries_the_logo(string? site, bool has) =>
-        Assert.Equal(has, SocialGraphicRenderer.LogoOf(site) is not null);
 
     /// <summary>A 1 by 1 WebP, as the Image Generator answers a picture in WebP.</summary>
     internal static readonly byte[] WebpPicture = Convert.FromBase64String("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA");
