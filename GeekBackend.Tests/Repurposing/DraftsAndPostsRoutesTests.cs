@@ -153,7 +153,7 @@ public class DraftsAndPostsRoutesTests
         public List<Post> Released { get; } = [];
         public Result<Post>? Answer { get; set; }
 
-        public Task<Result<Post>> ReleaseAsync(Post post)
+        public Task<Result<Post>> ReleaseAsync(Post post, CancellationToken ct)
         {
             Released.Add(post);
             return Task.FromResult(Answer ?? Result<Post>.Success(post with { Status = PostStatuses.Published, PlatformPostId = "urn:li:share:9" }));

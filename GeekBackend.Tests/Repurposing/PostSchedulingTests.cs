@@ -204,7 +204,7 @@ public sealed class PostSchedulingTests
         var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
         built.Store.Put(row);
 
-        var released = await built.Sender.ReleaseAsync(row.Post);
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
 
         Assert.Equal((PostStatuses.Published, "urn:li:share:1", (string?)null), (released.Value!.Status, released.Value.PlatformPostId, released.Value.ErrorMessage));
         var claim = Assert.Single(built.Store.Claims).Command;
@@ -223,7 +223,7 @@ public sealed class PostSchedulingTests
         var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
         built.Store.Put(row);
 
-        var released = await built.Sender.ReleaseAsync(row.Post);
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
         Assert.Equal(PostStatuses.Published, released.Value!.Status);
         Assert.True(built.Clock.GetUtcNow() < Time);
 
@@ -260,10 +260,10 @@ public sealed class PostSchedulingTests
         var built = Build(linkedIn);
         var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
         built.Store.Put(row);
-        Assert.True((await built.Sender.ReleaseAsync(row.Post)).IsSuccess);
+        Assert.True((await built.Sender.ReleaseAsync(row.Post, default)).IsSuccess);
 
         // The second caller read the post before the first finished, so it still holds the post as scheduled.
-        var second = await built.Sender.ReleaseAsync(row.Post);
+        var second = await built.Sender.ReleaseAsync(row.Post, default);
 
         Assert.Equal(StoreFailureCodes.Conflict, second.ErrorCode);
         Assert.Single(linkedIn.Published);
@@ -284,7 +284,7 @@ public sealed class PostSchedulingTests
         var notReady = Row(PostPlatforms.Instagram, PostTypes.ShortVideo, SocialAccountPlatforms.Instagram, Time);
         built.Store.Put(notReady);
 
-        var failed = await built.Sender.ReleaseAsync(notReady.Post);
+        var failed = await built.Sender.ReleaseAsync(notReady.Post, default);
 
         Assert.Equal(
             (PostStatuses.Failed, "Instagram had not finished preparing the Reel: its status was IN_PROGRESS. Nothing was published."),
@@ -294,7 +294,7 @@ public sealed class PostSchedulingTests
         // A failed post is not released again (it answers a conflict); its draft is scheduled again, as a failed post always is, and that post is released.
         var again = Row(PostPlatforms.Instagram, PostTypes.ShortVideo, SocialAccountPlatforms.Instagram, Time);
         built.Store.Put(again);
-        var sent = await built.Sender.ReleaseAsync(again.Post);
+        var sent = await built.Sender.ReleaseAsync(again.Post, default);
         Assert.Equal((PostStatuses.Published, "17900000000000009"), (sent.Value!.Status, sent.Value.PlatformPostId));
         Assert.Equal([notReady.Post.Id, again.Post.Id], reels.Published);
     }
@@ -308,7 +308,7 @@ public sealed class PostSchedulingTests
         var row = Row(PostPlatforms.YouTube, PostTypes.ShortVideo, SocialAccountPlatforms.YouTube, Time);
         built.Store.Put(row);
 
-        var released = await built.Sender.ReleaseAsync(row.Post);
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
 
         Assert.Equal((PostStatuses.NotSent, (string?)null, (string?)null), (released.Value!.Status, released.Value.PlatformPostId, released.Value.ErrorMessage));
         Assert.Empty(shorts.Published);
@@ -331,7 +331,7 @@ public sealed class PostSchedulingTests
         if (postType == PostTypes.Graphic) row = row with { Post = row.Post with { MediaId = Guid.NewGuid(), LinkUrl = "https://site.test/close-faster" } };
         built.Store.Put(row);
 
-        var released = await built.Sender.ReleaseAsync(row.Post);
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
 
         Assert.Empty(publisher.Published);
         Assert.Equal((PostStatuses.NotSent, (string?)null), (released.Value!.Status, released.Value.ErrorMessage));
@@ -346,7 +346,7 @@ public sealed class PostSchedulingTests
         var row = Row(PostPlatforms.Instagram, PostTypes.ShortVideo, SocialAccountPlatforms.Instagram, Time);
         built.Store.Put(row);
 
-        var released = await built.Sender.ReleaseAsync(row.Post);
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
 
         Assert.Equal(PostStatuses.NotSent, released.Value!.Status);
         Assert.Empty(reels.Published);
@@ -361,7 +361,7 @@ public sealed class PostSchedulingTests
         var row = Row(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, SocialAccountPlatforms.LinkedInOrganization, Noon.AddDays(-3));
         built.Store.Put(row);
 
-        var released = await built.Sender.ReleaseAsync(row.Post);
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
 
         Assert.Equal(PostStatuses.Published, released.Value!.Status);
         Assert.Equal([row.Post.Id], linkedIn.Published);
@@ -378,7 +378,7 @@ public sealed class PostSchedulingTests
         built.Store.Move(moved.Post.Id, Time.AddDays(1));
 
         // The caller read the post before it moved, so it still holds the old time.
-        var released = await built.Sender.ReleaseAsync(moved.Post);
+        var released = await built.Sender.ReleaseAsync(moved.Post, default);
 
         Assert.Equal(StoreFailureCodes.Conflict, released.ErrorCode);
         Assert.Equal((1, 0, PostStatuses.Scheduled), (built.Store.CallCount("claim"), linkedIn.Published.Count, built.Store.Row(moved.Post.Id).Status));
@@ -394,7 +394,7 @@ public sealed class PostSchedulingTests
         built.Store.Put(row);
         built.Store.ClaimRefusal = StoreFailureCodes.StoreUnavailable;
 
-        var released = await built.Sender.ReleaseAsync(row.Post);
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
 
         Assert.Equal(StoreFailureCodes.StoreUnavailable, released.ErrorCode);
         Assert.Empty(linkedIn.Published);
@@ -410,7 +410,7 @@ public sealed class PostSchedulingTests
         built.Store.Put(row);
         built.Store.FinishRefusal = StoreFailureCodes.StoreUnavailable;
 
-        var released = await built.Sender.ReleaseAsync(row.Post);
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
 
         Assert.Equal(StoreFailureCodes.StoreUnavailable, released.ErrorCode);
         Assert.Single(linkedIn.Published);
@@ -433,7 +433,7 @@ public sealed class PostSchedulingTests
         foreach (var row in new[] { published, failed, noFile }) built.Store.Put(row);
 
         var statuses = new List<string>();
-        foreach (var row in new[] { published, failed, noFile }) statuses.Add((await built.Sender.ReleaseAsync(row.Post)).Value!.Status);
+        foreach (var row in new[] { published, failed, noFile }) statuses.Add((await built.Sender.ReleaseAsync(row.Post, default)).Value!.Status);
 
         Assert.Equal([PostStatuses.Published, PostStatuses.Failed, PostStatuses.Published], statuses);
         Assert.Equal([(Workspace, published.Post.MediaId!.Value)], built.Staging.Asked);
@@ -448,7 +448,7 @@ public sealed class PostSchedulingTests
         var row = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Time);
         built.Store.Put(row);
 
-        var released = await built.Sender.ReleaseAsync(row.Post);
+        var released = await built.Sender.ReleaseAsync(row.Post, default);
 
         Assert.Empty(linkedIn.Published);
         Assert.Equal(
@@ -469,7 +469,7 @@ public sealed class PostSchedulingTests
         var throws = Row(PostPlatforms.LinkedIn, PostTypes.AuthorityPost, SocialAccountPlatforms.LinkedInMember, Noon);
         foreach (var row in new[] { reconnect, nobody, throws }) built.Store.Put(row);
 
-        foreach (var row in new[] { reconnect, nobody, throws }) Assert.True((await built.Sender.ReleaseAsync(row.Post)).IsSuccess);
+        foreach (var row in new[] { reconnect, nobody, throws }) Assert.True((await built.Sender.ReleaseAsync(row.Post, default)).IsSuccess);
 
         string Error(PostForSending row) => built.Store.Finished.Single(f => f.Post == row.Post.Id).Command.Error!;
         Assert.Equal("The account must be connected again: LinkedIn refused the renewal.", Error(reconnect));
