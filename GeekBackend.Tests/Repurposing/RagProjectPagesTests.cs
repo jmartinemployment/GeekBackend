@@ -88,9 +88,9 @@ public sealed class RagProjectPagesTests
     {
         public List<(string UserId, Guid ProjectId, Guid PageId)> Asked { get; } = [];
 
-        public Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct)
+        public Task<Result<string?>> OfAsync(GccViewer viewer, Guid projectId, Guid pageId, CancellationToken ct)
         {
-            Asked.Add((userId, projectId, pageId));
+            Asked.Add((viewer.UserId.ToString(), projectId, pageId));
             return Task.FromResult(answers[pageId]);
         }
     }
@@ -98,7 +98,7 @@ public sealed class RagProjectPagesTests
     private static MultiAgentRagProjectsController Routes(Addresses addresses) =>
         new(
             new OwnWorkspace(),
-            RepurposingRagAccess.From(name => name == RepurposingRagAccess.OwnerVariable ? Owner.ToString() : null),
+            RagAccessKit.Of(Owner, isOperator: true),
             new OwnProjects(),
             new HttpGccRepository(new HttpClient(new Artifacts()) { BaseAddress = new Uri("http://geek-repository.test/") }, NullLogger<HttpGccRepository>.Instance),
             addresses)

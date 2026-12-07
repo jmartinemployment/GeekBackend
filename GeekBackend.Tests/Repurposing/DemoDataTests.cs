@@ -280,16 +280,30 @@ public sealed class DemoDataTests
     // ----- The workspaces, the CTA library -----
 
     /// <summary>The RAG owner's workspace and the demo's, with every record of a finished copy kept; a test can answer that record itself.</summary>
-    private sealed class Workspaces : IWorkspaceStore
+    private sealed class Workspaces : IWorkspaceStore, IOperatorWorkspaces
     {
         public Dictionary<Guid, Workspace> Rows { get; } = new()
         {
-            [RagWorkspace] = new Workspace(RagWorkspace, RagOwner, "Geek At Your Spot", 1, Now, Demo: false),
+            [RagWorkspace] = new Workspace(RagWorkspace, RagOwner, "Geek At Your Spot", 1, Now, Demo: false, OperatorSince: Now),
             [DemoWorkspace] = new Workspace(DemoWorkspace, DemoOwner, "Geek At Your Spot (demo)", 1, Now, Demo: true),
         };
 
         public List<Guid> Filled { get; } = [];
         public Result<Workspace>? FillAnswer { get; set; }
+
+        /// <summary>The workspace GeekRepository answers as the operator's; none when null.</summary>
+        public Guid? OperatorWorkspace { get; set; } = RagWorkspace;
+
+        public Task<Result<Workspace>> SetOperatorAsync(Guid workspaceId, bool isOperator, CancellationToken ct = default)
+        {
+            Rows[workspaceId] = Rows[workspaceId] with { OperatorSince = isOperator ? Rows[workspaceId].OperatorSince ?? Now : null };
+            return Task.FromResult(Result<Workspace>.Success(Rows[workspaceId]));
+        }
+
+        public Task<Result<Workspace>> GetOperatorAsync(CancellationToken ct = default) =>
+            Task.FromResult(OperatorWorkspace is { } id
+                ? Result<Workspace>.Success(Rows[id])
+                : Result<Workspace>.Failure("Nobody holding the operator role has signed in.", StoreFailureCodes.NotFound));
 
         public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
             Task.FromResult(Rows.Values.FirstOrDefault(w => w.OwnerUserId == ownerUserId) is { } row
@@ -371,7 +385,6 @@ public sealed class DemoDataTests
         public Ctas Ctas { get; } = new();
         public AccountStore Accounts { get; } = new(new Clock(Now));
         public DemoFillGate Gate { get; } = new();
-        public string? RagOwnerSetting { get; set; } = RagOwner.ToString();
 
         public Guid Pillar { get; private set; }
         public Guid Blog { get; private set; }
@@ -434,9 +447,6 @@ public sealed class DemoDataTests
         public HttpGccOwnProjectRepository Own() =>
             new(new HttpClient(Repository, disposeHandler: false) { BaseAddress = new Uri("http://geek-repository.test/") });
 
-        public RepurposingRagAccess Rag() =>
-            RepurposingRagAccess.From(name => name == RepurposingRagAccess.OwnerVariable ? RagOwnerSetting : null);
-
         public DemoData Data()
         {
             var settings = Configured();
@@ -445,13 +455,13 @@ public sealed class DemoDataTests
                 settings, new PlatformConnectors([], [], []), new ConnectStateSigner(settings, clock), new ConnectChoiceSealer(settings, clock),
                 new PublishingTokenProtector(settings), Accounts, new ChoiceStore(clock), NullLogger<AccountConnectService>.Instance);
             return new DemoData(
-                Workspaces, Rag(), new DemoProjects(Own(), Rag(), Http(), NullLogger<DemoProjects>.Instance), Ctas, Accounts, connect, Gate,
+                Workspaces, Workspaces, new DemoProjects(Own(), Http(), NullLogger<DemoProjects>.Instance), Ctas, Accounts, connect, Gate,
                 NullLogger<DemoData>.Instance);
         }
 
         /// <summary>GET api/workspace, signed in as <paramref name="owner"/> with <paramref name="email"/>.</summary>
         public Task<IActionResult> Read(Guid owner, string email) =>
-            new WorkspaceController(Workspaces, new Libraries(), Rag(), Data())
+            new WorkspaceController(Workspaces, Workspaces, new Libraries(), Data())
             {
                 ControllerContext = new ControllerContext
                 {
@@ -570,9 +580,8 @@ public sealed class DemoDataTests
         Assert.Null(rig.Repository.Clients[Client].Owner);
 
         // Each person sees their own: the RAG owner (the operator) the ownerless client's projects, the demo its copies, and neither the other's.
-        var rag = rig.Rag();
-        var theirList = (await rig.Own().ListAsync(rag.ViewerOf(RagOwner))).Select(p => p.Id).ToHashSet();
-        var ourList = (await rig.Own().ListAsync(rag.ViewerOf(DemoOwner))).Select(p => p.Id).ToHashSet();
+        var theirList = (await rig.Own().ListAsync(RepurposingRagAccess.ViewerOf(RagOwner, isOperator: true))).Select(p => p.Id).ToHashSet();
+        var ourList = (await rig.Own().ListAsync(RepurposingRagAccess.ViewerOf(DemoOwner, isOperator: false))).Select(p => p.Id).ToHashSet();
         Assert.Equal(new HashSet<Guid> { Consulting, MonthEnd }, theirList);
         Assert.Equal(rig.DemoProjects.Select(p => p.Id).ToHashSet(), ourList);
         Assert.Empty(theirList.Intersect(ourList));
@@ -628,21 +637,21 @@ public sealed class DemoDataTests
             Guid.NewGuid(), SiteRun, Site, PillarAddress, PillarAddress, 200, true, null, null, Now,
             Blocks: JsonDocument.Parse($$"""[{"kind":"heading","level":1,"text":"{{PillarTitle}}"}]""").RootElement.Clone());
         var addresses = new ContentPageAddress(
-            rig.Own(), rig.Rag(), rig.Http(),
+            rig.Own(), rig.Http(),
             new GccPublishedAddresses(new GccCompetitorAnalysisResolverTests.FakePages([crawled]), Options.Create(new CompanyProfileOptions())),
             new MemoryCache(new MemoryCacheOptions()));
         var copy = rig.CopyOf("Geek At Your Spot");
         var copiedPillar = Assert.Single(rig.Repository.PagesOf(copy.Id), p => p.Type == "pillar");
 
-        var theirs = await addresses.OfAsync(RagOwner.ToString(), Consulting, rig.Pillar, default);
-        var ours = await addresses.OfAsync(DemoOwner.ToString(), copy.Id, copiedPillar.Id, default);
+        var theirs = await addresses.OfAsync(RepurposingRagAccess.ViewerOf(RagOwner, isOperator: true), Consulting, rig.Pillar, default);
+        var ours = await addresses.OfAsync(RepurposingRagAccess.ViewerOf(DemoOwner, isOperator: false), copy.Id, copiedPillar.Id, default);
 
         Assert.True(theirs.IsSuccess, theirs.Error);
         Assert.True(ours.IsSuccess, ours.Error);
         Assert.Equal(PillarAddress, theirs.Value);
         Assert.Equal(PillarAddress, ours.Value);
         // The demo's page is its own: the RAG owner's project is not the demo's to read.
-        Assert.Equal(SocialFailureCodesNotFound, (await addresses.OfAsync(DemoOwner.ToString(), Consulting, rig.Pillar, default)).ErrorCode);
+        Assert.Equal(SocialFailureCodesNotFound, (await addresses.OfAsync(RepurposingRagAccess.ViewerOf(DemoOwner, isOperator: false), Consulting, rig.Pillar, default)).ErrorCode);
     }
 
     private const string SocialFailureCodesNotFound = GeekApplication.Models.Social.SocialFailureCodes.NotFound;
@@ -888,12 +897,12 @@ public sealed class DemoDataTests
     }
 
     [Theory]
-    [InlineData(null, "is not set")]
-    [InlineData("22222222-0000-0000-0000-0000000000e2", "names the demo account itself")]
-    [InlineData("99999999-0000-0000-0000-0000000000ff", "has no workspace")]
-    public async Task Without_a_rag_owner_to_copy_from_the_demos_read_fails_not_configured_and_nothing_is_written(string? ragOwner, string says)
+    [InlineData(false, "Nobody holding GeekOAuth's operator role")]
+    [InlineData(true, "holds the operator role itself")]
+    public async Task Without_an_operator_to_copy_from_the_demos_read_fails_not_configured_and_nothing_is_written(bool demoIsOperator, string says)
     {
-        var rig = new Rig { RagOwnerSetting = ragOwner };
+        var rig = new Rig();
+        rig.Workspaces.OperatorWorkspace = demoIsOperator ? DemoWorkspace : null;
 
         var (status, error, code) = Refusal(await rig.ReadAsDemo());
 

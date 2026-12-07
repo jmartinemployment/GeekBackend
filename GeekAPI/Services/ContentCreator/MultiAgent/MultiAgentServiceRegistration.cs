@@ -26,7 +26,8 @@ public static class MultiAgentServiceRegistration
         services.AddStoreClients();
         PublishingAccountsRegistration.AddPublishingAccounts(services, readEnvironment);
 
-        services.AddSingleton(RepurposingRagAccess.From(readEnvironment));
+        // Who may use the RAG library: GeekOAuth's operator role, read from the request's token (no setting).
+        services.AddSingleton(sp => new RepurposingRagAccess(sp.GetRequiredService<IHttpContextAccessor>()));
         // The demo's own copy of the RAG owner's data, made the first time the demo reads its workspace, one fill at a time.
         services.AddSingleton<GeekAPI.Services.Workspaces.DemoFillGate>();
         services.AddScoped<GeekAPI.Services.Workspaces.DemoProjects>();

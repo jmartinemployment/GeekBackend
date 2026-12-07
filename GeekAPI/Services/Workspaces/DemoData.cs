@@ -12,7 +12,8 @@ namespace GeekAPI.Services.Workspaces;
 
 /// <summary>
 /// The demo's data (Geek-Social-v2 plans/screens.md, "The demo's data"; Jeff, 5 Dec 2026: "demo@geekatyourspot.com is tenant for this
-/// data"). The demo account owns a copy of the RAG owner's (<see cref="RepurposingRagAccess"/>) and never reads theirs live.
+/// data"). The demo account owns a copy of the operator's (GeekOAuth's operator role, <see cref="RepurposingRagAccess"/>): the workspace
+/// marked as an operator's (<see cref="IOperatorWorkspaces"/>), and never reads theirs live.
 /// </summary>
 public interface IDemoData
 {
@@ -55,7 +56,7 @@ public sealed class DemoFillGate
 /// </summary>
 public sealed class DemoData(
     IWorkspaceStore workspaces,
-    RepurposingRagAccess rag,
+    IOperatorWorkspaces operators,
     DemoProjects projects,
     ICtaStore ctas,
     ISocialAccountStore accounts,
@@ -69,17 +70,22 @@ public sealed class DemoData(
             return Result<Workspace>.Failure(
                 "Only the demo account's workspace holds a copy of the RAG owner's data.", StoreFailureCodes.Forbidden);
         if (workspace.DemoFilledAt is not null) return Result<Workspace>.Success(workspace);
-        if (rag.Owner is not { } ragOwner)
-            return Failed(workspace.Id, $"{RepurposingRagAccess.OwnerVariable} is not set, so there is no one whose data the demo copies.",
-                StoreFailureCodes.NotConfigured);
-        if (ragOwner == workspace.OwnerUserId)
-            return Failed(workspace.Id, $"{RepurposingRagAccess.OwnerVariable} names the demo account itself; the demo's data is a copy of another person's.",
+        var theirs = await operators.GetOperatorAsync(ct).ConfigureAwait(false);
+        if (!theirs.IsSuccess)
+        {
+            return theirs.ErrorCode == StoreFailureCodes.NotFound
+                ? Failed(workspace.Id, "Nobody holding GeekOAuth's operator role has opened Geek-Social-v2 yet, so there is no one whose data the demo copies.",
+                    StoreFailureCodes.NotConfigured)
+                : Failed(workspace.Id, $"The operator's workspace could not be read: {theirs.Error}", theirs.ErrorCode);
+        }
+        if (theirs.Value!.OwnerUserId == workspace.OwnerUserId)
+            return Failed(workspace.Id, "The demo account holds the operator role itself; the demo's data is a copy of another person's.",
                 StoreFailureCodes.NotConfigured);
 
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await FillOnceAsync(workspace.Id, ragOwner, ct).ConfigureAwait(false);
+            return await FillOnceAsync(workspace.Id, theirs.Value, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -87,7 +93,7 @@ public sealed class DemoData(
         }
     }
 
-    private async Task<Result<Workspace>> FillOnceAsync(Guid workspaceId, Guid ragOwner, CancellationToken ct)
+    private async Task<Result<Workspace>> FillOnceAsync(Guid workspaceId, Workspace source, CancellationToken ct)
     {
         // Read again inside the gate: a fill that finished while this one waited is not made a second time.
         var current = await workspaces.GetAsync(workspaceId, ct).ConfigureAwait(false);
@@ -95,20 +101,11 @@ public sealed class DemoData(
         var demo = current.Value!;
         if (demo.DemoFilledAt is not null) return current;
 
-        var theirs = await workspaces.GetByOwnerAsync(ragOwner, ct).ConfigureAwait(false);
-        if (!theirs.IsSuccess)
-        {
-            return theirs.ErrorCode == StoreFailureCodes.NotFound
-                ? Failed(workspaceId, $"The RAG owner ({RepurposingRagAccess.OwnerVariable}) has no workspace, so there is no CTA library or account to copy.",
-                    StoreFailureCodes.NotConfigured)
-                : Failed(workspaceId, $"The RAG owner's workspace could not be read: {theirs.Error}", theirs.ErrorCode);
-        }
-        var source = theirs.Value!;
         if (source.Id == demo.Id)
-            return Failed(workspaceId, "The RAG owner's workspace is the demo's own; the demo's data is a copy of another person's.",
+            return Failed(workspaceId, "The operator's workspace is the demo's own; the demo's data is a copy of another person's.",
                 StoreFailureCodes.NotConfigured);
 
-        var projectsMade = await projects.CopyAsync(ragOwner, demo.OwnerUserId, ct).ConfigureAwait(false);
+        var projectsMade = await projects.CopyAsync(source.OwnerUserId, demo.OwnerUserId, ct).ConfigureAwait(false);
         if (!projectsMade.IsSuccess) return Failed(workspaceId, $"Its projects: {projectsMade.Error}", projectsMade.ErrorCode);
 
         var ctasMade = await CopyCtasAsync(source.Id, demo.Id, ct).ConfigureAwait(false);

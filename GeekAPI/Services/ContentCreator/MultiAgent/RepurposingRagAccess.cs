@@ -1,40 +1,56 @@
+using System.Security.Claims;
+using GeekApplication.Models.ContentCreator;
+
 namespace GeekAPI.Services.ContentCreator.MultiAgent;
 
 /// <summary>
-/// Who may use the RAG library from Geek-Social-v2: the one workspace whose owner is <c>REPURPOSING_RAG_OWNER_USER_ID</c>, Jeff's
-/// GeekOAuth subject (Jeff, 2026-12-02: "Other workspaces do not have access to Rag"; the library holds his own crawls). Every other
-/// workspace uses <c>video</c> and <c>text</c> only. An unset setting allows no one, never everyone; a set one that is not a user id
-/// stops the service from starting, because a typo would otherwise read as "no one" and look like a working service.
+/// Who may use the RAG library from Geek-Social-v2, and who is Content Creator's operator: whoever holds GeekOAuth's
+/// <see cref="OperatorRole"/> role, given and taken on GeekOAuth's admin screen. It replaced the sealed setting
+/// <c>REPURPOSING_RAG_OWNER_USER_ID</c>, which nobody could read back (Jeff, 7 Dec 2026: "use Geek-OAuth and get rid of this
+/// hard-coded bullshit"). The library holds Jeff's own crawls; every other workspace uses <c>video</c> and <c>text</c> only.
+/// <para>
+/// A request reads the role from its token's <c>role</c> claims (GeekOAuth adds them when the app asks for the <c>roles</c> scope).
+/// The run worker and the demo copy have no token: they read the workspace's operator mark (<c>Workspace.OperatorSince</c>), which
+/// the workspace route sets from the token on every read, and pass it to <see cref="ViewerOf(Guid, bool)"/>.
+/// </para>
 /// </summary>
-public sealed class RepurposingRagAccess
+public sealed class RepurposingRagAccess(Func<ClaimsPrincipal?> person)
 {
-    public const string OwnerVariable = "REPURPOSING_RAG_OWNER_USER_ID";
+    /// <summary>GeekOAuth's role for it: a row in GeekOAuth's roles, given to accounts on its admin screen.</summary>
+    public const string OperatorRole = "operator";
 
-    private readonly Guid? _owner;
+    /// <summary>The access of whoever is making the current request; outside a request (the worker) nobody holds the role.</summary>
+    public RepurposingRagAccess(IHttpContextAccessor accessor) : this(() => accessor.HttpContext?.User)
+    {
+    }
 
-    private RepurposingRagAccess(Guid? owner) => _owner = owner;
-
-    /// <summary>Whether any owner is set. False means every RAG request is refused.</summary>
-    public bool Configured => _owner is not null;
-
-    /// <summary>The RAG owner's user id, or null when none is set. The demo's data is a copy of this person's (<c>DemoData</c>).</summary>
-    public Guid? Owner => _owner;
+    /// <summary>Whether this token's person holds the operator role.</summary>
+    public static bool HoldsOperatorRole(ClaimsPrincipal? user) =>
+        user?.Claims.Any(c => c.Type is "role" or ClaimTypes.Role && string.Equals(c.Value, OperatorRole, StringComparison.Ordinal)) == true;
 
     /// <summary>
-    /// The person as Content Creator sees them (<see cref="GeekApplication.Models.ContentCreator.GccViewer"/>): this owner is its operator,
-    /// who also sees the clients that have no owner (Jeff, 2026-12-05). The one place GeekAPI builds a viewer, so every question it asks
-    /// GeekRepository about whose a thing is names the same operator.
+    /// Whether <paramref name="userId"/> is the person making this request and holds the operator role. False for anyone else's id,
+    /// and outside a request, where the caller reads the workspace's operator mark instead.
     /// </summary>
-    public GeekApplication.Models.ContentCreator.GccViewer ViewerOf(Guid userId) => new(userId, _owner);
-
-    public bool Allows(Guid ownerUserId) => _owner is { } owner && ownerUserId != Guid.Empty && ownerUserId == owner;
-
-    public static RepurposingRagAccess From(Func<string, string?> readEnvironment)
+    public bool Allows(Guid userId)
     {
-        var raw = readEnvironment(OwnerVariable)?.Trim();
-        if (string.IsNullOrEmpty(raw)) return new RepurposingRagAccess(null);
-        if (!Guid.TryParse(raw, out var owner) || owner == Guid.Empty)
-            throw new InvalidOperationException($"{OwnerVariable} is set but is not a user id.");
-        return new RepurposingRagAccess(owner);
+        var user = person();
+        return userId != Guid.Empty && SubjectOf(user) == userId && HoldsOperatorRole(user);
+    }
+
+    /// <summary>The person as Content Creator sees them, for the person making this request (<see cref="Allows"/>).</summary>
+    public GccViewer ViewerOf(Guid userId) => ViewerOf(userId, Allows(userId));
+
+    /// <summary>
+    /// The person as Content Creator sees them (<see cref="GccViewer"/>): an operator also sees the clients that have no owner, so an
+    /// operator's viewer names themselves as the operator. The one place GeekAPI builds a viewer, so every question it asks
+    /// GeekRepository about whose a thing is says the same.
+    /// </summary>
+    public static GccViewer ViewerOf(Guid userId, bool isOperator) => new(userId, isOperator && userId != Guid.Empty ? userId : null);
+
+    private static Guid? SubjectOf(ClaimsPrincipal? user)
+    {
+        var sub = user?.FindFirstValue("sub") ?? user?.FindFirstValue(ClaimTypes.NameIdentifier);
+        return Guid.TryParse(sub, out var id) ? id : null;
     }
 }

@@ -3,6 +3,7 @@ using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.ContentCreator;
+using GeekApplication.Models.ContentCreator;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 using Microsoft.Extensions.Caching.Memory;
@@ -15,8 +16,10 @@ public interface IContentPageAddress
     /// <summary>
     /// The address, or null when the crawl of the person's site holds no one page that is it. not_found for a project the
     /// person does not see (<see cref="IGccOwnProjectRepository"/>), a page that is not on it, or a person who is not a user id.
+    /// The viewer comes from <see cref="RepurposingRagAccess.ViewerOf(Guid)"/> in a request, and from the workspace's operator mark
+    /// in the run worker, which has no token.
     /// </summary>
-    Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct);
+    Task<Result<string?>> OfAsync(GccViewer viewer, Guid projectId, Guid pageId, CancellationToken ct);
 }
 
 /// <summary>
@@ -24,19 +27,19 @@ public interface IContentPageAddress
 /// carry this address, so whoever asks for the post does not say what it is.
 /// </summary>
 public sealed class ContentPageAddress(
-    IGccOwnProjectRepository own, RepurposingRagAccess rag, HttpGccRepository projects, GccPublishedAddresses published, IMemoryCache found)
+    IGccOwnProjectRepository own, HttpGccRepository projects, GccPublishedAddresses published, IMemoryCache found)
     : IContentPageAddress
 {
     /// <summary>A crawl and a version do not change, so an address found in them does not either. Only a found one is kept.</summary>
     private static readonly TimeSpan Kept = TimeSpan.FromHours(1);
 
-    public async Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct)
+    public async Task<Result<string?>> OfAsync(GccViewer viewer, Guid projectId, Guid pageId, CancellationToken ct)
     {
         try
         {
             // A subject that is not a user id owns no client, so it sees no project.
-            if (!Guid.TryParse(userId, out var person) || person == Guid.Empty
-                || await own.GetAsync(projectId, rag.ViewerOf(person), ct).ConfigureAwait(false) is not { } project)
+            if (viewer.UserId == Guid.Empty
+                || await own.GetAsync(projectId, viewer, ct).ConfigureAwait(false) is not { } project)
                 return Result<string?>.Failure("That project is not one of yours.", SocialFailureCodes.NotFound);
             var page = await projects.GetArtifactAsync(pageId, ct).ConfigureAwait(false);
             if (page is null || page.ProjectId != projectId)

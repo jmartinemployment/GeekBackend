@@ -23,7 +23,7 @@ public sealed class DemoWorkspaceTests
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
     /// <summary>The person's one workspace, as GeekRepository keeps it, with every create and mark recorded.</summary>
-    private sealed class Store(bool exists, bool demo = false) : IWorkspaceStore
+    private sealed class Store(bool exists, bool demo = false) : IWorkspaceStore, IOperatorWorkspaces
     {
         private Workspace? _row = exists ? new Workspace(WorkspaceId, Owner, "Geek", 1, DateTimeOffset.UnixEpoch, demo) : null;
 
@@ -57,6 +57,17 @@ public sealed class DemoWorkspaceTests
             _row = _row! with { DemoFilledAt = _row.DemoFilledAt ?? DateTimeOffset.UnixEpoch };
             return Task.FromResult(Result<Workspace>.Success(_row));
         }
+
+        public List<bool> OperatorMarks { get; } = [];
+
+        public Task<Result<Workspace>> SetOperatorAsync(Guid workspaceId, bool isOperator, CancellationToken ct = default)
+        {
+            OperatorMarks.Add(isOperator);
+            _row = _row! with { OperatorSince = isOperator ? _row.OperatorSince ?? DateTimeOffset.UnixEpoch : null };
+            return Task.FromResult(Result<Workspace>.Success(_row));
+        }
+
+        public Task<Result<Workspace>> GetOperatorAsync(CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>The demo's copy, made by recording it on the store as done; every workspace it is asked to fill is recorded.</summary>
@@ -72,15 +83,13 @@ public sealed class DemoWorkspaceTests
     }
 
     private static WorkspaceController Routes(Store store, string? email, Guid? ragOwner = null, Fill? fill = null) =>
-        new(store, new Libraries(), RepurposingRagAccess.From(name => name == RepurposingRagAccess.OwnerVariable ? ragOwner?.ToString() : null),
-            fill ?? new Fill(store))
+        new(store, store, new Libraries(), fill ?? new Fill(store))
         {
             ControllerContext = new ControllerContext
             {
                 HttpContext = new DefaultHttpContext
                 {
-                    User = new ClaimsPrincipal(new ClaimsIdentity(
-                        email is null ? [new Claim("sub", Owner.ToString())] : [new Claim("sub", Owner.ToString()), new Claim("email", email)], "test")),
+                    User = RagAccessKit.Principal(Owner, isOperator: ragOwner == Owner, email is null ? [] : [new Claim("email", email)]),
                 },
             },
         };
@@ -148,6 +157,23 @@ public sealed class DemoWorkspaceTests
         Assert.Empty(store.Marked);
         Assert.False(answer.GetProperty("workspace").GetProperty("demo").GetBoolean());
         Assert.True(answer.GetProperty("ragAccess").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_read_with_the_operator_role_marks_the_workspace_once_and_a_read_without_it_clears_the_mark()
+    {
+        var store = new Store(exists: true);
+
+        var first = Answer(await Routes(store, "jeff@geekatyourspot.com", ragOwner: Owner).Get(default));
+        var second = Answer(await Routes(store, "jeff@geekatyourspot.com", ragOwner: Owner).Get(default));
+        var without = Answer(await Routes(store, "jeff@geekatyourspot.com").Get(default));
+
+        // Written only when it changes: marked on the first read, left alone on the second, cleared when the role is gone.
+        Assert.Equal([true, false], store.OperatorMarks);
+        Assert.True(first.GetProperty("ragAccess").GetBoolean());
+        Assert.NotEqual(JsonValueKind.Null, second.GetProperty("workspace").GetProperty("operatorSince").ValueKind);
+        Assert.False(without.GetProperty("ragAccess").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, without.GetProperty("workspace").GetProperty("operatorSince").ValueKind);
     }
 
     [Fact]

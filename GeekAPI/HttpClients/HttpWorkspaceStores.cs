@@ -9,7 +9,7 @@ namespace GeekAPI.HttpClients;
 /// Media Library's location and the record of each staged file.
 /// </summary>
 public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceStores> logger)
-    : HttpStoreClient(http, logger), IWorkspaceStore, IMediaReferenceStore, IMediaLibraryStore, IStagedMediaStore
+    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IMediaReferenceStore, IMediaLibraryStore, IStagedMediaStore
 {
     public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
         SendAsync<Workspace>(null, HttpMethod.Get, $"repo/workspaces/by-owner/{ownerUserId}", null, ct);
@@ -25,6 +25,12 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
 
     public Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default) =>
         SendAsync<Workspace>(null, HttpMethod.Post, $"repo/workspaces/{workspaceId}/demo-filled", null, ct);
+
+    public Task<Result<Workspace>> SetOperatorAsync(Guid workspaceId, bool isOperator, CancellationToken ct = default) =>
+        SendAsync<Workspace>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/operator", new SetOperatorCommand(isOperator), ct);
+
+    public Task<Result<Workspace>> GetOperatorAsync(CancellationToken ct = default) =>
+        SendAsync<Workspace>(null, HttpMethod.Get, "repo/workspaces/operator", null, ct);
 
     public Task<Result<MediaReference>> IsMediaReferencedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default) =>
         SendAsync<MediaReference>(workspaceId, HttpMethod.Get, $"repo/media/{mediaId}/referenced", null, ct);

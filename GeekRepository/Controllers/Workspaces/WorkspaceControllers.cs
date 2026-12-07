@@ -15,8 +15,18 @@ namespace GeekRepository.Controllers.Workspaces;
 [ApiController]
 [Route("repo/workspaces")]
 [Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
-public sealed class WorkspacesController(IWorkspaceStore workspaces) : ControllerBase
+public sealed class WorkspacesController(IWorkspaceStore workspaces, IOperatorWorkspaces operators) : ControllerBase
 {
+    /// <summary>The operator's workspace (GeekOAuth's operator role), the most recently marked; 404 when there is none.</summary>
+    [HttpGet("operator")]
+    public async Task<IActionResult> GetOperator(CancellationToken ct) =>
+        ToAction(this, await operators.GetOperatorAsync(ct));
+
+    /// <summary>Marks or clears the workspace as an operator's; 404 when there is no such workspace.</summary>
+    [HttpPut("{workspaceId:guid}/operator")]
+    public async Task<IActionResult> SetOperator(Guid workspaceId, [FromBody] SetOperatorCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "Whether the workspace is an operator's") : ToAction(this, await operators.SetOperatorAsync(workspaceId, command.Operator, ct));
+
     /// <summary>404 when the person has no workspace yet.</summary>
     [HttpGet("by-owner/{ownerUserId:guid}")]
     public async Task<IActionResult> GetByOwner(Guid ownerUserId, CancellationToken ct) =>

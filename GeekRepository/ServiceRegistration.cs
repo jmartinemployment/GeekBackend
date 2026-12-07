@@ -136,7 +136,9 @@ public static class ServiceRegistration
 
         // Workspaces, Content Creator's multi-agent runs and Publishing's posts (geek_workspaces, content_creator, geek_publishing), over
         // Dapper. Geek-Social-v2/plans/geekapi-methods-and-scheduler.md.
-        services.AddScoped<IWorkspaceStore, GeekWorkspaceRepository>();
+        services.AddScoped<GeekWorkspaceRepository>();
+        services.AddScoped<IWorkspaceStore>(sp => sp.GetRequiredService<GeekWorkspaceRepository>());
+        services.AddScoped<IOperatorWorkspaces>(sp => sp.GetRequiredService<GeekWorkspaceRepository>());
         services.AddScoped<IMediaReferenceStore, MediaReferenceRepository>();
         // The Media Library's location and the record of each staged file. Geek-Social-v2/plans/media-library.md, 1a.
         services.AddScoped<IMediaLibraryStore, MediaLibraryRepository>();

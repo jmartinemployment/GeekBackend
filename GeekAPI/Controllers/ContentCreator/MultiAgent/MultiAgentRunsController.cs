@@ -369,8 +369,8 @@ public sealed class MultiAgentRagProjectsController(
     {
         var (owner, refusal) = await RagOwnerAsync(ct);
         if (refusal is not null) return refusal;
-        var userId = owner.ToString();
-        if (await ownProjects.GetAsync(projectId, rag.ViewerOf(owner), ct) is null)
+        var viewer = rag.ViewerOf(owner);
+        if (await ownProjects.GetAsync(projectId, viewer, ct) is null)
             return Failure(this, "That project is not one of yours.", StoreFailureCodes.NotFound);
 
         var listed = (await projects.ListProjectArtifactsAsync(projectId, ct))
@@ -380,7 +380,7 @@ public sealed class MultiAgentRagProjectsController(
         var pages = new List<RagPageView>(listed.Count);
         foreach (var page in listed)
         {
-            var address = await addresses.OfAsync(userId, projectId, page.Id, ct);
+            var address = await addresses.OfAsync(viewer, projectId, page.Id, ct);
             if (!address.IsSuccess)
             {
                 return Failure(this, RepurposeWorkflowStarter.AddressFailure(address.Error),

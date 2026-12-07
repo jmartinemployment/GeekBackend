@@ -31,6 +31,24 @@ public interface IWorkspaceStore
 }
 
 /// <summary>
+/// Which workspaces are an operator's: their owner holds GeekOAuth's operator role, who sees Jeff's Content Creator projects. GeekAPI
+/// sets the mark from the token on every read of the person's workspace; the run worker and the demo copy, which have no token, read it.
+/// </summary>
+public interface IOperatorWorkspaces
+{
+    /// <summary>
+    /// Marks the workspace (operator_since, kept when already set) or clears the mark. not_found when there is no such workspace.
+    /// </summary>
+    Task<Result<Workspace>> SetOperatorAsync(Guid workspaceId, bool isOperator, CancellationToken ct = default);
+
+    /// <summary>
+    /// The operator's workspace, other than the demo account's; the most recently marked when several. not_found when nobody holding
+    /// the role has signed in since the role replaced the setting.
+    /// </summary>
+    Task<Result<Workspace>> GetOperatorAsync(CancellationToken ct = default);
+}
+
+/// <summary>
 /// Whether a workspace's media file is still needed, and whether it has been used at all, across Content Creator's runs and drafts and
 /// Publishing's posts.
 /// </summary>

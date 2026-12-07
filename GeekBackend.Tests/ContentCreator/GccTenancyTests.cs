@@ -38,13 +38,14 @@ public sealed class GccTenancyTests
     // ----- who is looking -----
 
     [Fact]
-    public void The_operator_is_the_rag_owner_and_an_unset_one_is_nobody()
+    public void Only_a_request_by_someone_holding_the_operator_role_names_an_operator()
     {
         var set = Sights.Rag(Operator);
         var unset = Sights.Rag(null);
 
-        Assert.Equal(new GccViewer(Me, Operator), set.ViewerOf(Me));
+        Assert.Equal(new GccViewer(Me, null), set.ViewerOf(Me));
         Assert.False(set.ViewerOf(Me).SeesOwnerless);
+        Assert.Equal(new GccViewer(Operator, Operator), set.ViewerOf(Operator));
         Assert.True(set.ViewerOf(Operator).SeesOwnerless);
         Assert.Equal(new GccViewer(Operator, null), unset.ViewerOf(Operator));
         Assert.False(unset.ViewerOf(Operator).SeesOwnerless);
@@ -63,7 +64,7 @@ public sealed class GccTenancyTests
         Assert.IsType<NotFoundResult>(result);
         Assert.False(ran);
         var asked = Assert.Single(sight.Tenancy.Asked);
-        Assert.Equal((new GccViewer(Me, Operator), GccHeld.Project, theirs), asked);
+        Assert.Equal((new GccViewer(Me, null), GccHeld.Project, theirs), asked);
     }
 
     [Fact]
@@ -76,7 +77,7 @@ public sealed class GccTenancyTests
 
         Assert.Null(result);
         Assert.True(ran);
-        Assert.Equal((new GccViewer(Me, Operator), GccHeld.Version, mine), Assert.Single(sight.Tenancy.Asked));
+        Assert.Equal((new GccViewer(Me, null), GccHeld.Version, mine), Assert.Single(sight.Tenancy.Asked));
     }
 
     [Fact]
@@ -181,7 +182,7 @@ public sealed class GccTenancyTests
 
         Assert.IsType<NotFoundResult>(result);
         Assert.False(ran);
-        Assert.Equal((new GccViewer(Me, Operator), GccHeld.Create, theirs), Assert.Single(sight.Tenancy.Asked));
+        Assert.Equal((new GccViewer(Me, null), GccHeld.Create, theirs), Assert.Single(sight.Tenancy.Asked));
     }
 
     // ----- ids a body carries -----
@@ -262,15 +263,16 @@ public sealed class GccTenancyTests
     public async Task The_client_list_and_lookup_ask_for_the_callers_own_with_the_operator_named()
     {
         var repository = new Repository { Clients = [Client("Acme")] };
-        var controller = Gcc(repository, Sights.Of(Me, (_, _) => true, Operator));
+        // The caller holds the operator role, so the questions name them as the operator.
+        var controller = Gcc(repository, Sights.Of(Me, (_, _) => true, Me));
 
         Assert.IsType<OkObjectResult>(await controller.GetClients(null, default));
         Assert.IsType<OkObjectResult>(await controller.GetClients("Acme", default));
 
         Assert.Equal(
             [
-                $"/repo/content-creator/clients/all?viewer={Me:D}&operator={Operator:D}",
-                $"/repo/content-creator/clients?name=Acme&viewer={Me:D}&operator={Operator:D}",
+                $"/repo/content-creator/clients/all?viewer={Me:D}&operator={Me:D}",
+                $"/repo/content-creator/clients?name=Acme&viewer={Me:D}&operator={Me:D}",
             ],
             repository.Requests.Select(r => r.PathAndQuery));
     }
@@ -304,10 +306,10 @@ public sealed class GccTenancyTests
         var refusal = "You already have a client named \"Acme\". Nothing was saved: give this one another name.";
         var repository = new Repository { ClientWrite = (HttpStatusCode.Conflict, said == "text/plain" ? refusal : JsonSerializer.Serialize(refusal), said) };
 
-        var answer = await Gcc(repository, Sights.Of(Me, (_, _) => true, Operator)).CreateClient(ClientCommand("Acme"), default);
+        var answer = await Gcc(repository, Sights.Of(Me, (_, _) => true, Me)).CreateClient(ClientCommand("Acme"), default);
 
         Assert.Equal(refusal, Assert.IsType<ConflictObjectResult>(answer.Result).Value);
-        Assert.Equal($"/repo/content-creator/clients?viewer={Me:D}&operator={Operator:D}", Assert.Single(repository.Requests).PathAndQuery);
+        Assert.Equal($"/repo/content-creator/clients?viewer={Me:D}&operator={Me:D}", Assert.Single(repository.Requests).PathAndQuery);
     }
 
     [Fact]
@@ -473,8 +475,8 @@ internal static class Sights
         }
     }
 
-    public static RepurposingRagAccess Rag(Guid? op) =>
-        RepurposingRagAccess.From(name => name == RepurposingRagAccess.OwnerVariable ? op?.ToString() : null);
+    /// <summary>A request made by <paramref name="op"/> holding GeekOAuth's operator role; nobody's when null.</summary>
+    public static RepurposingRagAccess Rag(Guid? op) => RagAccessKit.Of(op, isOperator: op is not null);
 
     public static Watched Of(Guid? person, Func<GccHeld, Guid, bool> sees, Guid? op)
     {

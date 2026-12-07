@@ -1,3 +1,4 @@
+using GeekApplication.Results;
 using GeekAPI.Auth;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.Workspaces;
@@ -20,7 +21,8 @@ namespace GeekAPI.Controllers.Workspaces;
 [ApiController]
 [Route("api/workspace")]
 [Authorize(Policy = MultiAgentAuthConstants.ManagePolicy)]
-public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibraryStore libraries, RepurposingRagAccess rag, IDemoData demoData)
+public sealed class WorkspaceController(
+    IWorkspaceStore workspaces, IOperatorWorkspaces operators, IMediaLibraryStore libraries, IDemoData demoData)
     : ControllerBase
 {
     public sealed record CreateWorkspaceRequest(string? Name);
@@ -48,13 +50,15 @@ public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibrar
             workspace = await workspaces.MarkDemoAsync(workspace.Value.Id, ct);
             if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
         }
+        workspace = await MarkOperatorAsync(workspace.Value!, ct);
+        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
         if (workspace.Value!.Demo && workspace.Value.DemoFilledAt is null)
         {
             workspace = await demoData.FillAsync(workspace.Value, ct);
             if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
         }
 
-        return Ok(Answer(workspace.Value!, owner));
+        return Ok(Answer(workspace.Value!));
     }
 
     /// <summary>Where the workspace's Media Library is; 404 not_found when no location is set.</summary>
@@ -97,9 +101,23 @@ public sealed class WorkspaceController(IWorkspaceStore workspaces, IMediaLibrar
         if (OwnerId(User) is not { } owner) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
         if (DemoSignIn.Of(User) is not { } demo) return Failure(this, DemoSignIn.NoEmail, StoreFailureCodes.Forbidden);
         var created = await workspaces.CreateAsync(new CreateWorkspaceCommand(owner, request?.Name ?? "", demo), ct);
-        return created.IsSuccess ? Ok(Answer(created.Value!, owner)) : Failure(this, created.Error, created.ErrorCode);
+        if (created.IsSuccess) created = await MarkOperatorAsync(created.Value!, ct);
+        return created.IsSuccess ? Ok(Answer(created.Value!)) : Failure(this, created.Error, created.ErrorCode);
     }
 
-    /// <summary>The workspace, and whether it may start project runs: the RAG owner's may, and so may the demo account's.</summary>
-    private object Answer(Workspace workspace, Guid owner) => new { workspace, ragAccess = rag.Allows(owner) || workspace.Demo };
+    /// <summary>
+    /// The workspace, and whether it may start project runs: an operator's may (GeekOAuth's operator role, read from this token), and so
+    /// may the demo account's.
+    /// </summary>
+    private object Answer(Workspace workspace) => new { workspace, ragAccess = RepurposingRagAccess.HoldsOperatorRole(User) || workspace.Demo };
+
+    /// <summary>
+    /// Records on the workspace whether its person holds GeekOAuth's operator role, as this token says, when the record differs: the
+    /// run worker and the demo copy have no token and read it from there. Written only when it changes.
+    /// </summary>
+    private async Task<Result<Workspace>> MarkOperatorAsync(Workspace workspace, CancellationToken ct)
+    {
+        var isOperator = RepurposingRagAccess.HoldsOperatorRole(User);
+        return isOperator == (workspace.OperatorSince is not null) ? Result<Workspace>.Success(workspace) : await operators.SetOperatorAsync(workspace.Id, isOperator, ct);
+    }
 }

@@ -1,3 +1,4 @@
+using GeekApplication.Models.ContentCreator;
 using GeekAPI.Services.Social.Content;
 using System.Reflection;
 using System.Security.Claims;
@@ -416,9 +417,9 @@ public class SocialRouteTenantIsolationTests
     {
         public List<(string UserId, Guid ProjectId, Guid PageId)> Asked { get; } = [];
 
-        public Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct)
+        public Task<Result<string?>> OfAsync(GccViewer viewer, Guid projectId, Guid pageId, CancellationToken ct)
         {
-            Asked.Add((userId, projectId, pageId));
+            Asked.Add((viewer.UserId.ToString(), projectId, pageId));
             return Task.FromResult(answer ?? Result<string?>.Success(null));
         }
     }

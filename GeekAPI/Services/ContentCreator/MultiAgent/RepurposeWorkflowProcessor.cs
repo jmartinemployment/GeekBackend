@@ -103,7 +103,6 @@ public sealed class RepurposeWorkflowProcessor(
     IAgentRunStore workflows,
     IWorkspaceStore workspaces,
     ICtaStore ctas,
-    RepurposingRagAccess ragAccess,
     IGccOwnProjectRepository ownProjects,
     HttpGccRepository projects,
     IGeekCrawlerRagClient rag,
@@ -326,7 +325,8 @@ public sealed class RepurposeWorkflowProcessor(
         var workspace = await workspaces.GetAsync(workflow.WorkspaceId, ct).ConfigureAwait(false);
         if (!workspace.IsSuccess) throw new RepurposeStepException($"The workspace could not be read: {workspace.Error}");
         var owner = workspace.Value!.OwnerUserId;
-        var ragOwner = ragAccess.Allows(owner);
+        // The worker has no token: whether the person holds GeekOAuth's operator role is the workspace's mark, set on every read of it.
+        var ragOwner = workspace.Value.OperatorSince is not null;
         var ragLibrary = ragOwner || workspace.Value.Demo;
 
         var active = await ctas.ListAsync(workflow.WorkspaceId, activeOnly: true, StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
@@ -349,7 +349,7 @@ public sealed class RepurposeWorkflowProcessor(
                 var projectId = workflow.RagProjectId ?? throw new RepurposeStepException("A project run names no project.");
                 if (ingestion)
                 {
-                    corpora = await ProjectCorpora.LoadAsync(ownProjects, rag, ragAccess.ViewerOf(owner), projectId, ct).ConfigureAwait(false);
+                    corpora = await ProjectCorpora.LoadAsync(ownProjects, rag, RepurposingRagAccess.ViewerOf(owner, ragOwner), projectId, ct).ConfigureAwait(false);
                     // The brief may have changed since the start checked it: the run is written from it as it reads now, or not at all.
                     if (ProjectBrief.FinishOf(corpora.BriefJson).Refusal is { } unfinished) throw new RepurposeStepException(unfinished);
                     outputs.ProjectBriefJson = corpora.BriefJson;
@@ -396,7 +396,8 @@ public sealed class RepurposeWorkflowProcessor(
             var projectId = workflow.RagProjectId ?? throw new RepurposeStepException("A project run names no project.");
             var workspace = await workspaces.GetAsync(workflow.WorkspaceId, ct).ConfigureAwait(false);
             if (!workspace.IsSuccess) throw new RepurposeStepException($"The workspace could not be read: {workspace.Error}");
-            var address = await addresses.OfAsync(workspace.Value!.OwnerUserId.ToString(), projectId, pageId, ct).ConfigureAwait(false);
+            var viewer = RepurposingRagAccess.ViewerOf(workspace.Value!.OwnerUserId, workspace.Value.OperatorSince is not null);
+            var address = await addresses.OfAsync(viewer, projectId, pageId, ct).ConfigureAwait(false);
             if (!address.IsSuccess) throw new RepurposeStepException($"Where the page the short pieces link to is published could not be found: {address.Error}");
             var link = address.Value
                 ?? throw new RepurposeStepException("The crawl of your site no longer holds the one page the short pieces link to, so they would have nothing "

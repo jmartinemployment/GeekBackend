@@ -866,7 +866,7 @@ public sealed class MediaLibraryTests
     private static (WorkspaceController Routes, Libraries Libraries) Library()
     {
         var libraries = new Libraries();
-        return (new WorkspaceController(new OwnWorkspace(), libraries, RepurposingRagAccess.From(_ => null), new NoDemoData()) { ControllerContext = SignedIn() }, libraries);
+        return (new WorkspaceController(new OwnWorkspace(), new NoOperatorWorkspaces(), libraries, new NoDemoData()) { ControllerContext = SignedIn() }, libraries);
     }
 
     /// <summary>The library's routes never fill a demo's workspace.</summary>

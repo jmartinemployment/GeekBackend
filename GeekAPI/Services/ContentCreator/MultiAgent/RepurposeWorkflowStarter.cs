@@ -212,7 +212,7 @@ public sealed class RepurposeWorkflowStarter(
                 "Your Content Creator projects could not be read just now. Nothing was started.", StoreFailureCodes.StoreUnavailable);
         }
 
-        var address = await addresses.OfAsync(userId, projectId, pageId.Value, ct).ConfigureAwait(false);
+        var address = await addresses.OfAsync(rag.ViewerOf(ownerUserId), projectId, pageId.Value, ct).ConfigureAwait(false);
         if (!address.IsSuccess) return Result<AgentRun>.Failure(AddressFailure(address.Error), AddressFailureCode(address.ErrorCode));
         if (address.Value is null) return Invalid(NoAddress(pageName));
         return null;

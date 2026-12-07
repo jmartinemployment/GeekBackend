@@ -168,7 +168,7 @@ public sealed class ContentProjectsController(
         var (_, userId, refusal) = await PersonAsync(ct);
         if (refusal is not null) return refusal;
 
-        var address = await addresses.OfAsync(userId.ToString("D"), id, pageId, ct);
+        var address = await addresses.OfAsync(rag.ViewerOf(userId), id, pageId, ct);
         if (address.IsSuccess) return Ok(new { url = address.Value });
         return Failure(address.ErrorCode switch
         {

@@ -16,6 +16,7 @@ public static class StoreClientsRegistration
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
             sp.GetRequiredService<ILogger<HttpWorkspaceStores>>()));
         services.AddScoped<IWorkspaceStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
+        services.AddScoped<IOperatorWorkspaces>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IMediaReferenceStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IMediaLibraryStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IStagedMediaStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());

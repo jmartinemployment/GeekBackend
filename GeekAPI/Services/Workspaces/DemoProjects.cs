@@ -39,7 +39,7 @@ namespace GeekAPI.Services.Workspaces;
 /// Anything Content Creator cannot answer stops the copy with its reason; nothing is guessed.
 /// </summary>
 public sealed class DemoProjects(
-    IGccOwnProjectRepository own, RepurposingRagAccess rag, HttpGccRepository projects, ILogger<DemoProjects> logger)
+    IGccOwnProjectRepository own, HttpGccRepository projects, ILogger<DemoProjects> logger)
 {
     /// <summary>The number of projects made by this call, or why the copy stopped.</summary>
     public async Task<Result<int>> CopyAsync(Guid ragOwner, Guid demoOwner, CancellationToken ct)
@@ -72,8 +72,9 @@ public sealed class DemoProjects(
 
     private async Task<Result<int>> CopyAllAsync(Guid ragOwner, Guid demoOwner, CancellationToken ct)
     {
-        var theirViewer = rag.ViewerOf(ragOwner);
-        var ourViewer = rag.ViewerOf(demoOwner);
+        // The operator sees their own clients and the ones with no owner; the demo account sees only its own.
+        var theirViewer = RepurposingRagAccess.ViewerOf(ragOwner, isOperator: true);
+        var ourViewer = RepurposingRagAccess.ViewerOf(demoOwner, isOperator: false);
         var theirs = await own.ListAsync(theirViewer, ct).ConfigureAwait(false);
         var ours = await own.ListAsync(ourViewer, ct).ConfigureAwait(false);
 

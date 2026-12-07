@@ -7,10 +7,16 @@ namespace GeekApplication.Models.Workspaces;
 /// never sent, it holds demo connections only, and it may start project runs. GeekAPI records it from the sign-in, because the sender
 /// and the run worker, which have no sign-in, read it from here. <see cref="DemoFilledAt"/> is when the demo's own copy of the RAG
 /// owner's data was finished (Geek-Social-v2 plans/screens.md, "The demo's data"); null until then, and always null on any other
-/// workspace.
+/// workspace. <see cref="OperatorSince"/> is set while the owner holds GeekOAuth's operator role (who sees Jeff's Content Creator
+/// projects), recorded by GeekAPI from the token on every read of the workspace for the run worker and the demo copy, which have
+/// no token; null otherwise.
 /// </summary>
 public sealed record Workspace(
-    Guid Id, Guid OwnerUserId, string Name, long StorageQuotaBytes, DateTimeOffset CreatedAt, bool Demo, DateTimeOffset? DemoFilledAt = null);
+    Guid Id, Guid OwnerUserId, string Name, long StorageQuotaBytes, DateTimeOffset CreatedAt, bool Demo, DateTimeOffset? DemoFilledAt = null,
+    DateTimeOffset? OperatorSince = null);
+
+/// <summary>Sets or clears a workspace's operator mark (<see cref="Workspace.OperatorSince"/>).</summary>
+public sealed record SetOperatorCommand(bool Operator);
 
 /// <summary>
 /// An explicit sign-up. A workspace is never made by reading; a second one for the same owner is a conflict. <see cref="Demo"/> is

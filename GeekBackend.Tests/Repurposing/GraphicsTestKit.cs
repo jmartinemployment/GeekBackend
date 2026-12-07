@@ -1,3 +1,4 @@
+using GeekApplication.Models.ContentCreator;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -99,9 +100,9 @@ internal sealed class PublishedPages(string? address = "https://site.test/close-
 {
     public List<(string UserId, Guid ProjectId, Guid PageId)> Asked { get; } = [];
 
-    public Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct)
+    public Task<Result<string?>> OfAsync(GccViewer viewer, Guid projectId, Guid pageId, CancellationToken ct)
     {
-        Asked.Add((userId, projectId, pageId));
+        Asked.Add((viewer.UserId.ToString(), projectId, pageId));
         return Task.FromResult(Result<string?>.Success(address));
     }
 }

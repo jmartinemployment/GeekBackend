@@ -130,7 +130,7 @@ public sealed class ContentProjectsControllerTests
         // Who sees what in Content Creator, as Program.cs and AddMultiAgent register it: the person, the operator, and GeekRepository's answer.
         services.AddHttpContextAccessor();
         services.AddScoped<ICurrentUserContext, CurrentUserContext>();
-        services.AddSingleton(RepurposingRagAccess.From(_ => null));
+        services.AddSingleton(sp => new RepurposingRagAccess(sp.GetRequiredService<IHttpContextAccessor>()));
         services.AddScoped<IGccTenancy>(sp => new HttpGccTenancy(sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository")));
         services.AddScoped<GccSight>();
         services.AddScoped<GccProjectSiteStructureReader>();
@@ -621,11 +621,11 @@ public sealed class ContentProjectsControllerTests
         var jobs = new GccJobStore();
         var project = own.Project;
         index ??= project is null ? null! : Routes.Index(project);
-        var rag = RepurposingRagAccess.From(_ => null);
+        var rag = RagAccessKit.Nobody();
         return new ContentProjectsController(
             own, rag, http, index,
             new ContentPageAddress(
-                own, rag, http,
+                own, http,
                 new GccPublishedAddresses(new GccCompetitorAnalysisResolverTests.FakePages([]), Options.Create(new CompanyProfileOptions())),
                 new MemoryCache(new MemoryCacheOptions())),
             jobs,

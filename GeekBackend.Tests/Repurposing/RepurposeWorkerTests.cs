@@ -138,10 +138,11 @@ public class RepurposeWorkerTests
         public Task<Result<AgentRun>> FailAfterVpsAsync(Guid workspaceId, Guid runId, FailAfterVpsCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private sealed class Workspaces(bool demo = false) : IWorkspaceStore
+    private sealed class Workspaces(bool demo = false, bool ragOwner = false) : IWorkspaceStore
     {
         public Task<Result<Workspace>> GetAsync(Guid workspaceId, CancellationToken ct = default) =>
-            Task.FromResult(Result<Workspace>.Success(new Workspace(workspaceId, Owner, "Geek", 1, DateTimeOffset.UtcNow, demo)));
+            Task.FromResult(Result<Workspace>.Success(new Workspace(workspaceId, Owner, "Geek", 1, DateTimeOffset.UtcNow, demo, null,
+                ragOwner ? DateTimeOffset.UtcNow : null)));
         public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> CreateAsync(CreateWorkspaceCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Workspace>> MarkDemoAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
@@ -233,7 +234,7 @@ public class RepurposeWorkerTests
         var notices = new Notices();
         var drawn = CarouselPdfKit.Drawn(store.Staged, pdfServer ?? new StagingServer());
         var processor = new RepurposeWorkflowProcessor(
-            store, new Workspaces(demo), new Ctas(), RepurposingRagAccess.From(_ => ragOwner ? Owner.ToString() : null), projects ?? new NoProjects(),
+            store, new Workspaces(demo, ragOwner), new Ctas(), projects ?? new NoProjects(),
             new HttpGccRepository(new HttpClient(), NullLogger<HttpGccRepository>.Instance), new RagLibraryToolsTests.FakeRag(), orchestrator,
             new RepurposeVpsHandoff(store, new RecordedStepLogs(), media ?? new NoMediaServer(), notices, new WatchedWaits(), new StagingCalls(), NullLogger<RepurposeVpsHandoff>.Instance), notices,
             new StagingCalls(), CarouselPdfKit.Pdfs(drawn), GraphicsKit.Graphics(drawn, images, marks), drawn, pages ?? new PublishedPages(),

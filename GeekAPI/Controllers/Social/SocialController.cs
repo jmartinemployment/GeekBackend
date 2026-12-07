@@ -1,3 +1,5 @@
+using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekApplication.Models.ContentCreator;
 using System.Security.Claims;
 using GeekAPI.Auth;
 using GeekAPI.Services.Social.Connector;
@@ -449,7 +451,7 @@ public sealed class SocialController : ControllerBase
 
         if (body.Page is { } page)
         {
-            var address = await addresses.OfAsync(UserId(), page.ProjectId, page.PageId, ct);
+            var address = await addresses.OfAsync(Viewer(), page.ProjectId, page.PageId, ct);
             if (!address.IsSuccess) return Failure(address.Error!, address.ErrorCode);
             body.Post.ApprovedLink = address.Value;
         }
@@ -486,7 +488,7 @@ public sealed class SocialController : ControllerBase
 
         if (body.Page is { } page)
         {
-            var address = await addresses.OfAsync(UserId(), page.ProjectId, page.PageId, ct);
+            var address = await addresses.OfAsync(Viewer(), page.ProjectId, page.PageId, ct);
             if (!address.IsSuccess) return Failure(address.Error!, address.ErrorCode);
             body.ApprovedLink = address.Value;
         }
@@ -641,6 +643,10 @@ public sealed class SocialController : ControllerBase
             ? (Guid.Empty, Failure("Sign up for GeekSocial before using it.", SocialFailureCodes.Forbidden))
             : (Guid.Empty, Failure(tenant.Error!, tenant.ErrorCode));
     }
+
+    /// <summary>The person as Content Creator sees them; a subject that is not a user id sees no project.</summary>
+    private GccViewer Viewer() =>
+        RepurposingRagAccess.ViewerOf(Guid.TryParse(UserId(), out var person) ? person : Guid.Empty, RepurposingRagAccess.HoldsOperatorRole(User));
 
     private string UserId() =>
         User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier)

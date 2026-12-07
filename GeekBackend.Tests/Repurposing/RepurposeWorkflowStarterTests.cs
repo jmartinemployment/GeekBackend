@@ -119,7 +119,7 @@ public class RepurposeWorkflowStarterTests
     {
         public int Asked { get; private set; }
 
-        public Task<Result<string?>> OfAsync(string userId, Guid projectId, Guid pageId, CancellationToken ct)
+        public Task<Result<string?>> OfAsync(GccViewer viewer, Guid projectId, Guid pageId, CancellationToken ct)
         {
             Asked++;
             return Task.FromResult(Result<string?>.Success(address));
@@ -207,7 +207,7 @@ public class RepurposeWorkflowStarterTests
         var addresses = new Addresses(address);
         var queue = new RepurposeWorkQueue();
         var notifier = new RecordingNotifier();
-        var rag = RepurposingRagAccess.From(name => name == RepurposingRagAccess.OwnerVariable ? ragOwner?.ToString() : null);
+        var rag = RagAccessKit.Of(ragOwner, isOperator: ragOwner is not null);
         var gcc = new HttpGccRepository(new HttpClient(new ArtifactHandler(page, storeFails)) { BaseAddress = new Uri("http://geek-repository.test/") },
             NullLogger<HttpGccRepository>.Instance);
         var agents = GeekAPI.Services.ContentCreator.MultiAgent.Agents.RepurposingAgentSettings.From(_ => agentProvider);
@@ -774,22 +774,38 @@ public class RepurposeWorkflowStarterTests
         Assert.Equal("REPURPOSING_IMAGE_PROVIDER is \"OpenAI\"; it is one of the Image Generator's providers: openai, google-imagen, ideogram.", typo.Message);
     }
 
-    // ----- The RAG owner setting -----
-
-    [Theory]
-    [InlineData("not-a-guid")]
-    [InlineData("00000000-0000-0000-0000-000000000000")]
-    public void A_set_owner_that_is_not_a_user_id_stops_the_start(string value) =>
-        Assert.Throws<InvalidOperationException>(() => RepurposingRagAccess.From(_ => value));
+    // ----- GeekOAuth's operator role -----
 
     [Fact]
-    public void An_owner_allows_only_that_owner()
+    public void The_operator_role_allows_only_the_person_making_the_request()
     {
-        var access = RepurposingRagAccess.From(_ => $"  {Jeff}  ");
+        var access = RagAccessKit.Of(Jeff, isOperator: true);
 
         Assert.True(access.Allows(Jeff));
         Assert.False(access.Allows(Other));
         Assert.False(access.Allows(Guid.Empty));
+        Assert.False(RagAccessKit.Of(Jeff, isOperator: false).Allows(Jeff));
+        Assert.False(RagAccessKit.Nobody().Allows(Jeff));
+    }
+
+    [Fact]
+    public void An_operators_viewer_names_themselves_as_the_operator_and_anyone_elses_names_none()
+    {
+        var access = RagAccessKit.Of(Jeff, isOperator: true);
+
+        Assert.Equal(new GeekApplication.Models.ContentCreator.GccViewer(Jeff, Jeff), access.ViewerOf(Jeff));
+        Assert.Equal(new GeekApplication.Models.ContentCreator.GccViewer(Other, null), access.ViewerOf(Other));
+        Assert.Equal(new GeekApplication.Models.ContentCreator.GccViewer(Jeff, null), RagAccessKit.Of(Jeff, isOperator: false).ViewerOf(Jeff));
+    }
+
+    [Fact]
+    public void A_role_claim_under_the_dotnet_role_type_counts_and_another_role_does_not()
+    {
+        Assert.True(RepurposingRagAccess.HoldsOperatorRole(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, RepurposingRagAccess.OperatorRole)], "test"))));
+        Assert.False(RepurposingRagAccess.HoldsOperatorRole(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim("role", "admin")], "test"))));
+        Assert.False(RepurposingRagAccess.HoldsOperatorRole(null));
     }
 
     // ----- Routes -----
