@@ -667,8 +667,11 @@ public sealed class StoreValidationTests
         AssertInvalid(Sending().FinishAsync(Workflow, command));
 
     [Fact]
-    public async Task A_stale_sweep_says_what_it_needs()
+    public async Task A_preparation_a_read_and_a_stale_sweep_say_what_they_need()
     {
+        await AssertInvalid(Sending().PrepareAsync(Workflow, new PreparePostCommand(Later, " ")));
+        await AssertInvalid(Sending().PrepareAsync(Workflow, new PreparePostCommand(default, "17900000000000001")));
+        await AssertInvalid(Sending().ReadScheduledAsync(Workflow, new ReadScheduledPostCommand(default)));
         await AssertInvalid(Sending().FailStaleAsync(new FailStalePostsCommand(" ")));
     }
 

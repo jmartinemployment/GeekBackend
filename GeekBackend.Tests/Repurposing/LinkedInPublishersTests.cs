@@ -326,5 +326,8 @@ public sealed class LinkedInPublishersTests
         }
 
         Assert.False(posts.Sends(SocialAccountPlatforms.Facebook, PostTypes.AuthorityPost));
+        Assert.False(posts.NeedsPreparation || carousels.NeedsPreparation);
+        var page = setup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => posts.PrepareAsync(Sending(TextPost(), page), default));
     }
 }

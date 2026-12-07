@@ -56,6 +56,10 @@ public sealed class FacebookTextPostPublisher(IServiceScopeFactory scopes) : IPo
     public bool Sends(string accountPlatform, string postType) =>
         accountPlatform == SocialAccountPlatforms.Facebook && postType == PostTypes.AuthorityPost;
 
+    public bool NeedsPreparation => false;
+
+    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
+
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(post.Post.BodyText)) return PublishFailures.NotSent("The post has no text.");
@@ -85,6 +89,10 @@ public sealed class FacebookGraphicPublisher(IServiceScopeFactory scopes, Repurp
 
     public bool Sends(string accountPlatform, string postType) =>
         accountPlatform == SocialAccountPlatforms.Facebook && postType == PostTypes.Graphic;
+
+    public bool NeedsPreparation => false;
+
+    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
 
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
@@ -124,6 +132,10 @@ public sealed class InstagramGraphicPublisher(IServiceScopeFactory scopes, Repur
 
     public bool Sends(string accountPlatform, string postType) =>
         accountPlatform == SocialAccountPlatforms.Instagram && postType == PostTypes.Graphic;
+
+    public bool NeedsPreparation => false;
+
+    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
 
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {

@@ -286,5 +286,6 @@ public sealed class YouTubeShortPublisherTests
         Assert.True(publisher.Sends(SocialAccountPlatforms.YouTube, PostTypes.ShortVideo));
         Assert.False(publisher.Sends(SocialAccountPlatforms.YouTube, PostTypes.ShortScript));
         Assert.False(publisher.Sends(SocialAccountPlatforms.Instagram, PostTypes.ShortVideo));
+        Assert.False(publisher.NeedsPreparation);
     }
 }

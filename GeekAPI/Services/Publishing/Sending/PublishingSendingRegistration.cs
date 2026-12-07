@@ -12,8 +12,8 @@ public static class PublishingSendingRegistration
     /// life, as the scheduler is, and takes the account's token and the platform's client from a scope of its own per send. The
     /// Documents API upload client logs nothing itself, so no signed LinkedIn upload address reaches a log.
     /// <para>
-    /// Then the sender: a post is sent by its release, and GeekAPI's scheduler (<see cref="SchedulingServiceRegistration.AddScheduler"/>)
-    /// runs its one startup step, the failing of the holds an earlier start left. Nothing is armed for a post.
+    /// Then the publishing schedule on GeekAPI's scheduler (<see cref="SchedulingServiceRegistration.AddScheduler"/>): a post's send and
+    /// a Reel's preparation, each a kind of scheduled work, and the schedule the routes watch and forget posts through.
     /// </para>
     /// </summary>
     internal static IServiceCollection AddPublishingSenders(this IServiceCollection services)
@@ -32,6 +32,7 @@ public static class PublishingSendingRegistration
         services.AddSingleton<PostSendWork>();
         services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<PostSendWork>());
         services.AddSingleton<IPostRelease>(sp => sp.GetRequiredService<PostSendWork>());
+        services.AddSingleton<IScheduledWork, ReelPrepareWork>();
         services.AddSingleton<IPublishSchedule, PublishSchedule>();
         return services;
     }

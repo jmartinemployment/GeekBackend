@@ -25,7 +25,7 @@ namespace GeekBackend.Tests.Repurposing;
 /// has passed; a run from a published page writes none. A carousel draft comes back as the PDF the media server holds for it, and an edit
 /// of its slides draws and stages a new one, or is refused with nothing left behind. Scheduling copies
 /// a draft into a post, so a later edit to the draft leaves the post as it was scheduled; an article or a script is never a post. A post
-/// scheduled sets no timer and waits for its release, and every change is announced to the workspace; a refusal announces nothing.
+/// scheduled is armed and one deleted is disarmed; every change is announced to the workspace, and a refusal arms and announces nothing.
 /// A graphic draft comes back as the JPEG the media server holds for it, and its words are never edited, since its file is drawn from
 /// them; an ad is copied out, never scheduled; and a draft's link goes into its post as code set it.
 /// </summary>
@@ -160,20 +160,18 @@ public class DraftsAndPostsRoutesTests
         }
     }
 
-    /// <summary>
-    /// What the routes asked of the publishers. Each call is recorded: a scheduled post sets no timer, so the only thing a route may ask is
-    /// whether a kind of post is sent.
-    /// </summary>
+    /// <summary>What the routes asked of the publishing schedule.</summary>
     private sealed class Publishing : IPublishSchedule
     {
-        public List<string> Calls { get; } = [];
+        public List<SenderPost> Watched { get; } = [];
+        public List<Guid> Forgotten { get; } = [];
         public bool SendsAll { get; set; } = true;
 
-        public bool Sends(string network, string postType)
-        {
-            Calls.Add($"sends {network} {postType}");
-            return SendsAll;
-        }
+        public bool Sends(string network, string postType) => SendsAll;
+
+        public void Watch(SenderPost post) => Watched.Add(post);
+
+        public void Forget(Guid postId) => Forgotten.Add(postId);
     }
 
     private static Post StoredPost(string status = PostStatuses.Scheduled, Guid? workspace = null)
@@ -495,7 +493,7 @@ public class DraftsAndPostsRoutesTests
 
         Assert.Equal((400, refusal), (StatusOf(refused), ErrorOf(refused)));
         Assert.Empty(posts.Created);
-        Assert.Empty(publishing.Calls);
+        Assert.Empty(publishing.Watched);
     }
 
     [Fact]
@@ -736,7 +734,7 @@ public class DraftsAndPostsRoutesTests
     // ----- Scheduling: a draft copied into a post -----
 
     [Fact]
-    public async Task Scheduling_copies_the_draft_into_a_post_and_deleting_it_asks_the_publishers_nothing_more()
+    public async Task Scheduling_copies_the_draft_into_a_post_and_arms_it_and_deleting_the_post_disarms_it()
     {
         var carousel = Carousel();
         var posts = new Posts();
@@ -751,11 +749,11 @@ public class DraftsAndPostsRoutesTests
         Assert.Equal((carousel.Id, carousel.Platform, carousel.PostType, carousel.Title, carousel.BodyText, account, at),
             (copied.DraftId, copied.Platform, copied.PostType, copied.Title, copied.BodyText, copied.AccountId, copied.ScheduledFor));
         Assert.Equal(carousel.CarouselSlides!.Value.GetRawText(), copied.CarouselSlides!.Value.GetRawText());
-        Assert.Equal(PostStatuses.Scheduled, post.Status);
-        Assert.Single(publishing.Calls);
+        var watched = Assert.Single(publishing.Watched);
+        Assert.Equal((post.Id, PostStatuses.Scheduled, at), (watched.Id, watched.Status, watched.ScheduledFor));
 
         Assert.IsType<OkObjectResult>(await routes.Delete(post.Id, default));
-        Assert.Single(publishing.Calls);
+        Assert.Equal([post.Id], publishing.Forgotten);
     }
 
     [Fact]
@@ -817,23 +815,11 @@ public class DraftsAndPostsRoutesTests
 
         Assert.Equal(400, StatusOf(refused));
         Assert.Empty(posts.Created);
-        Assert.Empty(publishing.Calls);
+        Assert.Empty(publishing.Watched);
     }
 
     [Fact]
-    public async Task A_schedule_asks_the_publishers_only_whether_they_send_the_kind_so_it_arms_no_timer()
-    {
-        var carousel = Carousel();
-        var publishing = new Publishing();
-
-        var scheduled = await PostRoutes(new OneDraft(carousel), new Posts(), publishing).Schedule(Request(carousel.Id, Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3)), default);
-
-        Assert.IsType<OkObjectResult>(scheduled);
-        Assert.Equal([$"sends {carousel.Platform} {carousel.PostType}"], publishing.Calls);
-    }
-
-    [Fact]
-    public async Task A_refused_schedule_or_delete_announces_nothing()
+    public async Task A_refused_schedule_or_delete_arms_disarms_and_announces_nothing()
     {
         var carousel = Carousel();
         var posts = new Posts();
@@ -857,6 +843,8 @@ public class DraftsAndPostsRoutesTests
         Assert.Equal(404, StatusOf(await routes.Delete(Guid.NewGuid(), default)));
 
         Assert.Equal(2, posts.Created.Count);
+        Assert.Empty(publishing.Watched);
+        Assert.Empty(publishing.Forgotten);
         Assert.Empty(heard.Posts);
         Assert.Empty(heard.Removed);
     }
@@ -894,10 +882,12 @@ public class DraftsAndPostsRoutesTests
         var noAltered = await routes.Schedule(Request(shortVideo.Id, account, at, new(YouTubePrivacies.Public, false, null)), default);
         Assert.Equal((400, YouTubeShortRules.AlteredContentQuestion), (StatusOf(noAltered), ErrorOf(noAltered)));
         Assert.Empty(posts.Created);
+        Assert.Empty(publishing.Watched);
 
         Assert.IsType<OkObjectResult>(await routes.Schedule(Request(shortVideo.Id, account, at, new(YouTubePrivacies.Unlisted, true, false)), default));
         Assert.Equal(new YouTubeSettings(YouTubePrivacies.Unlisted, true, false), Assert.Single(posts.Created).YouTube);
         Assert.Equal(shortVideo.MediaId, posts.Created[0].MediaId);
+        Assert.Single(publishing.Watched);
     }
 
     [Fact]

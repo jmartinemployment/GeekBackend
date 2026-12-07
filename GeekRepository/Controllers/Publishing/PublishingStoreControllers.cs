@@ -128,7 +128,7 @@ public sealed class ConnectChoicesStoreController(IConnectChoiceStore choices) :
 }
 
 /// <summary>
-/// repo/publishing/sender: GeekAPI's sender of posts. Its calls name a post or an account by id and carry no workspace, because
+/// repo/publishing/sender: GeekAPI's Scheduler sending posts. Its calls name a post or an account by id and carry no workspace, because
 /// the sender serves every workspace; every write is guarded by the post's state and time, or by the sender's claim.
 /// </summary>
 [ApiController]
@@ -136,6 +136,18 @@ public sealed class ConnectChoicesStoreController(IConnectChoiceStore choices) :
 [Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
 public sealed class PostSenderStoreController(IPostSendingStore posts, ISocialAccountStore accounts) : ControllerBase
 {
+    [HttpGet("posts")]
+    public async Task<IActionResult> List(CancellationToken ct) =>
+        ToAction(this, await posts.ListForSenderAsync(ct));
+
+    [HttpPost("posts/{postId:guid}/read")]
+    public async Task<IActionResult> Read(Guid postId, [FromBody] ReadScheduledPostCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "The post's time") : ToAction(this, await posts.ReadScheduledAsync(postId, command, ct));
+
+    [HttpPost("posts/{postId:guid}/prepare")]
+    public async Task<IActionResult> Prepare(Guid postId, [FromBody] PreparePostCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "The preparation") : ToAction(this, await posts.PrepareAsync(postId, command, ct));
+
     [HttpPost("posts/{postId:guid}/claim")]
     public async Task<IActionResult> Claim(Guid postId, [FromBody] ClaimPostCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "A claim") : ToAction(this, await posts.ClaimAsync(postId, command, ct));
