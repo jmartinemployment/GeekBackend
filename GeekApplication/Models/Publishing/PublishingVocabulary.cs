@@ -171,6 +171,13 @@ public static class PostTypes
     /// </summary>
     public static readonly IReadOnlyList<string> Publishable = [AuthorityPost, CarouselPdf, ShortVideo, Graphic];
 
+    /// <summary>How far ahead a Reel is scheduled at least: Meta is asked to fetch and prepare it this long before its time.</summary>
+    public static readonly TimeSpan ReelLead = TimeSpan.FromMinutes(30);
+
+    /// <summary>Whether the post is a Reel: a Short sent to Instagram or Facebook, which Meta prepares before it is published.</summary>
+    public static bool IsReel(string postType, string platform) =>
+        postType == ShortVideo && platform is PostPlatforms.Instagram or PostPlatforms.Facebook;
+
     /// <summary>Whether the post is a YouTube Short: the one kind of post scheduled with YouTube's three answers (<see cref="YouTubeSettings"/>).</summary>
     public static bool IsYouTubeShort(string postType, string platform) =>
         postType == ShortVideo && platform == PostPlatforms.YouTube;
