@@ -537,7 +537,10 @@ public sealed class RepurposeWorkflowProcessor(
                         PostPlatforms.Facebook => graphic.Captions?.Facebook,
                         _ => graphic.Captions?.Instagram,
                     } ?? throw new RepurposeStepException($"Ad {i + 1} has no {AgentRunPlaces.NameOf(place)} caption.");
-                    drafts.Add(new NewAgentRunDraft(place, PostTypes.Graphic, title, caption, FileOf(graphics[i], place, SocialGraphicSize.Square, i), null, null, link));
+                    drafts.Add(new NewAgentRunDraft(place, PostTypes.Graphic, title, caption, FileOf(graphics[i], place, SocialGraphicSize.Square, i), null, null, link,
+                        // What the Ad is made of, so it is drawn again to the rules of the account it is posted to (Step 2a, Phase E).
+                        graphics[i].SocialContent is { } made ? JsonSerializer.SerializeToElement(made, Web) : null,
+                        graphics[i].PictureMediaId));
                 }
 
                 foreach (var place in pieces.GraphicAdPlaces)

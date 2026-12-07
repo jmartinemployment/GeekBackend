@@ -11,7 +11,12 @@ using GeekApplication.Results;
 namespace GeekAPI.Services.ContentCreator.MultiAgent.Media;
 
 /// <summary>A graphic as drawn for its drafts: the file on the media server for each place it goes and each size that place takes.</summary>
-public sealed record DrawnGraphic(IReadOnlyDictionary<(string Place, SocialGraphicSize Size), Guid> Files);
+/// <summary>
+/// One Ad as drawn: its files by place and size; and, when it goes to a social place, its picture as a stored file and the content its
+/// social drafts keep, so it is drawn again to each account's rules when it is posted (plans/workflow-ready-to-test.md Step 2a, Phase E).
+/// </summary>
+public sealed record DrawnGraphic(
+    IReadOnlyDictionary<(string Place, SocialGraphicSize Size), Guid> Files, Guid? PictureMediaId = null, SocialGraphicContent? SocialContent = null);
 
 /// <summary>
 /// A run's graphics, drawn at planner insertion after QA has passed, so a run that fails QA buys no pictures (Geek-Social-v2
@@ -34,6 +39,9 @@ public sealed class RunGraphics(
     ILogger<RunGraphics> logger)
 {
     public const string ContentType = "image/jpeg";
+
+    /// <summary>The picture is kept as the Image Generator answered it.</summary>
+    public const string PictureContentType = "image/webp";
 
     /// <summary>The size every picture is made at: the Image Generator's square, which OpenAI draws at 1024 by 1024.</summary>
     public const int PictureSize = 1024;
@@ -79,6 +87,17 @@ public sealed class RunGraphics(
                 ShapeWords = graphic.ViolatorWords,
             };
 
+            // The picture, kept as a stored file when the Ad goes to a social place: it is drawn again there to each account's rules.
+            Guid? pictureId = null;
+            if (social.Count > 0)
+            {
+                var kept = await drawn.StageAsync(workflow.WorkspaceId, workflow.Id, MediaFileKinds.Image, PictureContentType,
+                    $"{FileNameStem(graphic.Headline)} picture.webp", picture, $"Ad {number}'s picture", ct).ConfigureAwait(false);
+                if (!kept.IsSuccess) throw new RepurposeStepException(kept.Error!);
+                staged.Add(kept.Value);
+                pictureId = kept.Value;
+            }
+
             // One file for each size and foot the graphic is drawn with; places that share both share the file.
             var files = new Dictionary<(string, SocialGraphicSize), Guid>();
             var made = new Dictionary<(SocialGraphicSize, string?), Guid>();
@@ -103,7 +122,7 @@ public sealed class RunGraphics(
                 }
             }
 
-            result.Add(new DrawnGraphic(files));
+            result.Add(new DrawnGraphic(files, pictureId, social.Count > 0 ? content with { Target = socialTarget } : null));
         }
 
         return result;
@@ -185,12 +204,15 @@ public sealed class RunGraphics(
     /// A graphic's file name, as the app saves it into the library's Pictures folder: its headline with no character a file name cannot
     /// hold, at most 100 characters, and its size, such as <c>Payroll on 1080x1920.jpg</c>.
     /// </summary>
-    internal static string FileNameOf(string? headline, SocialGraphicSize size)
+    internal static string FileNameOf(string? headline, SocialGraphicSize size, string ending = ".jpg") => $"{FileNameStem(headline)} {size.Name}{ending}";
+
+    /// <summary>The headline as a file name: no character a file name cannot hold, at most 100 characters, "Graphic" when none is left.</summary>
+    internal static string FileNameStem(string? headline)
     {
         var kept = new StringBuilder();
         foreach (var c in headline ?? "") kept.Append(char.IsControl(c) || "/\\:*?\"<>|".Contains(c) ? ' ' : c);
         var name = string.Join(' ', kept.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries)).Trim('.', ' ');
         if (name.Length > 100) name = name[..(char.IsHighSurrogate(name[99]) ? 99 : 100)].TrimEnd('.', ' ');
-        return $"{(name.Length == 0 ? "Graphic" : name)} {size.Name}.jpg";
+        return name.Length == 0 ? "Graphic" : name;
     }
 }

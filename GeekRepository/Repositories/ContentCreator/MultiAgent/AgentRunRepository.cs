@@ -505,8 +505,10 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
             var draft = command.Drafts[i];
             var row = await conn.QuerySingleAsync<AgentRunDraftRepository.DraftRow>(new CommandDefinition($"""
                 INSERT INTO content_creator.agent_run_drafts
-                    (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, carousel_slides, hashtags, link_url)
-                SELECT workspace_id, id, method, @Platform, @PostType, @Title, @BodyText, @MediaId, @CarouselSlides::jsonb, @Hashtags::jsonb, @LinkUrl
+                    (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, carousel_slides, hashtags, link_url,
+                     graphic, picture_media_id)
+                SELECT workspace_id, id, method, @Platform, @PostType, @Title, @BodyText, @MediaId, @CarouselSlides::jsonb, @Hashtags::jsonb, @LinkUrl,
+                       @Graphic::jsonb, @PictureMediaId
                   FROM content_creator.agent_runs
                  WHERE id = @runId
                 RETURNING {AgentRunDraftRepository.Columns};
@@ -522,6 +524,8 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
                     CarouselSlides = JsonText(draft.CarouselSlides),
                     Hashtags = JsonText(draft.Hashtags),
                     draft.LinkUrl,
+                    Graphic = JsonText(draft.Graphic),
+                    draft.PictureMediaId,
                 },
                 tx, cancellationToken: ct));
             drafts.Add(row.ToModel());
@@ -535,6 +539,14 @@ public sealed class AgentRunRepository(IDbConnectionFactory db, ILogger<AgentRun
                 await tx.RollbackAsync(ct);
                 return Conflict<IReadOnlyList<AgentRunDraft>>(
                     $"Draft {i + 1}'s {(kind == MediaFileKinds.Pdf ? "PDF" : "file")} is not one drawn for this run and waiting for its draft. Nothing was written.");
+            }
+
+            // An Ad's picture, kept so the Ad is drawn again for each account it is posted to, is marked stored the same way, once.
+            if (row.PictureMediaId is { } picture && marked.Add(picture)
+                && !await AgentRunDraftRepository.MarkDrawnFileStoredAsync(conn, tx, row.WorkspaceId, picture, MediaFileKinds.Image, runId, ct))
+            {
+                await tx.RollbackAsync(ct);
+                return Conflict<IReadOnlyList<AgentRunDraft>>($"Draft {i + 1}'s picture is not one drawn for this run and waiting for its draft. Nothing was written.");
             }
         }
 

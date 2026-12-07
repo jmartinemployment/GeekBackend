@@ -106,12 +106,15 @@ public class RepurposeWorkerTests
                 if (draft.MediaId is not { } named
                     || (marked.Add(named) && !Staged.MarkDrawnStored(Workflow.WorkspaceId, named, runId, kind)))
                     return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Failure("A drawn file is not waiting for its draft.", StoreFailureCodes.Conflict));
+                // An Ad's kept picture is marked stored the same way, once (GeekRepository's AgentRunRepository does the same).
+                if (draft.PictureMediaId is { } picture && marked.Add(picture) && !Staged.MarkDrawnStored(Workflow.WorkspaceId, picture, runId, MediaFileKinds.Image))
+                    return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Failure("A drawn picture is not waiting for its draft.", StoreFailureCodes.Conflict));
             }
 
             Completed = command;
             return Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Success(command.Drafts.Select(d => new AgentRunDraft(
                 Guid.NewGuid(), Workflow.WorkspaceId, runId, Workflow.Method, d.Platform, d.PostType, d.Title, d.BodyText, d.MediaId, d.CarouselSlides,
-                d.Hashtags, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, d.LinkUrl)).ToList()));
+                d.Hashtags, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, d.LinkUrl, d.Graphic, d.PictureMediaId)).ToList()));
         }
 
         public Task<Result<AgentRun>> CreateAsync(Guid workspaceId, CreateAgentRunCommand command, CancellationToken ct = default) => throw new NotSupportedException();
@@ -905,8 +908,19 @@ public class RepurposeWorkerTests
         Assert.All(files, file => Assert.NotNull(store.Staged.Row(file)!.StoredAt));
         Assert.Equal(20, store.Staged.Rows.Count(r => r.Kind == MediaFileKinds.Image && r.ContentType == "image/jpeg" && r.Origin == MediaOrigins.Ai && r.RunId == store.Workflow.Id));
         Assert.Equal(2, notices.Made.Count(m => m.Kind == MediaFileKinds.Pdf));
-        Assert.Equal(20, notices.Made.Count(m => m.Kind == MediaFileKinds.Image));
-        Assert.Equal(22, server.Uploads.Count);
+        Assert.Equal(24, notices.Made.Count(m => m.Kind == MediaFileKinds.Image));
+        Assert.Equal(26, server.Uploads.Count);
+
+        // Each Ad's picture is kept as a stored file (one WebP per Ad), and each Ad's social drafts keep it with what the Ad is made of,
+        // so it is drawn again to the rules of the account it is posted to (Step 2a, Phase E). The paid ads' drafts keep neither.
+        var pictures = store.Staged.Rows.Where(r => r.ContentType == "image/webp" && r.RunId == store.Workflow.Id).ToList();
+        Assert.Equal(4, pictures.Count);
+        Assert.All(pictures, picture => Assert.NotNull(picture.StoredAt));
+        var socialAds = drafts.Where(d => d.PostType == PostTypes.Graphic && d.Platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook or PostPlatforms.Instagram).ToList();
+        Assert.Equal(12, socialAds.Count);
+        Assert.All(socialAds, d => Assert.Contains(d.PictureMediaId!.Value, pictures.Select(picture => picture.Id)));
+        Assert.All(socialAds, d => Assert.Equal(GeekAPI.Services.ContentCreator.MultiAgent.Agents.GraphicTargets.Printed(PageLink), d.Graphic!.Value.GetProperty("target").GetString()));
+        Assert.All(drafts.Where(d => d.Platform is PostPlatforms.MetaAds or PostPlatforms.GoogleAds), d => Assert.Null(d.PictureMediaId));
 
         // A picture per graphic from the Robot by OpenAI, and no mark made: every Ad carries the workspace's white logo, read from the
         // media server (Step 2a, Phase D).
@@ -1017,8 +1031,9 @@ public class RepurposeWorkerTests
         Assert.Equal(AgentRunSteps.PlannerInsertion, fail.FailureStep);
         Assert.StartsWith("Ad 2's picture could not be made by the Image Generator: image-generator returned 500", fail.Error, StringComparison.Ordinal);
         Assert.Null(store.Completed);
-        // The carousel's PDF and graphic 1's three files (its square, and its Meta ad's two sizes) were staged, and all are taken back.
-        Assert.Equal(4, server.Uploads.Count);
+        // The carousel's PDF, Ad 1's kept picture and its three files (its square, and its Meta ad's two sizes) were staged, and all are
+        // taken back.
+        Assert.Equal(5, server.Uploads.Count);
         Assert.Equal(server.Uploads.Select(u => u.Media).Order(), server.Deleted.Select(d => d.Media).Order());
         Assert.Empty(store.Staged.Rows);
         Assert.Empty(notices.Made);

@@ -44,7 +44,7 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
            AND (r.source_media_id = m.id OR m.id = ANY (r.derived_media_ids))
          ORDER BY r.created_at, r.id;
 
-        SELECT d.media_id AS MediaId,
+        SELECT m.id AS MediaId,
                d.id AS DraftId,
                d.platform AS Platform,
                d.post_type AS PostType,
@@ -54,9 +54,10 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
                      FROM geek_publishing.posts p
                     WHERE p.draft_id = d.id
                       AND p.status = ANY (@done::text[])) AS Done
-          FROM content_creator.agent_run_drafts d
-         WHERE d.workspace_id = @workspaceId
-           AND d.media_id = ANY (@mediaIds)
+          FROM unnest(@mediaIds::uuid[]) AS m (id)
+          JOIN content_creator.agent_run_drafts d
+            ON d.workspace_id = @workspaceId
+           AND (d.media_id = m.id OR d.picture_media_id = m.id)
          ORDER BY d.created_at, d.id;
 
         SELECT p.media_id AS MediaId,

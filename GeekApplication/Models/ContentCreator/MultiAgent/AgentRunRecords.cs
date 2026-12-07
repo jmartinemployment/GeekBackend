@@ -144,7 +144,9 @@ public sealed record NewAgentRunDraft(
     Guid? MediaId,
     JsonElement? CarouselSlides,
     JsonElement? Hashtags = null,
-    string? LinkUrl = null);
+    string? LinkUrl = null,
+    JsonElement? Graphic = null,
+    Guid? PictureMediaId = null);
 
 // ----- Steps -----
 
@@ -205,6 +207,9 @@ public sealed record FinishAgentRunStepCommand(
 /// already scheduled. <see cref="RunId"/> is null only for a draft whose run no longer exists. <see cref="LinkUrl"/> is the link code set
 /// when the run wrote it, kept apart from the words as the tags are; no edit changes it. A graphic names its drawn file in
 /// <see cref="MediaId"/>.
+/// An Ad's draft also keeps what it is made of, <see cref="Graphic"/> (its words, shape and link) and <see cref="PictureMediaId"/> (its
+/// picture), so it is drawn again to the rules of the account it is posted to (Geek-Social-v2 plans/workflow-ready-to-test.md Step 2a,
+/// Phase E). Null on every other draft and on Ads drafted before that.
 /// </summary>
 public sealed record AgentRunDraft(
     Guid Id,
@@ -220,7 +225,9 @@ public sealed record AgentRunDraft(
     JsonElement? Hashtags,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    string? LinkUrl = null);
+    string? LinkUrl = null,
+    JsonElement? Graphic = null,
+    Guid? PictureMediaId = null);
 
 /// <summary>
 /// A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.

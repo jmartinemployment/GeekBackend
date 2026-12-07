@@ -33,7 +33,9 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         hashtags::text AS Hashtags,
         created_at AS CreatedAt,
         updated_at AS UpdatedAt,
-        link_url AS LinkUrl
+        link_url AS LinkUrl,
+        graphic::text AS Graphic,
+        picture_media_id AS PictureMediaId
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -234,9 +236,11 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public DateTime CreatedAt { get; init; }
         public DateTime UpdatedAt { get; init; }
         public string? LinkUrl { get; init; }
+        public string? Graphic { get; init; }
+        public Guid? PictureMediaId { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
-            Utc(CreatedAt), Utc(UpdatedAt), LinkUrl);
+            Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId);
     }
 }
