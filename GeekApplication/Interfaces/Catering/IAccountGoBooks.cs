@@ -8,10 +8,10 @@ namespace GeekApplication.Interfaces.Catering;
 /// </summary>
 public interface IAccountGoBooks
 {
-    /// <summary>False when ACCOUNTGO_API_URL or ACCOUNTGO_INTEGRATION_KEY is not set. Nothing is sent then.</summary>
+    /// <summary>False when GEEK_ACCOUNTING_URL or GEEK_ACCOUNTING_KEY is not set. Nothing is sent then.</summary>
     bool IsConfigured { get; }
 
-    /// <summary>The Geek Accounting tax put on a taxed job's lines (ACCOUNTGO_TAX_ID), or null.</summary>
+    /// <summary>The Geek Accounting tax put on a taxed job's lines (GEEK_ACCOUNTING_TAX_ID), or null.</summary>
     string? TaxId { get; }
 
     /// <summary>Creates the customer and answers its AccountGo id (cus_...).</summary>

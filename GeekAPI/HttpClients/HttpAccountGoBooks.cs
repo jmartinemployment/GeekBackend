@@ -12,7 +12,7 @@ namespace GeekAPI.HttpClients;
 
 /// <summary>
 /// Where GeekAPI reaches Geek Accounting (AccountGo). Read from the environment once at start.
-/// ACCOUNTGO_API_URL and ACCOUNTGO_INTEGRATION_KEY both set, or neither. The rest are optional.
+/// GEEK_ACCOUNTING_URL and GEEK_ACCOUNTING_KEY both set, or neither. The rest are optional.
 /// </summary>
 public sealed record AccountGoSettings(
     Uri? ApiUrl,
@@ -30,23 +30,23 @@ public sealed record AccountGoSettings(
     public static AccountGoSettings From(Func<string, string?> read)
     {
         static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-        var url = Clean(read("ACCOUNTGO_API_URL"));
-        var key = Clean(read("ACCOUNTGO_INTEGRATION_KEY"));
+        var url = Clean(read("GEEK_ACCOUNTING_URL"));
+        var key = Clean(read("GEEK_ACCOUNTING_KEY"));
         if ((url is null) != (key is null))
-            throw new InvalidOperationException("ACCOUNTGO_API_URL and ACCOUNTGO_INTEGRATION_KEY must both be set, or neither.");
+            throw new InvalidOperationException("GEEK_ACCOUNTING_URL and GEEK_ACCOUNTING_KEY must both be set, or neither.");
         Uri? api = null;
         if (url is not null)
         {
             if (!Uri.TryCreate(url.TrimEnd('/') + "/", UriKind.Absolute, out api)
                 || (api.Scheme != Uri.UriSchemeHttps && !api.IsLoopback))
-                throw new InvalidOperationException("ACCOUNTGO_API_URL must be an https address (http only for localhost).");
+                throw new InvalidOperationException("GEEK_ACCOUNTING_URL must be an https address (http only for localhost).");
         }
         return new AccountGoSettings(
             api,
             key,
-            (Clean(read("ACCOUNTGO_ACTOR_EMAIL")) ?? DefaultActorEmail).ToLowerInvariant(),
-            Clean(read("ACCOUNTGO_ORG_SLUG")),
-            Clean(read("ACCOUNTGO_TAX_ID")));
+            (Clean(read("GEEK_ACCOUNTING_ACTOR_EMAIL")) ?? DefaultActorEmail).ToLowerInvariant(),
+            Clean(read("GEEK_ACCOUNTING_ORG_SLUG")),
+            Clean(read("GEEK_ACCOUNTING_TAX_ID")));
     }
 }
 
@@ -152,7 +152,7 @@ public sealed class HttpAccountGoBooks(
     private async Task<Result<JsonObject>> PostAsync(string path, JsonObject body, CancellationToken ct)
     {
         if (!settings.IsConfigured)
-            return Result<JsonObject>.Failure("Geek Accounting is not connected to GeekAPI (ACCOUNTGO_API_URL).", CateringFailureCodes.StoreUnavailable);
+            return Result<JsonObject>.Failure("Geek Accounting is not connected to GeekAPI (GEEK_ACCOUNTING_URL).", CateringFailureCodes.StoreUnavailable);
         try
         {
             var session = await sessions.GetAsync(MintAsync, renew: false, ct).ConfigureAwait(false);

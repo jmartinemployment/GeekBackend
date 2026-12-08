@@ -250,7 +250,7 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringProducti
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringProductionStore>>()));
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringDocumentIssuer>();
-// Geek Accounting (AccountGo), reached over its HTTP API. Unset ACCOUNTGO_API_URL leaves it disconnected; the routes then say so.
+// Geek Accounting (AccountGo), reached over its HTTP API. Unset GEEK_ACCOUNTING_URL leaves it disconnected; the routes then say so.
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
 builder.Services.AddSingleton(GeekAPI.HttpClients.AccountGoSettings.FromEnvironment());
 builder.Services.AddSingleton<GeekAPI.HttpClients.AccountGoSessionCache>();

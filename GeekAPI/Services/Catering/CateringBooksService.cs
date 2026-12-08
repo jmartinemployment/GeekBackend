@@ -15,7 +15,7 @@ public sealed class CateringBooksService(
     TimeProvider clock,
     ILogger<CateringBooksService> logger)
 {
-    private const string NotConnected = "Geek Accounting is not connected to GeekAPI (ACCOUNTGO_API_URL and ACCOUNTGO_INTEGRATION_KEY).";
+    private const string NotConnected = "Geek Accounting is not connected to GeekAPI (GEEK_ACCOUNTING_URL and GEEK_ACCOUNTING_KEY).";
 
     /// <summary>The account's AccountGo customer, created there the first time it is needed.</summary>
     public async Task<Result<CateringAccount>> LinkAccountAsync(Guid accountId, CancellationToken ct = default)

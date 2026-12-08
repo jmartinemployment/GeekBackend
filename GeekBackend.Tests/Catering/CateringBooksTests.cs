@@ -81,7 +81,7 @@ public class CateringBooksTests
 
         Assert.False(built.IsSuccess);
         Assert.Equal(CateringFailureCodes.InvalidRequest, built.ErrorCode);
-        Assert.Contains("ACCOUNTGO_TAX_ID", built.Error, StringComparison.Ordinal);
+        Assert.Contains("GEEK_ACCOUNTING_TAX_ID", built.Error, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -105,17 +105,17 @@ public class CateringBooksTests
     public void Settings_need_the_url_and_the_key_together_and_https()
     {
         Assert.False(AccountGoSettings.From(_ => null).IsConfigured);
-        Assert.Throws<InvalidOperationException>(() => AccountGoSettings.From(name => name == "ACCOUNTGO_API_URL" ? "https://books.example" : null));
+        Assert.Throws<InvalidOperationException>(() => AccountGoSettings.From(name => name == "GEEK_ACCOUNTING_URL" ? "https://books.example" : null));
         Assert.Throws<InvalidOperationException>(() => AccountGoSettings.From(name => name switch
         {
-            "ACCOUNTGO_API_URL" => "http://books.example",
-            "ACCOUNTGO_INTEGRATION_KEY" => "0123456789abcdef",
+            "GEEK_ACCOUNTING_URL" => "http://books.example",
+            "GEEK_ACCOUNTING_KEY" => "0123456789abcdef",
             _ => null,
         }));
         var local = AccountGoSettings.From(name => name switch
         {
-            "ACCOUNTGO_API_URL" => "http://localhost:8001",
-            "ACCOUNTGO_INTEGRATION_KEY" => "0123456789abcdef",
+            "GEEK_ACCOUNTING_URL" => "http://localhost:8001",
+            "GEEK_ACCOUNTING_KEY" => "0123456789abcdef",
             _ => null,
         });
         Assert.True(local.IsConfigured);
