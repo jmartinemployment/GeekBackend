@@ -32,8 +32,14 @@ public sealed record RepurposeRunContext(
     /// <summary>A run from the workspace's video: its brief is written from the transcript and its video branch cuts Shorts, not a script.</summary>
     public bool IsVideoRun => Workflow.SourceType == AgentRunSourceTypes.Video;
 
-    /// <summary>A project run from a published page: the page is the long-form piece, so no article is written.</summary>
-    public bool StartsFromPage => Workflow.RagPageId is not null;
+    /// <summary>
+    /// A project run from a published page, a Content Creator page or a page of the person's site (Step 2c): the page is the long-form
+    /// piece, so no article is written.
+    /// </summary>
+    public bool StartsFromPage => Workflow.RagPageId is not null || StartsFromSitePage;
+
+    /// <summary>A project run from a page of the person's site: its text is the run's source text, and its short pieces link to it.</summary>
+    public bool StartsFromSitePage => IsProjectRun && Workflow.RagPageId is null && Pieces.LinkUrl is not null;
 
     public bool WritesArticle => !StartsFromPage;
 

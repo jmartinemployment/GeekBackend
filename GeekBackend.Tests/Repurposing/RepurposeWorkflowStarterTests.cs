@@ -198,7 +198,8 @@ public class RepurposeWorkflowStarterTests
 
     private static Harness Build(
         Guid? ragOwner = null, GccArtifactDto? page = null, string? address = "https://www.geekatyourspot.com/cloud-costs", bool storeFails = false,
-        string? agentProvider = "OpenAi", string? mediaFailure = null, bool mediaServer = true, bool imageProvider = true, bool whiteLogo = true)
+        string? agentProvider = "OpenAi", string? mediaFailure = null, bool mediaServer = true, bool imageProvider = true, bool whiteLogo = true,
+        GeekAPI.Services.Social.Content.SitePages? sitePages = null)
     {
         var ctas = new Library();
         var records = TheRecords();
@@ -213,7 +214,7 @@ public class RepurposeWorkflowStarterTests
         var agents = GeekAPI.Services.ContentCreator.MultiAgent.Agents.RepurposingAgentSettings.From(_ => agentProvider);
         var starter = new RepurposeWorkflowStarter(
             workflows, rag, whiteLogo ? ChosenLogos.WhiteOn(new StagingServer()) : new ChosenLogos(), agents, projects, gcc, addresses, new Uploads(TheUploads(), mediaFailure), records, ctas, MediaServer(mediaServer),
-            imageProvider ? GraphicsKit.OpenAi() : GraphicsKit.NoProvider(), queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance);
+            imageProvider ? GraphicsKit.OpenAi() : GraphicsKit.NoProvider(), queue, notifier, NullLogger<RepurposeWorkflowStarter>.Instance, sitePages);
         return new Harness(starter, workflows, projects, addresses, queue, notifier, records, ctas);
     }
 
@@ -234,6 +235,36 @@ public class RepurposeWorkflowStarterTests
 
     private static StartRepurposeRequest Rag(Guid? page = null) =>
         new(AgentRunSourceTypes.RagProject, Project, "For accountants", page, null, null, null, OneTextPost, ToLinkedIn);
+
+    [Fact]
+    public async Task A_run_from_a_page_of_the_site_keeps_its_text_and_title_and_links_its_short_pieces_to_it()
+    {
+        var h = Build(ragOwner: Jeff, sitePages: GeekBackend.Tests.Social.SitePagesTests.Over(user: Jeff, project: Project));
+        var request = Rag() with { SiteRunId = GeekBackend.Tests.Social.SitePagesTests.ThisMorning, SitePageId = GeekBackend.Tests.Social.SitePagesTests.AdSpend };
+
+        var started = await h.Starter.StartAsync(Workspace, Jeff, demo: false, request, default);
+
+        Assert.True(started.IsSuccess, started.Error);
+        var created = Assert.Single(h.Workflows.Created);
+        Assert.Equal(("Ad spend goes where the leads are.", "Ad Spend Optimization", (Guid?)null), (created.SourceText, created.SourceTitle, created.RagPageId));
+        Assert.Equal("https://geekatyourspot.com/use-cases/ad-spend-optimization", created.Pieces!.Value.GetProperty("linkUrl").GetString());
+        // The worker reads the link back from the kept pieces: the batch's short pieces link to the page.
+        Assert.Equal("https://geekatyourspot.com/use-cases/ad-spend-optimization", RunPieces.Of(started.Value!).LinkUrl);
+    }
+
+    [Fact]
+    public async Task A_page_of_the_site_with_a_content_creator_page_or_a_link_page_or_on_a_text_run_is_refused()
+    {
+        var h = Build(ragOwner: Jeff, sitePages: GeekBackend.Tests.Social.SitePagesTests.Over(user: Jeff, project: Project));
+        var site = (Guid?)GeekBackend.Tests.Social.SitePagesTests.AdSpend;
+        var crawl = (Guid?)GeekBackend.Tests.Social.SitePagesTests.ThisMorning;
+
+        Assert.Equal(StoreFailureCodes.InvalidRequest, (await h.Starter.StartAsync(Workspace, Jeff, false, Rag(Guid.NewGuid()) with { SiteRunId = crawl, SitePageId = site }, default)).ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, (await h.Starter.StartAsync(Workspace, Jeff, false, Rag() with { SitePageId = site }, default)).ErrorCode);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, (await h.Starter.StartAsync(Workspace, Jeff, false,
+            new StartRepurposeRequest(AgentRunSourceTypes.Text, null, null, null, null, "Some text.", null, OneTextPost, ToLinkedIn, SiteRunId: crawl, SitePageId: site), default)).ErrorCode);
+        AssertNothingStarted(h);
+    }
 
     private static void AssertNothingStarted(Harness h)
     {

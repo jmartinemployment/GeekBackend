@@ -39,8 +39,14 @@ public sealed record RunPieces(IReadOnlyDictionary<string, int> Counts, IReadOnl
         FixedBySource ? (RepurposingOutputLimits.MinShorts, RepurposingOutputLimits.MaxShorts) : (CountOf(AgentRunPieceKinds.ShortVideo), CountOf(AgentRunPieceKinds.ShortVideo));
 
     /// <summary>The run's choices as <c>agent_runs.pieces</c> keeps them and <c>GET agent-runs/{id}</c> answers them.</summary>
+    /// <summary>
+    /// The address the short pieces link to when the run starts from a page of the person's site (Step 2c): the page itself, as its crawl
+    /// read it. Null otherwise.
+    /// </summary>
+    public string? LinkUrl { get; init; }
+
     public JsonElement ToJson() => JsonSerializer.SerializeToElement(new Stored(
-        AgentRunPieceKinds.All.Where(Makes).ToDictionary(kind => kind, CountOf), Places, LinkPageId, CtaId), Web);
+        AgentRunPieceKinds.All.Where(Makes).ToDictionary(kind => kind, CountOf), Places, LinkPageId, CtaId, LinkUrl), Web);
 
     /// <summary>What a run was asked to make, or a <see cref="RepurposeStepException"/> when what it keeps cannot be read.</summary>
     public static RunPieces Of(AgentRun run)
@@ -59,7 +65,9 @@ public sealed record RunPieces(IReadOnlyDictionary<string, int> Counts, IReadOnl
         if (stored?.Counts is null || stored.Places is null)
             throw new RepurposeStepException($"Workflow {run.Id}'s pieces name no counts or no places.");
         var (checkedPieces, refusal) = Check(run.SourceType, stored.Counts, stored.Places, stored.LinkPageId, stored.CtaId);
-        return checkedPieces ?? throw new RepurposeStepException($"Workflow {run.Id}'s pieces are not a run's: {refusal}");
+        return checkedPieces is null
+            ? throw new RepurposeStepException($"Workflow {run.Id}'s pieces are not a run's: {refusal}")
+            : checkedPieces with { LinkUrl = stored.LinkUrl };
     }
 
     /// <summary>What a run written before 0116 makes: what its source fixed then.</summary>
@@ -157,5 +165,6 @@ public sealed record RunPieces(IReadOnlyDictionary<string, int> Counts, IReadOnl
         [property: JsonPropertyName("counts")] IReadOnlyDictionary<string, int>? Counts,
         [property: JsonPropertyName("places")] IReadOnlyList<string>? Places,
         [property: JsonPropertyName("linkPageId")] Guid? LinkPageId,
-        [property: JsonPropertyName("ctaId")] Guid? CtaId);
+        [property: JsonPropertyName("ctaId")] Guid? CtaId,
+        [property: JsonPropertyName("linkUrl"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LinkUrl = null);
 }

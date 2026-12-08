@@ -362,8 +362,9 @@ public sealed class RepurposeWorkflowProcessor(
 
                 if (outputs.ProjectBriefJson is null)
                     throw new RepurposeStepException("The project's Content Creator brief was not kept with the run's brief.");
-                sourceText = outputs.Page?.Text ?? "";
-                sourceTitle = outputs.Page?.Title;
+                // A Content Creator page's text; or a page of the site's, kept as the run's source text when it started (Step 2c).
+                sourceText = outputs.Page?.Text ?? workflow.SourceText ?? "";
+                sourceTitle = outputs.Page?.Title ?? workflow.SourceTitle;
                 break;
             case AgentRunSourceTypes.Video:
                 // The transcript is read from its step's log once, at ingestion, and kept with the brief for every later phase.
@@ -391,7 +392,14 @@ public sealed class RepurposeWorkflowProcessor(
         var workflow = run.Workflow;
         var pieces = run.Pieces;
         outputs.Link = null;
-        if (run.IsProjectRun && (workflow.RagPageId ?? pieces.LinkPageId) is { } pageId)
+        if (run.StartsFromSitePage)
+        {
+            // The page of the site the run starts from, at the address its crawl read when the run started.
+            var link = pieces.LinkUrl!;
+            if (PostLinks.Problem(link) is { } problem) throw new RepurposeStepException($"The page's address, {link}, cannot be a piece's link: {problem}");
+            outputs.Link = link;
+        }
+        else if (run.IsProjectRun && (workflow.RagPageId ?? pieces.LinkPageId) is { } pageId)
         {
             var projectId = workflow.RagProjectId ?? throw new RepurposeStepException("A project run names no project.");
             var workspace = await workspaces.GetAsync(workflow.WorkspaceId, ct).ConfigureAwait(false);

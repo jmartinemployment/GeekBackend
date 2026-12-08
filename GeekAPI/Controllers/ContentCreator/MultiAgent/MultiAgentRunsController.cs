@@ -368,6 +368,21 @@ public sealed class MultiAgentRagProjectsController(
     /// use and says, before a start is refused, why a page has none. A lookup that fails fails the whole answer with its own error and
     /// code: no page is answered without its address, and none is left out.
     /// </summary>
+    /// <summary>
+    /// The pages of the project's site from its newest finished crawl, whatever started it (Step 2c; Jeff, 8 Dec 2026): the crawl, when
+    /// it was made, and each page's id in it, title, address and section, to start a batch from (sitePageId and siteRunId).
+    /// </summary>
+    [HttpGet("{projectId:guid}/site-pages")]
+    public async Task<IActionResult> SitePagesOf(Guid projectId, [FromServices] SitePages sitePages, CancellationToken ct)
+    {
+        var (owner, refusal) = await RagOwnerAsync(ct);
+        if (refusal is not null) return refusal;
+        var listed = await sitePages.ListAsync(rag.ViewerOf(owner), projectId, ct);
+        if (!listed.IsSuccess)
+            return Failure(this, RepurposeWorkflowStarter.AddressFailure(listed.Error), RepurposeWorkflowStarter.AddressFailureCode(listed.ErrorCode));
+        return Ok(new { runId = listed.Value!.RunId, crawledAt = listed.Value.CrawledAt, pages = listed.Value.Pages });
+    }
+
     [HttpGet("{projectId:guid}/pages")]
     public async Task<IActionResult> Pages(Guid projectId, CancellationToken ct)
     {

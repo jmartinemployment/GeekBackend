@@ -71,7 +71,8 @@ public class GccCompetitorAnalysisResolverTests
     /// null -- the library failing -- as this fake always did.</param>
     internal sealed class FakeRag(
         IReadOnlyList<GeekCrawlerRagHostIndex>? hosts = null,
-        Func<Guid, string?, GeekCrawlerRagQueryResult?>? query = null) : IGeekCrawlerRagClient
+        Func<Guid, string?, GeekCrawlerRagQueryResult?>? query = null,
+        Func<string, string?, GeekCrawlerRagPageText?>? pageText = null) : IGeekCrawlerRagClient
     {
         public bool IsEnabled => true;
         public Task<GeekCrawlerRagIndexStatus?> EnqueueIndexAsync(Guid runId, CancellationToken ct = default) =>
@@ -104,7 +105,7 @@ public class GccCompetitorAnalysisResolverTests
             Task.FromResult<GeekCrawlerRagTemplateQueryResult?>(null);
         public Task<GeekCrawlerRagPageText?> GetPageTextAsync(
             string pageId, CancellationToken ct = default, string? runId = null) =>
-            Task.FromResult<GeekCrawlerRagPageText?>(null);
+            Task.FromResult(pageText?.Invoke(pageId, runId));
         public Task<System.Text.Json.JsonElement?> RunDiagnosticAsync(
             string endpoint, object? payload = null, CancellationToken ct = default) =>
             Task.FromResult<System.Text.Json.JsonElement?>(null);

@@ -150,6 +150,8 @@ public static class SocialServiceRegistration
         services.AddMemoryCache();
         // The newest finished crawl of the person's site, not only the project's own (Step 2b).
         services.AddScoped<ISiteCrawls, SiteCrawls>();
+        // The pages of the person's site from its newest crawl, to start a batch from (Step 2c).
+        services.AddScoped<SitePages>();
         services.AddScoped<IContentPageAddress, ContentPageAddress>();
         // Content Creator's own Repurpose, so a script written from GeekSocial passes every gate one written there does.
         services.AddTransient<GeekAPI.Controllers.ContentCreator.GccProjectsController>();

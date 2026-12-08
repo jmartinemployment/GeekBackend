@@ -34,7 +34,9 @@ public sealed record StartRepurposeRequest(
     IReadOnlyDictionary<string, int>? Counts = null,
     IReadOnlyList<string>? Places = null,
     Guid? LinkPageId = null,
-    Guid? CtaId = null);
+    Guid? CtaId = null,
+    Guid? SiteRunId = null,
+    Guid? SitePageId = null);
 
 /// <summary>
 /// Starts a run for the signed-in person's workspace, after every check that can be made before a row exists, so a run that cannot
@@ -76,7 +78,8 @@ public sealed class RepurposeWorkflowStarter(
     RepurposingImageSettings images,
     RepurposeWorkQueue queue,
     IAgentRunNotifier notifier,
-    ILogger<RepurposeWorkflowStarter> logger)
+    ILogger<RepurposeWorkflowStarter> logger,
+    SitePages? sitePages = null)
 {
     /// <summary>The source types whose whole run is built and tested.</summary>
     public static readonly IReadOnlySet<string> OpenSourceTypes = new HashSet<string>(StringComparer.Ordinal)
@@ -109,6 +112,18 @@ public sealed class RepurposeWorkflowStarter(
             if (!chosen.Value!.Any(logo => logo.Colour == WorkspaceLogoColours.White))
                 return Invalid("Ads carry your white logo, and none is chosen. Choose it in Media Library settings, then write the pieces again.");
         }
+        // A page of the person's site (Step 2c): only on a project, instead of a Content Creator page or a page to link to.
+        var fromSitePage = request.SitePageId is not null || request.SiteRunId is not null;
+        if (fromSitePage)
+        {
+            if (request.SourceType != AgentRunSourceTypes.RagProject)
+                return Invalid("sitePageId is for a run from a project: it names a page of the project's site from its newest crawl.");
+            if (request.SitePageId is not { } sitePage || sitePage == Guid.Empty || request.SiteRunId is not { } siteRun || siteRun == Guid.Empty)
+                return Invalid("A page of your site is named by sitePageId and the crawl it is in, siteRunId; both are required.");
+            if (request.RagPageId is not null || pieces.LinkPageId is not null)
+                return Invalid("A run from a page of your site starts from that page and links to it: give no ragPageId or linkPageId with it.");
+        }
+
         if (pieces.LinkPageId is not null)
         {
             if (request.SourceType != AgentRunSourceTypes.RagProject)
@@ -118,6 +133,7 @@ public sealed class RepurposeWorkflowStarter(
         }
 
         var title = request.SourceTitle;
+        var sourceText = request.SourceText;
         if (request.SourceType == AgentRunSourceTypes.Video)
         {
             if (request.SourceMediaId is not { } mediaId || mediaId == Guid.Empty) return Invalid("A video is required.");
@@ -152,6 +168,17 @@ public sealed class RepurposeWorkflowStarter(
             var checkedProject = await CheckProjectAsync(ownerUserId, projectId, request.RagPageId ?? pieces.LinkPageId, request.RagPageId is null ? "linkPageId" : null, ct)
                 .ConfigureAwait(false);
             if (checkedProject is not null) return checkedProject;
+
+            if (fromSitePage)
+            {
+                if (sitePages is null) return Result<AgentRun>.Failure("The pages of your site cannot be read here.", StoreFailureCodes.NotConfigured);
+                var page = await sitePages.ReadAsync(rag.ViewerOf(ownerUserId), projectId, request.SiteRunId!.Value, request.SitePageId!.Value, ct).ConfigureAwait(false);
+                if (!page.IsSuccess) return Result<AgentRun>.Failure(page.Error!, AddressFailureCode(page.ErrorCode));
+                if (PostLinks.Problem(page.Value!.Url) is { } problem) return Invalid($"The page's address, {page.Value.Url}, cannot be a piece's link: {problem}");
+                sourceText = page.Value.Text;
+                title = page.Value.Title;
+                pieces = pieces with { LinkUrl = page.Value.Url };
+            }
         }
 
         if (pieces.CtaId is { } ctaId)
@@ -172,7 +199,7 @@ public sealed class RepurposeWorkflowStarter(
             request.RagProjectId,
             request.RagAngle,
             request.SourceMediaId,
-            request.SourceText,
+            sourceText,
             title,
             request.RagPageId,
             pieces.ToJson()), ct).ConfigureAwait(false);
