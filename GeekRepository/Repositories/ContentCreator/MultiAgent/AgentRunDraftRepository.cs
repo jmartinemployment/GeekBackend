@@ -369,12 +369,13 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public Guid? PictureMediaId { get; init; }
         public string ReviewState { get; init; } = DraftReviewStates.Approved;
         public DateTime? ReviewedAt { get; init; }
-        public DateTime? PlannedFor { get; init; }
+        /// <summary>A date column, which Npgsql reads as a DateOnly.</summary>
+        public DateOnly? PlannedFor { get; init; }
         public string? PostKind { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
             Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId, ReviewState, Utc(ReviewedAt),
-            PlannedFor is { } day ? DateOnly.FromDateTime(day) : null, PostKind);
+            PlannedFor, PostKind);
     }
 }

@@ -246,6 +246,18 @@ public sealed class DailyPostTests
         Assert.NotNull(AgentRunDraftRepository.DailyDraftsProblem(ok with { PostKind = "rant" }));
     }
 
+    [Fact]
+    public void A_date_column_is_read_into_a_DateOnly_as_Npgsql_reads_it()
+    {
+        // Npgsql reads a date column as a DateOnly; a DateTime property fails every read of a row that has one (as on 8 Dec 2026).
+        static Type PropertyOf(Type owner, string row, string property) =>
+            owner.GetNestedType(row, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!.GetProperty(property)!.PropertyType;
+        Assert.Equal(typeof(DateOnly?), PropertyOf(typeof(DailyPostPlanRepository), "PlanRow", "LastDay"));
+        Assert.Equal(typeof(DateOnly?), PropertyOf(typeof(AgentRunDraftRepository), "DraftRow", "PlannedFor"));
+        Assert.Contains("last_day         date", Script, StringComparison.Ordinal);
+        Assert.Contains("ADD COLUMN IF NOT EXISTS planned_for date NULL", Script, StringComparison.Ordinal);
+    }
+
     // ----- The writer's reading -----
 
     [Fact]

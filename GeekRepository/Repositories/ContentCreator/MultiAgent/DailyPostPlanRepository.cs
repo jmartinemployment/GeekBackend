@@ -174,7 +174,7 @@ public sealed class DailyPostPlanRepository(IDbConnectionFactory db, ILogger<Dai
         return Result<int>.Success(count);
     }
 
-    private static string DayOf(DateTime? day) => day is { } d ? d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "a day";
+    private static string DayOf(DateOnly? day) => day is { } d ? d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "a day";
 
     internal sealed class PlanRow
     {
@@ -186,7 +186,8 @@ public sealed class DailyPostPlanRepository(IDbConnectionFactory db, ILogger<Dai
         public short Hour { get; init; }
         public string TimeZone { get; init; } = "";
         public Guid? MascotMediaId { get; init; }
-        public DateTime? LastDay { get; init; }
+        /// <summary>A date column, which Npgsql reads as a DateOnly.</summary>
+        public DateOnly? LastDay { get; init; }
         public string? LastState { get; init; }
         public string? LastError { get; init; }
         public DateTime? LastStartedAt { get; init; }
@@ -196,7 +197,7 @@ public sealed class DailyPostPlanRepository(IDbConnectionFactory db, ILogger<Dai
 
         public DailyPostPlan ToModel() => new(
             Id, WorkspaceId, ProjectId, PartnerUrl, Enabled, Hour, TimeZone, MascotMediaId,
-            LastDay is { } day ? DateOnly.FromDateTime(day) : null, LastState, LastError, Utc(LastStartedAt), Utc(LastFinishedAt),
+            LastDay, LastState, LastError, Utc(LastStartedAt), Utc(LastFinishedAt),
             Utc(CreatedAt), Utc(UpdatedAt));
     }
 }
