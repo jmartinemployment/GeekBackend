@@ -40,8 +40,9 @@ public class SitePagesTests
             Task.FromResult(projectRunId == ProjectCrawl ? new SiteCrawl(ThisMorning, Crawled) : new SiteCrawl(projectRunId, null));
     }
 
-    private static GeekCrawlerPageDto Page(string url, string? title, int status = 200, string? failure = null, Guid? id = null) =>
-        new(id ?? Guid.NewGuid(), ThisMorning, "https://geekatyourspot.com", url, url, status, true, null, failure, Crawled, title);
+    private static GeekCrawlerPageDto Page(string url, string? title, int status = 200, string? failure = null, Guid? id = null, string? blocks = null) =>
+        new(id ?? Guid.NewGuid(), ThisMorning, "https://geekatyourspot.com", url, url, status, true, null, failure, Crawled, title,
+            Blocks: blocks is null ? null : System.Text.Json.JsonDocument.Parse(blocks).RootElement.Clone());
 
     internal static GccCompetitorAnalysisResolverTests.FakeRag Library(string text = "Ad spend goes where the leads are.") => new(pageText: (pageId, runId) =>
         pageId == AdSpend.ToString("D") && runId == ThisMorning.ToString("D")
@@ -67,14 +68,18 @@ public class SitePagesTests
             Page("https://geekatyourspot.com/gone", "Gone", status: 404),
             Page("https://geekatyourspot.com/broken", "Broken", failure: "timeout"),
             Page("http://geekatyourspot.com/plain", "Plain"),
-            Page("https://geekatyourspot.com/untitled", null),
+            Page("https://geekatyourspot.com/tools/cometly-review", null),
+            Page("https://geekatyourspot.com/use-cases/lead-scoring", null, blocks: """[{"kind":"heading","level":1,"text":"Lead Scoring for Small Teams"}]"""),
         ]).ListAsync(Viewer, Project, default);
 
         Assert.True(listed.IsSuccess, listed.Error);
         Assert.Equal((ThisMorning, Crawled), (listed.Value!.RunId, listed.Value.CrawledAt));
+        // A page with no title of its own is listed by its first heading, or by its address's last part: none is left out for want of one.
         Assert.Equal(
             [("Geek @ Your Spot", "https://geekatyourspot.com/", "home"), ("Close faster", "https://geekatyourspot.com/blog/close-faster/", "blog"),
-             ("Ad Spend Optimization", "https://geekatyourspot.com/use-cases/ad-spend-optimization", "use-cases")],
+             ("Cometly review", "https://geekatyourspot.com/tools/cometly-review", "tools"),
+             ("Ad Spend Optimization", "https://geekatyourspot.com/use-cases/ad-spend-optimization", "use-cases"),
+             ("Lead Scoring for Small Teams", "https://geekatyourspot.com/use-cases/lead-scoring", "use-cases")],
             listed.Value.Pages.Select(p => (p.Title, p.Url, p.Section)).ToList());
     }
 

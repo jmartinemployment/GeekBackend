@@ -1,5 +1,7 @@
 using System.Text.Json;
+using System.Globalization;
 using GeekAPI.HttpClients;
+using GeekAPI.Services.ContentCreator;
 using GeekAPI.Services.GeekCrawler;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Models.ContentCreator;
@@ -23,11 +25,16 @@ public sealed record SitePageSource(string Title, string Url, string Text);
 /// whatever started it (<see cref="ISiteCrawls"/>); a page's text is the RAG Library's projection of it, as <c>OwnSiteArticles</c> reads
 /// one, so nothing here turns a page into text a second way.
 /// </summary>
-public sealed class SitePages(IGccOwnProjectRepository own, ISiteCrawls crawls, IGccCrawlPageReader pages, IGeekCrawlerRagClient library)
+public sealed partial class SitePages(
+    IGccOwnProjectRepository own, ISiteCrawls crawls, IGccCrawlPageReader pages, IGeekCrawlerRagClient library, ILogger<SitePages>? logger = null)
 {
     private const int PageBatch = 50;
 
-    /// <summary>The site's pages: https, answered 200 with no failure, with a title; one per address, in address order.</summary>
+    /// <summary>
+    /// The site's pages: https, answered 200 with no failure; one per address, in address order. A page's title is its own, else its
+    /// first heading (many crawled pages carry no title of their own, as <see cref="GccPublishedAddresses"/> found), else its address's
+    /// last part; no page is left out for want of one (Jeff, 8 Dec 2026: the list came back empty).
+    /// </summary>
     public async Task<Result<SitePageList>> ListAsync(GccViewer viewer, Guid projectId, CancellationToken ct)
     {
         try
@@ -37,17 +44,27 @@ public sealed class SitePages(IGccOwnProjectRepository own, ISiteCrawls crawls, 
             var crawl = newest.Value!;
 
             var found = new List<SitePage>();
+            int read = 0, notAnswered = 0, notHttps = 0;
             for (var offset = 0; ; offset += PageBatch)
             {
                 var batch = await pages.ListPageBlocksAsync(crawl.RunId, PageBatch, offset, ct).ConfigureAwait(false);
+                read += batch.Count;
                 foreach (var page in batch)
                 {
                     var address = string.IsNullOrWhiteSpace(page.FinalUrl) ? page.Url : page.FinalUrl;
-                    if (page.StatusCode != 200 || page.FailureReason is not null || string.IsNullOrWhiteSpace(page.Title)
-                        || !Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps)
+                    if (page.StatusCode != 200 || page.FailureReason is not null)
+                    {
+                        notAnswered++;
                         continue;
+                    }
+                    if (!Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps)
+                    {
+                        notHttps++;
+                        continue;
+                    }
                     var path = url.AbsolutePath.Trim('/');
-                    found.Add(new SitePage(page.Id, page.Title.Trim(), url.GetLeftPart(UriPartial.Path), path.Length == 0 ? "home" : path.Split('/')[0]));
+                    var title = string.IsNullOrWhiteSpace(page.Title) ? GccPublishedAddresses.FirstHeading(page.Blocks) ?? TitleOf(path) : page.Title.Trim();
+                    found.Add(new SitePage(page.Id, title, url.GetLeftPart(UriPartial.Path), path.Length == 0 ? "home" : path.Split('/')[0]));
                 }
 
                 if (batch.Count < PageBatch) break;
@@ -57,6 +74,7 @@ public sealed class SitePages(IGccOwnProjectRepository own, ISiteCrawls crawls, 
                 .DistinctBy(page => page.Url.TrimEnd('/'), StringComparer.OrdinalIgnoreCase)
                 .OrderBy(page => page.Url, StringComparer.OrdinalIgnoreCase)
                 .ToList();
+            if (logger is not null) LogListed(crawl.RunId, read, listed.Count, notAnswered, notHttps);
             return Result<SitePageList>.Success(new SitePageList(crawl.RunId, crawl.MadeAt, listed));
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
@@ -86,8 +104,7 @@ public sealed class SitePages(IGccOwnProjectRepository own, ISiteCrawls crawls, 
             var address = string.IsNullOrWhiteSpace(page.FinalUrl) ? page.Url : page.FinalUrl;
             if (!Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps)
                 return Refused("The page's address is not an https address, so the short pieces could not link to it.");
-            var title = page.Title?.Trim();
-            if (string.IsNullOrEmpty(title)) return Refused("The crawl has no title for this page.");
+            var title = string.IsNullOrWhiteSpace(page.Title) ? TitleOf(url.AbsolutePath.Trim('/')) : page.Title.Trim();
             if (title.Length > ContentSourceLimits.MaxTitleCharacters) return Refused($"The page's title is longer than {ContentSourceLimits.MaxTitleCharacters} characters.");
             if (string.IsNullOrWhiteSpace(page.Text)) return Refused("The crawl holds no text for this page.");
             if (page.Text.Length > ContentSourceLimits.MaxTextCharacters)
@@ -110,4 +127,17 @@ public sealed class SitePages(IGccOwnProjectRepository own, ISiteCrawls crawls, 
     }
 
     private static Result<SitePageSource> Refused(string why) => Result<SitePageSource>.Failure(why, SocialFailureCodes.InvalidRequest);
+
+    /// <summary>A page's address's last part as words, for a page with no title or heading: "ad-spend-optimization" is "Ad spend optimization".</summary>
+    internal static string TitleOf(string path)
+    {
+        var last = path.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+        if (string.IsNullOrWhiteSpace(last)) return "Home";
+        var words = Uri.UnescapeDataString(last).Replace('-', ' ').Replace('_', ' ').Trim();
+        return words.Length == 0 ? "Home" : char.ToUpper(words[0], CultureInfo.InvariantCulture) + words[1..];
+    }
+
+    [LoggerMessage(Level = LogLevel.Information,
+        Message = "Site pages from crawl {RunId}: {Read} read, {Listed} listed, {NotAnswered} not answered 200, {NotHttps} not https.")]
+    private partial void LogListed(Guid runId, int read, int listed, int notAnswered, int notHttps);
 }

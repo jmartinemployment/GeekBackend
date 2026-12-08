@@ -70,7 +70,7 @@ public sealed class GccPublishedAddresses(IGccCrawlPageReader pages, IOptions<Co
     }
 
     /// <summary>The page's own title: its first heading at level one, as the corpus has it.</summary>
-    private static string? FirstHeading(JsonElement? blocks)
+    internal static string? FirstHeading(JsonElement? blocks)
     {
         if (blocks is not { ValueKind: JsonValueKind.Array } array) return null;
         foreach (var block in array.EnumerateArray())
