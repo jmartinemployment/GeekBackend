@@ -47,6 +47,12 @@
     -->
     <EmbeddedResource Include="Assets\Fonts\Sora-Bold.ttf" LogicalName="GeekAPI.Assets.Fonts.Sora-Bold.ttf" />
     <EmbeddedResource Include="Assets\Fonts\Sora-Regular.ttf" LogicalName="GeekAPI.Assets.Fonts.Sora-Regular.ttf" />
+    <!--
+      Figtree, the site's body face (the style guide: Sora carries every heading, Figtree everything else), for the words under a daily
+      post's headline. The Regular instance (weight 400) of Figtree's variable font, as Geek-Social-v2 ships it (@fontsource-variable/figtree,
+      latin). Under the SIL Open Font License, whose text is beside it.
+    -->
+    <EmbeddedResource Include="Assets\Fonts\Figtree-Regular.ttf" LogicalName="GeekAPI.Assets.Fonts.Figtree-Regular.ttf" />
     <!-- A social graphic's shapes, and Geek @ Your Spot's own white logo (geekatyourspot public/images). -->
     <EmbeddedResource Include="Assets\Graphics\*.svg" LogicalName="GeekAPI.Assets.Graphics.%(Filename)%(Extension)" />
     <!--

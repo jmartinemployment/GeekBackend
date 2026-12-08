@@ -1,0 +1,333 @@
+using System.Text.RegularExpressions;
+using GeekAPI.Services.ContentCreator.DailyPosts;
+using GeekAPI.Services.Social.Graphics;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekRepository.Repositories.ContentCreator.MultiAgent;
+
+namespace GeekBackend.Tests.Repurposing;
+
+/// <summary>
+/// The daily posts (Problem, Prize, News): the copy rules held by code, the turn of kinds by date, migration 0127 against the code that
+/// reads and writes it, the writer's reading of the submitted posts, the schedule's day and hour, and each place's graphic drawn at its
+/// size with the house renderer.
+/// </summary>
+public sealed class DailyPostTests
+{
+    private const string Sources = "Cometly shows which ads drive revenue. Teams saw 31% more conversions in 90 days.";
+
+    private static string Caption(string words) => DailyPostCopyRules.WithClosing(words);
+
+    private static DailyPostText Post(string caption, string headline = "Know Which Ads Pay", string burst = "Stop Guessing", string line = "See every sale your ads bring in.") =>
+        new(PostPlatforms.Facebook, caption, headline, burst, line);
+
+    private static readonly string Good = Caption(
+        "Most small businesses spend on ads without knowing which ones bring in sales.\nGeek @ Your Spot sets up Cometly so you can see it.");
+
+    // ----- Copy rules -----
+
+    [Fact]
+    public void A_post_that_keeps_every_rule_passes() => Assert.Empty(DailyPostCopyRules.Check(Post(Good), Sources));
+
+    [Theory]
+    [InlineData("—")]
+    [InlineData("–")]
+    [InlineData("‒")]
+    [InlineData("―")]
+    [InlineData("−")]
+    [InlineData(" - ")]
+    [InlineData("--")]
+    public void A_dash_anywhere_is_refused(string dash)
+    {
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption($"Ads cost money{dash}and most go unmeasured.\nGeek @ Your Spot can help.")), Sources));
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Good, headline: $"Ads{dash}Measured"), Sources));
+    }
+
+    [Fact]
+    public void A_hyphen_inside_a_word_is_not_a_dash() =>
+        Assert.Empty(DailyPostCopyRules.Check(Post(Caption("Cometly gives small businesses real-time numbers on every ad.\nGeek @ Your Spot sets it up.")), Sources));
+
+    [Theory]
+    [InlineData("SMB owners lose money on ads.")]
+    [InlineData("Most SMBs lose money on ads.")]
+    [InlineData("Most smbs lose money on ads.")]
+    public void Smb_is_refused(string sentence) =>
+        Assert.Contains(DailyPostCopyRules.Check(Post(Caption(sentence + "\nGeek @ Your Spot can help.")), Sources), p => p.Contains("SMB", StringComparison.Ordinal));
+
+    [Fact]
+    public void Hypothetical_and_example_labels_are_refused()
+    {
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption("Hypothetical: a bakery spends on ads it cannot measure.\nGeek @ Your Spot can help.")), Sources));
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption("Example: a bakery spends on ads it cannot measure.\nGeek @ Your Spot can help.")), Sources));
+    }
+
+    [Fact]
+    public void A_made_up_person_is_marked_as_an_example_inside_the_sentence()
+    {
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption("Meet Maria, who runs a bakery in Hialeah.\nGeek @ Your Spot helped her.")), Sources));
+        Assert.Empty(DailyPostCopyRules.Check(Post(Caption("Take Maria, for example, who runs a bakery in Hialeah.\nGeek @ Your Spot can help her.")), Sources));
+    }
+
+    [Theory]
+    [InlineData("Read more at https://cometly.com today.")]
+    [InlineData("Read more at www.cometly.com today.")]
+    [InlineData("Read **more** about Cometly today.")]
+    [InlineData("Read [more](cometly.com) about Cometly.")]
+    [InlineData("Read more about #Cometly today.")]
+    [InlineData("Read <b>more</b> about Cometly.")]
+    public void Links_and_markup_are_refused(string sentence) =>
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption(sentence + "\nGeek @ Your Spot can help.")), Sources));
+
+    [Fact]
+    public void An_address_as_plain_text_is_allowed() =>
+        Assert.Empty(DailyPostCopyRules.Check(Post(Caption("Cometly lives at cometly.com for small businesses.\nGeek @ Your Spot can set it up.")), Sources));
+
+    [Fact]
+    public void The_company_is_named_exactly_and_only_so()
+    {
+        Assert.Contains(DailyPostCopyRules.Check(Post(Caption("Ads cost small businesses money every day.")), Sources), p => p.Contains("does not name", StringComparison.Ordinal));
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption("Geek at Your Spot can help small businesses.\nGeek @ Your Spot again.")), Sources));
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption("GeekAtYourSpot can help small businesses.\nGeek @ Your Spot again.")), Sources));
+    }
+
+    [Fact]
+    public void The_caption_ends_with_the_call_to_action_and_the_site()
+    {
+        Assert.EndsWith("\n\nGet Your Free AI Assessment\ngeekatyourspot.com", Good, StringComparison.Ordinal);
+        var wrong = "Geek @ Your Spot helps small businesses measure ads.\n\nGet your free assessment\ngeekatyourspot.com";
+        Assert.Contains(DailyPostCopyRules.Check(Post(wrong), Sources), p => p.Contains("does not end", StringComparison.Ordinal));
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption("Get Your Free AI Assessment from Geek @ Your Spot today.")), Sources));
+    }
+
+    [Theory]
+    [InlineData("Know which ads pay")]
+    [InlineData("- Know which ads pay.")]
+    [InlineData("1. Know which ads pay.")]
+    [InlineData("ads pay.")]
+    public void Every_caption_line_is_a_full_sentence(string line) =>
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption($"Geek @ Your Spot helps small businesses.\n{line}")), Sources));
+
+    [Fact]
+    public void The_line_on_the_graphic_is_a_sentence_and_the_headline_and_burst_are_short()
+    {
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Good, line: "every sale your ads bring"), Sources));
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Good, headline: "One two three four five six seven eight nine"), Sources));
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Good, burst: "One two three four five"), Sources));
+    }
+
+    [Fact]
+    public void A_figure_must_be_in_the_sources()
+    {
+        Assert.Empty(DailyPostCopyRules.Check(Post(Caption("Teams saw 31% more conversions in 90 days.\nGeek @ Your Spot can help small businesses.")), Sources));
+        Assert.Contains(DailyPostCopyRules.Check(Post(Caption("Teams saw 45% more conversions.\nGeek @ Your Spot can help small businesses.")), Sources),
+            p => p.Contains("45%", StringComparison.Ordinal));
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Good, headline: "Save 3 Hours"), Sources));
+    }
+
+    [Fact]
+    public void Each_place_has_its_caption_limit()
+    {
+        var instagram = new DailyPostText(PostPlatforms.Instagram, Caption(string.Concat(Enumerable.Repeat("Geek @ Your Spot helps small businesses. ", 60))),
+            "Know Which Ads Pay", "Stop Guessing", "See every sale your ads bring in.");
+        Assert.Contains(DailyPostCopyRules.Check(instagram, Sources), p => p.Contains("at most 2,200", StringComparison.Ordinal));
+    }
+
+    // ----- The turn of kinds -----
+
+    [Theory]
+    [InlineData(2026, 12, 9, DailyPostKinds.Problem)]
+    [InlineData(2026, 12, 10, DailyPostKinds.Prize)]
+    [InlineData(2026, 12, 11, DailyPostKinds.News)]
+    [InlineData(2026, 12, 12, DailyPostKinds.Problem)]
+    [InlineData(2026, 12, 8, DailyPostKinds.News)]
+    [InlineData(2026, 12, 7, DailyPostKinds.Prize)]
+    [InlineData(2027, 1, 1, DailyPostKinds.News)]
+    public void The_kind_turns_by_the_date(int year, int month, int day, string kind) =>
+        Assert.Equal(kind, DailyPostKinds.On(new DateOnly(year, month, day)));
+
+    // ----- Migration 0127 -----
+
+    private static string Script => Regex.Replace(File.ReadAllText(Path.GetFullPath(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0127_daily_post_drafts.sql"))), @"--[^\n]*", string.Empty);
+
+    private static string Script0116 => Regex.Replace(File.ReadAllText(Path.GetFullPath(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0116_short_form_types_and_places.sql"))), @"--[^\n]*", string.Empty);
+
+    private static string CheckOf(string sql, string name)
+    {
+        var match = Regex.Match(sql, $@"CONSTRAINT\s+{name}\s+CHECK\s*\((.*?)\)\s*(?:,\s*\n|\n\);|;)", RegexOptions.Singleline);
+        Assert.True(match.Success, $"{name} is not in the script.");
+        return Regex.Replace(match.Groups[1].Value, @"\s+", " ").Trim();
+    }
+
+    private static string[] Quoted(string text) => Regex.Matches(text, "'([^']+)'").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal).ToArray();
+
+    [Fact]
+    public void The_migration_is_additive_drops_only_checks_it_adds_again_and_writes_no_row()
+    {
+        var script = Script;
+        Assert.DoesNotMatch(@"(?im)\bDROP\s+(TABLE|COLUMN|INDEX|SCHEMA|VIEW)\b", script);
+        Assert.DoesNotMatch(@"(?m)^\s*(INSERT|UPDATE|DELETE|TRUNCATE)\b", script);
+        var dropped = Regex.Matches(script, @"DROP CONSTRAINT IF EXISTS (\w+);").Select(m => m.Groups[1].Value).ToList();
+        foreach (var name in dropped)
+        {
+            var drop = script.IndexOf($"DROP CONSTRAINT IF EXISTS {name};", StringComparison.Ordinal);
+            Assert.True(drop < script.IndexOf($"ADD CONSTRAINT {name} CHECK", StringComparison.Ordinal), $"{name} is not added again after it is dropped.");
+        }
+
+        // Every column added to a table with rows takes a default or is nullable, so no existing row is refused.
+        foreach (Match column in Regex.Matches(script, @"ADD COLUMN IF NOT EXISTS (\w+) ([^;]+);"))
+            Assert.True(column.Groups[2].Value.Contains("NULL", StringComparison.Ordinal) && (!column.Groups[2].Value.Contains("NOT NULL", StringComparison.Ordinal) || column.Groups[2].Value.Contains("DEFAULT", StringComparison.Ordinal)),
+                $"{column.Groups[1].Value} would refuse an existing row.");
+        Assert.Contains("review_state varchar(16) NOT NULL DEFAULT 'approved'", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Each_check_it_replaces_admits_every_row_the_one_before_it_did()
+    {
+        Assert.Superset(Quoted(CheckOf(Script0116, "ck_agent_run_drafts_platform")).ToHashSet(), Quoted(CheckOf(Script, "ck_agent_run_drafts_platform")).ToHashSet());
+        Assert.Contains(AgentRunMethods.Repurpose, Quoted(CheckOf(Script, "ck_agent_run_drafts_method")));
+
+        var before = CheckOf(Script0116, "ck_agent_run_drafts_platform_fits");
+        var after = CheckOf(Script, "ck_agent_run_drafts_platform_fits");
+        foreach (var clause in Regex.Matches(before, @"\(post_type[^()]*(?:\([^)]*\)[^()]*)*\)").Select(m => m.Value))
+        {
+            var type = Regex.Match(clause, @"post_type (?:IN \(([^)]*)\)|= '(\w+)')");
+            var places = Regex.Match(clause, @"platform (?:IN \(([^)]*)\)|= '(\w+)')");
+            var types = type.Groups[1].Success ? Quoted(type.Groups[1].Value) : [type.Groups[2].Value];
+            var platforms = places.Groups[1].Success ? Quoted(places.Groups[1].Value) : [places.Groups[2].Value];
+            foreach (var t in types)
+                foreach (var p in platforms)
+                    Assert.True(PostTypes.Fits(t, p) && after.Contains($"'{p}'", StringComparison.Ordinal), $"({t}, {p}) is no longer admitted.");
+        }
+    }
+
+    [Fact]
+    public void The_checks_hold_the_vocabularies_the_code_uses()
+    {
+        Assert.Equal(DraftReviewStates.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_agent_run_drafts_review_state")));
+        Assert.Equal(DailyPostKinds.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_agent_run_drafts_post_kind")));
+        Assert.Equal(DailyPostPlanStates.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_daily_post_plans_last_state")));
+        Assert.Equal(AgentRunDraftMethods.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_agent_run_drafts_method")));
+        Assert.Contains(PostPlatforms.GoogleBusiness, Quoted(CheckOf(Script, "ck_agent_run_drafts_platform")));
+
+        var daily = CheckOf(Script, "ck_agent_run_drafts_daily");
+        Assert.Contains("post_type = 'graphic'", daily, StringComparison.Ordinal);
+        Assert.Contains("media_id IS NOT NULL", daily, StringComparison.Ordinal);
+        Assert.Contains("run_id IS NULL", daily, StringComparison.Ordinal);
+        Assert.Equal(DailyPostPlaces.All.Order(StringComparer.Ordinal), Quoted(Regex.Match(daily, @"platform IN \(([^)]*)\)").Groups[1].Value));
+        Assert.True(PostTypes.Fits(PostTypes.Graphic, PostPlatforms.GoogleBusiness));
+        Assert.False(PostTypes.Fits(PostTypes.AuthorityPost, PostPlatforms.Instagram));
+        Assert.DoesNotContain(PostPlatforms.GoogleBusiness, PostPlatforms.Posted);
+        Assert.NotNull(PostPlatforms.CopiedOut(PostPlatforms.GoogleBusiness));
+    }
+
+    [Fact]
+    public void The_daily_save_replaces_on_the_index_the_migration_makes()
+    {
+        Assert.Contains(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_agent_run_drafts_daily_place ON content_creator.agent_run_drafts (workspace_id, planned_for, platform) WHERE method = 'daily_post';",
+            Regex.Replace(Script, @"\s+", " "), StringComparison.Ordinal);
+        var repository = File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository",
+            "Repositories", "ContentCreator", "MultiAgent", "AgentRunDraftRepository.cs")));
+        Assert.Contains("ON CONFLICT (workspace_id, planned_for, platform) WHERE method = '{AgentRunDraftMethods.DailyPost}'", repository, StringComparison.Ordinal);
+        Assert.Contains("CREATE UNIQUE INDEX IF NOT EXISTS ux_daily_post_plans_one_enabled", Script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_day_is_refused_without_its_graphics_or_outside_its_places()
+    {
+        var ok = new SaveDailyDraftsCommand(new DateOnly(2026, 12, 9), DailyPostKinds.Problem,
+            DailyPostPlaces.All.Select(p => new NewDailyDraft(p, "Know Which Ads Pay", Good, Guid.NewGuid())).ToList());
+        Assert.Null(AgentRunDraftRepository.DailyDraftsProblem(ok));
+        Assert.NotNull(AgentRunDraftRepository.DailyDraftsProblem(ok with { Drafts = [ok.Drafts[0] with { MediaId = Guid.Empty }] }));
+        Assert.NotNull(AgentRunDraftRepository.DailyDraftsProblem(ok with { Drafts = [ok.Drafts[0] with { Platform = PostPlatforms.YouTube }] }));
+        Assert.NotNull(AgentRunDraftRepository.DailyDraftsProblem(ok with { Drafts = [ok.Drafts[0], ok.Drafts[0]] }));
+        Assert.NotNull(AgentRunDraftRepository.DailyDraftsProblem(ok with { PostKind = "rant" }));
+    }
+
+    // ----- The writer's reading -----
+
+    [Fact]
+    public void The_submitted_posts_are_read_one_for_each_place_with_the_closing_lines_added()
+    {
+        var json = "{\"posts\":[" + string.Join(",", DailyPostPlaces.All.Select(p =>
+            $"{{\"place\":\"{p}\",\"headline\":\"Know Which Ads Pay\",\"burst\":\"Stop Guessing\",\"line\":\"See every sale.\",\"caption\":\"Geek @ Your Spot helps small businesses.\"}}")) + "]}";
+        var (posts, refusal) = DailyPostWriter.Read(json);
+        Assert.Null(refusal);
+        Assert.Equal(DailyPostPlaces.All, posts!.Select(p => p.Place));
+        Assert.All(posts!, p => Assert.EndsWith(DailyPostCopyRules.Closing, p.Caption, StringComparison.Ordinal));
+
+        Assert.NotNull(DailyPostWriter.Read("{\"posts\":[]}").Refusal);
+        Assert.NotNull(DailyPostWriter.Read("not json").Refusal);
+    }
+
+    [Fact]
+    public void Each_kind_searches_the_partner_by_name_and_the_partner_is_named_from_its_address()
+    {
+        Assert.Equal("Cometly", DailyPostWriter.PartnerNameOf("https://www.cometly.com/"));
+        Assert.Equal("cometly.com", DailyPostWriter.HostOf("https://WWW.Cometly.com/pricing"));
+        foreach (var kind in DailyPostKinds.All)
+            Assert.All(DailyPostWriter.NeedsFor(kind, "Cometly"), need => Assert.Contains("Cometly", need, StringComparison.Ordinal));
+    }
+
+    // ----- The schedule -----
+
+    private static DailyPostPlan Plan(DateOnly? lastDay) => new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "https://www.cometly.com", true, 7,
+        "America/New_York", null, lastDay, lastDay is null ? null : DailyPostPlanStates.Ready, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+
+    [Fact]
+    public void At_its_hour_a_plan_writes_the_next_day_once()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var before = new DateTimeOffset(2026, 12, 8, 11, 59, 0, TimeSpan.Zero); // 6:59 in New York
+        var after = new DateTimeOffset(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);   // 7:00 in New York
+        Assert.Null(DailyPostSchedule.DueDay(Plan(null), zone, before));
+        Assert.Equal(new DateOnly(2026, 12, 9), DailyPostSchedule.DueDay(Plan(null), zone, after));
+        Assert.Equal(new DateOnly(2026, 12, 9), DailyPostSchedule.DueDay(Plan(new DateOnly(2026, 12, 8)), zone, after));
+        Assert.Null(DailyPostSchedule.DueDay(Plan(new DateOnly(2026, 12, 9)), zone, after));
+    }
+
+    [Fact]
+    public void The_next_hour_is_seven_in_new_york_across_a_clock_change()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        Assert.Equal(new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero), DailyPostSchedule.NextHour(7, zone, new DateTimeOffset(2026, 12, 8, 20, 0, 0, TimeSpan.Zero)));
+        Assert.Equal(new DateTimeOffset(2027, 3, 14, 11, 0, 0, TimeSpan.Zero), DailyPostSchedule.NextHour(7, zone, new DateTimeOffset(2027, 3, 13, 20, 0, 0, TimeSpan.Zero)));
+    }
+
+    // ----- The graphics -----
+
+    private const string Logo = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"184\" viewBox=\"0 0 600 184\"><rect width=\"600\" height=\"184\" rx=\"20\" fill=\"#FFFFFF\"/></svg>";
+
+    [Theory]
+    [InlineData(PostPlatforms.Facebook, 1080, 1080)]
+    [InlineData(PostPlatforms.Instagram, 1080, 1350)]
+    [InlineData(PostPlatforms.LinkedIn, 1200, 1200)]
+    [InlineData(PostPlatforms.GoogleBusiness, 1200, 900)]
+    public void Each_place_is_drawn_at_its_size_with_the_robot_the_starburst_and_the_call_to_action(string place, int width, int height)
+    {
+        var words = new DailyPostWords(place, "Which Ads Actually Pay You?", "Stop Guessing", "See every sale your ads bring in, from click to customer.", Good);
+        Assert.Null(DailyPostGraphics.Refusal(words));
+        var content = DailyPostGraphics.ContentOf(words);
+        Assert.Equal("Get Your Free AI Assessment", content.Target);
+        Assert.Equal("geekatyourspot.com", content.Address);
+        Assert.Equal("starburst", content.Shape);
+        Assert.True(content.FigtreeBody);
+
+        var drawn = DailyPostGraphics.Draw(words, new DailyPostArt(SocialGraphicMark.OfSvg(Logo), "logo.svg", SocialGraphicRenderer.Robot, "robot"));
+        Assert.True(drawn.IsSuccess, drawn.Error);
+        var info = new ImageMagick.MagickImageInfo(drawn.Value!);
+        Assert.Equal((uint)width, info.Width);
+        Assert.Equal((uint)height, info.Height);
+        Assert.Equal(ImageMagick.MagickFormat.Jpeg, info.Format);
+
+        if (Environment.GetEnvironmentVariable("DAILY_POST_GRAPHICS_DIR") is { Length: > 0 } dir)
+            File.WriteAllBytes(Path.Combine(dir, $"{place}-{width}x{height}.jpg"), drawn.Value!);
+    }
+
+    [Fact]
+    public void Words_too_long_for_the_graphic_are_refused_before_drawing() =>
+        Assert.NotNull(DailyPostGraphics.Refusal(new DailyPostWords(PostPlatforms.GoogleBusiness,
+            string.Concat(Enumerable.Repeat("Attribution ", 30)), "Stop Guessing", "See every sale.", Good)));
+}

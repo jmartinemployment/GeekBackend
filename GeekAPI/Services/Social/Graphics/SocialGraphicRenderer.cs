@@ -27,6 +27,15 @@ public sealed record SocialGraphicContent
 
     /// <summary>The target as it is printed, at the foot.</summary>
     public string? Target { get; init; }
+
+    /// <summary>The site's address as plain text, printed under the target in white (a daily post's geekatyourspot.com); null for none.</summary>
+    public string? Address { get; init; }
+
+    /// <summary>
+    /// Whether the copy and the address are set in Figtree, the house's body face (the style guide: Sora carries every heading, Figtree
+    /// everything else). The daily posts set it; every other graphic keeps Sora, as it has always been drawn.
+    /// </summary>
+    public bool FigtreeBody { get; init; }
 }
 
 /// <summary>
@@ -193,7 +202,7 @@ public static class SocialGraphicRenderer
         if (!string.IsNullOrWhiteSpace(content.ShapeWords) && !WordsOn.ContainsKey(content.Shape))
             return content.Shape == NoShape ? "There is no shape for the words on it. Choose one or clear the words." : "A check mark carries no words. Clear them or choose another shape.";
 
-        var notHeld = new[] { content.Headline, content.OrangeWords, content.Line, content.ShapeWords, content.Target }
+        var notHeld = new[] { content.Headline, content.OrangeWords, content.Line, content.ShapeWords, content.Target, content.Address }
             .SelectMany(GccLinkedInDocumentPdfRenderer.NotHeldIn).Distinct().ToList();
         return notHeld.Count == 0 ? null : $"The graphic's lettering has no {string.Join(" ", notHeld)}. Take it out of the words.";
     }
@@ -313,9 +322,11 @@ public static class SocialGraphicRenderer
             {
                 column.Spacing(26 * scale);
                 if (!string.IsNullOrWhiteSpace(content.Line))
-                    column.Item().AlignCenter().Text(Words(content.Line)).FontSize(line * scale).LineHeight(1.3f).AlignCenter();
+                    column.Item().AlignCenter().Text(Words(content.Line)).FontFamily(BodyFaces(content)).FontSize(line * scale).LineHeight(1.3f).AlignCenter();
                 if (!string.IsNullOrWhiteSpace(content.Target))
                     column.Item().AlignCenter().Text(Words(content.Target)).FontFamily(titleFace, textFace).FontSize(30 * scale).FontColor(GccLinkedInDocumentPdfRenderer.Orange).AlignCenter();
+                if (!string.IsNullOrWhiteSpace(content.Address))
+                    column.Item().AlignCenter().Text(Words(content.Address)).FontFamily(BodyFaces(content)).FontSize(26 * scale).AlignCenter();
             });
         });
     }
@@ -353,9 +364,11 @@ public static class SocialGraphicRenderer
                         if (!string.IsNullOrWhiteSpace(content.OrangeWords)) text.Span(Words(content.OrangeWords)).FontColor(GccLinkedInDocumentPdfRenderer.Orange);
                     });
                     if (!string.IsNullOrWhiteSpace(content.Line))
-                        column.Item().Text(Words(content.Line)).FontSize(line * scale).LineHeight(1.3f);
+                        column.Item().Text(Words(content.Line)).FontFamily(BodyFaces(content)).FontSize(line * scale).LineHeight(1.3f);
                     if (!string.IsNullOrWhiteSpace(content.Target))
                         column.Item().Text(Words(content.Target)).FontFamily(titleFace, textFace).FontSize(30 * scale).FontColor(GccLinkedInDocumentPdfRenderer.Orange);
+                    if (!string.IsNullOrWhiteSpace(content.Address))
+                        column.Item().Text(Words(content.Address)).FontFamily(BodyFaces(content)).FontSize(26 * scale);
                 });
 
                 if (picture is null && content.Shape == NoShape) return;
@@ -384,13 +397,69 @@ public static class SocialGraphicRenderer
         {
             layers.PrimaryLayer().Svg(Drawings[content.Shape]).FitArea();
             if (string.IsNullOrWhiteSpace(content.ShapeWords) || !WordsOn.TryGetValue(content.Shape, out var at)) return;
-            layers.Layer().Column(column => column.Item().Extend().Element(area => area
-                .PaddingLeft(width * at.Left).PaddingRight(width * at.Right).PaddingTop(width * at.Top).PaddingBottom(width * at.Bottom)
-                .AlignMiddle().AlignCenter().ScaleToFit()
-                .Text(Words(content.ShapeWords).ToUpperInvariant())
-                .FontFamily(titleFace, textFace).FontSize(46 * scale).LineHeight(1.08f).FontColor(GccLinkedInDocumentPdfRenderer.Navy).AlignCenter()));
+
+            // The words are set in a box of the shape's full size and scaled with it, so a shape drawn smaller than its full size (a short
+            // graphic leaves it less room) keeps its words in proportion rather than squeezing them into what its margins leave. Their
+            // size is capped so the longest word fits one line of the box: a word is never broken across lines.
+            var words = Words(content.ShapeWords).ToUpperInvariant();
+            var boxWidth = width * (1 - at.Left - at.Right);
+            var boxHeight = width * (1 - at.Top - at.Bottom);
+            var size = Math.Min(46 * scale, boxWidth * 0.96f / LongestWordEms(words));
+            layers.Layer().Column(column =>
+            {
+                column.Item().AspectRatio(1 / at.Top, AspectRatioOption.FitWidth);
+                column.Item().AspectRatio(1 / (1 - at.Top - at.Bottom), AspectRatioOption.FitWidth).Row(row =>
+                {
+                    row.RelativeItem(at.Left);
+                    row.RelativeItem(1 - at.Left - at.Right).AlignMiddle().AlignCenter().ScaleToFit()
+                        .Width(boxWidth).Height(boxHeight).AlignMiddle().AlignCenter().ScaleToFit()
+                        .Text(words)
+                        .FontFamily(titleFace, textFace).FontSize(size).LineHeight(1.08f).FontColor(GccLinkedInDocumentPdfRenderer.Navy).AlignCenter();
+                    row.RelativeItem(at.Right);
+                });
+            });
         });
     }
+
+    /// <summary>The widest word of <paramref name="words"/>, in ems of Sora Bold, the face a shape's words are set in.</summary>
+    internal static float LongestWordEms(string words)
+    {
+        var (cmap, metrics, unitsPerEm) = ShapeFace.Value;
+        float Ems(string word) => word.Sum(c => cmap.TryGetGlyphIndex(c, out var glyph) && glyph != 0
+            ? metrics.GetAdvanceWidth(glyph) / (float)unitsPerEm
+            : 0.75f);
+        return Math.Max(0.5f, words.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Ems).DefaultIfEmpty(0.5f).Max());
+    }
+
+    private static readonly Lazy<(UglyToad.PdfPig.Fonts.TrueType.Tables.CMapTable Cmap, UglyToad.PdfPig.Fonts.TrueType.Tables.HorizontalMetricsTable Metrics, int UnitsPerEm)> ShapeFace = new(() =>
+    {
+        var font = UglyToad.PdfPig.Fonts.TrueType.Parser.TrueTypeFontParser.Parse(
+            new UglyToad.PdfPig.Fonts.TrueType.TrueTypeDataBytes(Bytes("GeekAPI.Assets.Fonts.Sora-Bold.ttf")));
+        return (font.TableRegister.CMapTable ?? throw new InvalidOperationException("Sora Bold lists no characters."),
+            font.TableRegister.HorizontalMetricsTable ?? throw new InvalidOperationException("Sora Bold has no widths."),
+            font.TableRegister.HeaderTable.UnitsPerEm);
+    });
+
+    /// <summary>The faces a graphic's copy and address are set in: Figtree first when the content asks for it, Sora as before otherwise.</summary>
+    private static string[] BodyFaces(SocialGraphicContent content)
+    {
+        var (titleFace, textFace) = GccLinkedInDocumentPdfRenderer.Faces;
+        return content.FigtreeBody ? [Figtree.Value, textFace, titleFace] : [textFace, titleFace];
+    }
+
+    /// <summary>
+    /// Figtree Regular (Assets/Fonts), registered once under its own name after Sora (whose renderer turns the machine's fonts off), so
+    /// only the faces inside GeekAPI are ever drawn with.
+    /// </summary>
+    private static readonly Lazy<string> Figtree = new(() =>
+    {
+        _ = GccLinkedInDocumentPdfRenderer.Faces;
+        const string face = "Geek Figtree";
+        using var stream = typeof(SocialGraphicRenderer).Assembly.GetManifestResourceStream("GeekAPI.Assets.Fonts.Figtree-Regular.ttf")
+            ?? throw new InvalidOperationException("GeekAPI.Assets.Fonts.Figtree-Regular.ttf is not inside GeekAPI. A daily post's copy cannot be set without it.");
+        QuestPDF.Drawing.FontManager.RegisterFontWithCustomName(face, stream);
+        return face;
+    });
 
     /// <summary>The Robot (geekatyourspot public/images/robot-cartoon.jpg), as the Image Generator is given it for every graphic's picture.</summary>
     public static byte[] Robot { get; } = Bytes("GeekAPI.Assets.Graphics.robot-cartoon.jpg");

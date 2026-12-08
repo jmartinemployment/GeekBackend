@@ -209,6 +209,8 @@ builder.Services.AddSocialSending();
 builder.Services.AddSocialContent();
 // Content Creator's multi-agent runs, the workspace and Publishing (Geek-Social-v2/plans/geekapi-methods-and-scheduler.md): their stores over repo/workspaces, repo/content-creator/* and repo/publishing/*.
 GeekAPI.Services.ContentCreator.MultiAgent.MultiAgentServiceRegistration.AddMultiAgentRuns(builder.Services);
+// The daily posts (Problem, Prize, News): one graphic for each of four places a day, waiting in the Planner for the operator's approval.
+GeekAPI.Services.ContentCreator.DailyPosts.DailyPostRegistration.AddDailyPosts(builder.Services);
 builder.Services.AddScoped<GeekAPI.Services.Rag.RagLibrary>();
 // Geek-CRM: geek_crm on GeekRepository through repo/crm/* (docs/GEEK-CRM-DATA-MODEL.md).
 builder.Services.AddScoped<GeekApplication.Interfaces.Crm.ICrmStore>(sp =>

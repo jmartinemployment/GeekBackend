@@ -147,7 +147,10 @@ public static class ServiceRegistration
         services.AddScoped<IStagedMediaStore, StagedMediaRepository>();
         services.AddScoped<IAgentRunStore, AgentRunRepository>();
         services.AddScoped<IAgentRunStepStore, AgentRunStepRepository>();
-        services.AddScoped<IAgentRunDraftStore, AgentRunDraftRepository>();
+        services.AddScoped<AgentRunDraftRepository>();
+        services.AddScoped<IAgentRunDraftStore>(sp => sp.GetRequiredService<AgentRunDraftRepository>());
+        services.AddScoped<IDailyDraftStore>(sp => sp.GetRequiredService<AgentRunDraftRepository>());
+        services.AddScoped<IDailyPostPlanStore, DailyPostPlanRepository>();
         services.AddScoped<ICtaStore, CtaRepository>();
         services.AddScoped<IProjectMarkStore, ProjectMarkRepository>();
         services.AddScoped<IPostStore, PostRepository>();

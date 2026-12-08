@@ -29,7 +29,9 @@ public sealed class StoreSchemaParityTests
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
     /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
-    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql", "0126_logos_folder.sql"];
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql", "0126_logos_folder.sql", DailyPostsName];
+
+    private const string DailyPostsName = "0127_daily_post_drafts.sql";
 
     private const string ShortFormName = "0116_short_form_types_and_places.sql";
 
@@ -248,7 +250,7 @@ public sealed class StoreSchemaParityTests
         Regex.Matches(Restructure, $@"CREATE TABLE {schema}\.\w+ \((.*?)\n\);", RegexOptions.Singleline).Select(m => m.Groups[1].Value));
 
     private static IEnumerable<string> ColumnsOf(string block) =>
-        Regex.Matches(block, @"^\s{4}(\w+)\s+(uuid|text|varchar|bigint|int|smallint|jsonb|timestamptz|boolean|bytea)", RegexOptions.Multiline)
+        Regex.Matches(block, @"^\s{4}(\w+)\s+(uuid|text|varchar|bigint|int|smallint|jsonb|timestamptz|boolean|bytea|date)", RegexOptions.Multiline)
             .Select(m => m.Groups[1].Value)
             .Where(name => name != "CONSTRAINT");
 
@@ -327,6 +329,7 @@ public sealed class StoreSchemaParityTests
         { "geek_publishing", "connect_choices", ConstantOf(typeof(ConnectChoiceRepository), "Columns"), "ChoiceRow", typeof(ConnectChoiceRepository) },
         { "geek_workspaces", "workspaces", ConstantOf(typeof(GeekWorkspaceRepository), "Columns"), "WorkspaceRow", typeof(GeekWorkspaceRepository) },
         { "content_creator", "project_marks", ConstantOf(typeof(ProjectMarkRepository), "Columns"), "MarkRow", typeof(ProjectMarkRepository) },
+        { "content_creator", "daily_post_plans", ConstantOf(typeof(DailyPostPlanRepository), "Columns"), "PlanRow", typeof(DailyPostPlanRepository) },
     };
 
     [Theory]
@@ -350,6 +353,7 @@ public sealed class StoreSchemaParityTests
     [InlineData(typeof(ConnectChoiceRepository), "ChoiceRow", typeof(HeldConnectChoice))]
     [InlineData(typeof(AgentRunStepRepository), "StepRow", typeof(AgentRunStep))]
     [InlineData(typeof(ProjectMarkRepository), "MarkRow", typeof(ProjectMark))]
+    [InlineData(typeof(DailyPostPlanRepository), "PlanRow", typeof(DailyPostPlan))]
     public void Each_row_becomes_a_model_with_the_same_fields(Type owner, string row, Type model) =>
         Assert.Equal(Properties(model), Properties(NestedRow(owner, row)));
 
@@ -402,7 +406,7 @@ public sealed class StoreSchemaParityTests
     public void The_check_lists_match_the_vocabularies_the_code_uses()
     {
         Assert.Equal(Sorted(AgentRunMethods.All), CheckList("ck_agent_runs_method"));
-        Assert.Equal(Sorted(AgentRunMethods.All), CheckList("ck_agent_run_drafts_method"));
+        Assert.Equal(Sorted(AgentRunDraftMethods.All), CheckList("ck_agent_run_drafts_method"));
         Assert.Equal(Sorted(AgentRunSourceTypes.All), CheckList("ck_agent_runs_source_type"));
         Assert.Equal(Sorted(AgentRunStatuses.All), CheckList("ck_agent_runs_status"));
         Assert.Equal(Sorted(AgentRunSteps.All), CheckList("ck_agent_runs_current_step"));
@@ -456,7 +460,7 @@ public sealed class StoreSchemaParityTests
         var drafts = NetworkPairs("ck_agent_run_drafts_platform_fits");
         var posts = NetworkPairs("ck_posts_platform_fits");
 
-        Assert.Equal(13, drafts.Count);
+        Assert.Equal(14, drafts.Count);
         Assert.Equal(9, posts.Count);
         foreach (var type in PostTypes.All)
             foreach (var platform in PostPlatforms.All)

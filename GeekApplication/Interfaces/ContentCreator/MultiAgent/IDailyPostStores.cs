@@ -1,0 +1,55 @@
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Results;
+
+namespace GeekApplication.Interfaces.ContentCreator.MultiAgent;
+
+/// <summary>
+/// The daily drafts in content_creator.agent_run_drafts (<see cref="AgentRunDraftMethods.DailyPost"/>), and the person's approval of a
+/// draft. Kept apart from <see cref="IAgentRunDraftStore"/>, whose drafts only a run writes.
+/// </summary>
+public interface IDailyDraftStore
+{
+    /// <summary>
+    /// Saves one day's daily drafts in one transaction: each is inserted, or replaces the draft already saved for that day and place,
+    /// and waits for approval. Each graphic must be one GeekAPI drew and recorded not yet stored; it is marked stored in the same write,
+    /// and a graphic that is not is a conflict with nothing written.
+    /// </summary>
+    Task<Result<IReadOnlyList<AgentRunDraft>>> SaveDailyAsync(Guid workspaceId, SaveDailyDraftsCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// The person approves a draft: it reads approved from now. A draft already approved is answered as it is; one being rewritten or
+    /// stopped is a conflict. Nothing is scheduled or published by it.
+    /// </summary>
+    Task<Result<AgentRunDraft>> ApproveAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default);
+}
+
+/// <summary>
+/// content_creator.daily_post_plans: what each workspace's daily posts are written from and when. Workspace calls read and write only
+/// that workspace's plans; the worker's calls serve every workspace, as the run worker's do.
+/// </summary>
+public interface IDailyPostPlanStore
+{
+    /// <summary>The workspace's plans.</summary>
+    Task<Result<IReadOnlyList<DailyPostPlan>>> ListAsync(Guid workspaceId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Saves the plan for its project and partner, made or written whole. A second plan turned on in one workspace is a conflict: one
+    /// plan writes a workspace's day.
+    /// </summary>
+    Task<Result<DailyPostPlan>> SaveAsync(Guid workspaceId, SaveDailyPostPlanCommand command, CancellationToken ct = default);
+
+    /// <summary>Every plan that is on, in every workspace, for the daily writing.</summary>
+    Task<Result<IReadOnlyList<DailyPostPlan>>> ListEnabledAsync(CancellationToken ct = default);
+
+    /// <summary>Starts writing a day (<see cref="StartDailyPostDayCommand"/>), or answers a conflict naming why it is not started.</summary>
+    Task<Result<DailyPostPlan>> StartDayAsync(Guid planId, StartDailyPostDayCommand command, CancellationToken ct = default);
+
+    /// <summary>Ends the day the plan is writing, ready or failed. A plan not running that day is a conflict.</summary>
+    Task<Result<DailyPostPlan>> FinishDayAsync(Guid planId, FinishDailyPostDayCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Fails every day still running, with <paramref name="reason"/>: GeekAPI's start, when nothing can still be writing one. Answers
+    /// how many.
+    /// </summary>
+    Task<Result<int>> FailInterruptedAsync(string reason, CancellationToken ct = default);
+}

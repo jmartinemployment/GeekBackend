@@ -17,7 +17,7 @@ namespace GeekRepository.Repositories.ContentCreator.MultiAgent;
 /// post, so an edit never reaches a post already scheduled; a draft with a post under way is not deleted, and its row is locked before
 /// it is checked, so a post scheduled from it at the same moment either lands first and refuses the delete, or finds the draft gone.
 /// </summary>
-public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<AgentRunDraftRepository> logger) : IAgentRunDraftStore
+public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<AgentRunDraftRepository> logger) : IAgentRunDraftStore, IDailyDraftStore
 {
     internal const string Columns = """
         id AS Id,
@@ -35,7 +35,11 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         updated_at AS UpdatedAt,
         link_url AS LinkUrl,
         graphic::text AS Graphic,
-        picture_media_id AS PictureMediaId
+        picture_media_id AS PictureMediaId,
+        review_state AS ReviewState,
+        reviewed_at AS ReviewedAt,
+        planned_for AS PlannedFor,
+        post_kind AS PostKind
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -168,6 +172,131 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
     /// only a file of <paramref name="kind"/> GeekAPI drew (origin ai) for the draft's run (or for none, when the run is gone), recorded and
     /// not yet stored. False when no such row is waiting; the caller then rolls the draft back.
     /// </summary>
+    // ----- Daily posts -----
+
+    public async Task<Result<IReadOnlyList<AgentRunDraft>>> SaveDailyAsync(Guid workspaceId, SaveDailyDraftsCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<IReadOnlyList<AgentRunDraft>>("A workspace is required.");
+        if (DailyDraftsProblem(command) is { } problem) return Invalid<IReadOnlyList<AgentRunDraft>>(problem);
+
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        var saved = new List<AgentRunDraft>(command.Drafts.Count);
+        for (var i = 0; i < command.Drafts.Count; i++)
+        {
+            var draft = command.Drafts[i];
+            // One daily draft for each place on each day (ux_agent_run_drafts_daily_place): a day written again replaces its drafts,
+            // which wait for approval again. A post already scheduled from a replaced draft keeps the copy it was scheduled with.
+            var row = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
+                INSERT INTO content_creator.agent_run_drafts
+                    (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, graphic, review_state, reviewed_at,
+                     planned_for, post_kind)
+                VALUES (@workspaceId, NULL, '{AgentRunDraftMethods.DailyPost}', @Platform, '{PostTypes.Graphic}', @Title, @BodyText, @MediaId,
+                        @Graphic::jsonb, '{DraftReviewStates.Waiting}', NULL, @plannedFor::date, @postKind)
+                ON CONFLICT (workspace_id, planned_for, platform) WHERE method = '{AgentRunDraftMethods.DailyPost}'
+                DO UPDATE SET title = EXCLUDED.title,
+                              body_text = EXCLUDED.body_text,
+                              media_id = EXCLUDED.media_id,
+                              graphic = EXCLUDED.graphic,
+                              post_kind = EXCLUDED.post_kind,
+                              review_state = EXCLUDED.review_state,
+                              reviewed_at = NULL,
+                              updated_at = now()
+                RETURNING {Columns};
+                """,
+                new
+                {
+                    workspaceId,
+                    draft.Platform,
+                    Title = draft.Title.Trim(),
+                    draft.BodyText,
+                    draft.MediaId,
+                    Graphic = JsonText(draft.Graphic),
+                    plannedFor = command.PlannedFor.ToDateTime(TimeOnly.MinValue),
+                    postKind = command.PostKind,
+                },
+                tx, cancellationToken: ct));
+
+            // The graphic was drawn and recorded for no run, not yet stored; it is marked stored only here, by the write that names it.
+            if (!await MarkDrawnFileStoredAsync(conn, tx, workspaceId, draft.MediaId, MediaFileKinds.Image, null, ct))
+            {
+                await tx.RollbackAsync(ct);
+                return Conflict<IReadOnlyList<AgentRunDraft>>(
+                    $"The {draft.Platform} graphic is not one drawn for the daily posts and waiting for its draft. Nothing was written.");
+            }
+
+            saved.Add(row.ToModel());
+        }
+
+        await tx.CommitAsync(ct);
+        return Result<IReadOnlyList<AgentRunDraft>>.Success(saved);
+    }
+
+    public async Task<Result<AgentRunDraft>> ApproveAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || draftId == Guid.Empty) return Invalid<AgentRunDraft>("A workspace and a draft are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        var row = await ReadAsync(conn, tx, workspaceId, draftId, lockRow: true, ct);
+        if (row is null)
+        {
+            await tx.RollbackAsync(ct);
+            return NotFound<AgentRunDraft>("No draft of yours has that id.");
+        }
+
+        if (row.ReviewState == DraftReviewStates.Approved)
+        {
+            await tx.RollbackAsync(ct);
+            return Result<AgentRunDraft>.Success(row.ToModel());
+        }
+
+        if (row.ReviewState != DraftReviewStates.Waiting)
+        {
+            await tx.RollbackAsync(ct);
+            return Conflict<AgentRunDraft>(row.ReviewState == DraftReviewStates.Rewriting
+                ? "This draft is being rewritten. Approve it once it is waiting again."
+                : "This draft was stopped by its checks. Write it again before approving it.");
+        }
+
+        var approved = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
+            UPDATE content_creator.agent_run_drafts
+               SET review_state = '{DraftReviewStates.Approved}',
+                   reviewed_at = now(),
+                   updated_at = now()
+             WHERE id = @draftId
+               AND workspace_id = @workspaceId
+            RETURNING {Columns};
+            """, new { workspaceId, draftId }, tx, cancellationToken: ct));
+        await tx.CommitAsync(ct);
+        return Result<AgentRunDraft>.Success(approved.ToModel());
+    }
+
+    /// <summary>Why a day's daily drafts cannot be saved, or null when they can be.</summary>
+    public static string? DailyDraftsProblem(SaveDailyDraftsCommand? command)
+    {
+        if (command is null) return "A day's daily drafts are required.";
+        if (!DailyPostKinds.All.Contains(command.PostKind)) return $"A daily post's kind is one of {string.Join(", ", DailyPostKinds.All)}.";
+        if (command.Drafts is null || command.Drafts.Count == 0) return "A day is saved with at least one draft.";
+        var places = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < command.Drafts.Count; i++)
+        {
+            var draft = command.Drafts[i];
+            if (draft is null) return $"Draft {i + 1} is missing.";
+            if (!DailyPostPlaces.All.Contains(draft.Platform))
+                return $"Draft {i + 1}: a daily post is written for one of {string.Join(", ", DailyPostPlaces.All)}.";
+            if (!places.Add(draft.Platform)) return $"Draft {i + 1}: a day has one daily post for {draft.Platform}.";
+            if (Blank(draft.Title)) return $"Draft {i + 1}: a daily post's headline is required.";
+            if (TitleProblem(draft.Title) is { } titleProblem) return $"Draft {i + 1}: {titleProblem}";
+            if (Blank(draft.BodyText)) return $"Draft {i + 1}: a daily post's caption is required.";
+            if (draft.BodyText.Contains('\0')) return $"Draft {i + 1}: a caption cannot hold a NUL character.";
+            // No text-only daily post on any place: each is a graphic with its file on the media server.
+            if (draft.MediaId == Guid.Empty) return $"Draft {i + 1}: a daily post names its graphic on the media server.";
+        }
+
+        return null;
+    }
+
     internal static async Task<bool> MarkDrawnFileStoredAsync(
         NpgsqlConnection conn, NpgsqlTransaction tx, Guid workspaceId, Guid mediaId, string kind, Guid? runId, CancellationToken ct) =>
         await conn.ExecuteAsync(new CommandDefinition("""
@@ -238,9 +367,14 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public string? LinkUrl { get; init; }
         public string? Graphic { get; init; }
         public Guid? PictureMediaId { get; init; }
+        public string ReviewState { get; init; } = DraftReviewStates.Approved;
+        public DateTime? ReviewedAt { get; init; }
+        public DateTime? PlannedFor { get; init; }
+        public string? PostKind { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
-            Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId);
+            Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId, ReviewState, Utc(ReviewedAt),
+            PlannedFor is { } day ? DateOnly.FromDateTime(day) : null, PostKind);
     }
 }

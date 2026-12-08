@@ -210,6 +210,9 @@ public sealed record FinishAgentRunStepCommand(
 /// An Ad's draft also keeps what it is made of, <see cref="Graphic"/> (its words, shape and link) and <see cref="PictureMediaId"/> (its
 /// picture), so it is drawn again to the rules of the account it is posted to (Geek-Social-v2 plans/workflow-ready-to-test.md Step 2a,
 /// Phase E). Null on every other draft and on Ads drafted before that.
+/// <see cref="RunId"/> is also null on a daily post (<see cref="AgentRunDraftMethods.DailyPost"/>), which no run writes: it carries the
+/// day it is planned for (<see cref="PlannedFor"/>) and its kind (<see cref="PostKind"/>), and waits for the person's approval
+/// (<see cref="ReviewState"/>, <see cref="DraftReviewStates"/>). Every other draft has no day and no kind, and reads approved.
 /// </summary>
 public sealed record AgentRunDraft(
     Guid Id,
@@ -227,7 +230,11 @@ public sealed record AgentRunDraft(
     DateTimeOffset UpdatedAt,
     string? LinkUrl = null,
     JsonElement? Graphic = null,
-    Guid? PictureMediaId = null);
+    Guid? PictureMediaId = null,
+    string ReviewState = DraftReviewStates.Approved,
+    DateTimeOffset? ReviewedAt = null,
+    DateOnly? PlannedFor = null,
+    string? PostKind = null);
 
 /// <summary>
 /// A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.

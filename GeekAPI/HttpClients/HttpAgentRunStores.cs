@@ -9,7 +9,8 @@ namespace GeekAPI.HttpClients;
 /// and each project's mark. The worker's calls carry no workspace (it serves every workspace); every other call names its workspace.
 /// </summary>
 public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStores> logger)
-    : HttpStoreClient(http, logger), IAgentRunStore, IAgentRunStepStore, IAgentRunDraftStore, ICtaStore, IProjectMarkStore
+    : HttpStoreClient(http, logger), IAgentRunStore, IAgentRunStepStore, IAgentRunDraftStore, IDailyDraftStore, IDailyPostPlanStore, ICtaStore,
+        IProjectMarkStore
 {
     // ----- Runs -----
 
@@ -82,6 +83,32 @@ public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStor
 
     Task<Result<AgentRunDraft>> IAgentRunDraftStore.DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
         SendAsync<AgentRunDraft>(workspaceId, HttpMethod.Delete, $"repo/content-creator/drafts/{draftId}", null, ct);
+
+    // ----- Daily posts -----
+
+    async Task<Result<IReadOnlyList<AgentRunDraft>>> IDailyDraftStore.SaveDailyAsync(Guid workspaceId, SaveDailyDraftsCommand command, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<AgentRunDraft>>(workspaceId, HttpMethod.Post, "repo/content-creator/drafts", command, ct).ConfigureAwait(false));
+
+    Task<Result<AgentRunDraft>> IDailyDraftStore.ApproveAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
+        SendAsync<AgentRunDraft>(workspaceId, HttpMethod.Post, $"repo/content-creator/drafts/{draftId}/approve", null, ct);
+
+    async Task<Result<IReadOnlyList<DailyPostPlan>>> IDailyPostPlanStore.ListAsync(Guid workspaceId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<DailyPostPlan>>(workspaceId, HttpMethod.Get, "repo/content-creator/daily-post-plans", null, ct).ConfigureAwait(false));
+
+    Task<Result<DailyPostPlan>> IDailyPostPlanStore.SaveAsync(Guid workspaceId, SaveDailyPostPlanCommand command, CancellationToken ct) =>
+        SendAsync<DailyPostPlan>(workspaceId, HttpMethod.Put, "repo/content-creator/daily-post-plans", command, ct);
+
+    async Task<Result<IReadOnlyList<DailyPostPlan>>> IDailyPostPlanStore.ListEnabledAsync(CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<DailyPostPlan>>(null, HttpMethod.Get, "repo/content-creator/daily-post-worker/plans", null, ct).ConfigureAwait(false));
+
+    Task<Result<DailyPostPlan>> IDailyPostPlanStore.StartDayAsync(Guid planId, StartDailyPostDayCommand command, CancellationToken ct) =>
+        SendAsync<DailyPostPlan>(null, HttpMethod.Post, $"repo/content-creator/daily-post-worker/plans/{planId}/start", command, ct);
+
+    Task<Result<DailyPostPlan>> IDailyPostPlanStore.FinishDayAsync(Guid planId, FinishDailyPostDayCommand command, CancellationToken ct) =>
+        SendAsync<DailyPostPlan>(null, HttpMethod.Post, $"repo/content-creator/daily-post-worker/plans/{planId}/finish", command, ct);
+
+    Task<Result<int>> IDailyPostPlanStore.FailInterruptedAsync(string reason, CancellationToken ct) =>
+        SendAsync<int>(null, HttpMethod.Post, "repo/content-creator/daily-post-worker/interrupted", new { reason }, ct);
 
     // ----- CTA library -----
 

@@ -118,14 +118,30 @@ public sealed class AgentRunWorkerStoreController(IAgentRunStore runs, IAgentRun
 }
 
 /// <summary>
-/// repo/content-creator/drafts: one workspace's drafts, the pieces its runs wrote: read, edited and deleted. Publishing reads one to copy
-/// it into a post; a draft with a post under way is not deleted (409).
+/// repo/content-creator/drafts: one workspace's drafts, the pieces its runs wrote and its daily posts: read, edited, approved and deleted.
+/// Publishing reads one to copy it into a post; a draft with a post under way is not deleted (409). A day's daily posts are saved here
+/// together (POST), and a draft is approved here (POST {id}/approve).
 /// </summary>
 [ApiController]
 [Route("repo/content-creator/drafts")]
 [Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
-public sealed class AgentRunDraftsStoreController(IAgentRunDraftStore drafts) : ControllerBase
+public sealed class AgentRunDraftsStoreController(IAgentRunDraftStore drafts, IDailyDraftStore daily) : ControllerBase
 {
+    /// <summary>One day's daily drafts, saved in one transaction, each replacing the draft already saved for its day and place.</summary>
+    [HttpPost]
+    public async Task<IActionResult> SaveDaily([FromBody] SaveDailyDraftsCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A day's daily drafts") : ToAction(this, await daily.SaveDailyAsync(workspaceId, command, ct));
+    }
+
+    [HttpPost("{draftId:guid}/approve")]
+    public async Task<IActionResult> Approve(Guid draftId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await daily.ApproveAsync(workspaceId, draftId, ct));
+    }
+
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] int limit = StoreLimits.DefaultListLimit, CancellationToken ct = default)
     {
@@ -219,4 +235,53 @@ public sealed class ProjectMarksStoreController(IProjectMarkStore marks) : Contr
         if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
         return command is null ? Missing(this, "A mark") : ToAction(this, await marks.SaveAsync(workspaceId, projectId, command, ct));
     }
+}
+
+/// <summary>repo/content-creator/daily-post-plans: one workspace's daily plans, read and saved.</summary>
+[ApiController]
+[Route("repo/content-creator/daily-post-plans")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class DailyPostPlansStoreController(IDailyPostPlanStore plans) : ControllerBase
+{
+    [HttpGet]
+    public async Task<IActionResult> List(CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await plans.ListAsync(workspaceId, ct));
+    }
+
+    [HttpPut]
+    public async Task<IActionResult> Save([FromBody] SaveDailyPostPlanCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A daily plan") : ToAction(this, await plans.SaveAsync(workspaceId, command, ct));
+    }
+}
+
+/// <summary>
+/// repo/content-creator/daily-post-worker: GeekAPI's daily writing, which serves every workspace as the run worker does: the plans that
+/// are on, a day started by a compare-and-set, a day ended ready or failed, and the days GeekAPI's start finds still running.
+/// </summary>
+[ApiController]
+[Route("repo/content-creator/daily-post-worker")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class DailyPostWorkerStoreController(IDailyPostPlanStore plans) : ControllerBase
+{
+    /// <summary>The reason a day still running at GeekAPI's start is failed with.</summary>
+    public sealed record InterruptedCommand(string Reason);
+
+    [HttpGet("plans")]
+    public async Task<IActionResult> Enabled(CancellationToken ct) => ToAction(this, await plans.ListEnabledAsync(ct));
+
+    [HttpPost("plans/{planId:guid}/start")]
+    public async Task<IActionResult> Start(Guid planId, [FromBody] StartDailyPostDayCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A day") : ToAction(this, await plans.StartDayAsync(planId, command, ct));
+
+    [HttpPost("plans/{planId:guid}/finish")]
+    public async Task<IActionResult> Finish(Guid planId, [FromBody] FinishDailyPostDayCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "How the day ended") : ToAction(this, await plans.FinishDayAsync(planId, command, ct));
+
+    [HttpPost("interrupted")]
+    public async Task<IActionResult> Interrupted([FromBody] InterruptedCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A reason") : ToAction(this, await plans.FailInterruptedAsync(command.Reason, ct));
 }

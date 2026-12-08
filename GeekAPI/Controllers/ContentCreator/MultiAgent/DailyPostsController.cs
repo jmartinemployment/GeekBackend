@@ -1,0 +1,247 @@
+using GeekAPI.Auth;
+using GeekAPI.Controllers.Social;
+using GeekAPI.Services.ContentCreator.DailyPosts;
+using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
+using GeekApplication.Interfaces.ContentCreator;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
+using GeekApplication.Results;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+using static GeekAPI.Controllers.Workspaces.StoreAnswers;
+
+namespace GeekAPI.Controllers.ContentCreator.MultiAgent;
+
+/// <summary>
+/// The daily posts, for the operator (GeekOAuth's operator role, <see cref="RepurposingRagAccess"/>): approving a draft in the Planner,
+/// the workspace's daily plan, and asking for a day to be written now. The posts are written from the RAG library, which only the
+/// operator may use, so every route here asks for the role. Approving schedules and publishes nothing.
+/// </summary>
+[ApiController]
+[Route("api/geek-content-creator")]
+[Authorize(Policy = MultiAgentAuthConstants.ManagePolicy)]
+[StoreFailureIsSaid]
+public sealed class DailyPostsController(
+    IWorkspaceStore workspaces,
+    RepurposingRagAccess rag,
+    IDailyDraftStore daily,
+    IDailyPostPlanStore plans,
+    IGccOwnProjectRepository ownProjects,
+    IAgentRunNotifier notifier,
+    DailyPostQueue queue) : ControllerBase
+{
+    /// <summary>Jeff approves a draft in the Planner's modal: it reads approved from now. Nothing is scheduled or published.</summary>
+    [HttpPost("drafts/{draftId:guid}/approve")]
+    public async Task<IActionResult> Approve(Guid draftId, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        var approved = await daily.ApproveAsync(workspace!.Id, draftId, ct);
+        if (approved.IsSuccess) await notifier.DraftUpdatedAsync(workspace.Id, draftId, ct);
+        return Answer(this, approved);
+    }
+
+    [HttpGet("daily-posts/plans")]
+    public async Task<IActionResult> Plans(CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        return Answer(this, await plans.ListAsync(workspace!.Id, ct));
+    }
+
+    /// <summary>Saves the workspace's daily plan; its project must be one of the operator's and list the partner.</summary>
+    [HttpPut("daily-posts/plans")]
+    public async Task<IActionResult> SavePlan([FromBody] SaveDailyPostPlanCommand? command, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        if (DailyPostPlanLimits.Problem(command) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
+        var viewer = RepurposingRagAccess.ViewerOf(workspace!.OwnerUserId, isOperator: true);
+        if (await DailyPostPlanning.PartnerRefusalAsync(ownProjects, viewer, command!.ProjectId, command.PartnerUrl, ct) is { } notListed)
+            return Failure(this, notListed, StoreFailureCodes.InvalidRequest);
+        var saved = await plans.SaveAsync(workspace.Id, command, ct);
+        if (saved.IsSuccess) queue.Wake();
+        return Answer(this, saved);
+    }
+
+    /// <summary>Writes a day of the plan now, again if it was written before. 202: the day ends ready or failed on the plan.</summary>
+    [HttpPost("daily-posts/plans/{planId:guid}/days/{day}")]
+    public async Task<IActionResult> WriteDay(Guid planId, string day, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        if (!DateOnly.TryParseExact(day, "yyyy-MM-dd", out var date)) return Failure(this, "A day is written as yyyy-MM-dd.", StoreFailureCodes.InvalidRequest);
+        var listed = await plans.ListAsync(workspace!.Id, ct);
+        if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+        if (!listed.Value!.Any(p => p.Id == planId)) return Failure(this, "That daily plan is not one of yours.", StoreFailureCodes.NotFound);
+        queue.Ask(new DailyPostRequest(planId, date, Again: true));
+        return Accepted(new { planId, day = date, kind = DailyPostKinds.On(date) });
+    }
+
+    private async Task<(Workspace? Workspace, IActionResult? Refusal)> OperatorAsync(CancellationToken ct)
+    {
+        var (workspace, owner, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return (null, refusal);
+        return rag.Allows(owner)
+            ? (workspace, null)
+            : (null, Failure(this, "The daily posts are the operator's alone.", StoreFailureCodes.Forbidden));
+    }
+}
+
+/// <summary>
+/// The daily posts behind the internal key (ApiKeyMiddleware's <c>/api/{x}/internal/*</c> convention, as <c>GccInternalController</c>),
+/// never a browser session: they act for the operator's workspace (<see cref="IOperatorWorkspaces"/>), for operations run outside the
+/// app. A plan is saved for the operator's project that lists the partner, found by reading the operator's projects; none, or more than
+/// one, is refused rather than guessed. The reads answer the same drafts the Planner reads.
+/// </summary>
+[ApiController]
+[Route("api/geek-content-creator/internal/daily-posts")]
+[StoreFailureIsSaid]
+public sealed partial class DailyPostsInternalController(
+    IOperatorWorkspaces operators,
+    IDailyPostPlanStore plans,
+    IAgentRunDraftStore drafts,
+    IGccOwnProjectRepository ownProjects,
+    DrawnMedia drawn,
+    DailyPostQueue queue,
+    ILogger<DailyPostsInternalController> logger) : ControllerBase
+{
+    /// <summary>A plan as an internal caller saves it: the partner's address, and optionally the project, hour, zone, switch and mascot.</summary>
+    public sealed record PlanRequest(string? PartnerUrl, Guid? ProjectId = null, short? Hour = null, string? TimeZone = null, bool? Enabled = null, Guid? MascotMediaId = null);
+
+    [HttpGet("plans")]
+    public async Task<IActionResult> Plans(CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        return Answer(this, await plans.ListAsync(workspace!.Id, ct));
+    }
+
+    [HttpPut("plans")]
+    public async Task<IActionResult> SavePlan([FromBody] PlanRequest? request, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        if (string.IsNullOrWhiteSpace(request?.PartnerUrl)) return Failure(this, "A plan names its partner's address.", StoreFailureCodes.InvalidRequest);
+        var viewer = RepurposingRagAccess.ViewerOf(workspace!.OwnerUserId, isOperator: true);
+
+        Guid projectId;
+        if (request.ProjectId is { } chosen) projectId = chosen;
+        else
+        {
+            var found = await DailyPostPlanning.ProjectsListingAsync(ownProjects, viewer, request.PartnerUrl, ct);
+            if (found.Count == 0)
+                return Failure(this, $"No project of the operator lists {request.PartnerUrl} as a partner, so no plan was saved.", StoreFailureCodes.NotFound);
+            if (found.Count > 1)
+                return Failure(this,
+                    $"{found.Count} projects of the operator list {request.PartnerUrl} as a partner ({string.Join("; ", found.Select(p => $"{p.Name} {p.Id}"))}). Name one with projectId.",
+                    StoreFailureCodes.Conflict);
+            projectId = found[0].Id;
+        }
+
+        var command = new SaveDailyPostPlanCommand(projectId, request.PartnerUrl.Trim(), request.Enabled ?? true, request.Hour ?? 7,
+            request.TimeZone ?? "America/New_York", request.MascotMediaId);
+        if (DailyPostPlanLimits.Problem(command) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
+        if (await DailyPostPlanning.PartnerRefusalAsync(ownProjects, viewer, projectId, command.PartnerUrl, ct) is { } notListed)
+            return Failure(this, notListed, StoreFailureCodes.InvalidRequest);
+
+        var saved = await plans.SaveAsync(workspace.Id, command, ct);
+        if (saved.IsSuccess)
+        {
+            LogPlanSaved(Caller, saved.Value!.Id, projectId);
+            queue.Wake();
+        }
+
+        return Answer(this, saved);
+    }
+
+    [HttpPost("plans/{planId:guid}/days/{day}")]
+    public async Task<IActionResult> WriteDay(Guid planId, string day, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        if (!DateOnly.TryParseExact(day, "yyyy-MM-dd", out var date)) return Failure(this, "A day is written as yyyy-MM-dd.", StoreFailureCodes.InvalidRequest);
+        var listed = await plans.ListAsync(workspace!.Id, ct);
+        if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+        if (!listed.Value!.Any(p => p.Id == planId)) return Failure(this, "That daily plan is not the operator's.", StoreFailureCodes.NotFound);
+        LogDayAsked(Caller, planId, date);
+        queue.Ask(new DailyPostRequest(planId, date, Again: true));
+        return Accepted(new { planId, day = date, kind = DailyPostKinds.On(date) });
+    }
+
+    /// <summary>The operator's daily drafts of one day, from the same store and in the same shape as the Planner reads them.</summary>
+    [HttpGet("drafts")]
+    public async Task<IActionResult> Drafts([FromQuery] string? day, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        if (!DateOnly.TryParseExact(day, "yyyy-MM-dd", out var date)) return Failure(this, "A day is written as yyyy-MM-dd.", StoreFailureCodes.InvalidRequest);
+        var listed = await drafts.ListAsync(workspace!.Id, StoreLimits.MaxListLimit, ct);
+        if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+        return Ok(listed.Value!.Where(d => d.Method == AgentRunDraftMethods.DailyPost && d.PlannedFor == date).ToList());
+    }
+
+    /// <summary>A daily draft's graphic, as the Planner shows it.</summary>
+    [HttpGet("drafts/{draftId:guid}/graphic.jpg")]
+    public async Task<IActionResult> Graphic(Guid draftId, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        var draft = await drafts.GetAsync(workspace!.Id, draftId, ct);
+        if (!draft.IsSuccess) return Failure(this, draft.Error, draft.ErrorCode);
+        if (draft.Value!.PostType != PostTypes.Graphic || draft.Value.MediaId is not { } mediaId)
+            return Failure(this, "That draft has no graphic.", StoreFailureCodes.InvalidRequest);
+        var jpeg = await drawn.ReadAsync(workspace.Id, mediaId, MediaFileKinds.Image, ct);
+        return jpeg.IsSuccess ? File(jpeg.Value!, RunGraphics.ContentType) : Failure(this, jpeg.Error, jpeg.ErrorCode);
+    }
+
+    private string Caller => HttpContext.Items[ApiCallerKeys.CallerItem] as string ?? "unknown";
+
+    private async Task<(Workspace? Workspace, IActionResult? Refusal)> OperatorAsync(CancellationToken ct)
+    {
+        var workspace = await operators.GetOperatorAsync(ct);
+        return workspace.IsSuccess ? (workspace.Value, null) : (null, Failure(this, workspace.Error, workspace.ErrorCode));
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} saved daily plan {PlanId} for project {ProjectId}.")]
+    private partial void LogPlanSaved(string caller, Guid planId, Guid projectId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked daily plan {PlanId} to write {Day}.")]
+    private partial void LogDayAsked(string caller, Guid planId, DateOnly day);
+}
+
+/// <summary>Which of the operator's projects lists a partner, read only, so a plan names a project that does.</summary>
+public static class DailyPostPlanning
+{
+    /// <summary>The operator's projects whose partners include <paramref name="partnerUrl"/>'s site (www. set aside).</summary>
+    public static async Task<IReadOnlyList<(Guid Id, string Name)>> ProjectsListingAsync(
+        IGccOwnProjectRepository projects, GeekApplication.Models.ContentCreator.GccViewer viewer, string partnerUrl, CancellationToken ct)
+    {
+        var host = DailyPostWriter.HostOf(partnerUrl);
+        var found = new List<(Guid, string)>();
+        foreach (var listed in await projects.ListAsync(viewer, ct))
+        {
+            var project = await projects.GetAsync(listed.Id, viewer, ct);
+            if (project is not null && project.PartnerUrls.Any(u => DailyPostWriter.HostOf(u) == host)) found.Add((listed.Id, listed.Name));
+        }
+
+        return found;
+    }
+
+    /// <summary>Why the project cannot carry a plan for the partner (not the operator's, or not listing it), or null when it can.</summary>
+    public static async Task<string?> PartnerRefusalAsync(
+        IGccOwnProjectRepository projects, GeekApplication.Models.ContentCreator.GccViewer viewer, Guid projectId, string partnerUrl, CancellationToken ct)
+    {
+        var project = await projects.GetAsync(projectId, viewer, ct);
+        if (project is null) return "That project is not one of the operator's.";
+        var host = DailyPostWriter.HostOf(partnerUrl);
+        return project.PartnerUrls.Any(u => DailyPostWriter.HostOf(u) == host)
+            ? null
+            : $"Project '{project.Name}' does not list {partnerUrl} as a partner.";
+    }
+}

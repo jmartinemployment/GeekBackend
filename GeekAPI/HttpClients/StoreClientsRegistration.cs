@@ -29,6 +29,8 @@ public static class StoreClientsRegistration
         services.AddScoped<IAgentRunStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
         services.AddScoped<IAgentRunStepStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
         services.AddScoped<IAgentRunDraftStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
+        services.AddScoped<IDailyDraftStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
+        services.AddScoped<IDailyPostPlanStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
         services.AddScoped<ICtaStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
         services.AddScoped<IProjectMarkStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
 

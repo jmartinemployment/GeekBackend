@@ -72,8 +72,14 @@ public static class PostPlatforms
     public const string MetaAds = "meta_ads";
     public const string GoogleAds = "google_ads";
 
+    /// <summary>
+    /// A Google Business Profile post. Only the daily posts are written for it, each a graphic. No account of this kind can be connected
+    /// yet (Google must approve Business Profile API access first), so its drafts are copied out, never scheduled.
+    /// </summary>
+    public const string GoogleBusiness = "google_business";
+
     /// <summary>Every place a draft may be written for.</summary>
-    public static readonly IReadOnlyList<string> All = [LinkedIn, YouTube, Facebook, Instagram, MetaAds, GoogleAds];
+    public static readonly IReadOnlyList<string> All = [LinkedIn, YouTube, Facebook, Instagram, MetaAds, GoogleAds, GoogleBusiness];
 
     /// <summary>The networks a post goes to: every place but the two ad places.</summary>
     public static readonly IReadOnlyList<string> Posted = [LinkedIn, YouTube, Facebook, Instagram];
@@ -86,6 +92,7 @@ public static class PostPlatforms
     {
         MetaAds => "An ad for Meta is not posted: copy its words and its files into Meta Ads Manager.",
         GoogleAds => "An ad for Google is not posted: copy its words and its files into Google Ads.",
+        GoogleBusiness => "A Google Business Profile post is not posted from here yet: copy its words and its picture into Google Business Profile.",
         _ => null,
     };
 }
@@ -193,7 +200,8 @@ public static class PostTypes
         AuthorityPost => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook,
         ShortScript => platform == PostPlatforms.YouTube,
         ShortVideo => platform is PostPlatforms.YouTube or PostPlatforms.Facebook or PostPlatforms.Instagram,
-        Graphic => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.MetaAds or PostPlatforms.GoogleAds,
+        Graphic => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.MetaAds or PostPlatforms.GoogleAds
+            or PostPlatforms.GoogleBusiness,
         _ => false,
     };
 
