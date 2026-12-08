@@ -10,27 +10,24 @@ namespace GeekBackend.Tests.Social;
 
 /// <summary>
 /// Which crawl of the person's own site a project's pages are found in (Geek-Social-v2 plans/workflow-ready-to-test.md Step 2b): the
-/// newest finished crawl of the same site, not only the one the project was made with.
+/// newest finished crawl of the site's address, whatever started it, not only the one the project was made with.
 /// </summary>
 public class SiteCrawlsTests
 {
-    private const string Owner = "6f1c1a52-6b7a-4d43-9a9a-2a3e8f9c0b11";
+    private static readonly Guid Jeff = Guid.Parse("6f1c1a52-6b7a-4d43-9a9a-2a3e8f9c0b11");
+    private static readonly Guid OldOwner = Guid.Parse("0b3e7f52-1d2c-4e5f-8a9b-0c1d2e3f4a5b");
     private static readonly DateTimeOffset Made = new(2026, 8, 1, 12, 0, 0, TimeSpan.Zero);
 
-    /// <summary>GeekRepository's crawl store: each run by id, and the newest complete run of each slot.</summary>
+    /// <summary>GeekRepository's crawl store: each run by id, and a person's runs, newest first, of any type when none is asked.</summary>
     private sealed class CrawlStore(params GeekCrawlerRunDto[] runs) : HttpMessageHandler
     {
-        public List<string> Asked { get; } = [];
-
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            Asked.Add(request.RequestUri.PathAndQuery);
             var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query);
-            GeekCrawlerRunDto? answer = path.EndsWith("/for-slot", StringComparison.Ordinal)
-                ? runs.Where(r => r.OwnerUserId == query["ownerUserId"] && r.CrawlType == query["crawlType"] && r.SeedKey == query["seedKey"]
-                                  && (query["publishedOnly"] != "true" || r.Status == "complete"))
-                    .OrderByDescending(r => r.CreatedAtUtc).FirstOrDefault()
+            object? answer = path.EndsWith("/runs/for-user", StringComparison.Ordinal)
+                ? runs.Where(r => r.OwnerUserId == query["ownerUserId"] && (query["crawlType"] is not { } type || r.CrawlType == type))
+                    .OrderByDescending(r => r.CreatedAtUtc).ToList()
                 : runs.FirstOrDefault(r => path.EndsWith($"/runs/{r.Id}", StringComparison.Ordinal));
             return Task.FromResult(answer is null
                 ? new HttpResponseMessage(HttpStatusCode.NotFound)
@@ -38,48 +35,61 @@ public class SiteCrawlsTests
         }
     }
 
-    private static GeekCrawlerRunDto Run(DateTimeOffset made, string status = "complete", bool ready = true, string seedKey = "geekatyourspot.com", string type = CrawlTypes.ProjectSite) =>
-        new(Guid.NewGuid(), Owner, type, status, $"[\"https://{seedKey}/\"]", seedKey, null, null, made, made, made.AddHours(1),
-            ContentReadyAt: ready ? made.AddHours(2) : null);
+    private static GeekCrawlerRunDto Run(
+        DateTimeOffset made, string[]? seeds = null, string type = CrawlTypes.ProjectSite, Guid? owner = null, string status = "complete", bool ready = true) =>
+        new(Guid.NewGuid(), (owner ?? Jeff).ToString("D"), type, status, JsonSerializer.Serialize(seeds ?? ["https://geekatyourspot.com/"]), "seed-key",
+            null, null, made, made, made.AddHours(1), ContentReadyAt: ready ? made.AddHours(2) : null);
 
     private static SiteCrawls Over(CrawlStore store) =>
         new(new HttpGeekCrawlerRepository(new HttpClient(store) { BaseAddress = new Uri("https://repository.test/") }, NullLogger<HttpGeekCrawlerRepository>.Instance));
 
     [Fact]
-    public async Task A_projects_pages_are_looked_for_in_the_newest_finished_crawl_of_the_same_site()
+    public async Task The_newest_finished_crawl_of_the_sites_address_is_read_whatever_started_it()
     {
         var projects = Run(Made);
-        var newer = Run(Made.AddDays(120));
-        var store = new CrawlStore(projects, newer, Run(Made.AddDays(130), seedKey: "partner.example"), Run(Made.AddDays(140), type: CrawlTypes.Partner));
+        // This morning's crawl from Geek-Crawler, filed as a partner crawl and started from a page of the site with www.
+        var thisMorning = Run(Made.AddDays(129), ["https://www.geekatyourspot.com/tools/"], CrawlTypes.Partner);
+        var store = new CrawlStore(projects, Run(Made.AddDays(60)), thisMorning);
 
-        Assert.Equal(new SiteCrawl(newer.Id, newer.CreatedAtUtc), await Over(store).NewestAsync(projects.Id, default));
-    }
-
-    [Theory]
-    [InlineData("running", true)]
-    [InlineData("complete", false)]
-    public async Task A_newer_crawl_still_running_or_whose_content_is_not_ready_is_passed_over_for_the_projects_own(string status, bool ready)
-    {
-        var projects = Run(Made);
-        var store = new CrawlStore(projects, Run(Made.AddDays(120), status, ready));
-
-        Assert.Equal(new SiteCrawl(projects.Id, projects.CreatedAtUtc), await Over(store).NewestAsync(projects.Id, default));
+        Assert.Equal(new SiteCrawl(thisMorning.Id, thisMorning.CreatedAtUtc), await Over(store).NewestAsync(projects.Id, Jeff, default));
     }
 
     [Fact]
-    public async Task A_crawl_that_is_not_of_the_operators_own_site_is_read_as_it_is()
+    public async Task A_crawl_of_another_site_or_of_several_sites_or_not_finished_is_passed_over()
     {
-        var partner = Run(Made, type: CrawlTypes.Partner);
-        var store = new CrawlStore(partner, Run(Made.AddDays(120), type: CrawlTypes.Partner));
+        var projects = Run(Made);
+        var store = new CrawlStore(
+            projects,
+            Run(Made.AddDays(10), ["https://cometly.com/"], CrawlTypes.Partner),
+            Run(Made.AddDays(20), ["https://geekatyourspot.com/", "https://cometly.com/"], CrawlTypes.Competitors),
+            Run(Made.AddDays(30), status: "running"),
+            Run(Made.AddDays(40), ready: false));
 
-        Assert.Equal(new SiteCrawl(partner.Id, partner.CreatedAtUtc), await Over(store).NewestAsync(partner.Id, default));
-        Assert.DoesNotContain(store.Asked, asked => asked.Contains("for-slot", StringComparison.Ordinal));
+        Assert.Equal(new SiteCrawl(projects.Id, projects.CreatedAtUtc), await Over(store).NewestAsync(projects.Id, Jeff, default));
+    }
+
+    [Fact]
+    public async Task A_project_whose_crawl_another_account_ran_reads_the_viewers_own_newer_crawl_of_the_site()
+    {
+        var projects = Run(Made, owner: OldOwner);
+        var mine = Run(Made.AddDays(129), owner: Jeff);
+        var store = new CrawlStore(projects, mine, Run(Made.AddDays(130), ["https://elsewhere.example/"], owner: Jeff));
+
+        Assert.Equal(new SiteCrawl(mine.Id, mine.CreatedAtUtc), await Over(store).NewestAsync(projects.Id, Jeff, default));
     }
 
     [Fact]
     public async Task A_crawl_the_store_does_not_have_is_answered_as_the_projects_own_with_no_date()
     {
         var gone = Guid.NewGuid();
-        Assert.Equal(new SiteCrawl(gone, null), await Over(new CrawlStore()).NewestAsync(gone, default));
+        Assert.Equal(new SiteCrawl(gone, null), await Over(new CrawlStore()).NewestAsync(gone, Jeff, default));
     }
+
+    [Theory]
+    [InlineData("[\"https://www.geekatyourspot.com/\",\"https://geekatyourspot.com/tools\"]", "geekatyourspot.com")]
+    [InlineData("[\"not an address\"]", "")]
+    [InlineData("{}", "")]
+    [InlineData(null, "")]
+    public void A_crawls_hosts_are_read_from_its_seeds_without_www(string? seeds, string hosts) =>
+        Assert.Equal(hosts, string.Join(",", SiteCrawls.HostsOf(seeds).Order()));
 }

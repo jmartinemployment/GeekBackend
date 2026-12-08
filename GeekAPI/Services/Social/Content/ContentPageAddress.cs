@@ -53,7 +53,7 @@ public sealed class ContentPageAddress(
                 return Result<string?>.Failure("That page is not one of this project's pages.", SocialFailureCodes.NotFound);
             if (project.ProjectSiteRunId is not Guid projectRun)
                 return Result<string?>.Success(null);
-            var siteRun = (await crawls.NewestAsync(projectRun, ct).ConfigureAwait(false)).RunId;
+            var siteRun = (await crawls.NewestAsync(projectRun, viewer.UserId, ct).ConfigureAwait(false)).RunId;
 
             var written = (await projects.ListVersionsAsync(pageId, ct).ConfigureAwait(false)).FirstOrDefault();
             var (source, unusable) = GccRepurpose.SourceOf(page, written?.BodyDocumentJson);
@@ -82,7 +82,7 @@ public sealed class ContentPageAddress(
             if (viewer.UserId == Guid.Empty
                 || await own.GetAsync(projectId, viewer, ct).ConfigureAwait(false) is not { ProjectSiteRunId: Guid projectRun })
                 return null;
-            return (await crawls.NewestAsync(projectRun, ct).ConfigureAwait(false)).MadeAt;
+            return (await crawls.NewestAsync(projectRun, viewer.UserId, ct).ConfigureAwait(false)).MadeAt;
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
         {
