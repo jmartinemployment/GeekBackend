@@ -160,11 +160,7 @@ public sealed class WorkspaceController(
         var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
         if (refusal is not null) return refusal;
 
-        var file = await files.ReadAsync(workspace!.Id, request!.MediaId, MediaFileKinds.Image, ct);
-        if (!file.IsSuccess) return Failure(this, $"The logo's file could not be read from the media server: {file.Error}", file.ErrorCode);
-        if (WorkspaceLogoLimits.FileProblem(request.ContentType, file.Value!) is { } wrong) return Failure(this, wrong, StoreFailureCodes.InvalidRequest);
-
-        var chosen = await logos.ChooseLogoAsync(workspace.Id, colour, request, ct);
+        var chosen = await WorkspaceLogoChoice.ChooseAsync(workspace!.Id, colour, request, logos, files, ct);
         return chosen.IsSuccess ? Ok(chosen.Value) : Failure(this, chosen.Error, chosen.ErrorCode);
     }
 
