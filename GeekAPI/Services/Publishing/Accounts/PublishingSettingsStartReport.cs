@@ -29,6 +29,14 @@ public sealed class PublishingSettingsStartReport(PublishingPlatformSettings set
             settings.MetaLoginConfigId is not null, settings.LinkedInPages.Missing() is null, settings.LinkedInProfile.Missing() is null,
             settings.YouTube.Missing() is null);
 
+        // The addresses are not secret, and each must equal, character for character, one registered with the platform's app.
+        if (settings.Configured)
+        {
+            logger.LogInformation(
+                "Connected accounts return to these addresses, registered with each platform's app by the first GeekSocial app: {Callbacks}.",
+                string.Join("; ", PublishingPlatformSettings.CallbackOf.Select(pair => $"{pair.Key} {settings.RedirectFor(pair.Key).AbsoluteUri}")));
+        }
+
         foreach (var legacy in settings.LegacyVariables)
         {
             // The new name's old name, for GeekSocial's name: it is read only when neither of those is set.

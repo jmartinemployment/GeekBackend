@@ -27,6 +27,12 @@ public sealed record ConnectOutcome(
     DateTimeOffset? ChoiceExpiresAt,
     IReadOnlyList<string> Notices);
 
+/// <summary>
+/// A sign-in finished at a callback page (<see cref="PublishingPlatformSettings.CallbackOf"/>): the platform its signed state was started
+/// for, which the web app keeps for the choice, and what the sign-in came to.
+/// </summary>
+public sealed record CallbackOutcome(string Platform, ConnectOutcome Outcome);
+
 /// <summary>A held choice as the person sees it: the platform, the accounts offered (never their tokens), and when it lapses.</summary>
 public sealed record ConnectChoiceOffer(Guid ChoiceId, string Platform, DateTimeOffset ExpiresAt, IReadOnlyList<ConnectChoiceView> Accounts);
 
@@ -144,6 +150,46 @@ public sealed class AccountConnectService(
 
         logger.LogInformation("A {Platform} login offered {Count} accounts to choose from.", platform, offers.Count);
         return Result<ConnectOutcome>.Success(new ConnectOutcome([], Views(offers), held.Value!.Id, held.Value.ExpiresAt, notices));
+    }
+
+    /// <summary>
+    /// Finishes a sign-in that returned to the web app's callback page <paramref name="callback"/> (<see cref="PublishingPlatformSettings.CallbackOf"/>).
+    /// The platform is read from the state GeekAPI signed at the start (<see cref="ConnectStateSigner.PlatformOf"/>), so Meta's one
+    /// callback finishes a Facebook or an Instagram connect as it was started, and it must be a platform that returns to this callback:
+    /// a state started for another platform is refused and nothing is exchanged. Then <see cref="CompleteAsync"/> reads the same state
+    /// again, with every check, and the code is exchanged with the address the sign-in was sent to.
+    /// </summary>
+    public async Task<Result<CallbackOutcome>> CompleteAtCallbackAsync(
+        Guid workspaceId, string? callback, string? code, string? state, CancellationToken ct)
+    {
+        if (!settings.Configured)
+            return Result<CallbackOutcome>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        if (callback is null || !PublishingPlatformSettings.Callbacks.Contains(callback, StringComparer.Ordinal))
+        {
+            return Result<CallbackOutcome>.Failure(
+                $"Geek-Social-v2's sign-ins return to the {string.Join(", ", PublishingPlatformSettings.Callbacks)} callbacks, not \"{callback}\".",
+                StoreFailureCodes.InvalidRequest);
+        }
+
+        var platform = states.PlatformOf(state, workspaceId);
+        if (!platform.IsSuccess)
+        {
+            logger.LogWarning("A connect returning to the {Callback} callback was refused at its state: {Code}.", callback, platform.ErrorCode);
+            return Result<CallbackOutcome>.Failure(platform.Error!, platform.ErrorCode!);
+        }
+
+        var started = platform.Value!;
+        if (!string.Equals(PublishingPlatformSettings.CallbackOf.GetValueOrDefault(started), callback, StringComparison.Ordinal))
+        {
+            logger.LogWarning("A {Platform} connect came back to the {Callback} callback, which is not its own, and was refused.", started, callback);
+            return Result<CallbackOutcome>.Failure(
+                $"This connection was started for {started}, which does not return to this address. Start it again.", StoreFailureCodes.InvalidRequest);
+        }
+
+        var completed = await CompleteAsync(workspaceId, started, code, state, ct).ConfigureAwait(false);
+        return completed.IsSuccess
+            ? Result<CallbackOutcome>.Success(new CallbackOutcome(started, completed.Value!))
+            : Result<CallbackOutcome>.Failure(completed.Error!, completed.ErrorCode!);
     }
 
     /// <summary>

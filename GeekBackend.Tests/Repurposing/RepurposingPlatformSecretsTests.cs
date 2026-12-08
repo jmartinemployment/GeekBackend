@@ -44,9 +44,39 @@ public sealed class RepurposingPlatformSecretsTests
 
         Assert.True(settings.Configured);
         Assert.Equal("a", Assert.Single(settings.EncryptionKeys).Id);
-        Assert.Equal($"{AppUrl}/accounts/callback/youtube", settings.RedirectFor(SocialAccountPlatforms.YouTube).AbsoluteUri);
-        Assert.Equal($"{AppUrl}/accounts/callback/linkedin_organization", settings.RedirectFor(SocialAccountPlatforms.LinkedInOrganization).AbsoluteUri);
+        Assert.Equal($"{AppUrl}/connect/youtube/callback", settings.RedirectFor(SocialAccountPlatforms.YouTube).AbsoluteUri);
+        Assert.Equal($"{AppUrl}/connect/linkedin/callback", settings.RedirectFor(SocialAccountPlatforms.LinkedInOrganization).AbsoluteUri);
         Assert.Null(settings.MetaMissing());
+    }
+
+    /// <summary>
+    /// The redirect addresses the first GeekSocial app registered with each platform's app (its src/lib/social/connect.ts and
+    /// GeekBackend/docs/GEEK-SOCIAL-API.md), which stay registered as they are: Geek-Social-v2 must send exactly these.
+    /// </summary>
+    [Theory]
+    [InlineData(SocialAccountPlatforms.Facebook, "https://geek-social.geekatyourspot.com/connect/meta/callback")]
+    [InlineData(SocialAccountPlatforms.Instagram, "https://geek-social.geekatyourspot.com/connect/meta/callback")]
+    [InlineData(SocialAccountPlatforms.LinkedInOrganization, "https://geek-social.geekatyourspot.com/connect/linkedin/callback")]
+    [InlineData(SocialAccountPlatforms.LinkedInMember, "https://geek-social.geekatyourspot.com/connect/linkedin-profile/callback")]
+    [InlineData(SocialAccountPlatforms.YouTube, "https://geek-social.geekatyourspot.com/connect/youtube/callback")]
+    public void Each_platform_returns_to_the_address_the_first_GeekSocial_app_registered(string platform, string registered)
+    {
+        foreach (var appUrl in new[] { "https://geek-social.geekatyourspot.com", "https://geek-social.geekatyourspot.com/" })
+        {
+            var settings = PublishingPlatformSettings.From(Env([.. Everything(), (PublishingPlatformSettings.AppUrlVariable, appUrl)]));
+            Assert.Equal(registered, settings.RedirectFor(platform).AbsoluteUri);
+        }
+    }
+
+    [Fact]
+    public void Every_platform_Geek_Social_v2_connects_has_a_callback_and_Facebook_and_Instagram_share_Metas()
+    {
+        Assert.Equal(SocialAccountPlatforms.All.Order(StringComparer.Ordinal), PublishingPlatformSettings.CallbackOf.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["linkedin", "linkedin-profile", "meta", "youtube"], PublishingPlatformSettings.Callbacks.Order(StringComparer.Ordinal));
+        Assert.Equal(
+            [SocialAccountPlatforms.Facebook, SocialAccountPlatforms.Instagram],
+            PublishingPlatformSettings.CallbackOf.Where(pair => pair.Value == "meta").Select(pair => pair.Key).Order(StringComparer.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => Configured().RedirectFor("myspace"));
     }
 
     [Theory]
@@ -78,7 +108,7 @@ public sealed class RepurposingPlatformSecretsTests
     {
         var settings = PublishingPlatformSettings.From(Env([.. Everything(), (PublishingPlatformSettings.AppUrlVariable, "http://localhost:3008")]));
 
-        Assert.Equal("http://localhost:3008/accounts/callback/facebook", settings.RedirectFor(SocialAccountPlatforms.Facebook).AbsoluteUri);
+        Assert.Equal("http://localhost:3008/connect/meta/callback", settings.RedirectFor(SocialAccountPlatforms.Facebook).AbsoluteUri);
     }
 
     [Theory]
@@ -212,6 +242,10 @@ public sealed class RepurposingPlatformSecretsTests
             && line.Text.Contains("token keys loaded True (1)", StringComparison.Ordinal)
             && line.Text.Contains("LinkedIn profile app set False", StringComparison.Ordinal));
         Assert.Contains(lines, line => line.Level == LogLevel.Warning && line.Text.Contains("REPURPOSING_STATE_KEY", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.Level == LogLevel.Information
+            && line.Text.Contains($"facebook {AppUrl}/connect/meta/callback", StringComparison.Ordinal)
+            && line.Text.Contains($"instagram {AppUrl}/connect/meta/callback", StringComparison.Ordinal)
+            && line.Text.Contains($"linkedin_member {AppUrl}/connect/linkedin-profile/callback", StringComparison.Ordinal));
         foreach (var secret in new[] { Convert.ToBase64String(KeyA), Convert.ToBase64String(KeyB), Convert.ToBase64String(StateKey), MetaSecret, LinkedInSecret, GoogleSecret, MetaConfig })
             Assert.DoesNotContain(lines, line => line.Text.Contains(secret, StringComparison.Ordinal));
     }
@@ -530,6 +564,48 @@ public sealed class RepurposingPlatformSecretsTests
 
         Assert.Equal(StoreFailureCodes.NotConfigured, signer.Issue(Workspace, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
         Assert.Equal(StoreFailureCodes.NotConfigured, signer.Open("x.y", Workspace, SocialAccountPlatforms.YouTube, pkce: true).ErrorCode);
+        Assert.Equal(StoreFailureCodes.NotConfigured, signer.PlatformOf("x.y", Workspace).ErrorCode);
+    }
+
+    // ----- The platform a state was started for, for Meta's one callback -----
+
+    [Theory]
+    [InlineData(SocialAccountPlatforms.Facebook)]
+    [InlineData(SocialAccountPlatforms.Instagram)]
+    public void A_states_platform_is_read_back_for_its_own_workspace(string platform)
+    {
+        var clock = new Clock(Now);
+        var issued = Signer(clock).Issue(Workspace, platform, pkce: false).Value!.State;
+
+        var read = Signer(clock).PlatformOf(issued, Workspace);
+
+        Assert.True(read.IsSuccess, read.Error);
+        Assert.Equal(platform, read.Value);
+    }
+
+    [Fact]
+    public void A_states_platform_is_not_read_from_an_altered_expired_or_other_workspaces_state()
+    {
+        var clock = new Clock(Now);
+        var issued = Signer(clock).Issue(Workspace, SocialAccountPlatforms.Facebook, pkce: false).Value!.State;
+        // The platform written in the clear and the signature left as it was: the browser cannot turn a Facebook connect into Instagram's.
+        var body = Encoding.UTF8.GetString(Base64Url.DecodeFromChars(issued.Split('.')[0]))
+            .Replace($"\"{SocialAccountPlatforms.Facebook}\"", $"\"{SocialAccountPlatforms.Instagram}\"", StringComparison.Ordinal);
+        var forged = $"{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(body))}.{issued.Split('.')[1]}";
+
+        foreach (var state in new[] { forged, issued + "x", "nonsense", "", null, issued.Split('.')[0] })
+        {
+            var read = Signer(clock).PlatformOf(state, Workspace);
+            Assert.Equal(StoreFailureCodes.InvalidRequest, read.ErrorCode);
+            Assert.Contains("not one GeekAPI started", read.Error, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(StoreFailureCodes.Forbidden, Signer(clock).PlatformOf(issued, OtherWorkspace).ErrorCode);
+
+        clock.Now = Now + ConnectStateSigner.Lifetime + TimeSpan.FromSeconds(1);
+        var expired = Signer(clock).PlatformOf(issued, Workspace);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, expired.ErrorCode);
+        Assert.Contains("expired", expired.Error, StringComparison.Ordinal);
     }
 
     // ----- The sealed choice -----

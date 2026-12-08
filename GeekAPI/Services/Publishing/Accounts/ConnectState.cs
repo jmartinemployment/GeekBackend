@@ -18,7 +18,8 @@ public sealed record IssuedConnectState(string State, string? CodeChallenge);
 /// The connect state, copied from GeekSocial's <c>SocialConnectService</c> and changed where it could not serve: it is signed with
 /// HMAC-SHA256 under a key derived from <c>PUBLISHING_STATE_KEY</c>, not with Data Protection's default keys, so a connect started
 /// before a restart, or on the other instance during a deploy, still completes. It carries the workspace, the platform, a nonce, when it
-/// was issued and when it expires (<see cref="Lifetime"/>), as <c>base64url(payload).base64url(mac)</c>.
+/// was issued and when it expires (<see cref="Lifetime"/>), as <c>base64url(payload).base64url(mac)</c>. The platform in it is what tells
+/// a callback that several platforms return to which one is finishing (<see cref="PlatformOf"/>), read only once the state is verified.
 /// <para>
 /// The PKCE verifier is carried without being written into the state: it is an HMAC of the state's nonce under a second derived key,
 /// so GeekAPI alone can work it out again at completion, while the state itself goes through the browser and the platform's redirect
@@ -68,13 +69,47 @@ public sealed class ConnectStateSigner
     /// </summary>
     public Result<string?> Open(string? state, Guid workspaceId, string platform, bool pkce)
     {
+        var read = Read(state, workspaceId);
+        if (!read.IsSuccess)
+            return Result<string?>.Failure(read.Error!, read.ErrorCode!);
+
+        var payload = read.Value!;
+        if (!string.Equals(payload.Platform, platform, StringComparison.Ordinal))
+        {
+            return Result<string?>.Failure(
+                $"This connection was started for {payload.Platform}, not {platform}. Start it again.", StoreFailureCodes.InvalidRequest);
+        }
+
+        return Result<string?>.Success(pkce ? VerifierOf(payload.Nonce) : null);
+    }
+
+    /// <summary>
+    /// The platform a state handed back for <paramref name="workspaceId"/> was started for, for a callback that more than one platform
+    /// returns to (Meta's, for Facebook and Instagram). It is answered only from a state that passes every check <see cref="Open"/> makes
+    /// before the platform: one GeekAPI signed and nobody altered, within its lifetime, started from this workspace. The platform is
+    /// therefore GeekAPI's own word, never the browser's; <see cref="Open"/> then reads the same state again for that platform.
+    /// </summary>
+    public Result<string> PlatformOf(string? state, Guid workspaceId)
+    {
+        var read = Read(state, workspaceId);
+        return read.IsSuccess
+            ? Result<string>.Success(read.Value!.Platform)
+            : Result<string>.Failure(read.Error!, read.ErrorCode!);
+    }
+
+    /// <summary>
+    /// A state's payload, once it is known to be GeekAPI's, unaltered, within its lifetime and started from
+    /// <paramref name="workspaceId"/>. Refused otherwise, with the reason.
+    /// </summary>
+    private Result<StatePayload> Read(string? state, Guid workspaceId)
+    {
         if (_macKey is null || _pkceKey is null)
-            return Result<string?>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+            return Result<StatePayload>.Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
 
         const string Altered = "This connection link is not one GeekAPI started, or it was altered. Start the connection again.";
         var dot = state?.IndexOf('.', StringComparison.Ordinal) ?? -1;
         if (dot <= 0 || dot == state!.Length - 1)
-            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
+            return Result<StatePayload>.Failure(Altered, StoreFailureCodes.InvalidRequest);
 
         var body = state[..dot];
         byte[] mac;
@@ -84,11 +119,11 @@ public sealed class ConnectStateSigner
         }
         catch (FormatException)
         {
-            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
+            return Result<StatePayload>.Failure(Altered, StoreFailureCodes.InvalidRequest);
         }
 
         if (!CryptographicOperations.FixedTimeEquals(mac, HMACSHA256.HashData(_macKey, Encoding.ASCII.GetBytes(body))))
-            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
+            return Result<StatePayload>.Failure(Altered, StoreFailureCodes.InvalidRequest);
 
         StatePayload? payload;
         try
@@ -98,36 +133,30 @@ public sealed class ConnectStateSigner
         catch (Exception ex) when (ex is FormatException or JsonException)
         {
             // Signed by this key and still unreadable: a state written by code that no longer matches this reader.
-            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
+            return Result<StatePayload>.Failure(Altered, StoreFailureCodes.InvalidRequest);
         }
 
         if (payload is null || payload.WorkspaceId == Guid.Empty || string.IsNullOrWhiteSpace(payload.Platform) || string.IsNullOrWhiteSpace(payload.Nonce))
-            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
+            return Result<StatePayload>.Failure(Altered, StoreFailureCodes.InvalidRequest);
 
         var now = _clock.GetUtcNow().UtcTicks;
         if (payload.IssuedTicks > now + Skew.Ticks)
-            return Result<string?>.Failure(Altered, StoreFailureCodes.InvalidRequest);
+            return Result<StatePayload>.Failure(Altered, StoreFailureCodes.InvalidRequest);
         if (now > payload.ExpiresTicks)
         {
-            return Result<string?>.Failure(
+            return Result<StatePayload>.Failure(
                 $"This connection link expired: a connection is finished within {Lifetime.TotalMinutes:0} minutes of starting it. Start it again.",
                 StoreFailureCodes.InvalidRequest);
         }
 
         if (payload.WorkspaceId != workspaceId)
         {
-            return Result<string?>.Failure(
+            return Result<StatePayload>.Failure(
                 "This connection was started from another workspace, so it cannot finish in yours. Start it again from yours.",
                 StoreFailureCodes.Forbidden);
         }
 
-        if (!string.Equals(payload.Platform, platform, StringComparison.Ordinal))
-        {
-            return Result<string?>.Failure(
-                $"This connection was started for {payload.Platform}, not {platform}. Start it again.", StoreFailureCodes.InvalidRequest);
-        }
-
-        return Result<string?>.Success(pkce ? VerifierOf(payload.Nonce) : null);
+        return Result<StatePayload>.Success(payload);
     }
 
     /// <summary>The PKCE verifier for a state's nonce: 43 characters of base64url (RFC 7636 asks for 43 to 128 unreserved characters).</summary>

@@ -24,7 +24,7 @@ public sealed class RepurposingConnectorsTests
 
     // ----- YouTube -----
 
-    private static readonly Uri YouTubeRedirect = new($"{AppUrl}/accounts/callback/youtube");
+    private static readonly Uri YouTubeRedirect = new($"{AppUrl}/connect/youtube/callback");
 
     private const string Granted =
         """{"access_token":"PRIVATE-YT-ACCESS","expires_in":3600,"token_type":"Bearer","scope":"https://www.googleapis.com/auth/youtube.force-ssl","refresh_token":"PRIVATE-YT-REFRESH"}""";
@@ -199,7 +199,7 @@ public sealed class RepurposingConnectorsTests
 
     // ----- LinkedIn Pages and profile -----
 
-    private static readonly Uri PagesRedirect = new($"{AppUrl}/accounts/callback/linkedin_organization");
+    private static readonly Uri PagesRedirect = new($"{AppUrl}/connect/linkedin/callback");
 
     private const string PagesToken =
         """{"access_token":"PRIVATE-LI-TOKEN","expires_in":5184000,"refresh_token":"PRIVATE-LI-REFRESH","refresh_token_expires_in":31536000,"scope":"rw_organization_admin,w_organization_social"}""";
@@ -243,7 +243,7 @@ public sealed class RepurposingConnectorsTests
     [Fact]
     public void The_profile_sign_in_asks_who_the_person_is_and_for_posting_and_nothing_else()
     {
-        var address = Profile(Recorder.Never()).AuthorizationUrl("STATE1", new Uri($"{AppUrl}/accounts/callback/linkedin_member"), null).Value!.AbsoluteUri;
+        var address = Profile(Recorder.Never()).AuthorizationUrl("STATE1", new Uri($"{AppUrl}/connect/linkedin-profile/callback"), null).Value!.AbsoluteUri;
 
         Assert.Contains("scope=openid%20profile%20w_member_social", address, StringComparison.Ordinal);
         Assert.Contains($"client_id={LinkedInMemberId}", address, StringComparison.Ordinal);
@@ -302,7 +302,7 @@ public sealed class RepurposingConnectorsTests
     public async Task The_profile_is_one_offer_with_its_id_name_token_and_refresh_token()
     {
         var exchanged = await Profile(LinkedIn(token: """{"access_token":"PRIVATE-LI-TOKEN","expires_in":5184000,"refresh_token":"PRIVATE-LI-REFRESH","scope":"openid,profile,w_member_social"}"""))
-            .ExchangeAsync("CODE1", new Uri($"{AppUrl}/accounts/callback/linkedin_member"), null, default);
+            .ExchangeAsync("CODE1", new Uri($"{AppUrl}/connect/linkedin-profile/callback"), null, default);
 
         Assert.True(exchanged.IsSuccess, exchanged.Error);
         var offer = Assert.Single(exchanged.Value!.Offers);
@@ -420,7 +420,7 @@ public sealed class RepurposingConnectorsTests
 
     // ----- Meta -----
 
-    private static readonly Uri FacebookRedirect = new($"{AppUrl}/accounts/callback/facebook");
+    private static readonly Uri FacebookRedirect = new($"{AppUrl}/connect/meta/callback");
 
     private static string Permissions(params string[] granted) =>
         $$$"""{"data":[{{{string.Join(",", granted.Select(p => $$"""{"permission":"{{p}}","status":"granted"}"""))}}},{"permission":"public_profile","status":"declined"}]}""";
@@ -550,7 +550,7 @@ public sealed class RepurposingConnectorsTests
             ? """{"instagram_business_account":{"id":"IG1","username":"geekatyourspot"},"id":"PAGE1"}"""
             : """{"id":"PAGE2"}"""));
 
-        var exchanged = await MetaFor(SocialAccountPlatforms.Instagram, meta).ExchangeAsync("CODE1", new Uri($"{AppUrl}/accounts/callback/instagram"), null, default);
+        var exchanged = await MetaFor(SocialAccountPlatforms.Instagram, meta).ExchangeAsync("CODE1", new Uri($"{AppUrl}/connect/meta/callback"), null, default);
 
         Assert.True(exchanged.IsSuccess, exchanged.Error);
         var offer = Assert.Single(exchanged.Value!.Offers);
@@ -565,7 +565,7 @@ public sealed class RepurposingConnectorsTests
     public async Task Instagram_with_no_Page_linking_an_account_connects_nothing_and_says_why()
     {
         var exchanged = await MetaFor(SocialAccountPlatforms.Instagram, Meta(page: _ => Json(HttpStatusCode.OK, """{"id":"PAGE1"}""")))
-            .ExchangeAsync("CODE1", new Uri($"{AppUrl}/accounts/callback/instagram"), null, default);
+            .ExchangeAsync("CODE1", new Uri($"{AppUrl}/connect/meta/callback"), null, default);
 
         Assert.Equal(SocialFailureCodes.InvalidRequest, exchanged.ErrorCode);
         Assert.Contains("no linked Instagram professional account", exchanged.Error, StringComparison.Ordinal);

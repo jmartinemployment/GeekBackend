@@ -102,6 +102,7 @@ public sealed class RepurposingAccountsRoutesTests
         public ChoiceStore Choices { get; }
         public Platform YouTube { get; } = new(SocialAccountPlatforms.YouTube, pkce: true);
         public Platform Facebook { get; } = new(SocialAccountPlatforms.Facebook);
+        public Platform Instagram { get; } = new(SocialAccountPlatforms.Instagram);
         public Platform LinkedIn { get; } = new(SocialAccountPlatforms.LinkedInOrganization);
         public bool WorkspaceExists { get; init; } = true;
         public bool Demo { get; init; }
@@ -117,7 +118,7 @@ public sealed class RepurposingAccountsRoutesTests
 
         public AccountConnectService Service() => new(
             Settings,
-            new PlatformConnectors([YouTube, Facebook, LinkedIn], [], [YouTube]),
+            new PlatformConnectors([YouTube, Facebook, Instagram, LinkedIn], [], [YouTube]),
             new ConnectStateSigner(Settings, Clock),
             new ConnectChoiceSealer(Settings, Clock),
             Protector,
@@ -194,6 +195,7 @@ public sealed class RepurposingAccountsRoutesTests
             () => routes.List(default),
             () => routes.Start(SocialAccountPlatforms.YouTube, default),
             () => routes.Complete(SocialAccountPlatforms.YouTube, new("CODE", "STATE"), default),
+            () => routes.CompleteAtCallback("meta", new("CODE", "STATE"), default),
             () => routes.Choose(SocialAccountPlatforms.YouTube, new(Guid.NewGuid(), ["UC1"]), default),
             () => routes.Choice(Guid.NewGuid(), default),
             () => routes.Disconnect(Guid.NewGuid(), default),
@@ -249,7 +251,7 @@ public sealed class RepurposingAccountsRoutesTests
         var (_, view) = await rig.Ok<PublishingAccountsController.StartView>(rig.Routes().Start(SocialAccountPlatforms.YouTube, default));
 
         Assert.StartsWith("https://platform.test/auth?state=", view.AuthorizationUrl, StringComparison.Ordinal);
-        Assert.Contains(Uri.EscapeDataString($"{AppUrl}/accounts/callback/youtube"), view.AuthorizationUrl, StringComparison.Ordinal);
+        Assert.Contains(Uri.EscapeDataString($"{AppUrl}/connect/youtube/callback"), view.AuthorizationUrl, StringComparison.Ordinal);
         Assert.Matches("challenge=[A-Za-z0-9_-]{43}$", view.AuthorizationUrl);
     }
 
@@ -270,7 +272,7 @@ public sealed class RepurposingAccountsRoutesTests
 
         var exchange = Assert.Single(rig.YouTube.Exchanges);
         Assert.Equal("CODE1", exchange.Code);
-        Assert.Equal($"{AppUrl}/accounts/callback/youtube", exchange.Redirect.AbsoluteUri);
+        Assert.Equal($"{AppUrl}/connect/youtube/callback", exchange.Redirect.AbsoluteUri);
         Assert.NotNull(exchange.Verifier);
 
         var row = Assert.Single(rig.Store.Rows);
@@ -430,6 +432,108 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Empty(rig.LinkedIn.Exchanges);
     }
 
+    // ----- The callbacks the first GeekSocial app registered -----
+
+    [Theory]
+    [InlineData(SocialAccountPlatforms.Facebook)]
+    [InlineData(SocialAccountPlatforms.Instagram)]
+    public async Task Metas_one_callback_finishes_a_Facebook_or_an_Instagram_connect_as_it_was_started(string platform)
+    {
+        var rig = new Rig();
+        var (started, other) = platform == SocialAccountPlatforms.Facebook ? (rig.Facebook, rig.Instagram) : (rig.Instagram, rig.Facebook);
+        started.Exchange = () => Result<ConnectOffers>.Success(new([Offer(platform, "ACCOUNT1", "Geek @ Your Spot")], []));
+
+        var (_, view) = await rig.Ok<PublishingAccountsController.StartView>(rig.Routes().Start(platform, default));
+        Assert.Contains($"redirect_uri={Uri.EscapeDataString($"{AppUrl}/connect/meta/callback")}&", view.AuthorizationUrl, StringComparison.Ordinal);
+        var state = await rig.StartAsync(platform);
+
+        var (_, answer) = await rig.Ok<CallbackOutcome>(rig.Routes().CompleteAtCallback("meta", new("CODE1", state), default));
+
+        Assert.Equal(platform, answer.Platform);
+        Assert.Equal((platform, "ACCOUNT1"), (Assert.Single(answer.Outcome.Connected).Platform, answer.Outcome.Connected[0].PlatformAccountId));
+        var exchange = Assert.Single(started.Exchanges);
+        Assert.Equal("CODE1", exchange.Code);
+        Assert.Equal($"{AppUrl}/connect/meta/callback", exchange.Redirect.AbsoluteUri);
+        Assert.Empty(other.Exchanges);
+        Assert.Equal(platform, Assert.Single(rig.Store.Rows).Platform);
+    }
+
+    [Fact]
+    public async Task A_Facebook_login_with_several_Pages_at_Metas_callback_is_held_for_Facebook_and_chosen_there()
+    {
+        var rig = new Rig();
+        rig.Facebook.Exchange = () => Result<ConnectOffers>.Success(new(
+            [Offer(SocialAccountPlatforms.Facebook, "PAGE1", "One"), Offer(SocialAccountPlatforms.Facebook, "PAGE2", "Two")], []));
+        var state = await rig.StartAsync(SocialAccountPlatforms.Facebook);
+
+        var (_, answer) = await rig.Ok<CallbackOutcome>(rig.Routes().CompleteAtCallback("meta", new("CODE1", state), default));
+
+        Assert.Equal(SocialAccountPlatforms.Facebook, answer.Platform);
+        Assert.Empty(answer.Outcome.Connected);
+        Assert.Equal(SocialAccountPlatforms.Facebook, Assert.Single(rig.Choices.Rows).Platform);
+        var (_, chosen) = await rig.Ok<ConnectOutcome>(rig.Routes().Choose(answer.Platform, new(answer.Outcome.ChoiceId, ["PAGE2"]), default));
+        Assert.Equal("PAGE2", Assert.Single(chosen.Connected).PlatformAccountId);
+    }
+
+    [Theory]
+    [InlineData(SocialAccountPlatforms.LinkedInOrganization, "linkedin")]
+    [InlineData(SocialAccountPlatforms.YouTube, "youtube")]
+    public async Task Each_other_platform_finishes_at_its_own_callback_with_the_address_its_sign_in_was_sent(string platform, string callback)
+    {
+        var rig = new Rig();
+        var connector = platform == SocialAccountPlatforms.YouTube ? rig.YouTube : rig.LinkedIn;
+        connector.Exchange = () => Result<ConnectOffers>.Success(new([Offer(platform, "ACCOUNT1", "Geek @ Your Spot")], []));
+        var (_, view) = await rig.Ok<PublishingAccountsController.StartView>(rig.Routes().Start(platform, default));
+        var query = new Uri(view.AuthorizationUrl).Query.TrimStart('?').Split('&').Select(p => p.Split('=')).ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]));
+
+        var (_, answer) = await rig.Ok<CallbackOutcome>(rig.Routes().CompleteAtCallback(callback, new("CODE1", query["state"]), default));
+
+        Assert.Equal(platform, answer.Platform);
+        Assert.Equal($"{AppUrl}/connect/{callback}/callback", query["redirect_uri"]);
+        var exchange = Assert.Single(connector.Exchanges);
+        Assert.Equal(query["redirect_uri"], exchange.Redirect.AbsoluteUri);
+        if (connector.UsesPkce)
+            Assert.Equal(query["challenge"], ConnectStateSigner.ChallengeOf(exchange.Verifier!));
+    }
+
+    [Fact]
+    public async Task A_callback_finishes_only_a_platform_that_returns_to_it_from_a_state_GeekAPI_signed_for_this_workspace()
+    {
+        var rig = new Rig();
+        var linkedIn = await rig.StartAsync(SocialAccountPlatforms.LinkedInOrganization);
+        var facebook = await rig.StartAsync(SocialAccountPlatforms.Facebook);
+        var theirs = new ConnectStateSigner(rig.Settings, rig.Clock).Issue(OtherWorkspace, SocialAccountPlatforms.Facebook, pkce: false).Value!.State;
+
+        var (wrongCallback, wrongError, wrongCode) = await rig.Refused(rig.Routes().CompleteAtCallback("meta", new("CODE1", linkedIn), default));
+        Assert.Equal((400, StoreFailureCodes.InvalidRequest), (wrongCallback, wrongCode));
+        Assert.Contains("started for linkedin_organization", wrongError, StringComparison.Ordinal);
+
+        var (metaElsewhere, _, _) = await rig.Refused(rig.Routes().CompleteAtCallback("linkedin", new("CODE1", facebook), default));
+        Assert.Equal(400, metaElsewhere);
+
+        var (unknown, unknownError, unknownCode) = await rig.Refused(rig.Routes().CompleteAtCallback("facebook", new("CODE1", facebook), default));
+        Assert.Equal((400, StoreFailureCodes.InvalidRequest), (unknown, unknownCode));
+        Assert.Contains("meta", unknownError, StringComparison.Ordinal);
+
+        var (altered, alteredError, _) = await rig.Refused(rig.Routes().CompleteAtCallback("meta", new("CODE1", facebook + "A"), default));
+        Assert.Equal(400, altered);
+        Assert.Contains("not one GeekAPI started", alteredError, StringComparison.Ordinal);
+
+        var (another, anotherError, anotherCode) = await rig.Refused(rig.Routes().CompleteAtCallback("meta", new("CODE1", theirs), default));
+        Assert.Equal((403, StoreFailureCodes.Forbidden), (another, anotherCode));
+        Assert.Contains("another workspace", anotherError, StringComparison.Ordinal);
+
+        var (noCode, _, _) = await rig.Refused(rig.Routes().CompleteAtCallback("meta", new(" ", facebook), default));
+        Assert.Equal(400, noCode);
+        var (noBody, _, _) = await rig.Refused(rig.Routes().CompleteAtCallback("meta", null, default));
+        Assert.Equal(400, noBody);
+
+        Assert.Empty(rig.Facebook.Exchanges);
+        Assert.Empty(rig.Instagram.Exchanges);
+        Assert.Empty(rig.LinkedIn.Exchanges);
+        Assert.Empty(rig.Store.Rows);
+    }
+
     [Theory]
     [InlineData(SocialFailureCodes.PlatformRejected, 502)]
     [InlineData(SocialFailureCodes.PlatformUnavailable, 502)]
@@ -568,6 +672,7 @@ public sealed class RepurposingAccountsRoutesTests
         {
             () => routes.Start(SocialAccountPlatforms.YouTube, default),
             () => routes.Complete(SocialAccountPlatforms.YouTube, new("CODE", "STATE"), default),
+            () => routes.CompleteAtCallback("youtube", new("CODE", "STATE"), default),
             () => routes.Choose(SocialAccountPlatforms.YouTube, new(Guid.NewGuid(), ["UC1"]), default),
         })
         {

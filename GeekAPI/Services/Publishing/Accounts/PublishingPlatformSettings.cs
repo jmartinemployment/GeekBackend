@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using GeekApplication.Models.Publishing;
 using GeekAPI.Services.Social.LinkedIn;
 using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
@@ -14,7 +15,8 @@ namespace GeekAPI.Services.Publishing.Accounts;
 /// <item><c>PUBLISHING_STATE_KEY</c>: base64, at least 32 bytes. It signs the connect state, so a connect started before a restart
 /// still completes, and seals the accounts a login offers while the person chooses.</item>
 /// <item><c>GEEK_SOCIAL_V2_APP_URL</c>: the web app's address (https, or http to a loopback address while developing). Each
-/// platform returns to <c>{address}/accounts/callback/{platform}</c>.</item>
+/// platform returns to <c>{address}/connect/{callback}/callback</c> (<see cref="CallbackOf"/>), the addresses the first GeekSocial app
+/// registered with the platforms' apps.</item>
 /// </list>
 /// All three unset is a GeekAPI where nothing can be connected: the account routes answer not_configured. Some set and not others, or
 /// one that cannot be read, stops the service from starting, because a typo would otherwise read as "not set up".
@@ -110,12 +112,36 @@ public sealed partial class PublishingPlatformSettings
         LegacyVariables = legacy;
     }
 
-    /// <summary>Where <paramref name="platform"/> sends the person back to: the web app's callback page for it.</summary>
+    /// <summary>
+    /// The callback each platform returns to, as named in its address <c>{GEEK_SOCIAL_V2_APP_URL}/connect/{callback}/callback</c>. These
+    /// are the redirect addresses the first GeekSocial app registered with each platform's app (Meta's Valid OAuth Redirect URIs, the two
+    /// LinkedIn apps' Authorized redirect URLs, the Google OAuth client's Authorized redirect URIs), and those registrations are kept as
+    /// they are (8 Dec 2026), so Geek-Social-v2 returns to the same addresses. Meta has one callback for Facebook and Instagram, as
+    /// GeekSocial's had: a sign-in returning there is told apart by the platform in its signed state (<see cref="ConnectStateSigner.PlatformOf"/>).
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> CallbackOf = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [SocialAccountPlatforms.Facebook] = "meta",
+        [SocialAccountPlatforms.Instagram] = "meta",
+        [SocialAccountPlatforms.LinkedInOrganization] = "linkedin",
+        [SocialAccountPlatforms.LinkedInMember] = "linkedin-profile",
+        [SocialAccountPlatforms.YouTube] = "youtube",
+    };
+
+    /// <summary>The callbacks, each once, in the order of <see cref="CallbackOf"/>.</summary>
+    public static IReadOnlyList<string> Callbacks { get; } = CallbackOf.Values.Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>
+    /// Where <paramref name="platform"/> sends the person back to: the web app's callback page for it (<see cref="CallbackOf"/>). The
+    /// sign-in address and the code's exchange both take it from here, so the two always send the same address.
+    /// </summary>
     public Uri RedirectFor(string platform)
     {
         if (AppUrl is null)
             throw new InvalidOperationException($"No callback address exists while {AppUrlVariable} is not set.");
-        return new Uri($"{AppUrl.AbsoluteUri.TrimEnd('/')}/accounts/callback/{platform}");
+        if (!CallbackOf.TryGetValue(platform, out var callback))
+            throw new InvalidOperationException($"No callback address is registered for {platform}.");
+        return new Uri($"{AppUrl.AbsoluteUri.TrimEnd('/')}/connect/{callback}/callback");
     }
 
     /// <summary>Why Meta's connect cannot start, naming the variables that are not set, or null when it can.</summary>

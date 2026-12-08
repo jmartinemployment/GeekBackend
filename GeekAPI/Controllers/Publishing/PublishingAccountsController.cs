@@ -23,7 +23,8 @@ namespace GeekAPI.Controllers.Publishing;
 /// <summary>
 /// The signed-in person's connected accounts (api/publishing/accounts). The workspace is always the one the person owns, found from the
 /// token's subject, so a route can never name another workspace's accounts. A connect is started here, the platform sends the person to
-/// the web app's callback page, and that page posts the code and the state to complete; a login that offers several accounts answers
+/// the web app's callback page (the address the first GeekSocial app registered, <see cref="PublishingPlatformSettings.CallbackOf"/>), and
+/// that page posts the code and the state to complete; a login that offers several accounts answers
 /// them to choose from, with the id of the offer GeekRepository holds meanwhile. No answer ever carries a token, sealed or not. Without
 /// Geek-Social-v2's account settings, or a platform's app, the routes that need them answer 503 not_configured. The demo account's
 /// workspace takes demo connections only (<c>{platform}/demo</c>, which no other workspace may use): a real connect there is refused,
@@ -108,6 +109,23 @@ public sealed class PublishingAccountsController(
         if (request is null) return Failure("Send the code and the state the platform returned.", StoreFailureCodes.InvalidRequest);
 
         return Answer(await connect.CompleteAsync(workspace!.Id, platform, request.Code, request.State, ct));
+    }
+
+    /// <summary>
+    /// The code and state from a callback page that GeekAPI sends the platforms to (<see cref="PublishingPlatformSettings.CallbackOf"/>):
+    /// <c>meta</c> (Facebook and Instagram), <c>linkedin</c>, <c>linkedin-profile</c> or <c>youtube</c>. The platform is read from the
+    /// state GeekAPI signed, and must be one that returns to this callback; the sign-in then completes as <see cref="Complete"/> does, and
+    /// the answer names the platform with what the sign-in came to.
+    /// </summary>
+    [HttpPost("callbacks/{callback}/complete")]
+    public async Task<IActionResult> CompleteAtCallback(string callback, [FromBody] CompleteRequest? request, CancellationToken ct)
+    {
+        if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        var (workspace, refusal) = await RealWorkspaceAsync(ct);
+        if (refusal is not null) return refusal;
+        if (request is null) return Failure("Send the code and the state the platform returned.", StoreFailureCodes.InvalidRequest);
+
+        return Answer(await connect.CompleteAtCallbackAsync(workspace!.Id, callback, request.Code, request.State, ct));
     }
 
     /// <summary>
