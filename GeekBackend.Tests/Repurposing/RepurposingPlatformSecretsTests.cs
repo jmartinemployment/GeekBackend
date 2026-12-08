@@ -216,6 +216,123 @@ public sealed class RepurposingPlatformSecretsTests
             Assert.DoesNotContain(lines, line => line.Text.Contains(secret, StringComparison.Ordinal));
     }
 
+    // ----- GeekSocial's own Meta login configuration (GEEK_SOCIAL_META_LOGIN_CONFIG_ID), the last fallback, 8 Dec 2026 -----
+
+    private const string GeekSocialMetaConfigVariable = "GEEK_SOCIAL_META_LOGIN_CONFIG_ID";
+    private const string GeekSocialMetaConfig = "PRIVATE-GEEK-SOCIAL-CONFIG";
+
+    [Fact]
+    public void GeekSocials_Meta_login_configuration_is_read_when_neither_the_new_nor_the_old_name_is_set()
+    {
+        var settings = PublishingPlatformSettings.From(Env([
+            .. Everything(), (PublishingPlatformSettings.MetaLoginConfigVariable, null), (GeekSocialMetaConfigVariable, GeekSocialMetaConfig),
+        ]));
+
+        Assert.True(settings.Configured);
+        Assert.Equal(GeekSocialMetaConfig, settings.MetaLoginConfigId);
+        Assert.Null(settings.MetaMissing());
+        Assert.Equal(
+            new LegacyVariable(GeekSocialMetaConfigVariable, PublishingPlatformSettings.MetaLoginConfigVariable, LegacyUse.Read, GeekSocials: true),
+            Assert.Single(settings.LegacyVariables));
+    }
+
+    [Fact]
+    public void The_new_name_wins_over_GeekSocials_and_GeekSocials_is_not_reported_as_left_over()
+    {
+        // GeekSocial still reads its own name, so beside the new name it is neither read nor reported.
+        var settings = PublishingPlatformSettings.From(Env([.. Everything(), (GeekSocialMetaConfigVariable, GeekSocialMetaConfig)]));
+
+        Assert.Equal(MetaConfig, settings.MetaLoginConfigId);
+        Assert.Empty(settings.LegacyVariables);
+    }
+
+    [Fact]
+    public void The_old_name_wins_over_GeekSocials()
+    {
+        var settings = PublishingPlatformSettings.From(Env([
+            .. Everything(),
+            (PublishingPlatformSettings.MetaLoginConfigVariable, null), ("REPURPOSING_META_LOGIN_CONFIG_ID", MetaConfig),
+            (GeekSocialMetaConfigVariable, GeekSocialMetaConfig),
+        ]));
+
+        Assert.Equal(MetaConfig, settings.MetaLoginConfigId);
+        Assert.Equal(
+            new LegacyVariable("REPURPOSING_META_LOGIN_CONFIG_ID", PublishingPlatformSettings.MetaLoginConfigVariable, LegacyUse.Read),
+            Assert.Single(settings.LegacyVariables));
+    }
+
+    [Fact]
+    public void GeekSocials_name_does_not_stop_a_start_where_nothing_can_be_connected()
+    {
+        // GeekSocial's configuration is set on GeekAPI and Geek-Social-v2's three are not. Read, it would stop the start with
+        // "PUBLISHING_META_LOGIN_CONFIG_ID is set while PUBLISHING_ENCRYPTION_KEY, PUBLISHING_STATE_KEY and GEEK_SOCIAL_V2_APP_URL are not".
+        var settings = PublishingPlatformSettings.From(Env(
+            (MetaOptions.AppIdVariable, MetaAppId), (MetaOptions.AppSecretVariable, MetaSecret), (GeekSocialMetaConfigVariable, GeekSocialMetaConfig)));
+
+        Assert.False(settings.Configured);
+        Assert.Null(settings.MetaLoginConfigId);
+        Assert.Equal(
+            new LegacyVariable(GeekSocialMetaConfigVariable, PublishingPlatformSettings.MetaLoginConfigVariable, LegacyUse.NotUsable, GeekSocials: true),
+            Assert.Single(settings.LegacyVariables));
+    }
+
+    [Fact]
+    public void GeekSocials_name_without_Metas_app_is_not_read_and_the_old_names_that_start_today_still_are()
+    {
+        // Read, it would stop the start ("set while Meta's app is not"); the old token-key and state names still serve as they do today.
+        var settings = PublishingPlatformSettings.From(Env([
+            .. Everything(),
+            (PublishingPlatformSettings.EncryptionKeyVariable, null), ("REPURPOSING_ENCRYPTION_KEY", $"a:{Convert.ToBase64String(KeyA)}"),
+            (PublishingPlatformSettings.StateKeyVariable, null), ("REPURPOSING_STATE_KEY", Convert.ToBase64String(StateKey)),
+            (PublishingPlatformSettings.MetaLoginConfigVariable, null), (GeekSocialMetaConfigVariable, GeekSocialMetaConfig),
+            (MetaOptions.AppIdVariable, null), (MetaOptions.AppSecretVariable, null),
+        ]));
+
+        Assert.True(settings.Configured);
+        Assert.Equal("a", Assert.Single(settings.EncryptionKeys).Id);
+        Assert.Equal(StateKey, settings.StateKey);
+        Assert.Null(settings.MetaLoginConfigId);
+        Assert.NotNull(settings.MetaMissing());
+        Assert.Equal(
+            new[]
+            {
+                new LegacyVariable("REPURPOSING_ENCRYPTION_KEY", PublishingPlatformSettings.EncryptionKeyVariable, LegacyUse.Read),
+                new LegacyVariable("REPURPOSING_STATE_KEY", PublishingPlatformSettings.StateKeyVariable, LegacyUse.Read),
+                new LegacyVariable(GeekSocialMetaConfigVariable, PublishingPlatformSettings.MetaLoginConfigVariable, LegacyUse.NotUsable, GeekSocials: true),
+            },
+            settings.LegacyVariables);
+    }
+
+    [Fact]
+    public void The_start_report_says_Meta_is_set_from_GeekSocials_name_names_the_variables_and_never_logs_a_value()
+    {
+        var read = PublishingPlatformSettings.From(Env([
+            .. Everything(), (PublishingPlatformSettings.MetaLoginConfigVariable, null), (GeekSocialMetaConfigVariable, GeekSocialMetaConfig),
+        ]));
+        var unread = PublishingPlatformSettings.From(Env((GeekSocialMetaConfigVariable, GeekSocialMetaConfig)));
+        var readLog = new LoggedLines<PublishingSettingsStartReport>();
+        var unreadLog = new LoggedLines<PublishingSettingsStartReport>();
+
+        PublishingSettingsStartReport.Report(read, readLog);
+        PublishingSettingsStartReport.Report(unread, unreadLog);
+
+        Assert.Contains(readLog.Lines, line => line.Level == LogLevel.Information
+            && line.Text.Contains("Meta login configuration set True", StringComparison.Ordinal));
+        Assert.Contains(readLog.Lines, line => line.Level == LogLevel.Warning && line.Text.StartsWith(
+            $"{GeekSocialMetaConfigVariable} was read because {PublishingPlatformSettings.MetaLoginConfigVariable} is not set, "
+            + "nor its old name REPURPOSING_META_LOGIN_CONFIG_ID.", StringComparison.Ordinal));
+        Assert.Contains(unreadLog.Lines, line => line.Level == LogLevel.Information
+            && line.Text.Contains("Meta login configuration set False", StringComparison.Ordinal));
+        Assert.Contains(unreadLog.Lines, line => line.Level == LogLevel.Warning && line.Text.StartsWith(
+            $"{GeekSocialMetaConfigVariable} is set and {PublishingPlatformSettings.MetaLoginConfigVariable} is not", StringComparison.Ordinal));
+
+        // GeekSocial still reads its name: no line tells anyone to remove or rename it.
+        var lines = readLog.Lines.Concat(unreadLog.Lines).ToList();
+        Assert.DoesNotContain(lines, line => line.Text.Contains("can be removed", StringComparison.Ordinal) || line.Text.Contains("Rename", StringComparison.Ordinal));
+        foreach (var secret in new[] { GeekSocialMetaConfig, MetaConfig, MetaSecret, Convert.ToBase64String(KeyA), Convert.ToBase64String(StateKey), LinkedInSecret, GoogleSecret })
+            Assert.DoesNotContain(lines, line => line.Text.Contains(secret, StringComparison.Ordinal));
+    }
+
     // ----- The token protector -----
 
     private static readonly TokenOwner Owner = new(Workspace, SocialAccountPlatforms.YouTube, "UC111");

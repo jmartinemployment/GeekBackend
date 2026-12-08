@@ -30,6 +30,13 @@ namespace GeekAPI.Services.Publishing.Accounts;
 /// (<see cref="LegacyVariables"/>). When both token-key settings are set, the old one's keys whose ids the new one lacks still open the
 /// tokens they sealed; the new one's first key seals.
 /// </para>
+/// <para>
+/// Since 8 Dec 2026, when neither <c>PUBLISHING_META_LOGIN_CONFIG_ID</c> nor its old name is set, GeekSocial's own
+/// <c>GEEK_SOCIAL_META_LOGIN_CONFIG_ID</c> is read in their place (<see cref="GeekSocialFallbackNames"/>), and the start warns. GeekSocial
+/// still reads that name, so it is never reported as left over. It is read only when the start works with it; otherwise (the three
+/// above unset, or Meta's app unset) it is left unread and reported. It serves this connect only if GeekSocial's configuration issues
+/// the person's own user access token (see above); the start cannot tell, so the warning says so.
+/// </para>
 /// </summary>
 public sealed partial class PublishingPlatformSettings
 {
@@ -44,6 +51,16 @@ public sealed partial class PublishingPlatformSettings
         [EncryptionKeyVariable] = "REPURPOSING_ENCRYPTION_KEY",
         [StateKeyVariable] = "REPURPOSING_STATE_KEY",
         [MetaLoginConfigVariable] = "REPURPOSING_META_LOGIN_CONFIG_ID",
+    };
+
+    /// <summary>
+    /// GeekSocial's own setting, read for a setting only when neither its name nor its old name (<see cref="LegacyNames"/>) is set: Meta's
+    /// login configuration alone (8 Dec 2026). GeekSocial still reads it, so it is reported only when read or left unread, never as left
+    /// over beside the new name.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> GeekSocialFallbackNames = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [MetaLoginConfigVariable] = MetaOptions.LoginConfigIdVariable,
     };
 
     public const int EncryptionKeyBytes = 32;
@@ -114,39 +131,78 @@ public sealed partial class PublishingPlatformSettings
     }
 
     /// <summary>
-    /// The settings, reading an old name (<see cref="LegacyNames"/>) where its new name is not set. An old name never stops a start that
-    /// the new names alone would allow: when reading the old names would, they are left unread, recorded as
-    /// <see cref="LegacyUse.NotUsable"/>, and the settings are read from the new names alone, exactly as before the fallback existed.
+    /// The settings, reading an old name (<see cref="LegacyNames"/>) where its new name is not set, and GeekSocial's own name
+    /// (<see cref="GeekSocialFallbackNames"/>) where neither is. Neither ever stops a start that the names before it alone would allow:
+    /// when reading GeekSocial's name would, it is left unread and the settings are read exactly as without it; when reading the old names
+    /// would, they are left unread too and the settings are read from the new names alone, exactly as before the fallback existed. Each
+    /// name left unread is recorded as <see cref="LegacyUse.NotUsable"/>.
     /// </summary>
     public static PublishingPlatformSettings From(Func<string, string?> readEnvironment)
     {
+        var geekSocial = GeekSocialFallbackNames
+            .Where(pair => Clean(readEnvironment(pair.Key)) is null
+                && (!LegacyNames.TryGetValue(pair.Key, out var oldName) || Clean(readEnvironment(oldName)) is null)
+                && Clean(readEnvironment(pair.Value)) is not null)
+            .ToList();
+        if (geekSocial.Count == 0) return FromOwnNames(readEnvironment);
+
         try
         {
-            return Build(readEnvironment, readLegacy: true);
+            return Build(readEnvironment, readLegacy: true, readGeekSocial: true);
         }
-        catch (InvalidOperationException) when (LegacyNames.Any(pair => Clean(readEnvironment(pair.Key)) is null && Clean(readEnvironment(pair.Value)) is not null))
+        catch (InvalidOperationException)
         {
-            var settings = Build(readEnvironment, readLegacy: false);
-            var unusable = LegacyNames
-                .Where(pair => Clean(readEnvironment(pair.Key)) is null && Clean(readEnvironment(pair.Value)) is not null)
-                .Select(pair => new LegacyVariable(pair.Value, pair.Key, LegacyUse.NotUsable));
-            return new PublishingPlatformSettings(
-                settings.AppUrl, settings.EncryptionKeys, settings.StateKey, settings.Meta, settings.MetaLoginConfigId, settings.LinkedInPages,
-                settings.LinkedInProfile, settings.YouTube, [.. settings.LegacyVariables, .. unusable]);
+            // Read exactly as without GeekSocial's name. When that stops the start too, it stops with its own reason, as it did before.
+            var settings = FromOwnNames(readEnvironment);
+            return settings.WithLegacy([
+                .. settings.LegacyVariables,
+                .. geekSocial.Select(pair => new LegacyVariable(pair.Value, pair.Key, LegacyUse.NotUsable, GeekSocials: true)),
+            ]);
         }
     }
 
+    /// <summary>The settings from Geek-Social-v2's own names, new and old, read as before GeekSocial's name was a fallback.</summary>
+    private static PublishingPlatformSettings FromOwnNames(Func<string, string?> readEnvironment)
+    {
+        try
+        {
+            return Build(readEnvironment, readLegacy: true, readGeekSocial: false);
+        }
+        catch (InvalidOperationException) when (LegacyNames.Any(pair => Clean(readEnvironment(pair.Key)) is null && Clean(readEnvironment(pair.Value)) is not null))
+        {
+            var settings = Build(readEnvironment, readLegacy: false, readGeekSocial: false);
+            var unusable = LegacyNames
+                .Where(pair => Clean(readEnvironment(pair.Key)) is null && Clean(readEnvironment(pair.Value)) is not null)
+                .Select(pair => new LegacyVariable(pair.Value, pair.Key, LegacyUse.NotUsable));
+            return settings.WithLegacy([.. settings.LegacyVariables, .. unusable]);
+        }
+    }
+
+    private PublishingPlatformSettings WithLegacy(IReadOnlyList<LegacyVariable> legacy) =>
+        new(AppUrl, EncryptionKeys, StateKey, Meta, MetaLoginConfigId, LinkedInPages, LinkedInProfile, YouTube, legacy);
+
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static PublishingPlatformSettings Build(Func<string, string?> readEnvironment, bool readLegacy)
+    private static PublishingPlatformSettings Build(Func<string, string?> readEnvironment, bool readLegacy, bool readGeekSocial)
     {
-        // A setting's new name first; its old name (LegacyNames) only when the new one is not set.
+        // A setting's new name first; its old name (LegacyNames) only when the new one is not set; GeekSocial's own name
+        // (GeekSocialFallbackNames) only when neither is.
         var legacy = new List<LegacyVariable>();
         var shadowedKeys = (string?)null;
+
+        // GeekSocial still reads its own name, so it is recorded only when read here, never as left over beside the new name.
+        string? ReadGeekSocials(string name)
+        {
+            if (!readGeekSocial || !GeekSocialFallbackNames.TryGetValue(name, out var geekSocialName)
+                || Clean(readEnvironment(geekSocialName)) is not { } value) return null;
+            legacy.Add(new LegacyVariable(geekSocialName, name, LegacyUse.Read, GeekSocials: true));
+            return value;
+        }
+
         string? Read(string name)
         {
             var value = Clean(readEnvironment(name));
-            if (!LegacyNames.TryGetValue(name, out var oldName) || Clean(readEnvironment(oldName)) is not { } old) return value;
+            if (!LegacyNames.TryGetValue(name, out var oldName) || Clean(readEnvironment(oldName)) is not { } old) return value ?? ReadGeekSocials(name);
             if (value is null)
             {
                 if (!readLegacy) return null;
@@ -310,10 +366,13 @@ public sealed partial class PublishingPlatformSettings
     internal static partial Regex KeyId();
 }
 
-/// <summary>What was done with an old setting name found set at start (<see cref="PublishingPlatformSettings.LegacyNames"/>).</summary>
+/// <summary>
+/// What was done with an old setting name found set at start (<see cref="PublishingPlatformSettings.LegacyNames"/>), or with GeekSocial's
+/// own name read as the last fallback (<see cref="PublishingPlatformSettings.GeekSocialFallbackNames"/>).
+/// </summary>
 public enum LegacyUse
 {
-    /// <summary>Its new name was not set, so its value was used.</summary>
+    /// <summary>Its new name was not set (and, for GeekSocial's name, nor was the old name), so its value was used.</summary>
     Read,
 
     /// <summary>Its new name is set to the same value; the old name is only left over.</summary>
@@ -329,8 +388,13 @@ public enum LegacyUse
     NotUsable,
 }
 
-/// <summary>An old setting name found set at start, the name that replaced it, and what was done with it. Never a value.</summary>
-public sealed record LegacyVariable(string OldName, string NewName, LegacyUse Use);
+/// <summary>
+/// An old setting name found set at start, the name that replaced it, and what was done with it. Never a value. <c>GeekSocials</c> marks
+/// GeekSocial's own setting in <c>OldName</c>'s place (<see cref="PublishingPlatformSettings.GeekSocialFallbackNames"/>): GeekSocial still
+/// reads it, so it is not an old name, is only ever <see cref="LegacyUse.Read"/> or <see cref="LegacyUse.NotUsable"/>, and is never to be
+/// removed.
+/// </summary>
+public sealed record LegacyVariable(string OldName, string NewName, LegacyUse Use, bool GeekSocials = false);
 
 /// <summary>One token key and the id written in front of every token it seals.</summary>
 public sealed record SealingKey(string Id, byte[] Key)
