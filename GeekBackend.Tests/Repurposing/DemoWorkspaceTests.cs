@@ -67,7 +67,13 @@ public sealed class DemoWorkspaceTests
             return Task.FromResult(Result<Workspace>.Success(_row));
         }
 
-        public Task<Result<Workspace>> GetOperatorAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        /// <summary>The operator's workspace as GeekRepository finds it; none unless a test sets one.</summary>
+        public Workspace? OperatorWorkspace { get; init; }
+
+        public Task<Result<Workspace>> GetOperatorAsync(CancellationToken ct = default) =>
+            Task.FromResult(OperatorWorkspace is { } found
+                ? Result<Workspace>.Success(found)
+                : Result<Workspace>.Failure("Nobody holding GeekOAuth's operator role has signed in to Geek-Social-v2 yet.", StoreFailureCodes.NotFound));
     }
 
     /// <summary>The demo's copy, made by recording it on the store as done; every workspace it is asked to fill is recorded.</summary>
@@ -174,6 +180,34 @@ public sealed class DemoWorkspaceTests
         Assert.NotEqual(JsonValueKind.Null, second.GetProperty("workspace").GetProperty("operatorSince").ValueKind);
         Assert.False(without.GetProperty("ragAccess").GetBoolean());
         Assert.Equal(JsonValueKind.Null, without.GetProperty("workspace").GetProperty("operatorSince").ValueKind);
+    }
+
+    [Fact]
+    public async Task An_operator_signed_in_under_another_account_is_not_given_a_second_empty_workspace()
+    {
+        // 8 Dec 2026: a sign-in under a new user id would be given an empty workspace, and every Accounts panel would say nothing is
+        // connected while the accounts sit in the operator's own workspace.
+        var elsewhere = new Workspace(Guid.NewGuid(), Guid.Parse("dddddddd-0000-0000-0000-0000000000d9"), "Geek", 1, DateTimeOffset.UnixEpoch, false,
+            OperatorSince: DateTimeOffset.UnixEpoch);
+        var store = new Store(exists: false) { OperatorWorkspace = elsewhere };
+
+        var refused = Assert.IsType<ObjectResult>(await Routes(store, "jeff@geekatyourspot.com", ragOwner: Owner).Create(new("Geek"), default));
+
+        Assert.Equal(StatusCodes.Status409Conflict, refused.StatusCode);
+        Assert.Equal(WorkspaceController.OperatorWorkspaceElsewhere, JsonSerializer.SerializeToElement(refused.Value).GetProperty("error").GetString());
+        Assert.Empty(store.Created);
+    }
+
+    [Fact]
+    public async Task An_operators_first_sign_up_makes_the_workspace_when_no_operator_has_one()
+    {
+        var store = new Store(exists: false);
+
+        var answer = Answer(await Routes(store, "jeff@geekatyourspot.com", ragOwner: Owner).Create(new("Geek"), default));
+
+        Assert.Single(store.Created);
+        Assert.True(answer.GetProperty("ragAccess").GetBoolean());
+        Assert.Equal([true], store.OperatorMarks);
     }
 
     [Fact]

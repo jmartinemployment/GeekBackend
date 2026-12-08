@@ -136,6 +136,8 @@ builder.Services.AddGeekRepositoryAuth();
 builder.Services.AddExceptionHandler<GeekRepository.Infrastructure.DbUpdateConcurrencyExceptionHandler>();
 builder.Services.AddProblemDetails();
 builder.Services.AddHostedService<SqlMigrationRunner>();
+// Counts the connected accounts once after the start (read only), so the log says what the stores hold.
+builder.Services.AddHostedService<ConnectedAccountsStartReport>();
 
 var app = builder.Build();
 

@@ -184,15 +184,31 @@ public sealed class WorkspaceController(
 
     private static MediaLibraryView ViewOf(MediaLibrary library) => new(library.Location, library.VolumeId, library.SetAt, library.LogosFolder);
 
+    /// <summary>Why an operator signed in under another account is not given a second, empty workspace.</summary>
+    internal const string OperatorWorkspaceElsewhere =
+        "The operator's workspace already exists under another GeekOAuth sign-in, and its connected accounts, runs and drafts are kept "
+        + "there, so a second, empty one is not made. Sign out and sign in with the account that made it.";
+
     /// <summary>
     /// The sign-up: makes the person's one workspace, recorded as the demo account's when the sign-in is. 409 conflict when they already
-    /// have one, 403 for a token that carries no email.
+    /// have one, and when they hold GeekOAuth's operator role while the operator's workspace already belongs to another sign-in (8 Dec
+    /// 2026: a sign-in under a new user id would otherwise be given an empty workspace, and the Accounts page would show nothing
+    /// connected). 403 for a token that carries no email.
     /// </summary>
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateWorkspaceRequest? request, CancellationToken ct)
     {
         if (OwnerId(User) is not { } owner) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
         if (DemoSignIn.Of(User) is not { } demo) return Failure(this, DemoSignIn.NoEmail, StoreFailureCodes.Forbidden);
+        if (!demo && RepurposingRagAccess.HoldsOperatorRole(User))
+        {
+            var existing = await operators.GetOperatorAsync(ct);
+            if (existing.IsSuccess && existing.Value!.OwnerUserId != owner)
+                return Failure(this, OperatorWorkspaceElsewhere, StoreFailureCodes.Conflict);
+            if (!existing.IsSuccess && existing.ErrorCode != StoreFailureCodes.NotFound)
+                return Failure(this, existing.Error, existing.ErrorCode);
+        }
+
         var created = await workspaces.CreateAsync(new CreateWorkspaceCommand(owner, request?.Name ?? "", demo), ct);
         if (created.IsSuccess) created = await MarkOperatorAsync(created.Value!, ct);
         return created.IsSuccess ? Ok(Answer(created.Value!)) : Failure(this, created.Error, created.ErrorCode);

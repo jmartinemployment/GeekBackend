@@ -8,6 +8,7 @@ using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Models.Social;
+using Microsoft.Extensions.Logging;
 using static GeekBackend.Tests.Repurposing.PlatformTestKit;
 
 namespace GeekBackend.Tests.Repurposing;
@@ -141,6 +142,78 @@ public sealed class RepurposingPlatformSecretsTests
         var settings = PublishingPlatformSettings.From(Env((LinkedInOptions.ClientIdVariable, LinkedInId)));
 
         Assert.False(settings.Configured);
+    }
+
+    // ----- The names before 3 Dec 2026 (REPURPOSING_*) -----
+
+    [Fact]
+    public void The_old_names_are_read_when_the_new_ones_are_not_set()
+    {
+        var settings = PublishingPlatformSettings.From(Env([
+            .. Everything(),
+            (PublishingPlatformSettings.EncryptionKeyVariable, null), ("REPURPOSING_ENCRYPTION_KEY", $"a:{Convert.ToBase64String(KeyA)}"),
+            (PublishingPlatformSettings.StateKeyVariable, null), ("REPURPOSING_STATE_KEY", Convert.ToBase64String(StateKey)),
+            (PublishingPlatformSettings.MetaLoginConfigVariable, null), ("REPURPOSING_META_LOGIN_CONFIG_ID", MetaConfig),
+        ]));
+
+        Assert.True(settings.Configured);
+        Assert.Equal("a", Assert.Single(settings.EncryptionKeys).Id);
+        Assert.Equal(StateKey, settings.StateKey);
+        Assert.Null(settings.MetaMissing());
+        Assert.All(settings.LegacyVariables, legacy => Assert.Equal(LegacyUse.Read, legacy.Use));
+        Assert.Equal(3, settings.LegacyVariables.Count);
+    }
+
+    [Fact]
+    public void The_new_names_win_and_the_old_keys_with_other_ids_still_open_what_they_sealed()
+    {
+        var before = new PublishingTokenProtector(Configured($"old:{Convert.ToBase64String(KeyB)}"));
+        var oldSealed = before.Seal(new SocialToken("PRIVATE-OLD"), Owner).Value!;
+
+        var settings = PublishingPlatformSettings.From(Env([
+            .. Everything($"new:{Convert.ToBase64String(KeyA)}"), ("REPURPOSING_ENCRYPTION_KEY", $"old:{Convert.ToBase64String(KeyB)}"),
+        ]));
+        var after = new PublishingTokenProtector(settings);
+
+        Assert.Equal("PRIVATE-OLD", after.Open(oldSealed, Owner, null).Value!.Reveal());
+        Assert.StartsWith("new.", after.Seal(new SocialToken("PRIVATE-NEW"), Owner).Value!, StringComparison.Ordinal);
+        Assert.Equal(new LegacyVariable("REPURPOSING_ENCRYPTION_KEY", PublishingPlatformSettings.EncryptionKeyVariable, LegacyUse.DiffersFromNew),
+            Assert.Single(settings.LegacyVariables));
+    }
+
+    [Fact]
+    public void An_old_name_that_would_leave_the_settings_half_set_is_not_read_and_does_not_stop_the_start()
+    {
+        // Only the old Meta configuration is left, and Meta's app is not set: without the fallback, Meta was only not set up.
+        var settings = PublishingPlatformSettings.From(Env([
+            .. Everything(),
+            (PublishingPlatformSettings.MetaLoginConfigVariable, null), ("REPURPOSING_META_LOGIN_CONFIG_ID", MetaConfig),
+            (MetaOptions.AppIdVariable, null), (MetaOptions.AppSecretVariable, null),
+        ]));
+
+        Assert.True(settings.Configured);
+        Assert.NotNull(settings.MetaMissing());
+        Assert.Equal(LegacyUse.NotUsable, Assert.Single(settings.LegacyVariables).Use);
+    }
+
+    [Fact]
+    public void The_start_report_says_what_is_loaded_as_yes_or_no_and_never_a_value()
+    {
+        var settings = PublishingPlatformSettings.From(Env([
+            .. Everything(), (LinkedInMemberOptions.ClientIdVariable, null), (LinkedInMemberOptions.ClientSecretVariable, null),
+            ("REPURPOSING_STATE_KEY", Convert.ToBase64String(KeyB)),
+        ]));
+        var log = new LoggedLines<PublishingSettingsStartReport>();
+
+        PublishingSettingsStartReport.Report(settings, log);
+
+        var lines = log.Lines;
+        Assert.Contains(lines, line => line.Level == LogLevel.Information
+            && line.Text.Contains("token keys loaded True (1)", StringComparison.Ordinal)
+            && line.Text.Contains("LinkedIn profile app set False", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.Level == LogLevel.Warning && line.Text.Contains("REPURPOSING_STATE_KEY", StringComparison.Ordinal));
+        foreach (var secret in new[] { Convert.ToBase64String(KeyA), Convert.ToBase64String(KeyB), Convert.ToBase64String(StateKey), MetaSecret, LinkedInSecret, GoogleSecret, MetaConfig })
+            Assert.DoesNotContain(lines, line => line.Text.Contains(secret, StringComparison.Ordinal));
     }
 
     // ----- The token protector -----

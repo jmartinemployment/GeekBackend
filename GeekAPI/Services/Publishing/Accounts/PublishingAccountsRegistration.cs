@@ -21,6 +21,8 @@ public static class PublishingAccountsRegistration
     {
         var settings = PublishingPlatformSettings.From(readEnvironment);
         services.AddSingleton(settings);
+        // What was loaded, as yes or no, in the log at start; and a warning for each old setting name still set.
+        services.AddHostedService<PublishingSettingsStartReport>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<PublishingTokenProtector>();
         services.AddSingleton<ConnectStateSigner>();

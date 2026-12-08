@@ -24,6 +24,12 @@ namespace GeekAPI.Services.Publishing.Accounts;
 /// connect needs the person's own. A platform whose app is not set answers not_configured on its routes alone. Once the three above
 /// are set, an app with its id and not its secret (or the reverse), or Meta's configuration without Meta's app, stops the start.
 /// </para>
+/// <para>
+/// Until 3 Dec 2026 (46c681c1) the three <c>PUBLISHING_*</c> settings were named <c>REPURPOSING_*</c>. A Railway service still holding
+/// only an old name would read as "not set up", so each old name is read when its new name is not set, and the start warns
+/// (<see cref="LegacyVariables"/>). When both token-key settings are set, the old one's keys whose ids the new one lacks still open the
+/// tokens they sealed; the new one's first key seals.
+/// </para>
 /// </summary>
 public sealed partial class PublishingPlatformSettings
 {
@@ -31,6 +37,14 @@ public sealed partial class PublishingPlatformSettings
     public const string StateKeyVariable = "PUBLISHING_STATE_KEY";
     public const string AppUrlVariable = "GEEK_SOCIAL_V2_APP_URL";
     public const string MetaLoginConfigVariable = "PUBLISHING_META_LOGIN_CONFIG_ID";
+
+    /// <summary>Each setting's name before 3 Dec 2026 (46c681c1), read only as a fallback.</summary>
+    public static readonly IReadOnlyDictionary<string, string> LegacyNames = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [EncryptionKeyVariable] = "REPURPOSING_ENCRYPTION_KEY",
+        [StateKeyVariable] = "REPURPOSING_STATE_KEY",
+        [MetaLoginConfigVariable] = "REPURPOSING_META_LOGIN_CONFIG_ID",
+    };
 
     public const int EncryptionKeyBytes = 32;
     public const int MinimumStateKeyBytes = 32;
@@ -56,6 +70,9 @@ public sealed partial class PublishingPlatformSettings
 
     public YouTubeOptions YouTube { get; }
 
+    /// <summary>The old names found set at start and what was done with each, for the start's warnings. Never a value.</summary>
+    public IReadOnlyList<LegacyVariable> LegacyVariables { get; }
+
     public bool Configured => AppUrl is not null;
 
     public static string Unconfigured =>
@@ -63,7 +80,7 @@ public sealed partial class PublishingPlatformSettings
 
     private PublishingPlatformSettings(
         Uri? appUrl, IReadOnlyList<SealingKey> encryptionKeys, byte[]? stateKey, MetaOptions meta, string? metaLoginConfigId,
-        LinkedInPagesApp linkedInPages, LinkedInProfileApp linkedInProfile, YouTubeOptions youTube)
+        LinkedInPagesApp linkedInPages, LinkedInProfileApp linkedInProfile, YouTubeOptions youTube, IReadOnlyList<LegacyVariable> legacy)
     {
         AppUrl = appUrl;
         EncryptionKeys = encryptionKeys;
@@ -73,6 +90,7 @@ public sealed partial class PublishingPlatformSettings
         LinkedInPages = linkedInPages;
         LinkedInProfile = linkedInProfile;
         YouTube = youTube;
+        LegacyVariables = legacy;
     }
 
     /// <summary>Where <paramref name="platform"/> sends the person back to: the web app's callback page for it.</summary>
@@ -95,12 +113,51 @@ public sealed partial class PublishingPlatformSettings
             : $"Meta is not set up for connecting accounts: {string.Join(", ", names)} {(names.Count == 1 ? "is" : "are")} not set on GeekAPI.";
     }
 
+    /// <summary>
+    /// The settings, reading an old name (<see cref="LegacyNames"/>) where its new name is not set. An old name never stops a start that
+    /// the new names alone would allow: when reading the old names would, they are left unread, recorded as
+    /// <see cref="LegacyUse.NotUsable"/>, and the settings are read from the new names alone, exactly as before the fallback existed.
+    /// </summary>
     public static PublishingPlatformSettings From(Func<string, string?> readEnvironment)
     {
+        try
+        {
+            return Build(readEnvironment, readLegacy: true);
+        }
+        catch (InvalidOperationException) when (LegacyNames.Any(pair => Clean(readEnvironment(pair.Key)) is null && Clean(readEnvironment(pair.Value)) is not null))
+        {
+            var settings = Build(readEnvironment, readLegacy: false);
+            var unusable = LegacyNames
+                .Where(pair => Clean(readEnvironment(pair.Key)) is null && Clean(readEnvironment(pair.Value)) is not null)
+                .Select(pair => new LegacyVariable(pair.Value, pair.Key, LegacyUse.NotUsable));
+            return new PublishingPlatformSettings(
+                settings.AppUrl, settings.EncryptionKeys, settings.StateKey, settings.Meta, settings.MetaLoginConfigId, settings.LinkedInPages,
+                settings.LinkedInProfile, settings.YouTube, [.. settings.LegacyVariables, .. unusable]);
+        }
+    }
+
+    private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static PublishingPlatformSettings Build(Func<string, string?> readEnvironment, bool readLegacy)
+    {
+        // A setting's new name first; its old name (LegacyNames) only when the new one is not set.
+        var legacy = new List<LegacyVariable>();
+        var shadowedKeys = (string?)null;
         string? Read(string name)
         {
-            var value = readEnvironment(name);
-            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            var value = Clean(readEnvironment(name));
+            if (!LegacyNames.TryGetValue(name, out var oldName) || Clean(readEnvironment(oldName)) is not { } old) return value;
+            if (value is null)
+            {
+                if (!readLegacy) return null;
+                legacy.Add(new LegacyVariable(oldName, name, LegacyUse.Read));
+                return old;
+            }
+
+            var same = string.Equals(old, value, StringComparison.Ordinal);
+            legacy.Add(new LegacyVariable(oldName, name, same ? LegacyUse.SameAsNew : LegacyUse.DiffersFromNew));
+            if (name == EncryptionKeyVariable && !same) shadowedKeys = old;
+            return value;
         }
 
         var meta = MetaOptions.From(readEnvironment);
@@ -121,7 +178,7 @@ public sealed partial class PublishingPlatformSettings
                     + "Set all three, or unset it.");
             }
 
-            return new PublishingPlatformSettings(null, [], null, meta, null, linkedInPages, linkedInProfile, youTube);
+            return new PublishingPlatformSettings(null, [], null, meta, null, linkedInPages, linkedInProfile, youTube, legacy);
         }
 
         var missing = new[] { (EncryptionKeyVariable, encryption), (StateKeyVariable, state), (AppUrlVariable, url) }
@@ -137,6 +194,7 @@ public sealed partial class PublishingPlatformSettings
 
         var appUrl = AppUrlOf(url!);
         var keys = EncryptionKeysOf(encryption!);
+        if (shadowedKeys is not null) keys.AddRange(OpeningOnlyKeys(shadowedKeys, keys));
         var stateKey = StateKeyOf(state!);
 
         HalfSet(readEnvironment, MetaOptions.AppIdVariable, MetaOptions.AppSecretVariable);
@@ -150,7 +208,23 @@ public sealed partial class PublishingPlatformSettings
                 + "Set Meta's app, or unset it.");
         }
 
-        return new PublishingPlatformSettings(appUrl, keys, stateKey, meta, metaLoginConfig, linkedInPages, linkedInProfile, youTube);
+        return new PublishingPlatformSettings(appUrl, keys, stateKey, meta, metaLoginConfig, linkedInPages, linkedInProfile, youTube, legacy);
+    }
+
+    /// <summary>
+    /// The old token-key setting's keys whose ids the new one does not hold, so tokens they sealed still open. Only the new setting's first
+    /// key seals. The old setting is not trusted to be well formed, because it was not read before: one that cannot be read adds nothing.
+    /// </summary>
+    private static List<SealingKey> OpeningOnlyKeys(string oldKeys, IReadOnlyList<SealingKey> keys)
+    {
+        try
+        {
+            return EncryptionKeysOf(oldKeys).Where(old => keys.All(k => k.Id != old.Id)).ToList();
+        }
+        catch (InvalidOperationException)
+        {
+            return [];
+        }
     }
 
     /// <summary>Stops the start when one of an app's two variables is set and the other is not.</summary>
@@ -235,6 +309,28 @@ public sealed partial class PublishingPlatformSettings
     [GeneratedRegex(@"\A[A-Za-z0-9_-]{1,32}\z")]
     internal static partial Regex KeyId();
 }
+
+/// <summary>What was done with an old setting name found set at start (<see cref="PublishingPlatformSettings.LegacyNames"/>).</summary>
+public enum LegacyUse
+{
+    /// <summary>Its new name was not set, so its value was used.</summary>
+    Read,
+
+    /// <summary>Its new name is set to the same value; the old name is only left over.</summary>
+    SameAsNew,
+
+    /// <summary>
+    /// Its new name is set to another value, which is used. For the token keys, the old setting's keys whose ids the new one lacks still
+    /// open the tokens they sealed.
+    /// </summary>
+    DiffersFromNew,
+
+    /// <summary>Its new name was not set, but using it would have left the settings half set and stopped the start, so it was not read.</summary>
+    NotUsable,
+}
+
+/// <summary>An old setting name found set at start, the name that replaced it, and what was done with it. Never a value.</summary>
+public sealed record LegacyVariable(string OldName, string NewName, LegacyUse Use);
 
 /// <summary>One token key and the id written in front of every token it seals.</summary>
 public sealed record SealingKey(string Id, byte[] Key)

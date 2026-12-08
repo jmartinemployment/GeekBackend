@@ -71,6 +71,8 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
                 RETURNING {Columns};
                 """,
                 new { command.OwnerUserId, Name = name, command.Demo }, cancellationToken: ct));
+            // Ids only: a new workspace starts with no accounts, runs or drafts, so the log says when and for whom one was made.
+            logger.LogInformation("Workspace {WorkspaceId} was made for GeekOAuth user {OwnerUserId} (demo {Demo}).", row.Id, row.OwnerUserId, row.Demo);
             return Result<Workspace>.Success(row.ToModel());
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
