@@ -61,10 +61,10 @@ public static class WorkflowServiceRegistration
         services.AddSingleton(new LlmConcurrencyGate(maxConcurrentLlmCalls));
 
         services.AddKeyedTransient<IContentGenerationProvider>(LlmProviderType.OpenAi,
-            (sp, _) => new ConcurrencyLimitingContentGenerationProvider(
+            (sp, _) => new ConcurrencyLimitingToolCallingProvider(
                 sp.GetRequiredService<OpenAiProvider>(), sp.GetRequiredService<LlmConcurrencyGate>()));
         services.AddKeyedTransient<IContentGenerationProvider>(LlmProviderType.Anthropic,
-            (sp, _) => new ConcurrencyLimitingContentGenerationProvider(
+            (sp, _) => new ConcurrencyLimitingToolCallingProvider(
                 sp.GetRequiredService<AnthropicProvider>(), sp.GetRequiredService<LlmConcurrencyGate>()));
         services.AddKeyedTransient<IContentGenerationProvider>(LlmProviderType.Groq,
             (sp, _) => new ConcurrencyLimitingContentGenerationProvider(

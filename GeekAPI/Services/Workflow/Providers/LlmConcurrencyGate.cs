@@ -50,3 +50,34 @@ public sealed class ConcurrencyLimitingContentGenerationProvider : IContentGener
     public Task<ChatCompletionResult> CompleteAsync(ChatCompletionRequest request, CancellationToken cancellationToken = default) =>
         _gate.RunAsync(() => _inner.CompleteAsync(request, cancellationToken), cancellationToken);
 }
+
+/// <summary>
+/// Wraps a provider that also calls tools (OpenAI, Anthropic): its completions and its tool turns are gated by the same global limit,
+/// and it is still the <see cref="IToolCallingProvider"/> it wraps, so <see cref="IContentProviderFactory.GetToolCalling"/> finds it.
+/// Until 8 Dec 2026 OpenAI and Anthropic were wrapped in <see cref="ConcurrencyLimitingContentGenerationProvider"/>, which hid
+/// <see cref="IToolCallingProvider"/>, so every agent's and every daily post's request was refused with "OpenAi does not call tools".
+/// </summary>
+public sealed class ConcurrencyLimitingToolCallingProvider : IContentGenerationProvider, IToolCallingProvider
+{
+    private readonly IContentGenerationProvider _inner;
+    private readonly IToolCallingProvider _tools;
+    private readonly LlmConcurrencyGate _gate;
+
+    public ConcurrencyLimitingToolCallingProvider(IContentGenerationProvider inner, LlmConcurrencyGate gate)
+    {
+        _inner = inner;
+        _tools = inner as IToolCallingProvider
+            ?? throw new ArgumentException($"{inner.ProviderType} does not call tools; wrap it in {nameof(ConcurrencyLimitingContentGenerationProvider)}.", nameof(inner));
+        _gate = gate;
+    }
+
+    public GeekAPI.Services.Workflow.Domain.Enums.LlmProviderType ProviderType => _inner.ProviderType;
+
+    public string ModelFor(ChatCompletionRequest request) => _inner.ModelFor(request);
+
+    public Task<ChatCompletionResult> CompleteAsync(ChatCompletionRequest request, CancellationToken cancellationToken = default) =>
+        _gate.RunAsync(() => _inner.CompleteAsync(request, cancellationToken), cancellationToken);
+
+    public Task<ToolTurnReply> CompleteTurnAsync(ToolTurnRequest request, CancellationToken cancellationToken = default) =>
+        _gate.RunAsync(() => _tools.CompleteTurnAsync(request, cancellationToken), cancellationToken);
+}
