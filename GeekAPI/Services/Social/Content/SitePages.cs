@@ -10,11 +10,14 @@ using GeekApplication.Results;
 
 namespace GeekAPI.Services.Social.Content;
 
-/// <summary>One page of the person's site as its newest crawl holds it: its id in that crawl, title, address and section.</summary>
-public sealed record SitePage(Guid PageId, string Title, string Url, string Section);
+/// <summary>
+/// One page of the person's site as its newest crawl holds it: its id in that crawl, title, address and section, and whether it is new
+/// since the crawl before (its address was not in it).
+/// </summary>
+public sealed record SitePage(Guid PageId, string Title, string Url, string Section, bool New = false);
 
-/// <summary>The pages of a project's site from its newest finished crawl, and that crawl.</summary>
-public sealed record SitePageList(Guid RunId, DateTimeOffset? CrawledAt, IReadOnlyList<SitePage> Pages);
+/// <summary>The pages of a project's site from its newest finished crawl, that crawl, and when the one before it was made (null: none).</summary>
+public sealed record SitePageList(Guid RunId, DateTimeOffset? CrawledAt, IReadOnlyList<SitePage> Pages, DateTimeOffset? PreviousCrawledAt = null);
 
 /// <summary>A page of the site to write a batch from: its title, address and text, as the crawl read it.</summary>
 public sealed record SitePageSource(string Title, string Url, string Text);
@@ -39,9 +42,12 @@ public sealed partial class SitePages(
     {
         try
         {
-            var newest = await NewestAsync(viewer, projectId, ct).ConfigureAwait(false);
-            if (!newest.IsSuccess) return Result<SitePageList>.Failure(newest.Error!, newest.ErrorCode!);
-            var crawl = newest.Value!;
+            var crawled = await CrawlsAsync(viewer, projectId, ct).ConfigureAwait(false);
+            if (!crawled.IsSuccess) return Result<SitePageList>.Failure(crawled.Error!, crawled.ErrorCode!);
+            var crawl = crawled.Value![0];
+            var previous = crawled.Value.Count > 1 ? crawled.Value[1] : null;
+            // The addresses the crawl before held: a page of the newest whose address is not among them is new since.
+            var before = previous is null ? null : await AddressesAsync(previous.RunId, ct).ConfigureAwait(false);
 
             var found = new List<SitePage>();
             int read = 0, notAnswered = 0, notHttps = 0;
@@ -64,7 +70,8 @@ public sealed partial class SitePages(
                     }
                     var path = url.AbsolutePath.Trim('/');
                     var title = string.IsNullOrWhiteSpace(page.Title) ? GccPublishedAddresses.FirstHeading(page.Blocks) ?? TitleOf(path) : page.Title.Trim();
-                    found.Add(new SitePage(page.Id, title, url.GetLeftPart(UriPartial.Path), path.Length == 0 ? "home" : path.Split('/')[0]));
+                    var at = url.GetLeftPart(UriPartial.Path);
+                    found.Add(new SitePage(page.Id, title, at, path.Length == 0 ? "home" : path.Split('/')[0], before is not null && !before.Contains(Key(at))));
                 }
 
                 if (batch.Count < PageBatch) break;
@@ -75,7 +82,7 @@ public sealed partial class SitePages(
                 .OrderBy(page => page.Url, StringComparer.OrdinalIgnoreCase)
                 .ToList();
             if (logger is not null) LogListed(crawl.RunId, read, listed.Count, notAnswered, notHttps);
-            return Result<SitePageList>.Success(new SitePageList(crawl.RunId, crawl.MadeAt, listed));
+            return Result<SitePageList>.Success(new SitePageList(crawl.RunId, crawl.MadeAt, listed, previous?.MadeAt));
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
         {
@@ -119,11 +126,45 @@ public sealed partial class SitePages(
 
     private async Task<Result<SiteCrawl>> NewestAsync(GccViewer viewer, Guid projectId, CancellationToken ct)
     {
+        var crawled = await CrawlsAsync(viewer, projectId, ct).ConfigureAwait(false);
+        return crawled.IsSuccess ? Result<SiteCrawl>.Success(crawled.Value![0]) : Result<SiteCrawl>.Failure(crawled.Error!, crawled.ErrorCode!);
+    }
+
+    /// <summary>The finished crawls of the project's site, newest first.</summary>
+    private async Task<Result<IReadOnlyList<SiteCrawl>>> CrawlsAsync(GccViewer viewer, Guid projectId, CancellationToken ct)
+    {
         if (viewer.UserId == Guid.Empty || await own.GetAsync(projectId, viewer, ct).ConfigureAwait(false) is not { } project)
-            return Result<SiteCrawl>.Failure("That project is not one of yours.", SocialFailureCodes.NotFound);
+            return Result<IReadOnlyList<SiteCrawl>>.Failure("That project is not one of yours.", SocialFailureCodes.NotFound);
         if (project.ProjectSiteRunId is not Guid projectRun)
-            return Result<SiteCrawl>.Failure("This project has no crawl of its site, so its pages cannot be listed.", SocialFailureCodes.InvalidRequest);
-        return Result<SiteCrawl>.Success(await crawls.NewestAsync(projectRun, viewer.UserId, ct).ConfigureAwait(false));
+            return Result<IReadOnlyList<SiteCrawl>>.Failure("This project has no crawl of its site, so its pages cannot be listed.", SocialFailureCodes.InvalidRequest);
+        return Result<IReadOnlyList<SiteCrawl>>.Success(await crawls.NewestFirstAsync(projectRun, viewer.UserId, ct).ConfigureAwait(false));
+    }
+
+    /// <summary>Every address a crawl holds, as <see cref="Key"/> compares them.</summary>
+    private async Task<HashSet<string>> AddressesAsync(Guid runId, CancellationToken ct)
+    {
+        var addresses = new HashSet<string>(StringComparer.Ordinal);
+        for (var offset = 0; ; offset += PageBatch)
+        {
+            var batch = await pages.ListPageBlocksAsync(runId, PageBatch, offset, ct).ConfigureAwait(false);
+            foreach (var page in batch)
+            {
+                var address = string.IsNullOrWhiteSpace(page.FinalUrl) ? page.Url : page.FinalUrl;
+                if (Uri.TryCreate(address, UriKind.Absolute, out var url)) addresses.Add(Key(url.GetLeftPart(UriPartial.Path)));
+            }
+            if (batch.Count < PageBatch) break;
+        }
+
+        return addresses;
+    }
+
+    /// <summary>An address as two crawls are compared by: no scheme, no "www.", no trailing slash, in lower case.</summary>
+    private static string Key(string address)
+    {
+        var key = address.ToLowerInvariant();
+        key = key[(key.IndexOf("://", StringComparison.Ordinal) is var at and >= 0 ? at + 3 : 0)..];
+        if (key.StartsWith("www.", StringComparison.Ordinal)) key = key[4..];
+        return key.TrimEnd('/');
     }
 
     private static Result<SitePageSource> Refused(string why) => Result<SitePageSource>.Failure(why, SocialFailureCodes.InvalidRequest);

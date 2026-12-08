@@ -380,7 +380,7 @@ public sealed class MultiAgentRagProjectsController(
         var listed = await sitePages.ListAsync(rag.ViewerOf(owner), projectId, ct);
         if (!listed.IsSuccess)
             return Failure(this, RepurposeWorkflowStarter.AddressFailure(listed.Error), RepurposeWorkflowStarter.AddressFailureCode(listed.ErrorCode));
-        return Ok(new { runId = listed.Value!.RunId, crawledAt = listed.Value.CrawledAt, pages = listed.Value.Pages });
+        return Ok(new { runId = listed.Value!.RunId, crawledAt = listed.Value.CrawledAt, previousCrawledAt = listed.Value.PreviousCrawledAt, pages = listed.Value.Pages });
     }
 
     [HttpGet("{projectId:guid}/pages")]
