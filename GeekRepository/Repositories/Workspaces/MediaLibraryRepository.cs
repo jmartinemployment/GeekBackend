@@ -19,7 +19,8 @@ public sealed partial class MediaLibraryRepository(IDbConnectionFactory db, ILog
         workspace_id AS WorkspaceId,
         location AS Location,
         volume_id AS VolumeId,
-        set_at AS SetAt
+        set_at AS SetAt,
+        logos_folder AS LogosFolder
         """;
 
     public async Task<Result<MediaLibrary>> GetAsync(Guid workspaceId, CancellationToken ct = default)
@@ -64,6 +65,23 @@ public sealed partial class MediaLibraryRepository(IDbConnectionFactory db, ILog
         }
     }
 
+    public async Task<Result<MediaLibrary>> SetLogosFolderAsync(Guid workspaceId, SetLogosFolderCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<MediaLibrary>("A workspace is required.");
+        if (MediaLibraryLimits.FolderProblem(command?.Folder) is { } problem) return Invalid<MediaLibrary>(problem);
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<LibraryRow>(new CommandDefinition($"""
+            UPDATE geek_workspaces.media_libraries
+               SET logos_folder = @Folder
+             WHERE workspace_id = @workspaceId
+            RETURNING {Columns};
+            """, new { workspaceId, command!.Folder }, cancellationToken: ct));
+        return row is null
+            ? NotFound<MediaLibrary>("Choose your Media Library's folder first; the logos folder is a folder inside it.")
+            : Result<MediaLibrary>.Success(row.ToModel());
+    }
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "A Media Library location was refused: workspace {WorkspaceId} does not exist.")]
     private partial void LogNoWorkspace(Guid workspaceId);
 
@@ -73,7 +91,8 @@ public sealed partial class MediaLibraryRepository(IDbConnectionFactory db, ILog
         public string Location { get; init; } = "";
         public string VolumeId { get; init; } = "";
         public DateTime SetAt { get; init; }
+        public string? LogosFolder { get; init; }
 
-        public MediaLibrary ToModel() => new(WorkspaceId, Location, VolumeId, Utc(SetAt));
+        public MediaLibrary ToModel() => new(WorkspaceId, Location, VolumeId, Utc(SetAt), LogosFolder);
     }
 }

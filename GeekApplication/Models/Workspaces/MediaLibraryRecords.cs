@@ -3,9 +3,13 @@ namespace GeekApplication.Models.Workspaces;
 /// <summary>
 /// Where a workspace's Media Library is (geek_workspaces.media_libraries): the folder as the person chose it, and the identity of the
 /// drive it is on (macOS's Volume UUID, Windows' volume GUID). Every computer the person signs in on uses this one location; the app
-/// writes into it only on the drive with this identity.
+/// writes into it only on the drive with this identity. <see cref="LogosFolder"/> is the folder inside it the person chose for their
+/// logos ("Images/Logos"), null until chosen (Jeff, 8 Dec 2026).
 /// </summary>
-public sealed record MediaLibrary(Guid WorkspaceId, string Location, string VolumeId, DateTimeOffset SetAt);
+public sealed record MediaLibrary(Guid WorkspaceId, string Location, string VolumeId, DateTimeOffset SetAt, string? LogosFolder = null);
+
+/// <summary>The folder inside the library the person chose for their logos.</summary>
+public sealed record SetLogosFolderCommand(string? Folder);
 
 /// <summary>The library's location as the app chose it. Both are required; a second one replaces the first.</summary>
 public sealed record SetMediaLibraryCommand(string? Location, string? VolumeId);
@@ -134,6 +138,28 @@ public static class MediaLibraryLimits
         if (libraryName[^1] is '/' or '\\') return "A library name names a file, not a folder.";
         if (libraryName.Split('/', '\\').Any(SteppingOut)) return "A library name cannot step out of the library (\"..\").";
         return null;
+    }
+
+    /// <summary>The folders at the top of the library a logos folder may be in, or be: the ones the app reads.</summary>
+    public static IReadOnlyList<string> ReadFolders { get; } = ["video", "Images", "Documents", "Ads", "Logos"];
+
+    /// <summary>
+    /// A folder inside the library, as the logos folder: a "/"-separated path relative to the location, in one of the folders the app
+    /// reads (<see cref="ReadFolders"/>, never Post-History), with no hidden folder (a name starting with a dot), never stepping out of the
+    /// library, with no control characters, at most <see cref="MaxLibraryNameCharacters"/> characters.
+    /// </summary>
+    public static string? FolderProblem(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return "The logos folder is a folder inside your library.";
+        if (folder.Length > MaxLibraryNameCharacters) return $"The logos folder's path is at most {MaxLibraryNameCharacters} characters.";
+        if (folder.Any(char.IsControl) || folder.Contains('\\')) return "The logos folder's path cannot hold control characters or backslashes.";
+        var parts = folder.Split('/');
+        if (parts.Any(part => part.Length == 0 || part.Trim() != part)) return "The logos folder's path is folder names joined by \"/\", with no empty name.";
+        if (parts.Any(SteppingOut)) return "The logos folder cannot be outside the library (\"..\").";
+        if (parts.Any(part => part.StartsWith('.'))) return "The logos folder cannot be a hidden folder.";
+        return ReadFolders.Contains(parts[0])
+            ? null
+            : $"The logos folder must be inside one of your library's folders: {string.Join(", ", ReadFolders)}.";
     }
 
     /// <summary>A segment of dots and spaces with two dots or more: <c>..</c>, and what Windows trims to it (<c>...</c>, <c>.. </c>).</summary>

@@ -14,6 +14,12 @@ public interface IMediaLibraryStore
 
     /// <summary>Sets the location, replacing any the workspace had. not_found when the workspace does not exist.</summary>
     Task<Result<MediaLibrary>> SetAsync(Guid workspaceId, SetMediaLibraryCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Sets the folder inside the library the workspace's logos are in. invalid_request for one <c>MediaLibraryLimits.FolderProblem</c>
+    /// refuses; not_found when the workspace has no library location yet.
+    /// </summary>
+    Task<Result<MediaLibrary>> SetLogosFolderAsync(Guid workspaceId, SetLogosFolderCommand command, CancellationToken ct = default);
 }
 
 /// <summary>

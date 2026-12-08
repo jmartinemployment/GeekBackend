@@ -240,9 +240,20 @@ internal sealed class Libraries : IMediaLibraryStore
     {
         Sets++;
         if (Refusal is { } refusal) return Task.FromResult(Result<MediaLibrary>.Failure("The store is down.", refusal));
-        var row = new MediaLibrary(workspaceId, command.Location!, command.VolumeId!, StagedFiles.Noon.AddMinutes(Sets));
+        // As GeekRepository's upsert: the logos folder chosen inside the library stays.
+        var row = new MediaLibrary(workspaceId, command.Location!, command.VolumeId!, StagedFiles.Noon.AddMinutes(Sets),
+            _rows.TryGetValue(workspaceId, out var was) ? was.LogosFolder : null);
         _rows[workspaceId] = row;
         return Task.FromResult(Result<MediaLibrary>.Success(row));
+    }
+
+    public Task<Result<MediaLibrary>> SetLogosFolderAsync(Guid workspaceId, SetLogosFolderCommand command, CancellationToken ct = default)
+    {
+        if (Refusal is { } refusal) return Task.FromResult(Result<MediaLibrary>.Failure("The store is down.", refusal));
+        if (!_rows.TryGetValue(workspaceId, out var row))
+            return Task.FromResult(Result<MediaLibrary>.Failure("Choose your Media Library's folder first; the logos folder is a folder inside it.", StoreFailureCodes.NotFound));
+        _rows[workspaceId] = row with { LogosFolder = command.Folder };
+        return Task.FromResult(Result<MediaLibrary>.Success(_rows[workspaceId]));
     }
 }
 

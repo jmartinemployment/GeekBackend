@@ -62,6 +62,9 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
     Task<Result<MediaLibrary>> IMediaLibraryStore.SetAsync(Guid workspaceId, SetMediaLibraryCommand command, CancellationToken ct) =>
         SendAsync<MediaLibrary>(workspaceId, HttpMethod.Put, "repo/media/library", command, ct);
 
+    Task<Result<MediaLibrary>> IMediaLibraryStore.SetLogosFolderAsync(Guid workspaceId, SetLogosFolderCommand command, CancellationToken ct) =>
+        SendAsync<MediaLibrary>(workspaceId, HttpMethod.Put, "repo/media/library/logos-folder", command, ct);
+
     // ----- Staged files -----
 
     Task<Result<StagedMedia>> IStagedMediaStore.GetAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) =>

@@ -33,6 +33,14 @@ public sealed class MediaLibraryStoreController(IMediaLibraryStore libraries, IS
         return command is null ? Missing(this, "A location") : ToAction(this, await libraries.SetAsync(workspaceId, command, ct));
     }
 
+    /// <summary>The folder inside the library the logos are kept in; 404 when no location is set.</summary>
+    [HttpPut("library/logos-folder")]
+    public async Task<IActionResult> SetLogosFolder([FromBody] SetLogosFolderCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A folder") : ToAction(this, await libraries.SetLogosFolderAsync(workspaceId, command, ct));
+    }
+
     /// <summary>A person's file, recorded as its upload token is issued; 409 when the id is already recorded.</summary>
     [HttpPost("uploads")]
     public async Task<IActionResult> RecordUpload([FromBody] RecordUploadCommand? command, CancellationToken ct)

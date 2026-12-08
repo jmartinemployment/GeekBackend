@@ -32,7 +32,11 @@ public sealed class WorkspaceController(
     /// <summary>The library's location as the app chose it: the folder's path, and the identity of the drive it is on.</summary>
     public sealed record MediaLibraryRequest(string? Location, string? VolumeId);
 
-    public sealed record MediaLibraryView(string Location, string VolumeId, DateTimeOffset SetAt);
+    /// <param name="LogosFolder">The folder inside the library the logos are kept in, as the person chose it; null until chosen.</param>
+    public sealed record MediaLibraryView(string Location, string VolumeId, DateTimeOffset SetAt, string? LogosFolder = null);
+
+    /// <summary>The folder inside the library the person chose for their logos: a "/"-separated path, such as Images/Logos.</summary>
+    public sealed record LogosFolderRequest(string? Folder);
 
     /// <summary>
     /// The person's workspace (with whether it is the demo account's) and whether it may start project runs; 404 not_found before the
@@ -88,6 +92,21 @@ public sealed class WorkspaceController(
         var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
         if (refusal is not null) return refusal;
         var library = await libraries.SetAsync(workspace!.Id, new SetMediaLibraryCommand(request.Location, request.VolumeId), ct);
+        return library.IsSuccess ? Ok(ViewOf(library.Value!)) : Failure(this, library.Error, library.ErrorCode);
+    }
+
+    /// <summary>
+    /// Sets the folder inside the Media Library the workspace's logos are kept in (Jeff, 8 Dec 2026: "Change how the logo folder is
+    /// chosen"): the logo chooser lists it, and each account's logo files are written into it. 400 for a folder
+    /// <see cref="MediaLibraryLimits.FolderProblem"/> refuses; 404 before the library's own folder is chosen.
+    /// </summary>
+    [HttpPut("library/logos-folder")]
+    public async Task<IActionResult> SetLogosFolder([FromBody] LogosFolderRequest? request, CancellationToken ct)
+    {
+        if (MediaLibraryLimits.FolderProblem(request?.Folder) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
+        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        if (refusal is not null) return refusal;
+        var library = await libraries.SetLogosFolderAsync(workspace!.Id, new SetLogosFolderCommand(request!.Folder), ct);
         return library.IsSuccess ? Ok(ViewOf(library.Value!)) : Failure(this, library.Error, library.ErrorCode);
     }
 
@@ -163,7 +182,7 @@ public sealed class WorkspaceController(
         return file.IsSuccess ? File(file.Value!, logo.ContentType) : Failure(this, file.Error, file.ErrorCode);
     }
 
-    private static MediaLibraryView ViewOf(MediaLibrary library) => new(library.Location, library.VolumeId, library.SetAt);
+    private static MediaLibraryView ViewOf(MediaLibrary library) => new(library.Location, library.VolumeId, library.SetAt, library.LogosFolder);
 
     /// <summary>
     /// The sign-up: makes the person's one workspace, recorded as the demo account's when the sign-in is. 409 conflict when they already

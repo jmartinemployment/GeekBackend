@@ -29,7 +29,7 @@ public sealed class StoreSchemaParityTests
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
     /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
-    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql"];
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql", "0126_logos_folder.sql"];
 
     private const string ShortFormName = "0116_short_form_types_and_places.sql";
 
@@ -642,9 +642,15 @@ public sealed class StoreSchemaParityTests
     private static string MediaLibraryScript => Stripped(File.ReadAllText(ScriptPath(MediaLibraryName)));
 
     /// <summary>Each column of a table 0114 creates, with its type as written.</summary>
-    private static Dictionary<string, string> MediaColumns(string qualifiedTable) =>
-        Regex.Matches(CreateBlock(MediaLibraryScript, qualifiedTable, ifNotExists: false), @"^\s{4}(\w+)\s+(uuid|varchar\(\d+\)|timestamptz)", RegexOptions.Multiline)
+    /// <summary>A media table's columns and types: those it was made with, and those a later script added (0126's logos_folder).</summary>
+    private static Dictionary<string, string> MediaColumns(string qualifiedTable)
+    {
+        var columns = Regex.Matches(CreateBlock(MediaLibraryScript, qualifiedTable, ifNotExists: false), @"^\s{4}(\w+)\s+(uuid|varchar\(\d+\)|timestamptz)", RegexOptions.Multiline)
             .ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value, StringComparer.Ordinal);
+        foreach (Match added in Regex.Matches(Later, $@"ALTER TABLE {Regex.Escape(qualifiedTable)} ADD COLUMN IF NOT EXISTS (\w+) (uuid|varchar\(\d+\)|timestamptz)"))
+            columns[added.Groups[1].Value] = added.Groups[2].Value;
+        return columns;
+    }
 
     [Fact]
     public void Media_library_creates_its_two_tables_empty_and_touches_nothing_else()
@@ -695,6 +701,7 @@ public sealed class StoreSchemaParityTests
         Assert.Equal($"varchar({MediaLibraryLimits.MaxLibraryNameCharacters})", media["library_name"]);
         Assert.Equal($"varchar({MediaLibraryLimits.MaxLocationCharacters})", libraries["location"]);
         Assert.Equal($"varchar({MediaLibraryLimits.MaxVolumeIdCharacters})", libraries["volume_id"]);
+        Assert.Equal($"varchar({MediaLibraryLimits.MaxLibraryNameCharacters})", libraries["logos_folder"]);
         // A name the upload token keeps, and every content type staging takes, fit their columns; so do the kind and origin words.
         Assert.Equal(GeekAPI.Services.ContentCreator.MultiAgent.Media.MediaUploadToken.MaxNameCharacters, MediaLibraryLimits.MaxNameCharacters);
         Assert.All(GeekAPI.Services.ContentCreator.MultiAgent.Media.MediaUploadToken.ContentTypes,

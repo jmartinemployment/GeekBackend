@@ -901,6 +901,42 @@ public sealed class MediaLibraryTests
         Assert.True(replaced.SetAt > set.SetAt);
     }
 
+    [Fact]
+    public async Task The_logos_folder_is_chosen_inside_the_library_kept_with_it_and_stays_when_the_library_is_set_again()
+    {
+        var (routes, _) = Library();
+        Assert.Equal((StatusCodes.Status404NotFound, StoreFailureCodes.NotFound), Refusal(await routes.SetLogosFolder(new("Images/Logos"), CancellationToken.None)));
+
+        await routes.SetLibrary(new("/Volumes/Seagate/library", "6C1E4F2A-0B6D-4D8E-9F1A-2B3C4D5E6F70"), CancellationToken.None);
+        var chosen = Assert.IsType<WorkspaceController.MediaLibraryView>(Assert.IsType<OkObjectResult>(
+            await routes.SetLogosFolder(new("Images/Logos"), CancellationToken.None)).Value);
+        Assert.Equal("Images/Logos", chosen.LogosFolder);
+
+        await routes.SetLibrary(new("/Volumes/Seagate/library", "6C1E4F2A-0B6D-4D8E-9F1A-2B3C4D5E6F70"), CancellationToken.None);
+        var read = Assert.IsType<WorkspaceController.MediaLibraryView>(Assert.IsType<OkObjectResult>(await routes.Library(CancellationToken.None)).Value);
+        Assert.Equal("Images/Logos", read.LogosFolder);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("/Images/Logos")]
+    [InlineData("Images/../..")]
+    [InlineData("Images/.hidden")]
+    [InlineData("Post-History/Logos")]
+    [InlineData("Brand")]
+    [InlineData("Images//Logos")]
+    [InlineData("Images\\Logos")]
+    public async Task A_logos_folder_outside_the_folders_the_app_reads_or_that_is_not_a_plain_path_is_refused(string? folder)
+    {
+        var (routes, _) = Library();
+        await routes.SetLibrary(new("/Volumes/Seagate/library", "6C1E4F2A-0B6D-4D8E-9F1A-2B3C4D5E6F70"), CancellationToken.None);
+
+        Assert.Equal((StatusCodes.Status400BadRequest, StoreFailureCodes.InvalidRequest), Refusal(await routes.SetLogosFolder(new(folder), CancellationToken.None)));
+        Assert.Null(MediaLibraryLimits.FolderProblem("Images/Logos"));
+        Assert.Null(MediaLibraryLimits.FolderProblem("Logos"));
+    }
+
     public static TheoryData<string?, string?> RefusedLocations() => new()
     {
         { null, "vol" },
