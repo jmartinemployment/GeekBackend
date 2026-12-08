@@ -333,7 +333,11 @@ public sealed class MultiAgentRagProjectsController(
     /// no one page that is it.
     /// </param>
     /// <param name="NoAddress">Why it has no address, in the words a start from it (or linking to it) is refused with; null when it has one.</param>
-    public sealed record RagPageView(Guid Id, string Type, string Name, DateTime WrittenAt, string? Address, string? NoAddress);
+    /// <param name="CrawledAt">
+    /// When the crawl of the site its address was looked for in was made (the newest finished one, Step 2b), so the Post page can say
+    /// which crawl it read; null when it could not be read.
+    /// </param>
+    public sealed record RagPageView(Guid Id, string Type, string Name, DateTime WrittenAt, string? Address, string? NoAddress, DateTimeOffset? CrawledAt = null);
 
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct)
@@ -378,9 +382,8 @@ public sealed class MultiAgentRagProjectsController(
             .OrderBy(page => page.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         var pages = new List<RagPageView>(listed.Count);
-        // Read once, and only when a page is not found: when the crawl its pages are looked for in was made.
-        DateTimeOffset? crawledAt = null;
-        var crawlRead = false;
+        // Read once: when the crawl the pages are looked for in was made.
+        var crawledAt = listed.Count == 0 ? null : await addresses.CrawledAtAsync(viewer, projectId, ct);
         foreach (var page in listed)
         {
             var address = await addresses.OfAsync(viewer, projectId, page.Id, ct);
@@ -390,14 +393,8 @@ public sealed class MultiAgentRagProjectsController(
                     RepurposeWorkflowStarter.AddressFailureCode(address.ErrorCode));
             }
 
-            if (address.Value is null && !crawlRead)
-            {
-                crawledAt = await addresses.CrawledAtAsync(viewer, projectId, ct);
-                crawlRead = true;
-            }
-
             pages.Add(new RagPageView(page.Id, page.Type, page.Name, page.LatestVersionAtUtc ?? page.CreatedAtUtc, address.Value,
-                address.Value is null ? RepurposeWorkflowStarter.NoAddress(page.Name, crawledAt) : null));
+                address.Value is null ? RepurposeWorkflowStarter.NoAddress(page.Name, crawledAt) : null, crawledAt));
         }
 
         return Ok(new { pages });

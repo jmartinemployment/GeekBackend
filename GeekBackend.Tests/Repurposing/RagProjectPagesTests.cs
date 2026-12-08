@@ -84,9 +84,11 @@ public sealed class RagProjectPagesTests
     }
 
     /// <summary>The address lookup, answered for each page as the test gives it, with every page it is asked for recorded in order.</summary>
-    private sealed class Addresses(IReadOnlyDictionary<Guid, Result<string?>> answers) : IContentPageAddress
+    private sealed class Addresses(IReadOnlyDictionary<Guid, Result<string?>> answers, DateTimeOffset? crawledAt = null) : IContentPageAddress
     {
         public List<(string UserId, Guid ProjectId, Guid PageId)> Asked { get; } = [];
+
+        public Task<DateTimeOffset?> CrawledAtAsync(GccViewer viewer, Guid projectId, CancellationToken ct) => Task.FromResult(crawledAt);
 
         public Task<Result<string?>> OfAsync(GccViewer viewer, Guid projectId, Guid pageId, CancellationToken ct)
         {
@@ -154,6 +156,22 @@ public sealed class RagProjectPagesTests
             blog.GetProperty("noAddress").GetString());
         Assert.Equal(RepurposeWorkflowStarter.NoAddress("Close your books in five days"), blog.GetProperty("noAddress").GetString());
         Assert.Equal(PillarAddress, pages[1].GetProperty("address").GetString());
+    }
+
+    [Fact]
+    public async Task Each_page_says_when_the_crawl_it_was_looked_for_in_was_made_and_a_missing_page_says_it_in_its_reason()
+    {
+        var crawled = new DateTimeOffset(2026, 12, 8, 14, 30, 0, TimeSpan.Zero);
+        var addresses = new Addresses(new Dictionary<Guid, Result<string?>>
+        {
+            [Blog] = Result<string?>.Success(null),
+            [Pillar] = Result<string?>.Success(PillarAddress),
+        }, crawled);
+
+        var pages = Pages(await Routes(addresses).Pages(Project, default));
+
+        foreach (var page in pages.EnumerateArray()) Assert.Equal(crawled, page.GetProperty("crawledAt").GetDateTimeOffset());
+        Assert.StartsWith("The newest crawl of your site (made December 8, 2026) holds no one page", pages[0].GetProperty("noAddress").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
