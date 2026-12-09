@@ -312,34 +312,150 @@ public sealed class DailyPostTests
 
     private const string Logo = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"184\" viewBox=\"0 0 600 184\"><rect width=\"600\" height=\"184\" rx=\"20\" fill=\"#FFFFFF\"/></svg>";
 
-    [Theory]
-    [InlineData(PostPlatforms.Facebook, 1080, 1080)]
-    [InlineData(PostPlatforms.Instagram, 1080, 1350)]
-    [InlineData(PostPlatforms.LinkedIn, 1200, 1200)]
-    [InlineData(PostPlatforms.GoogleBusiness, 1200, 900)]
-    public void Each_place_is_drawn_at_its_size_with_the_robot_the_starburst_and_the_call_to_action(string place, int width, int height)
+    /// <summary>
+    /// Art shaped like Jeff's robot-starburst: a wide transparent ground, a big flat burnt orange disc on the left (the starburst), and on the
+    /// right a grey "robot" with a small red antenna ring.
+    /// </summary>
+    private static byte[] StarburstAndRobot()
     {
-        var words = new DailyPostWords(place, "Which Ads Actually Pay You?", "Stop Guessing", "See every sale your ads bring in, from click to customer.", Good);
-        Assert.Null(DailyPostGraphics.Refusal(words));
-        var content = DailyPostGraphics.ContentOf(words);
-        Assert.Equal("Get Your Free AI Assessment", content.Target);
-        Assert.Equal("geekatyourspot.com", content.Address);
-        Assert.Equal("starburst", content.Shape);
-        Assert.True(content.FigtreeBody);
+        using var image = new ImageMagick.MagickImage(ImageMagick.MagickColors.Transparent, 1080, 1064);
+        new ImageMagick.Drawing.Drawables()
+            .FillColor(new ImageMagick.MagickColor("#C83803")).Circle(400, 520, 400, 270)
+            .FillColor(new ImageMagick.MagickColor("#E6E6E6")).Rectangle(700, 330, 940, 790)
+            .FillColor(new ImageMagick.MagickColor("#B0102A")).Circle(870, 300, 870, 285)
+            .Draw(image);
+        return image.ToByteArray(ImageMagick.MagickFormat.Png);
+    }
 
-        var drawn = DailyPostGraphics.Draw(words, new DailyPostArt(SocialGraphicMark.OfSvg(Logo), "logo.svg", SocialGraphicRenderer.Robot, "robot"));
+    private static int OrangeAreas(byte[] picture, int minimum)
+    {
+        using var image = new ImageMagick.MagickImage(picture);
+        image.Alpha(ImageMagick.AlphaAction.Set);
+        using var pixels = image.GetPixelsUnsafe();
+        var rgba = pixels.ToByteArray(ImageMagick.PixelMapping.RGBA)!;
+        int width = (int)image.Width, height = (int)image.Height, areas = 0;
+        var seen = new bool[width * height];
+        for (var i = 0; i < seen.Length; i++)
+        {
+            if (seen[i] || !MascotCutout.IsStarburstOrange(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], 255)) continue;
+            var size = 0;
+            var stack = new Stack<int>([i]);
+            seen[i] = true;
+            while (stack.Count > 0)
+            {
+                var p = stack.Pop();
+                size++;
+                foreach (var q in new[] { p - 1, p + 1, p - width, p + width })
+                {
+                    if (q < 0 || q >= seen.Length || seen[q] || Math.Abs(q % width - p % width) > 1) continue;
+                    if (!MascotCutout.IsStarburstOrange(rgba[q * 4], rgba[q * 4 + 1], rgba[q * 4 + 2], 255)) continue;
+                    seen[q] = true;
+                    stack.Push(q);
+                }
+            }
+
+            if (size >= minimum) areas++;
+        }
+
+        return areas;
+    }
+
+    [Fact]
+    public void The_robots_own_starburst_is_taken_out_and_the_art_is_cut_to_the_robot()
+    {
+        var art = MascotCutout.Prepare(StarburstAndRobot());
+
+        Assert.True(art.RemovedPixels > 150_000, $"{art.RemovedPixels} pixels taken out.");
+        Assert.Equal(0, OrangeAreas(art.Png, 50));
+        // The grey robot (240 by 460) and its ring above it are kept, with a small margin; the starburst and the empty ground are gone.
+        Assert.InRange(art.Width, 240, 280);
+        Assert.InRange(art.Height, 490, 545);
+        using var cut = new ImageMagick.MagickImage(art.Png);
+        Assert.Equal((uint)art.Width, cut.Width);
+    }
+
+    [Fact]
+    public void Art_with_no_transparency_is_drawn_as_it_is()
+    {
+        var robot = MascotCutout.Prepare(SocialGraphicRenderer.Robot);
+        Assert.Equal(0, robot.RemovedPixels);
+        Assert.Same(SocialGraphicRenderer.Robot, robot.Png);
+    }
+
+    [Fact]
+    public void Red_and_grey_are_never_taken_for_the_starburst()
+    {
+        Assert.True(MascotCutout.IsStarburstOrange(0xC8, 0x38, 0x03, 255));
+        Assert.True(MascotCutout.IsStarburstOrange(0xE8, 0x50, 0x1A, 255));
+        Assert.False(MascotCutout.IsStarburstOrange(0xB0, 0x10, 0x2A, 255));
+        Assert.False(MascotCutout.IsStarburstOrange(0x80, 0x80, 0x80, 255));
+        Assert.False(MascotCutout.IsStarburstOrange(0xC8, 0x38, 0x03, 10));
+    }
+
+    private static DailyPostArt Art()
+    {
+        var logo = Environment.GetEnvironmentVariable("DAILY_POST_LOGO_FILE") is { Length: > 0 } logoFile ? File.ReadAllText(logoFile) : Logo;
+        var mascot = Environment.GetEnvironmentVariable("DAILY_POST_MASCOT_FILE") is { Length: > 0 } mascotFile ? File.ReadAllBytes(mascotFile) : StarburstAndRobot();
+        return new DailyPostArt(SocialGraphicMark.OfSvg(logo), "logo.svg", MascotCutout.Prepare(mascot), "robot");
+    }
+
+    public static TheoryData<string, int, int, string, string> Places => new()
+    {
+        { PostPlatforms.Facebook, 1080, 1080, "Are Your Ad Dollars Wasted?", "Stop guessing now" },
+        { PostPlatforms.Instagram, 1080, 1350, "See the Real Source of Revenue", "Clarity beats confusion" },
+        { PostPlatforms.LinkedIn, 1200, 1200, "Optimize Ad Spend With True Attribution", "Get budget clarity" },
+        { PostPlatforms.GoogleBusiness, 1200, 900, "Stop Wasting Ad Spend Today", "Find the hidden leaks" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Places))]
+    public void Each_place_is_drawn_at_its_size_with_one_starburst_and_the_robot_large(string place, int width, int height, string headline, string burst)
+    {
+        var words = new DailyPostWords(place, headline, burst, "See every sale your ads bring in, from click to customer.", Good);
+        var orange = DailyPostGraphics.OrangeLine(DailyPostKinds.Problem, "Cometly");
+        Assert.Null(DailyPostGraphics.Refusal(words, orange));
+
+        var drawn = DailyPostGraphics.Draw(words, orange, Art());
         Assert.True(drawn.IsSuccess, drawn.Error);
-        var info = new ImageMagick.MagickImageInfo(drawn.Value!);
-        Assert.Equal((uint)width, info.Width);
-        Assert.Equal((uint)height, info.Height);
-        Assert.Equal(ImageMagick.MagickFormat.Jpeg, info.Format);
+        var info = new ImageMagick.MagickImageInfo(drawn.Value!.Jpeg);
+        Assert.Equal(((uint)width, (uint)height), (info.Width, info.Height));
+        Assert.InRange(drawn.Value.HeroShare, 0.40, 0.50);
+        // One starburst: the renderer's own, filled burnt orange; the robot's was taken out of its art.
+        Assert.Equal(1, OrangeAreas(drawn.Value.Jpeg, width * height / 100));
 
         if (Environment.GetEnvironmentVariable("DAILY_POST_GRAPHICS_DIR") is { Length: > 0 } dir)
-            File.WriteAllBytes(Path.Combine(dir, $"{place}-{width}x{height}.jpg"), drawn.Value!);
+        {
+            File.WriteAllBytes(Path.Combine(dir, $"{place}-{width}x{height}.jpg"), drawn.Value.Jpeg);
+            File.WriteAllText(Path.Combine(dir, $"{place}-hero.txt"), drawn.Value.HeroShare.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Theory]
+    [InlineData("STOP GUESSING NOW")]
+    [InlineData("FIND THE HIDDEN LEAKS")]
+    [InlineData("ATTRIBUTION TRANSFORMATION")]
+    public void The_starburst_words_are_sized_so_the_longest_word_fits_inside(string words)
+    {
+        const float room = 300;
+        var size = DailyPostGraphics.BurstWordSize(words, room, 120);
+        Assert.True(SocialGraphicRenderer.LongestWordEms(words) * size <= room, $"{words} at {size} is wider than {room}.");
+        Assert.Equal("ONE TWO THREE FOUR FIVE SIX", DailyPostGraphics.BurstWords("one two three four five six seven"));
+    }
+
+    [Fact]
+    public void The_orange_line_and_the_tagline_keep_the_copy_rules_and_the_address_is_on_the_graphic_only()
+    {
+        foreach (var kind in DailyPostKinds.All)
+            Assert.Empty(DailyPostCopyRules.CheckDrawnWords("the orange line", DailyPostGraphics.OrangeLine(kind, "Cometly")));
+        Assert.Empty(DailyPostCopyRules.CheckDrawnWords("the tagline", DailyPostGraphics.Tagline));
+        Assert.NotEmpty(DailyPostCopyRules.CheckDrawnWords("the orange line", "Fix It \u2014 With Cometly"));
+        Assert.Equal("https://geekatyourspot.com", DailyPostGraphics.Address);
+        // A caption may still never carry a link scheme.
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Caption("Read more at https://geekatyourspot.com today.\nGeek @ Your Spot can help.")), Sources));
     }
 
     [Fact]
     public void Words_too_long_for_the_graphic_are_refused_before_drawing() =>
         Assert.NotNull(DailyPostGraphics.Refusal(new DailyPostWords(PostPlatforms.GoogleBusiness,
-            string.Concat(Enumerable.Repeat("Attribution ", 30)), "Stop Guessing", "See every sale.", Good)));
+            string.Concat(Enumerable.Repeat("Attribution ", 30)), "Stop Guessing", "See every sale.", Good), "Fix It With Cometly"));
 }

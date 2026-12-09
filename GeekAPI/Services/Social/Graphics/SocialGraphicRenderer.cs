@@ -383,7 +383,7 @@ public static class SocialGraphicRenderer
         });
     }
 
-    private static void Mark(IContainer box, SocialGraphicMark mark)
+    internal static void Mark(IContainer box, SocialGraphicMark mark)
     {
         if (mark.Svg is { } svg) box.Svg(svg).FitHeight();
         else box.Image(mark.Picture!).FitHeight();
@@ -464,7 +464,13 @@ public static class SocialGraphicRenderer
     /// <summary>The Robot (geekatyourspot public/images/robot-cartoon.jpg), as the Image Generator is given it for every graphic's picture.</summary>
     public static byte[] Robot { get; } = Bytes("GeekAPI.Assets.Graphics.robot-cartoon.jpg");
 
-    private static string Words(string? text) => GccLinkedInDocumentPdfRenderer.Drawn(text?.Trim());
+    internal static string Words(string? text) => GccLinkedInDocumentPdfRenderer.Drawn(text?.Trim());
+
+    /// <summary>A shape's drawing, as SVG, for a layout of its own (the daily posts' starburst).</summary>
+    internal static string ShapeSvg(string shape) => Drawings[shape];
+
+    /// <summary>The registered name of Figtree, the house's body face.</summary>
+    internal static string FigtreeFace => Figtree.Value;
 
     private static byte[] Bytes(string resource)
     {

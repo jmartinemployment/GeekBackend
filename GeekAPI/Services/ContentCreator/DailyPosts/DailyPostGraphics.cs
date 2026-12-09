@@ -5,23 +5,34 @@ using GeekAPI.Services.Social.Graphics;
 using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Social;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
+using ImageMagick;
+using QuestPDF.Drawing.Exceptions;
+using QuestPDF.Fluent;
+using QuestPDF.Infrastructure;
 
 namespace GeekAPI.Services.ContentCreator.DailyPosts;
 
 /// <summary>
 /// The fixed art on every daily graphic: the workspace's chosen white logo (Media Library settings, read from the media server) and the
-/// robot mascot, the plan's chosen file on the media server or, when it names none, the robot GeekAPI holds (robot-cartoon.jpg, Jeff's
-/// own art from geekatyourspot public/images, the same file every Ad's picture is made from).
+/// robot, cut out of the plan's chosen art on the media server (<see cref="MascotCutout"/>) or, when the plan names none, the robot
+/// GeekAPI holds (robot-cartoon.jpg, Jeff's own art from geekatyourspot public/images).
 /// </summary>
-public sealed record DailyPostArt(SocialGraphicMark Logo, string LogoName, byte[] Mascot, string MascotName);
+public sealed record DailyPostArt(SocialGraphicMark Logo, string LogoName, MascotArt Mascot, string MascotName);
+
+/// <summary>A drawn daily graphic, and the share of its height the robot takes.</summary>
+public sealed record DailyPostDrawing(byte[] Jpeg, double HeroShare);
 
 /// <summary>
-/// Draws each daily post's graphic with the house renderer (<see cref="SocialGraphicRenderer"/>), the one Ads are drawn with: the logo
-/// at the head, the headline in Sora, the orange starburst (the "attention focuser") with its words beside the robot, the line in
-/// Figtree, then "Get Your Free AI Assessment" in orange and geekatyourspot.com as plain text, on navy. No AI picture is made: the art is
-/// fixed. Each place gets its own size (<see cref="SizeOf"/>). A drawing is staged on the media server like every drawn file
+/// Draws each daily post's graphic to Jeff's sample ads (8 Dec 2026: "AI for South Florida" over "Small Business", "Work Smarter. Grow
+/// Faster.", the starburst "PUT AI TO WORK FOR YOUR BUSINESS" on the left and the robot with its laptop on the right, the address in orange
+/// at the foot), on navy, with the house's faces and shapes (<see cref="SocialGraphicRenderer"/>): at the top the white logo, the headline
+/// in white Sora, an orange line naming the partner, and the tagline in white Figtree; in the middle band one burnt orange starburst with
+/// the day's words in large white capitals, never a word broken across lines, beside the robot drawn large, 40 to 50 percent of the
+/// graphic's height; at the foot the address. The stack is centred, so what room is left is shared above and below it, never left between
+/// its parts. Each place gets its own size (<see cref="SizeOf"/>). A drawing is staged on the media server like every drawn file
 /// (<see cref="DrawnMedia"/>): recorded, uploaded, and marked stored only by the write that saves its draft.
 /// </summary>
 public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia drawn)
@@ -40,28 +51,203 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
         _ => throw new ArgumentException($"\"{place}\" is not a place a daily post is written for.", nameof(place)),
     };
 
-    public const string Shape = "starburst";
+    /// <summary>Jeff's own tagline, as his sample ad carries it.</summary>
+    public const string Tagline = "Work Smarter. Grow Faster.";
 
-    /// <summary>What a post's graphic is made of, for the renderer.</summary>
-    public static SocialGraphicContent ContentOf(DailyPostWords words) => new()
+    /// <summary>The site's address as Jeff's sample ad prints it, in orange. Drawn as plain text: a picture holds no link.</summary>
+    public const string Address = "https://geekatyourspot.com";
+
+    /// <summary>The starburst's words are at most this many, in capitals.</summary>
+    public const int MaxBurstWords = 6;
+
+    /// <summary>The shares of the graphic's height the robot is drawn at, largest first; the first at which everything fits is used.</summary>
+    public static readonly IReadOnlyList<double> HeroShares = [0.50, 0.48, 0.46, 0.44, 0.42, 0.40];
+
+    /// <summary>The headline's sizes on a 1080 wide graphic, largest first; other widths scale them.</summary>
+    private static readonly float[] HeadlineSteps = [88, 80, 72, 66, 60, 54, 48];
+
+    private const string White = "#FFFFFF";
+
+    /// <summary>The orange line under the headline, named for the day's kind and its partner (Jeff's sample: "Small Business" in orange).</summary>
+    public static string OrangeLine(string kind, string partner) => kind switch
     {
-        Headline = words.Headline,
-        Line = words.Line,
-        Shape = Shape,
-        ShapeWords = words.Burst,
-        Target = DailyPostCopyRules.CallToAction,
-        Address = DailyPostCopyRules.SiteAddress,
-        FigtreeBody = true,
+        DailyPostKinds.Problem => $"Fix It With {partner}",
+        DailyPostKinds.Prize => $"Win With {partner}",
+        _ => "AI News You Can Use",
     };
 
+    /// <summary>The starburst's words as drawn: capitals, at most <see cref="MaxBurstWords"/> words.</summary>
+    public static string BurstWords(string burst) =>
+        string.Join(' ', (burst ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(MaxBurstWords)).ToUpperInvariant();
+
+    /// <summary>
+    /// The size the starburst's words are set at: as large as the starburst allows, and never so large that its longest word is wider than
+    /// the room inside it, so no word is ever broken across lines.
+    /// </summary>
+    public static float BurstWordSize(string words, float roomWidth, float largest) =>
+        Math.Min(largest, roomWidth * 0.96f / SocialGraphicRenderer.LongestWordEms(words));
+
     /// <summary>Why a post's words cannot be drawn at its place's size, before any art is read; null when they can be.</summary>
-    public static string? Refusal(DailyPostWords words) => SocialGraphicRenderer.Refusal(ContentOf(words), [SizeOf(words.Place)]);
+    public static string? Refusal(DailyPostWords words, string orangeLine) =>
+        WordProblems(words, orangeLine) ?? (Fit(words, orangeLine, StandInLogo, StandInMascot.Value) is null ? DoNotFit(words.Place) : null);
 
-    /// <summary>The graphic as a JPEG at its place's size, or why it cannot be drawn.</summary>
-    public static Result<byte[]> Draw(DailyPostWords words, DailyPostArt art) =>
-        SocialGraphicRenderer.Render(ContentOf(words), art.Mascot, art.Logo, SizeOf(words.Place), SocialGraphicRenderer.Jpeg);
+    /// <summary>The graphic as a JPEG at its place's size, with the share of its height the robot takes, or why it cannot be drawn.</summary>
+    public static Result<DailyPostDrawing> Draw(DailyPostWords words, string orangeLine, DailyPostArt art)
+    {
+        if (WordProblems(words, orangeLine) is { } problem) return Result<DailyPostDrawing>.Failure(problem, SocialFailureCodes.InvalidRequest);
+        if (Fit(words, orangeLine, art.Logo, art.Mascot) is not { } chosen)
+            return Result<DailyPostDrawing>.Failure(DoNotFit(words.Place), SocialFailureCodes.InvalidRequest);
+        var jpeg = OnOnePage(words, orangeLine, art.Logo, art.Mascot, chosen.Share, chosen.Headline, Drawn);
+        return jpeg is null
+            ? Result<DailyPostDrawing>.Failure("The graphic could not be drawn at the size its layout was measured at.", SocialFailureCodes.InvalidRequest)
+            : Result<DailyPostDrawing>.Success(new DailyPostDrawing(jpeg, chosen.HeroShare));
+    }
 
-    /// <summary>The logo and the mascot, read before anything is written, so a day without its art is refused before the writer is paid.</summary>
+    private static string DoNotFit(string place) => $"The words do not fit on the {SizeOf(place).Width} by {SizeOf(place).Height} graphic. Use fewer.";
+
+    /// <summary>
+    /// What the words code adds to the graphic break of the copy rules (the orange line, the tagline), and any character the faces cannot
+    /// draw; null when there is nothing.
+    /// </summary>
+    private static string? WordProblems(DailyPostWords words, string orangeLine)
+    {
+        var drawn = new[] { ("the orange line", orangeLine), ("the tagline", Tagline) }
+            .SelectMany(part => DailyPostCopyRules.CheckDrawnWords(part.Item1, part.Item2)).ToList();
+        if (drawn.Count > 0) return string.Join(" ", drawn);
+        return SocialGraphicRenderer.Refusal(new SocialGraphicContent
+        {
+            Headline = words.Headline, OrangeWords = orangeLine, Line = Tagline, Shape = "starburst", ShapeWords = BurstWords(words.Burst), Target = Address,
+        });
+    }
+
+    private readonly record struct Chosen(double Share, float Headline, double HeroShare);
+
+    /// <summary>The largest robot, then the largest headline, at which everything fits on one page; null when nothing does.</summary>
+    private static Chosen? Fit(DailyPostWords words, string orangeLine, SocialGraphicMark logo, MascotArt mascot)
+    {
+        var size = SizeOf(words.Place);
+        foreach (var share in HeroShares)
+        {
+            foreach (var step in HeadlineSteps)
+            {
+                var headline = step * size.Width / 1080f;
+                if (OnOnePage(words, orangeLine, logo, mascot, share, headline, Measured) is not null)
+                    return new Chosen(share, headline, Layout(size, mascot, share).HeroHeight / size.Height);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The middle band's parts at a share of the height: the starburst's side, the robot's width and height, and the gap.</summary>
+    internal static (float Burst, float RobotWidth, float HeroHeight, float Gap) Layout(SocialGraphicSize size, MascotArt mascot, double share)
+    {
+        var available = size.Width * (1 - 2 * SideMargin);
+        var gap = size.Width * 0.03f;
+        var hero = (float)(share * size.Height);
+        var robot = (float)(hero * mascot.Aspect);
+        // The robot keeps its height; the starburst gives way first, down to 70 percent of it, and only then do both shrink together.
+        var burst = Math.Min(hero, available - gap - robot);
+        if (burst < hero * 0.7f)
+        {
+            var k = (available - gap) / (hero * 0.7f + robot);
+            hero *= k;
+            robot *= k;
+            burst = hero * 0.7f;
+        }
+
+        return (burst, robot, hero, gap);
+    }
+
+    private const float SideMargin = 0.05f;
+
+    private static byte[]? OnOnePage(
+        DailyPostWords words, string orangeLine, SocialGraphicMark logo, MascotArt mascot, double share, float headline, ImageGenerationSettings settings)
+    {
+        try
+        {
+            var pages = Document.Create(document => Page(document, words, orangeLine, logo, mascot, share, headline)).GenerateImages(settings).ToList();
+            return pages.Count == 1 ? pages[0] : null;
+        }
+        catch (DocumentLayoutException)
+        {
+            return null;
+        }
+    }
+
+    private static void Page(IDocumentContainer document, DailyPostWords words, string orangeLine, SocialGraphicMark logo, MascotArt mascot, double share, float headline)
+    {
+        var size = SizeOf(words.Place);
+        var (titleFace, textFace) = GccLinkedInDocumentPdfRenderer.Faces;
+        var figtree = SocialGraphicRenderer.FigtreeFace;
+        var gap = size.Height * 0.022f;
+        var (burst, robotWidth, heroHeight, between) = Layout(size, mascot, share);
+        var burstWords = BurstWords(words.Burst);
+        var room = burst * 0.6f;
+        var burstSize = BurstWordSize(burstWords, room, burst * 0.2f);
+
+        document.Page(page =>
+        {
+            page.Size(size.Width, size.Height);
+            page.Margin(0);
+            page.PageColor(GccLinkedInDocumentPdfRenderer.Navy);
+            page.DefaultTextStyle(style => style.FontFamily(textFace, titleFace).FontColor(White));
+
+            page.Content().PaddingHorizontal(size.Width * SideMargin).PaddingVertical(size.Height * 0.035f).AlignMiddle().Column(column =>
+            {
+                column.Spacing(gap);
+                column.Item().AlignCenter().Height(size.Height * 0.08f).Element(box => SocialGraphicRenderer.Mark(box, logo));
+                column.Item().Column(block =>
+                {
+                    block.Spacing(gap * 0.2f);
+                    block.Item().Text(SocialGraphicRenderer.Words(words.Headline)).FontFamily(titleFace, textFace).FontSize(headline).LineHeight(1.04f).AlignCenter();
+                    block.Item().Text(SocialGraphicRenderer.Words(orangeLine)).FontFamily(titleFace, textFace).FontSize(headline).LineHeight(1.04f)
+                        .FontColor(GccLinkedInDocumentPdfRenderer.Orange).AlignCenter();
+                    block.Item().PaddingTop(gap * 0.3f).Text(SocialGraphicRenderer.Words(Tagline)).FontFamily(figtree, textFace, titleFace)
+                        .FontSize(headline * 0.44f).AlignCenter();
+                });
+                column.Item().AlignCenter().Width(burst + between + robotWidth).Height(heroHeight).Row(row =>
+                {
+                    row.Spacing(between);
+                    row.ConstantItem(burst).AlignMiddle().Height(burst).Layers(layers =>
+                    {
+                        layers.PrimaryLayer().Svg(BurntOrangeStarburst.Value).FitArea();
+                        layers.Layer().AlignMiddle().AlignCenter().Width(room).Height(burst * 0.56f).AlignMiddle().AlignCenter().ScaleToFit()
+                            .Text(SocialGraphicRenderer.Words(burstWords)).FontFamily(titleFace, textFace).FontSize(burstSize).LineHeight(1.04f).AlignCenter();
+                    });
+                    row.ConstantItem(robotWidth).Height(heroHeight).AlignBottom().Image(mascot.Png).FitArea();
+                });
+                column.Item().Text(SocialGraphicRenderer.Words(Address)).FontFamily(titleFace, textFace).FontSize(size.Width * 0.034f)
+                    .FontColor(GccLinkedInDocumentPdfRenderer.Orange).AlignCenter();
+            });
+        });
+    }
+
+    /// <summary>The house starburst in the brand's burnt orange (#C83803), as Jeff's ads fill it; the Ads keep their own colour.</summary>
+    private static readonly Lazy<string> BurntOrangeStarburst = new(() =>
+        System.Text.RegularExpressions.Regex.Replace(SocialGraphicRenderer.ShapeSvg("starburst"), "fill=\"#[0-9A-Fa-f]{6}\"", $"fill=\"{GccLinkedInDocumentPdfRenderer.Orange}\""));
+
+    private static readonly ImageGenerationSettings Drawn = new()
+    {
+        ImageFormat = ImageFormat.Jpeg, RasterDpi = 72, ImageCompressionQuality = ImageCompressionQuality.VeryHigh,
+    };
+
+    private static readonly ImageGenerationSettings Measured = new()
+    {
+        ImageFormat = ImageFormat.Jpeg, RasterDpi = 6, ImageCompressionQuality = ImageCompressionQuality.Low,
+    };
+
+    private static readonly SocialGraphicMark StandInLogo =
+        SocialGraphicMark.OfSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"300\" height=\"120\" viewBox=\"0 0 300 120\"><rect width=\"300\" height=\"120\" fill=\"#FFFFFF\"/></svg>");
+
+    /// <summary>A robot's stand-in, as tall for its width as the cut-out robot, for laying words out before the art is read.</summary>
+    private static readonly Lazy<MascotArt> StandInMascot = new(() =>
+    {
+        using var image = new MagickImage(MagickColors.Transparent, 60, 100);
+        return new MascotArt(image.ToByteArray(MagickFormat.Png), 60, 100, 0);
+    });
+
+    /// <summary>The logo and the robot, read before anything is written, so a day without its art is refused before the writer is paid.</summary>
     public async Task<DailyPostArt> ArtAsync(Guid workspaceId, DailyPostPlan plan, CancellationToken ct)
     {
         var chosen = await logos.ListLogosAsync(workspaceId, ct).ConfigureAwait(false);
@@ -83,26 +269,34 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
             throw new DailyPostRefusal(ex.Message, ex);
         }
 
-        if (plan.MascotMediaId is not { } mascotId) return new DailyPostArt(logo, white.FileName, SocialGraphicRenderer.Robot, "robot-cartoon.jpg (held by GeekAPI)");
+        if (plan.MascotMediaId is not { } mascotId)
+            return new DailyPostArt(logo, white.FileName, MascotCutout.Prepare(SocialGraphicRenderer.Robot), "robot-cartoon.jpg (held by GeekAPI)");
         var mascot = await drawn.ReadAsync(workspaceId, mascotId, MediaFileKinds.Image, ct).ConfigureAwait(false);
         if (!mascot.IsSuccess) throw new DailyPostRefusal($"The plan's robot ({mascotId}) could not be read from the media server: {mascot.Error}");
-        return new DailyPostArt(logo, white.FileName, mascot.Value!, $"media {mascotId}");
+        try
+        {
+            return new DailyPostArt(logo, white.FileName, MascotCutout.Prepare(mascot.Value!), $"media {mascotId}");
+        }
+        catch (Exception ex) when (ex is MagickException or InvalidOperationException)
+        {
+            throw new DailyPostRefusal($"The plan's robot ({mascotId}) could not be prepared: {ex.Message}", ex);
+        }
     }
 
     /// <summary>Draws a post's graphic and stages it on the media server for no run; answers its id there, or refuses naming why.</summary>
-    public async Task<Guid> StageAsync(Guid workspaceId, DailyPostWords words, DailyPostArt art, DateOnly day, CancellationToken ct)
+    public async Task<(Guid MediaId, double HeroShare)> StageAsync(Guid workspaceId, DailyPostWords words, string orangeLine, DailyPostArt art, DateOnly day, CancellationToken ct)
     {
         var place = DailyPostWriter.PlaceWords(words.Place);
-        var image = Draw(words, art);
+        var image = Draw(words, orangeLine, art);
         if (!image.IsSuccess) throw new DailyPostRefusal($"The {place} graphic could not be drawn: {image.Error}");
 
         var size = SizeOf(words.Place);
         var staged = await drawn.StageAsync(
             workspaceId, null, MediaFileKinds.Image, RunGraphics.ContentType,
             $"{day:yyyy-MM-dd} {RunGraphics.FileNameStem(words.Headline)} {words.Place} {size.Name}.jpg",
-            image.Value!, $"The {place} graphic for {day:yyyy-MM-dd}", ct).ConfigureAwait(false);
+            image.Value!.Jpeg, $"The {place} graphic for {day:yyyy-MM-dd}", ct).ConfigureAwait(false);
         if (!staged.IsSuccess) throw new DailyPostRefusal(staged.Error!);
-        return staged.Value;
+        return (staged.Value, image.Value.HeroShare);
     }
 
     public Task AbandonAsync(Guid workspaceId, Guid mediaId) => drawn.AbandonAsync(workspaceId, mediaId, CancellationToken.None);

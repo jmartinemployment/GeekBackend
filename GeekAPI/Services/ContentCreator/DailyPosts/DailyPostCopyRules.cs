@@ -122,7 +122,28 @@ public static partial class DailyPostCopyRules
             ("the line on the graphic", post.Line ?? ""),
         };
 
-        foreach (var (name, text) in parts)
+        foreach (var (name, text) in parts) DrawnWordProblems(name, text, problems);
+
+        CheckCaption(post, problems);
+        CheckGraphicWords(post, problems);
+        CheckPersonas(parts.Select(p => (p.Name, p.Text)), problems);
+        CheckFigures(parts, sources ?? "", problems);
+        return problems.Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// The rules that hold for any words drawn on a graphic, as code writes them (the orange line, the tagline): no dash, no SMB, no
+    /// "hypothetical", no link scheme or www., no markup, and the company named only as Geek @ Your Spot. None when it keeps them all.
+    /// </summary>
+    public static IReadOnlyList<string> CheckDrawnWords(string name, string text)
+    {
+        var problems = new List<string>();
+        DrawnWordProblems(name, text ?? "", problems);
+        return problems;
+    }
+
+    private static void DrawnWordProblems(string name, string text, List<string> problems)
+    {
         {
             if (text.IndexOfAny(Dashes) >= 0) problems.Add($"{Cap(name)} has a dash character. Use a comma, a colon or a full stop; never an em or en dash.");
             if (text.Contains(" - ", StringComparison.Ordinal) || text.Contains("--", StringComparison.Ordinal))
@@ -138,12 +159,6 @@ public static partial class DailyPostCopyRules
                     problems.Add($"{Cap(name)} spells the company \"{spelling.Value}\". Write {BrandName}, exactly so.");
             }
         }
-
-        CheckCaption(post, problems);
-        CheckGraphicWords(post, problems);
-        CheckPersonas(parts.Select(p => (p.Name, p.Text)), problems);
-        CheckFigures(parts, sources ?? "", problems);
-        return problems.Distinct(StringComparer.Ordinal).ToList();
     }
 
     private static void CheckCaption(DailyPostText post, List<string> problems)

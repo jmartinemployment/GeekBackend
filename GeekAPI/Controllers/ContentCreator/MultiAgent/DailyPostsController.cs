@@ -109,6 +109,7 @@ public sealed partial class DailyPostsInternalController(
     IGccOwnProjectRepository ownProjects,
     DrawnMedia drawn,
     DailyPostQueue queue,
+    DailyPostDays days,
     ILogger<DailyPostsInternalController> logger) : ControllerBase
 {
     /// <summary>A plan as an internal caller saves it: the partner's address, and optionally the project, hour, zone, switch and mascot.</summary>
@@ -174,6 +175,33 @@ public sealed partial class DailyPostsInternalController(
         return Accepted(new { planId, day = date, kind = DailyPostKinds.On(date) });
     }
 
+    /// <summary>
+    /// Draws a written day's graphics again for its existing drafts, from the words each keeps and the plan's art as it is now, and saves
+    /// each draft with its new graphic: the same drafts, their words unchanged, waiting for approval. The writer is not asked anything; the
+    /// old graphics stay on the media server.
+    /// </summary>
+    [HttpPost("plans/{planId:guid}/days/{day}/redraw")]
+    public async Task<IActionResult> Redraw(Guid planId, string day, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        if (!DateOnly.TryParseExact(day, "yyyy-MM-dd", out var date)) return Failure(this, "A day is written as yyyy-MM-dd.", StoreFailureCodes.InvalidRequest);
+        var listed = await plans.ListAsync(workspace!.Id, ct);
+        if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+        if (listed.Value!.FirstOrDefault(p => p.Id == planId) is not { } plan) return Failure(this, "That daily plan is not the operator's.", StoreFailureCodes.NotFound);
+        LogRedraw(Caller, planId, date);
+        var redrawn = await days.RedrawAsync(plan, date, ct);
+        if (!redrawn.IsSuccess) return Failure(this, redrawn.Error, redrawn.ErrorCode);
+        return Ok(redrawn.Value!.Select(pair => new
+        {
+            draftId = pair.After.Id,
+            platform = pair.After.Platform,
+            oldMediaId = pair.Before.MediaId,
+            newMediaId = pair.After.MediaId,
+            reviewState = pair.After.ReviewState,
+        }).ToList());
+    }
+
     /// <summary>The operator's daily drafts of one day, from the same store and in the same shape as the Planner reads them.</summary>
     [HttpGet("drafts")]
     public async Task<IActionResult> Drafts([FromQuery] string? day, CancellationToken ct)
@@ -210,6 +238,9 @@ public sealed partial class DailyPostsInternalController(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} saved daily plan {PlanId} for project {ProjectId}.")]
     private partial void LogPlanSaved(string caller, Guid planId, Guid projectId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked daily plan {PlanId} to draw {Day}'s graphics again.")]
+    private partial void LogRedraw(string caller, Guid planId, DateOnly day);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked daily plan {PlanId} to write {Day}.")]
     private partial void LogDayAsked(string caller, Guid planId, DateOnly day);

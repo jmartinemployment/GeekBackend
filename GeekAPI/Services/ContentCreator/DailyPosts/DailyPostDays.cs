@@ -3,6 +3,7 @@ using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 
 namespace GeekAPI.Services.ContentCreator.DailyPosts;
@@ -18,7 +19,8 @@ public sealed record DailyPostDayOutcome(Guid PlanId, DateOnly Day, string State
 /// </summary>
 public sealed partial class DailyPostDays(
     IDailyPostPlanStore plans,
-    IDailyDraftStore drafts,
+    IDailyDraftStore dailyDrafts,
+    IAgentRunDraftStore drafts,
     IWorkspaceStore workspaces,
     DailyPostWriter writer,
     DailyPostGraphics graphics,
@@ -78,36 +80,96 @@ public sealed partial class DailyPostDays(
         var sources = await writer.GroundAsync(workspace.Value, plan, kind, day, ct).ConfigureAwait(false);
         var posts = await writer.WriteAsync(sources, kind, day, ct).ConfigureAwait(false);
 
+        var orangeLine = DailyPostGraphics.OrangeLine(kind, sources.PartnerName);
         var drafted = new List<NewDailyDraft>(posts.Count);
         foreach (var post in posts)
         {
-            var mediaId = await graphics.StageAsync(plan.WorkspaceId, post, art, day, ct).ConfigureAwait(false);
+            var (mediaId, heroShare) = await graphics.StageAsync(plan.WorkspaceId, post, orangeLine, art, day, ct).ConfigureAwait(false);
             staged.Add(mediaId);
-            var size = DailyPostGraphics.SizeOf(post.Place);
-            var graphic = JsonSerializer.SerializeToElement(new
+            drafted.Add(new NewDailyDraft(post.Place, post.Headline, post.Caption, mediaId, GraphicOf(post, orangeLine, art, heroShare, new
             {
-                headline = post.Headline,
-                burst = post.Burst,
-                line = post.Line,
-                callToAction = DailyPostCopyRules.CallToAction,
-                address = DailyPostCopyRules.SiteAddress,
-                shape = DailyPostGraphics.Shape,
-                width = size.Width,
-                height = size.Height,
-                logo = art.LogoName,
-                mascot = art.MascotName,
-                partner = sources.PartnerName,
                 partnerRunId = sources.PartnerRunId,
                 passages = sources.Passages.Count,
                 headlines = sources.Headlines.Select(h => h.Headline).ToList(),
-            }, Web);
-            drafted.Add(new NewDailyDraft(post.Place, post.Headline, post.Caption, mediaId, graphic));
+            }, sources.PartnerName)));
         }
 
-        var saved = await drafts.SaveDailyAsync(plan.WorkspaceId, new SaveDailyDraftsCommand(day, kind, drafted), ct).ConfigureAwait(false);
+        var saved = await dailyDrafts.SaveDailyAsync(plan.WorkspaceId, new SaveDailyDraftsCommand(day, kind, drafted), ct).ConfigureAwait(false);
         if (!saved.IsSuccess) throw new DailyPostRefusal($"The day's drafts could not be saved: {saved.Error}");
         staged.Clear(); // Saved: the graphics are the drafts' now, and are kept.
         return saved.Value!;
+    }
+
+    /// <summary>What a daily graphic is made of, kept on its draft for the person to read (and for drawing the day again); nothing else reads it.</summary>
+    private static JsonElement GraphicOf(DailyPostWords post, string orangeLine, DailyPostArt art, double heroShare, object sources, string partner)
+    {
+        var size = DailyPostGraphics.SizeOf(post.Place);
+        return JsonSerializer.SerializeToElement(new
+        {
+            headline = post.Headline,
+            orangeLine,
+            tagline = DailyPostGraphics.Tagline,
+            burst = post.Burst,
+            line = post.Line,
+            address = DailyPostGraphics.Address,
+            width = size.Width,
+            height = size.Height,
+            heroShare = Math.Round(heroShare, 3),
+            logo = art.LogoName,
+            mascot = art.MascotName,
+            partner,
+            sources,
+        }, Web);
+    }
+
+    /// <summary>A daily draft's graphic as it was written: what was drawn and what it was written from.</summary>
+    private sealed record Kept(string? Burst, string? Line, string? Partner, JsonElement? Sources, Guid? PartnerRunId, int? Passages, List<string>? Headlines);
+
+    /// <summary>
+    /// Draws a written day's graphics again from what each draft keeps (its headline, its starburst's words, its line, its partner), with
+    /// the plan's art as it is now, and saves each draft with its new graphic in one write that keeps its words and puts it back to waiting.
+    /// The writer is not asked anything. The old graphics stay on the media server. Refused while the plan is writing a day.
+    /// </summary>
+    public async Task<Result<IReadOnlyList<(AgentRunDraft Before, AgentRunDraft After)>>> RedrawAsync(DailyPostPlan plan, DateOnly day, CancellationToken ct)
+    {
+        if (plan.LastState == DailyPostPlanStates.Running)
+            return Result<IReadOnlyList<(AgentRunDraft, AgentRunDraft)>>.Failure("The plan is writing a day; draw its graphics again once it ends.", StoreFailureCodes.Conflict);
+        var listed = await drafts.ListAsync(plan.WorkspaceId, StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
+        if (!listed.IsSuccess) return Result<IReadOnlyList<(AgentRunDraft, AgentRunDraft)>>.Failure($"The drafts could not be read: {listed.Error}", listed.ErrorCode!);
+        var day_drafts = listed.Value!.Where(d => d.Method == AgentRunDraftMethods.DailyPost && d.PlannedFor == day).ToList();
+        if (day_drafts.Count == 0) return Result<IReadOnlyList<(AgentRunDraft, AgentRunDraft)>>.Failure($"No daily draft is planned for {day:yyyy-MM-dd}.", StoreFailureCodes.NotFound);
+        var kind = day_drafts[0].PostKind ?? DailyPostKinds.On(day);
+
+        var staged = new List<Guid>();
+        try
+        {
+            var art = await graphics.ArtAsync(plan.WorkspaceId, plan, ct).ConfigureAwait(false);
+            var redrawn = new List<NewDailyDraft>(day_drafts.Count);
+            foreach (var draft in day_drafts)
+            {
+                var kept = draft.Graphic?.Deserialize<Kept>(Web) ?? throw new DailyPostRefusal($"The {draft.Platform} draft keeps no record of its graphic's words.");
+                var partner = kept.Partner ?? DailyPostWriter.PartnerNameOf(plan.PartnerUrl);
+                var words = new DailyPostWords(draft.Platform, draft.Title ?? "", kept.Burst ?? "", kept.Line ?? "", draft.BodyText);
+                var orangeLine = DailyPostGraphics.OrangeLine(kind, partner);
+                var (mediaId, heroShare) = await graphics.StageAsync(plan.WorkspaceId, words, orangeLine, art, day, ct).ConfigureAwait(false);
+                staged.Add(mediaId);
+                redrawn.Add(new NewDailyDraft(draft.Platform, words.Headline, draft.BodyText, mediaId,
+                    GraphicOf(words, orangeLine, art, heroShare,
+                        (object?)kept.Sources ?? new { partnerRunId = kept.PartnerRunId, passages = kept.Passages, headlines = kept.Headlines ?? [] }, partner)));
+            }
+
+            var saved = await dailyDrafts.SaveDailyAsync(plan.WorkspaceId, new SaveDailyDraftsCommand(day, kind, redrawn), ct).ConfigureAwait(false);
+            if (!saved.IsSuccess) throw new DailyPostRefusal($"The day's drafts could not be saved with their new graphics: {saved.Error}");
+            staged.Clear();
+            foreach (var draft in saved.Value!) await notifier.DraftUpdatedAsync(plan.WorkspaceId, draft.Id, CancellationToken.None).ConfigureAwait(false);
+            return Result<IReadOnlyList<(AgentRunDraft, AgentRunDraft)>>.Success(
+                day_drafts.Select(before => (before, saved.Value!.Single(after => after.Platform == before.Platform))).ToList());
+        }
+        catch (DailyPostRefusal ex)
+        {
+            foreach (var mediaId in staged) await graphics.AbandonAsync(plan.WorkspaceId, mediaId).ConfigureAwait(false);
+            return Result<IReadOnlyList<(AgentRunDraft, AgentRunDraft)>>.Failure(ex.Message, StoreFailureCodes.InvalidRequest);
+        }
     }
 
     private async Task FinishAsync(DailyPostPlan plan, DateOnly day, string state, string? error)
