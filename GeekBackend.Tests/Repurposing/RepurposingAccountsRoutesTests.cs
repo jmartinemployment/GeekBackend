@@ -104,6 +104,7 @@ public sealed class RepurposingAccountsRoutesTests
         public Platform Facebook { get; } = new(SocialAccountPlatforms.Facebook);
         public Platform Instagram { get; } = new(SocialAccountPlatforms.Instagram);
         public Platform LinkedIn { get; } = new(SocialAccountPlatforms.LinkedInOrganization);
+        public Platform GoogleBusiness { get; } = new(SocialAccountPlatforms.GoogleBusiness, pkce: true);
         public bool WorkspaceExists { get; init; } = true;
         public bool Demo { get; init; }
         public Guid ActingWorkspace { get; set; } = Workspace;
@@ -118,7 +119,7 @@ public sealed class RepurposingAccountsRoutesTests
 
         public AccountConnectService Service() => new(
             Settings,
-            new PlatformConnectors([YouTube, Facebook, Instagram, LinkedIn], [], [YouTube]),
+            new PlatformConnectors([YouTube, Facebook, Instagram, LinkedIn, GoogleBusiness], [], [YouTube, GoogleBusiness]),
             new ConnectStateSigner(Settings, Clock),
             new ConnectChoiceSealer(Settings, Clock),
             Protector,
@@ -478,10 +479,16 @@ public sealed class RepurposingAccountsRoutesTests
     [Theory]
     [InlineData(SocialAccountPlatforms.LinkedInOrganization, "linkedin")]
     [InlineData(SocialAccountPlatforms.YouTube, "youtube")]
+    [InlineData(SocialAccountPlatforms.GoogleBusiness, "youtube")]
     public async Task Each_other_platform_finishes_at_its_own_callback_with_the_address_its_sign_in_was_sent(string platform, string callback)
     {
         var rig = new Rig();
-        var connector = platform == SocialAccountPlatforms.YouTube ? rig.YouTube : rig.LinkedIn;
+        var connector = platform switch
+        {
+            SocialAccountPlatforms.YouTube => rig.YouTube,
+            SocialAccountPlatforms.GoogleBusiness => rig.GoogleBusiness,
+            _ => rig.LinkedIn,
+        };
         connector.Exchange = () => Result<ConnectOffers>.Success(new([Offer(platform, "ACCOUNT1", "Geek @ Your Spot")], []));
         var (_, view) = await rig.Ok<PublishingAccountsController.StartView>(rig.Routes().Start(platform, default));
         var query = new Uri(view.AuthorizationUrl).Query.TrimStart('?').Split('&').Select(p => p.Split('=')).ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]));
@@ -494,6 +501,27 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Equal(query["redirect_uri"], exchange.Redirect.AbsoluteUri);
         if (connector.UsesPkce)
             Assert.Equal(query["challenge"], ConnectStateSigner.ChallengeOf(exchange.Verifier!));
+    }
+
+    [Theory]
+    [InlineData(SocialAccountPlatforms.YouTube)]
+    [InlineData(SocialAccountPlatforms.GoogleBusiness)]
+    public async Task Googles_one_registered_callback_finishes_a_YouTube_or_a_Google_Business_Profile_connect_as_it_was_started(string platform)
+    {
+        var rig = new Rig();
+        var (started, other) = platform == SocialAccountPlatforms.YouTube ? (rig.YouTube, rig.GoogleBusiness) : (rig.GoogleBusiness, rig.YouTube);
+        started.Exchange = () => Result<ConnectOffers>.Success(new(
+            [Offer(platform, "accounts/1/locations/2", "Geek @ Your Spot (Miami)"), Offer(platform, "accounts/1/locations/3", "Geek @ Your Spot (Fort Lauderdale)")], []));
+        var state = await rig.StartAsync(platform);
+
+        var (_, answer) = await rig.Ok<CallbackOutcome>(rig.Routes().CompleteAtCallback("youtube", new("CODE1", state), default));
+
+        Assert.Equal(platform, answer.Platform);
+        Assert.Equal($"{AppUrl}/connect/youtube/callback", Assert.Single(started.Exchanges).Redirect.AbsoluteUri);
+        Assert.Empty(other.Exchanges);
+        Assert.Equal(platform, Assert.Single(rig.Choices.Rows).Platform);
+        var (_, chosen) = await rig.Ok<ConnectOutcome>(rig.Routes().Choose(answer.Platform, new(answer.Outcome.ChoiceId, ["accounts/1/locations/3"]), default));
+        Assert.Equal((platform, "accounts/1/locations/3"), (Assert.Single(chosen.Connected).Platform, chosen.Connected[0].PlatformAccountId));
     }
 
     [Fact]
@@ -789,6 +817,37 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Empty(rig.YouTube.Revoked);
     }
 
+    [Theory]
+    [InlineData(SocialAccountPlatforms.YouTube, "UC111", SocialAccountPlatforms.GoogleBusiness, "accounts/1/locations/2")]
+    [InlineData(SocialAccountPlatforms.GoogleBusiness, "accounts/1/locations/2", SocialAccountPlatforms.YouTube, "UC111")]
+    public async Task A_Google_account_is_not_revoked_while_the_other_kind_signs_in_through_the_same_Google_app(
+        string platform, string id, string otherPlatform, string otherId)
+    {
+        var rig = new Rig();
+        var account = await ConnectedAsync(rig, platform, id, "PRIVATE-ONE");
+        await ConnectedAsync(rig, otherPlatform, otherId, "PRIVATE-TWO");
+
+        var (_, outcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(account.Id, default));
+
+        Assert.False(outcome.AccessRevoked);
+        Assert.Contains($"Account {otherId} signs in through the same Google app", outcome.AccessNote, StringComparison.Ordinal);
+        Assert.Empty(rig.YouTube.Revoked);
+        Assert.Empty(rig.GoogleBusiness.Revoked);
+        Assert.Equal(otherPlatform, Assert.Single(rig.Store.Rows).Platform);
+    }
+
+    [Fact]
+    public async Task A_Google_Business_Profile_location_alone_is_revoked_at_Google_on_disconnect()
+    {
+        var rig = new Rig();
+        var location = await ConnectedAsync(rig, SocialAccountPlatforms.GoogleBusiness, "accounts/1/locations/2");
+
+        var (_, outcome) = await rig.Ok<DisconnectOutcome>(rig.Routes().Disconnect(location.Id, default));
+
+        Assert.True(outcome.AccessRevoked);
+        Assert.Equal(new[] { "PRIVATE-REFRESH" }, rig.GoogleBusiness.Revoked);
+    }
+
     [Fact]
     public async Task A_channel_whose_sign_in_another_connected_channel_shares_keeps_its_access_and_names_that_channel()
     {
@@ -868,9 +927,11 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Equal(SocialAccountPlatforms.All.OrderBy(p => p, StringComparer.Ordinal), connectors.All.Select(c => c.Platform).OrderBy(p => p, StringComparer.Ordinal));
         Assert.All(SocialAccountPlatforms.All, platform => Assert.Null(connectors.For(platform)!.Missing()));
         Assert.Equal(
-            new[] { SocialAccountPlatforms.LinkedInMember, SocialAccountPlatforms.LinkedInOrganization, SocialAccountPlatforms.YouTube },
+            new[] { SocialAccountPlatforms.GoogleBusiness, SocialAccountPlatforms.LinkedInMember, SocialAccountPlatforms.LinkedInOrganization, SocialAccountPlatforms.YouTube },
             SocialAccountPlatforms.All.Where(p => connectors.RenewerFor(p) is not null).OrderBy(p => p, StringComparer.Ordinal));
-        Assert.Equal(new[] { SocialAccountPlatforms.YouTube }, SocialAccountPlatforms.All.Where(p => connectors.RevokerFor(p) is not null));
+        Assert.Equal(
+            new[] { SocialAccountPlatforms.GoogleBusiness, SocialAccountPlatforms.YouTube },
+            SocialAccountPlatforms.All.Where(p => connectors.RevokerFor(p) is not null).OrderBy(p => p, StringComparer.Ordinal));
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<AccountConnectService>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<AccountTokenProvider>());
         Assert.Same(provider.GetRequiredService<AccountRenewalLocks>(), provider.GetRequiredService<AccountRenewalLocks>());

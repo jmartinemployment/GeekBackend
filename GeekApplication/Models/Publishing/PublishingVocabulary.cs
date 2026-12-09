@@ -33,7 +33,8 @@ public static class PostStatuses
 
 /// <summary>
 /// The accounts a workspace connects (geek_publishing.social_accounts.platform). LinkedIn has two: a Page, and a person's own profile; a
-/// post for <c>linkedin</c> goes to either.
+/// post for <c>linkedin</c> goes to either. A Google Business Profile account is one location of a Business Profile (migration 0130); a
+/// post for <c>google_business</c> would go to it, once that place is posted (<see cref="PostPlatforms.GoogleBusiness"/>).
 /// </summary>
 public static class SocialAccountPlatforms
 {
@@ -42,8 +43,9 @@ public static class SocialAccountPlatforms
     public const string Instagram = "instagram";
     public const string LinkedInOrganization = "linkedin_organization";
     public const string LinkedInMember = "linkedin_member";
+    public const string GoogleBusiness = PostPlatforms.GoogleBusiness;
 
-    public static readonly IReadOnlyList<string> All = [YouTube, Facebook, Instagram, LinkedInOrganization, LinkedInMember];
+    public static readonly IReadOnlyList<string> All = [YouTube, Facebook, Instagram, LinkedInOrganization, LinkedInMember, GoogleBusiness];
 
     /// <summary>The network (<see cref="PostPlatforms"/>) a post sent through an account of <paramref name="platform"/> goes to.</summary>
     public static string Network(string platform) =>
@@ -73,8 +75,10 @@ public static class PostPlatforms
     public const string GoogleAds = "google_ads";
 
     /// <summary>
-    /// A Google Business Profile post. Only the daily posts are written for it, each a graphic. No account of this kind can be connected
-    /// yet (Google must approve Business Profile API access first), so its drafts are copied out, never scheduled.
+    /// A Google Business Profile post. Only the daily posts are written for it, each a graphic. Its drafts are copied out, never
+    /// scheduled, until Google approves Business Profile API access for GeekSocial's Google Cloud project. A location can be connected
+    /// already (<see cref="SocialAccountPlatforms.GoogleBusiness"/>, 9 Dec 2026), and a graphic is sent through it as a local post once
+    /// this place is in <see cref="Posted"/> and no longer copied out (FIX_NOTES.md, Geek-Social-v2, 9 Dec 2026).
     /// </summary>
     public const string GoogleBusiness = "google_business";
 

@@ -409,6 +409,19 @@ public sealed class AccountConnectService(
         if (!others.IsSuccess)
             return (false, $"Whether another account uses the same sign-in could not be checked, so access was not withdrawn. {others.Error}");
 
+        // A YouTube channel and a Google Business Profile location sign in through the same Google OAuth client, and Google's revocation
+        // removes every scope a person granted that client, so while one of the other kind is connected the access is kept.
+        var sameClient = others.Value!
+            .Where(o => o.Id != account.Id && !o.Demo && o.Status == SocialAccountStatuses.Connected && SharesGoogleClient(o.Platform, account.Platform))
+            .Select(o => o.DisplayName)
+            .ToList();
+        if (sameClient.Count > 0)
+        {
+            return (false,
+                $"Access was kept at Google because {string.Join(" and ", sameClient)} {(sameClient.Count == 1 ? "signs" : "sign")} in through the same Google app, "
+                + $"and withdrawing it could end that sign-in too. Disconnect {(sameClient.Count == 1 ? "it" : "them")} too to withdraw it.");
+        }
+
         var sharing = new List<string>();
         foreach (var other in others.Value!.Where(o => o.Id != account.Id && !o.Demo && o.Platform == account.Platform && o.Status == SocialAccountStatuses.Connected))
         {
@@ -443,4 +456,11 @@ public sealed class AccountConnectService(
     }
 
     private static DateTimeOffset? Utc(DateTime? at) => at is { } value ? new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc)) : null;
+
+    /// <summary>The kinds of account that sign in through GeekSocial's one Google OAuth client.</summary>
+    private static readonly string[] GoogleClientPlatforms = [SocialAccountPlatforms.YouTube, SocialAccountPlatforms.GoogleBusiness];
+
+    /// <summary>Whether two different kinds of account sign in through the same Google OAuth client (YouTube and Google Business Profile).</summary>
+    internal static bool SharesGoogleClient(string platform, string other) =>
+        platform != other && GoogleClientPlatforms.Contains(platform) && GoogleClientPlatforms.Contains(other);
 }

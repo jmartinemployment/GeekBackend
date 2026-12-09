@@ -62,6 +62,7 @@ public sealed class RepurposingPublishersRegistrationTests
                 (SocialAccountPlatforms.Facebook, PostTypes.AuthorityPost),
                 (SocialAccountPlatforms.Facebook, PostTypes.Graphic),
                 (SocialAccountPlatforms.Facebook, PostTypes.ShortVideo),
+                (SocialAccountPlatforms.GoogleBusiness, PostTypes.Graphic),
                 (SocialAccountPlatforms.Instagram, PostTypes.Graphic),
                 (SocialAccountPlatforms.Instagram, PostTypes.ShortVideo),
                 (SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost),

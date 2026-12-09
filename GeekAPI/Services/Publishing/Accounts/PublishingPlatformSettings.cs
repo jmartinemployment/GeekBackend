@@ -118,6 +118,8 @@ public sealed partial class PublishingPlatformSettings
     /// LinkedIn apps' Authorized redirect URLs, the Google OAuth client's Authorized redirect URIs), and those registrations are kept as
     /// they are (8 Dec 2026), so Geek-Social-v2 returns to the same addresses. Meta has one callback for Facebook and Instagram, as
     /// GeekSocial's had: a sign-in returning there is told apart by the platform in its signed state (<see cref="ConnectStateSigner.PlatformOf"/>).
+    /// Google Business Profile signs in through the same Google OAuth client as YouTube (<see cref="GoogleBusinessConnector"/>), so it
+    /// returns to that client's registered address, YouTube's callback, and is told apart the same way (9 Dec 2026).
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CallbackOf = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -126,6 +128,7 @@ public sealed partial class PublishingPlatformSettings
         [SocialAccountPlatforms.LinkedInOrganization] = "linkedin",
         [SocialAccountPlatforms.LinkedInMember] = "linkedin-profile",
         [SocialAccountPlatforms.YouTube] = "youtube",
+        [SocialAccountPlatforms.GoogleBusiness] = "youtube",
     };
 
     /// <summary>The callbacks, each once, in the order of <see cref="CallbackOf"/>.</summary>

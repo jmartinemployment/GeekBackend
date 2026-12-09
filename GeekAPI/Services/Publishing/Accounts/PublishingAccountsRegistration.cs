@@ -34,6 +34,15 @@ public static class PublishingAccountsRegistration
         services.AddScoped<IPlatformTokenRenewer>(sp => sp.GetRequiredService<YouTubeChannelConnector>());
         services.AddScoped<IPlatformAccessRevoker>(sp => sp.GetRequiredService<YouTubeChannelConnector>());
 
+        // Google Business Profile signs in through the YouTube app's Google OAuth client and its token endpoints (YouTubeClient); its
+        // own client reads the Business Profile APIs and logs nothing itself, so no token reaches the request log.
+        services.AddHttpClient<GoogleBusinessClient>(client => client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
+        services.AddScoped(sp => new GoogleBusinessConnector(
+            settings.YouTube, sp.GetRequiredService<YouTubeClient>(), sp.GetRequiredService<GoogleBusinessClient>(), sp.GetRequiredService<TimeProvider>()));
+        services.AddScoped<IPlatformConnector>(sp => sp.GetRequiredService<GoogleBusinessConnector>());
+        services.AddScoped<IPlatformTokenRenewer>(sp => sp.GetRequiredService<GoogleBusinessConnector>());
+        services.AddScoped<IPlatformAccessRevoker>(sp => sp.GetRequiredService<GoogleBusinessConnector>());
+
         services.AddScoped(sp => new LinkedInPagesConnector(settings.LinkedInPages, sp.GetRequiredService<LinkedInClient>(), sp.GetRequiredService<TimeProvider>()));
         services.AddScoped<IPlatformConnector>(sp => sp.GetRequiredService<LinkedInPagesConnector>());
         services.AddScoped<IPlatformTokenRenewer>(sp => sp.GetRequiredService<LinkedInPagesConnector>());

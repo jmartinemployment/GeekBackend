@@ -51,9 +51,12 @@ public sealed class AccountTokenProvider(
     TimeProvider clock,
     ILogger<AccountTokenProvider> logger)
 {
-    /// <summary>How long before its expiry an access token is renewed when asked for: within a Google token's hour, a week of LinkedIn's 60 days.</summary>
+    /// <summary>
+    /// How long before its expiry an access token is renewed when asked for: within a Google token's hour (YouTube and Google Business
+    /// Profile), a week of LinkedIn's 60 days.
+    /// </summary>
     public static TimeSpan RenewalWindowFor(string platform) =>
-        platform == SocialAccountPlatforms.YouTube ? TimeSpan.FromMinutes(10) : TimeSpan.FromDays(7);
+        platform is SocialAccountPlatforms.YouTube or SocialAccountPlatforms.GoogleBusiness ? TimeSpan.FromMinutes(10) : TimeSpan.FromDays(7);
 
     public async Task<Result<UsableAccount>> GetAsync(Guid accountId, CancellationToken ct)
     {
