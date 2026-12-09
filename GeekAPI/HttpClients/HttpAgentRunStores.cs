@@ -12,7 +12,7 @@ namespace GeekAPI.HttpClients;
 /// </summary>
 public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStores> logger)
     : HttpStoreClient(http, logger), IAgentRunStore, IAgentRunStepStore, IAgentRunDraftStore, IDailyDraftStore, IDailyPostPlanStore, ICtaStore,
-        IProjectMarkStore, IPostMetricsStore
+        IProjectMarkStore, IPostMetricsStore, IDraftPublishStore
 {
     // ----- Runs -----
 
@@ -108,6 +108,17 @@ public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStor
 
     async Task<Result<IReadOnlyList<AgentRunDraft>>> IDailyDraftStore.ApproveRangeAsync(Guid workspaceId, ApproveDraftsCommand command, CancellationToken ct) =>
         AsReadOnly(await SendAsync<List<AgentRunDraft>>(workspaceId, HttpMethod.Post, "repo/content-creator/drafts/approve-range", command, ct).ConfigureAwait(false));
+
+    // ----- The publishing of approved daily and campaign drafts (migration 0133) -----
+
+    async Task<Result<IReadOnlyList<AgentRunDraft>>> IDraftPublishStore.ListUnsettledAsync(CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<AgentRunDraft>>(null, HttpMethod.Get, "repo/content-creator/draft-publish-worker/unsettled", null, ct).ConfigureAwait(false));
+
+    Task<Result<AgentRunDraft>> IDraftPublishStore.ClaimPublishAsync(Guid draftId, CancellationToken ct) =>
+        SendAsync<AgentRunDraft>(null, HttpMethod.Post, $"repo/content-creator/draft-publish-worker/drafts/{draftId}/claim", null, ct);
+
+    Task<Result<AgentRunDraft>> IDraftPublishStore.FinishPublishAsync(Guid draftId, FinishDraftPublishCommand command, CancellationToken ct) =>
+        SendAsync<AgentRunDraft>(null, HttpMethod.Post, $"repo/content-creator/draft-publish-worker/drafts/{draftId}/finish", command, ct);
 
     // ----- Published posts' engagement (migration 0132) -----
 

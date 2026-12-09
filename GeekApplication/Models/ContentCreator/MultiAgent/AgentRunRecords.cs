@@ -240,7 +240,11 @@ public sealed record AgentRunDraft(
     string? Callout = null,
     string? Tool = null,
     string? UseCase = null,
-    DateTimeOffset? PlannedAt = null);
+    DateTimeOffset? PlannedAt = null,
+    string? PublishState = null,
+    DateTimeOffset? PublishAt = null,
+    Guid? PostId = null,
+    string? PublishNote = null);
 
 /// <summary>
 /// A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.

@@ -31,7 +31,7 @@ public sealed class PostsController(
     IPublishingNotifier notifier,
     IMediaStaging staging,
     IPostRelease release,
-    AccountAds accountAds) : ControllerBase
+    DraftPosts draftPosts) : ControllerBase
 {
     /// <summary>A released post as the send left it: its status, the network's id when it was published, and why when it was not.</summary>
     public sealed record ReleaseAnswer(string Status, string? PlatformPostId, string? Error, string? FailureKind = null);
@@ -83,11 +83,7 @@ public sealed class PostsController(
         var draft = read.Value!;
 
         // Refused now, not at its time: a post nothing can send would otherwise wait for its time only to fail.
-        if (PostPlatforms.CopiedOut(draft.Platform) is { } copiedOut) return Failure(this, copiedOut, StoreFailureCodes.InvalidRequest);
-        if (!PostTypes.Publishable.Contains(draft.PostType))
-            return Failure(this, $"A {draft.PostType} is not published; copy it from the planner.", StoreFailureCodes.InvalidRequest);
-        if (!publishing.Sends(draft.Platform, draft.PostType))
-            return Failure(this, $"GeekAPI cannot publish a {draft.PostType} to {draft.Platform} yet.", StoreFailureCodes.InvalidRequest);
+        if (draftPosts.Refusal(draft) is { } cannot) return Failure(this, cannot, StoreFailureCodes.InvalidRequest);
 
         YouTubeSettings? youTube = null;
         if (PostTypes.IsYouTubeShort(draft.PostType, draft.Platform))
@@ -103,28 +99,7 @@ public sealed class PostsController(
                 StoreFailureCodes.InvalidRequest);
         }
 
-        // An Ad is drawn for the account it goes to, from its kind's rule, before the post's write (Step 2a, Phase E); one drafted before
-        // Ads kept what they are made of goes with the file it was drawn with.
-        var mediaId = draft.MediaId;
-        var drawnForAccount = AccountAds.DrawnPerAccount(draft);
-        if (drawnForAccount)
-        {
-            var drawnAd = await accountAds.DrawAsync(workspace.Id, draft, accountId, ct);
-            if (!drawnAd.IsSuccess) return Failure(this, drawnAd.Error, drawnAd.ErrorCode);
-            mediaId = drawnAd.Value;
-        }
-
-        var created = await posts.CreateAsync(workspace.Id, new NewPostCommand(
-            draft.Id, draft.Platform, draft.PostType, draft.Title, draft.BodyText, mediaId, draft.CarouselSlides, draft.Hashtags,
-            accountId, scheduledFor, youTube, draft.LinkUrl, drawnForAccount), ct);
-        if (!created.IsSuccess && drawnForAccount) await accountAds.AbandonAsync(workspace.Id, mediaId!.Value);
-        if (created.IsSuccess)
-        {
-            publishing.Watch(PublishSchedule.SenderOf(created.Value!));
-            await notifier.PostUpdatedAsync(workspace.Id, created.Value!.Id, created.Value.Status, ct);
-        }
-
-        return Answer(this, created);
+        return Answer(this, await draftPosts.ScheduleAsync(workspace.Id, draft, accountId, scheduledFor, youTube, ct));
     }
 
     /// <summary>

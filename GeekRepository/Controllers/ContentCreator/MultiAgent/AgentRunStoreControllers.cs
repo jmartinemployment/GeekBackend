@@ -323,3 +323,23 @@ public sealed class DailyPostWorkerStoreController(IDailyPostPlanStore plans) : 
     public async Task<IActionResult> Interrupted([FromBody] InterruptedCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "A reason") : ToAction(this, await plans.FailInterruptedAsync(command.Reason, ct));
 }
+
+/// <summary>
+/// repo/content-creator/draft-publish-worker: GeekAPI's scheduling of approved daily and campaign drafts, which serves every workspace as
+/// the run worker does: the drafts not settled, a draft taken to be scheduled by a compare-and-set, and how its scheduling ended.
+/// </summary>
+[ApiController]
+[Route("repo/content-creator/draft-publish-worker")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class DraftPublishWorkerStoreController(IDraftPublishStore publish) : ControllerBase
+{
+    [HttpGet("unsettled")]
+    public async Task<IActionResult> Unsettled(CancellationToken ct) => ToAction(this, await publish.ListUnsettledAsync(ct));
+
+    [HttpPost("drafts/{draftId:guid}/claim")]
+    public async Task<IActionResult> Claim(Guid draftId, CancellationToken ct) => ToAction(this, await publish.ClaimPublishAsync(draftId, ct));
+
+    [HttpPost("drafts/{draftId:guid}/finish")]
+    public async Task<IActionResult> Finish(Guid draftId, [FromBody] FinishDraftPublishCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "How the scheduling ended") : ToAction(this, await publish.FinishPublishAsync(draftId, command, ct));
+}

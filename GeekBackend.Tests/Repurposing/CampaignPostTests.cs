@@ -151,7 +151,7 @@ public sealed class CampaignPostTests
     }
 
     [Fact]
-    public void Approving_a_range_moves_only_waiting_daily_and_campaign_drafts_of_the_workspace_and_schedules_nothing()
+    public void Approving_a_range_moves_only_waiting_daily_and_campaign_drafts_of_the_workspace_and_then_schedules_them()
     {
         var repository = Source("GeekRepository", "Repositories", "ContentCreator", "MultiAgent", "AgentRunDraftRepository.cs");
         var update = Regex.Match(repository, @"ApproveRangeAsync.*?UPDATE content_creator\.agent_run_drafts(.*?)RETURNING", RegexOptions.Singleline).Groups[1].Value;
@@ -167,7 +167,8 @@ public sealed class CampaignPostTests
         var route = Regex.Match(controller, @"\[HttpPost\(""drafts/approve-range""\)\](.*?)\n    \}", RegexOptions.Singleline).Groups[1].Value;
         Assert.Contains("OperatorAsync(ct)", route, StringComparison.Ordinal);
         Assert.Contains("daily.ApproveRangeAsync", route, StringComparison.Ordinal);
-        Assert.DoesNotContain("Schedule", route, StringComparison.Ordinal);
+        // Approving is scheduling (9 Dec 2026): each approved draft is then scheduled as one approved alone is.
+        Assert.Contains("approvedDrafts.ScheduleAsync(workspace.Id, approved.Value!, ct)", route, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -256,5 +257,21 @@ public sealed class CampaignPostTests
         Assert.False(missing.IsSuccess);
         Assert.Contains(GeekBackend.Tests.Social.SitePagesTests.ThisMorning.ToString(), missing.Error, StringComparison.Ordinal);
         Assert.NotNull(sitePages);
+    }
+
+    // ----- Drawing a campaign day again -----
+
+    [Fact]
+    public void A_campaign_redraw_keeps_each_callout_line_caption_and_orange_line_and_only_draws_waiting_drafts()
+    {
+        var days = Source("GeekAPI", "Services", "ContentCreator", "DailyPosts", "CampaignDays.cs");
+        var redraw = Regex.Match(days, @"public async Task<IReadOnlyList<\(AgentRunDraft Before, AgentRunDraft After\)>> RedrawAsync.*?\n    \}\n", RegexOptions.Singleline).Value;
+        Assert.NotEmpty(redraw);
+        Assert.Contains("d.ReviewState != DraftReviewStates.Waiting", redraw, StringComparison.Ordinal);
+        Assert.Contains("var orangeLine = graphic[\"orangeLine\"]?.GetValue<string>() ?? DailyPostGraphics.OrangeLine(kind, tool);", redraw, StringComparison.Ordinal);
+        Assert.Contains("new DailyPostWords(draft.Platform, headline ?? draft.Title ?? \"\", draft.Callout ?? \"\", line, draft.BodyText)", redraw, StringComparison.Ordinal);
+        Assert.Contains("DailyPostGraphics.Refusal(post, orangeLine)", redraw, StringComparison.Ordinal);
+        Assert.Contains("graphics.StageAsync(workspace.Id, post, orangeLine, art, day, ct, draft.Variant)", redraw, StringComparison.Ordinal);
+        Assert.DoesNotContain("writer.", redraw, StringComparison.Ordinal);
     }
 }

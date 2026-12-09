@@ -106,6 +106,12 @@ public sealed record NewCampaignDraft(
 public sealed record SaveCampaignDraftsCommand(
     string Campaign, DateOnly PlannedFor, string PostKind, string Tool, string UseCase, IReadOnlyList<NewCampaignDraft> Drafts);
 
+/// <summary>
+/// How an approved draft's scheduling ended (<see cref="DraftPublishStates.Settled"/>): the instant it publishes or was to publish, the
+/// post that publishes it when it was scheduled, and why in words when it waits, was missed or was refused.
+/// </summary>
+public sealed record FinishDraftPublishCommand(string State, DateTimeOffset PublishAt, Guid? PostId, string? Note);
+
 /// <summary>Approves every draft waiting for approval that is planned for a day from <see cref="From"/> to <see cref="To"/>, both included.</summary>
 public sealed record ApproveDraftsCommand(DateOnly From, DateOnly To);
 

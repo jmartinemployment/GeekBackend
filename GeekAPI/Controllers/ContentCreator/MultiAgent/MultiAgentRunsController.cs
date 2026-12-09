@@ -41,7 +41,8 @@ public sealed class MultiAgentRunsController(
     CarouselPdfs carouselPdfs,
     DrawnMedia drawnMedia,
     IAgentRunNotifier notifier,
-    IMediaStaging staging) : ControllerBase
+    IMediaStaging staging,
+    GeekAPI.Services.ContentCreator.DailyPosts.ApprovedDrafts approvedDrafts) : ControllerBase
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
@@ -115,13 +116,19 @@ public sealed class MultiAgentRunsController(
 
     // ----- Drafts -----
 
-    /// <summary>The workspace's drafts, newest first. Publishing's posts name the draft they were scheduled from (<c>draftId</c>).</summary>
+    /// <summary>
+    /// The workspace's drafts, newest first. Publishing's posts name the draft they were scheduled from (<c>draftId</c>). An approved
+    /// draft still waiting for its account whose place has one connected now is looked at again at once, in the background
+    /// (<see cref="GeekAPI.Services.ContentCreator.DailyPosts.ApprovedDrafts.WakeConnectedAsync"/>); this answer is not held for it.
+    /// </summary>
     [HttpGet("drafts")]
     public async Task<IActionResult> ListDrafts([FromQuery] int? limit, CancellationToken ct)
     {
         var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
         if (refusal is not null) return refusal;
-        return Answer(this, await drafts.ListAsync(workspace!.Id, limit ?? StoreLimits.DefaultListLimit, ct));
+        var listed = await drafts.ListAsync(workspace!.Id, limit ?? StoreLimits.DefaultListLimit, ct);
+        if (listed.IsSuccess) await approvedDrafts.WakeConnectedAsync(workspace.Id, listed.Value!, ct);
+        return Answer(this, listed);
     }
 
     [HttpGet("drafts/{draftId:guid}")]

@@ -33,23 +33,31 @@ public sealed class DailyPostsController(
     IDailyPostPlanStore plans,
     IGccOwnProjectRepository ownProjects,
     IAgentRunNotifier notifier,
-    DailyPostQueue queue) : ControllerBase
+    DailyPostQueue queue,
+    ApprovedDrafts approvedDrafts) : ControllerBase
 {
-    /// <summary>Jeff approves a draft in the Planner's modal: it reads approved from now. Nothing is scheduled or published.</summary>
+    /// <summary>
+    /// Jeff approves a draft in the Planner's modal, and approving is scheduling (9 Dec 2026): a daily or campaign draft is scheduled on
+    /// its place's connected account for its slot, waits for its account, or is missed when its slot has passed
+    /// (<see cref="ApprovedDrafts"/>). Answers the draft as it then stands. Approving it again schedules nothing twice.
+    /// </summary>
     [HttpPost("drafts/{draftId:guid}/approve")]
     public async Task<IActionResult> Approve(Guid draftId, CancellationToken ct)
     {
         var (workspace, refusal) = await OperatorAsync(ct);
         if (refusal is not null) return refusal;
         var approved = await daily.ApproveAsync(workspace!.Id, draftId, ct);
-        if (approved.IsSuccess) await notifier.DraftUpdatedAsync(workspace.Id, draftId, ct);
-        return Answer(this, approved);
+        if (!approved.IsSuccess) return Answer(this, approved);
+        await notifier.DraftUpdatedAsync(workspace.Id, draftId, ct);
+        var settled = await approvedDrafts.ScheduleAsync(workspace.Id, [approved.Value!], ct);
+        return Ok(settled[0]);
     }
 
     /// <summary>
     /// Jeff approves every daily and campaign draft waiting for approval and planned for a day from <c>from</c> to <c>to</c> (the
-    /// Planner's "Approve this day" and "Approve this week"), in one write. A draft being rewritten, stopped or already approved is left as
-    /// it is. Answers the drafts approved. Nothing is scheduled or published.
+    /// Planner's "Approve this day" and "Approve this week"), in one write, and each is then scheduled as one approved alone is
+    /// (<see cref="ApprovedDrafts"/>). A draft being rewritten, stopped or already approved is left as it is. Answers the drafts approved,
+    /// each as it then stands.
     /// </summary>
     [HttpPost("drafts/approve-range")]
     public async Task<IActionResult> ApproveRange([FromBody] ApproveDraftsCommand? command, CancellationToken ct)
@@ -58,9 +66,9 @@ public sealed class DailyPostsController(
         if (refusal is not null) return refusal;
         if (CampaignLimits.Problem(command) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
         var approved = await daily.ApproveRangeAsync(workspace!.Id, command!, ct);
-        if (approved.IsSuccess)
-            foreach (var draft in approved.Value!) await notifier.DraftUpdatedAsync(workspace.Id, draft.Id, ct);
-        return Answer(this, approved);
+        if (!approved.IsSuccess) return Answer(this, approved);
+        foreach (var draft in approved.Value!) await notifier.DraftUpdatedAsync(workspace.Id, draft.Id, ct);
+        return Ok(await approvedDrafts.ScheduleAsync(workspace.Id, approved.Value!, ct));
     }
 
     [HttpGet("daily-posts/plans")]

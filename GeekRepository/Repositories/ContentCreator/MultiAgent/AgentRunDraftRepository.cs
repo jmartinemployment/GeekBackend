@@ -17,7 +17,7 @@ namespace GeekRepository.Repositories.ContentCreator.MultiAgent;
 /// post, so an edit never reaches a post already scheduled; a draft with a post under way is not deleted, and its row is locked before
 /// it is checked, so a post scheduled from it at the same moment either lands first and refuses the delete, or finds the draft gone.
 /// </summary>
-public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<AgentRunDraftRepository> logger) : IAgentRunDraftStore, IDailyDraftStore
+public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<AgentRunDraftRepository> logger) : IAgentRunDraftStore, IDailyDraftStore, IDraftPublishStore
 {
     internal const string Columns = """
         id AS Id,
@@ -45,7 +45,11 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         callout AS Callout,
         tool AS Tool,
         use_case AS UseCase,
-        planned_at AS PlannedAt
+        planned_at AS PlannedAt,
+        publish_state AS PublishState,
+        publish_at AS PublishAt,
+        post_id AS PostId,
+        publish_note AS PublishNote
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -207,6 +211,10 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                               post_kind = EXCLUDED.post_kind,
                               review_state = EXCLUDED.review_state,
                               reviewed_at = NULL,
+                              publish_state = NULL,
+                              publish_at = NULL,
+                              post_id = NULL,
+                              publish_note = NULL,
                               updated_at = now()
                 RETURNING {Columns};
                 """,
@@ -272,6 +280,10 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                                   use_case = EXCLUDED.use_case,
                                   review_state = EXCLUDED.review_state,
                                   reviewed_at = NULL,
+                                  publish_state = NULL,
+                                  publish_at = NULL,
+                                  post_id = NULL,
+                                  publish_note = NULL,
                                   updated_at = now()
                     RETURNING {Columns};
                     """,
@@ -335,6 +347,75 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             new { workspaceId, from = command.From.ToDateTime(TimeOnly.MinValue), to = command.To.ToDateTime(TimeOnly.MinValue) },
             cancellationToken: ct));
         return Result<IReadOnlyList<AgentRunDraft>>.Success(rows.Select(r => r.ToModel()).ToList());
+    }
+
+    // ----- The publishing of approved daily and campaign drafts (migration 0133) -----
+
+    private const string Unsettled = $"""
+        review_state = '{DraftReviewStates.Approved}'
+        AND method IN ('{AgentRunDraftMethods.DailyPost}', '{AgentRunDraftMethods.CampaignPost}')
+        """;
+
+    public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListUnsettledAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(db, ct);
+        var rows = await conn.QueryAsync<DraftRow>(new CommandDefinition($"""
+            SELECT {Columns} FROM content_creator.agent_run_drafts
+             WHERE {Unsettled}
+               AND (publish_state IS NULL OR publish_state IN ('{DraftPublishStates.WaitingAccount}', '{DraftPublishStates.Scheduling}'))
+             ORDER BY planned_for, id;
+            """, cancellationToken: ct));
+        return Result<IReadOnlyList<AgentRunDraft>>.Success(rows.Select(r => r.ToModel()).ToList());
+    }
+
+    public async Task<Result<AgentRunDraft>> ClaimPublishAsync(Guid draftId, CancellationToken ct = default)
+    {
+        if (draftId == Guid.Empty) return Invalid<AgentRunDraft>("A draft is required.");
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition($"""
+            UPDATE content_creator.agent_run_drafts
+               SET publish_state = '{DraftPublishStates.Scheduling}',
+                   updated_at = now()
+             WHERE id = @draftId
+               AND {Unsettled}
+               AND (publish_state IS NULL OR publish_state = '{DraftPublishStates.WaitingAccount}')
+            RETURNING {Columns};
+            """, new { draftId }, cancellationToken: ct));
+        return row is null
+            ? Conflict<AgentRunDraft>("That draft is not an approved daily or campaign draft waiting to be scheduled.")
+            : Result<AgentRunDraft>.Success(row.ToModel());
+    }
+
+    public async Task<Result<AgentRunDraft>> FinishPublishAsync(Guid draftId, FinishDraftPublishCommand command, CancellationToken ct = default)
+    {
+        if (draftId == Guid.Empty || command is null) return Invalid<AgentRunDraft>("A draft and how its scheduling ended are required.");
+        if (!DraftPublishStates.Settled.Contains(command.State)) return Invalid<AgentRunDraft>($"A draft's scheduling ends {string.Join(", ", DraftPublishStates.Settled)}.");
+        if ((command.State == DraftPublishStates.Scheduled) != (command.PostId is { } post && post != Guid.Empty))
+            return Invalid<AgentRunDraft>("A scheduled draft names its post, and only a scheduled one does.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition($"""
+            UPDATE content_creator.agent_run_drafts
+               SET publish_state = @State,
+                   publish_at = @publishAt,
+                   post_id = @PostId,
+                   publish_note = @note,
+                   updated_at = now()
+             WHERE id = @draftId
+               AND publish_state = '{DraftPublishStates.Scheduling}'
+            RETURNING {Columns};
+            """,
+            new
+            {
+                draftId,
+                command.State,
+                publishAt = command.PublishAt.UtcDateTime,
+                command.PostId,
+                note = string.IsNullOrWhiteSpace(command.Note) ? null : command.Note.Trim(),
+            }, cancellationToken: ct));
+        return row is null
+            ? Conflict<AgentRunDraft>("That draft is not being scheduled, so how its scheduling ended was not recorded.")
+            : Result<AgentRunDraft>.Success(row.ToModel());
     }
 
     public async Task<Result<AgentRunDraft>> ApproveAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default)
@@ -510,10 +591,14 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public string? Tool { get; init; }
         public string? UseCase { get; init; }
         public DateTime? PlannedAt { get; init; }
+        public string? PublishState { get; init; }
+        public DateTime? PublishAt { get; init; }
+        public Guid? PostId { get; init; }
+        public string? PublishNote { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
             Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId, ReviewState, Utc(ReviewedAt),
-            PlannedFor, PostKind, Campaign, Variant, Callout, Tool, UseCase, Utc(PlannedAt));
+            PlannedFor, PostKind, Campaign, Variant, Callout, Tool, UseCase, Utc(PlannedAt), PublishState, Utc(PublishAt), PostId, PublishNote);
     }
 }

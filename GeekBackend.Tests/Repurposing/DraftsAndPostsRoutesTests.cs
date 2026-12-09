@@ -315,7 +315,10 @@ public class DraftsAndPostsRoutesTests
     {
         var drawn = CarouselPdfKit.Drawn(drafts?.Staged ?? new StagedFiles(), server ?? new StagingServer());
         return new(new OneWorkspace(), new OneRun(run ?? Run(RepurposeOutputs())), null!, drafts ?? new OneDraft(Carousel()), null!, null!,
-            CarouselPdfKit.Pdfs(drawn), drawn, heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls())
+            CarouselPdfKit.Pdfs(drawn), drawn, heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls(),
+            // No approved daily or campaign draft is listed here, so the look for one connected since reads nothing.
+            new GeekAPI.Services.ContentCreator.DailyPosts.ApprovedDrafts(null!, null!, null!, null!, null!, null!, null!, TimeProvider.System,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<GeekAPI.Services.ContentCreator.DailyPosts.ApprovedDrafts>.Instance))
         {
             ControllerContext = SignedIn(),
         };
@@ -323,12 +326,18 @@ public class DraftsAndPostsRoutesTests
 
     private static PostsController PostRoutes(
         OneDraft drafts, Posts? posts = null, Publishing? publishing = null, RepurposingMediaTests.Heard? heard = null, StagingCalls? staging = null,
-        Release? release = null, AccountAds? ads = null) =>
-        new(new OneWorkspace(), drafts, posts ?? new Posts(), publishing ?? new Publishing(), heard ?? new RepurposingMediaTests.Heard(), staging ?? new StagingCalls(),
-            release ?? new Release(), ads ?? new AccountAds(new Accounts(), new Rules(), new ChosenLogos(), CarouselPdfKit.Drawn(new StagedFiles(), new StagingServer())))
+        Release? release = null, AccountAds? ads = null)
+    {
+        posts ??= new Posts();
+        publishing ??= new Publishing();
+        heard ??= new RepurposingMediaTests.Heard();
+        ads ??= new AccountAds(new Accounts(), new Rules(), new ChosenLogos(), CarouselPdfKit.Drawn(new StagedFiles(), new StagingServer()));
+        return new(new OneWorkspace(), drafts, posts, publishing, heard, staging ?? new StagingCalls(), release ?? new Release(),
+            new GeekAPI.Services.Publishing.DraftPosts(posts, publishing, heard, ads))
         {
             ControllerContext = SignedIn(),
         };
+    }
 
     private static RepurposeOutputs RepurposeOutputs(bool passed = true)
     {

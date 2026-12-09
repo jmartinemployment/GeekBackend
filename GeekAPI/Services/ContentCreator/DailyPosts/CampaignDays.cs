@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
@@ -25,6 +26,12 @@ public sealed record CampaignDayRequest(
     string? Kind, string? UseCase, string? Tool, string? ToolPageUrl, string? ToolSiteUrl = null, Guid? SiteProjectId = null,
     Guid? MascotMediaId = null, bool Check = false, Guid? SiteRunId = null);
 
+/// <summary>
+/// A campaign day's graphics drawn again: for one place or all, and for that place a new headline when one is given (the callouts, lines,
+/// captions and orange lines are kept).
+/// </summary>
+public sealed record CampaignRedrawRequest(string? Place = null, string? Headline = null);
+
 /// <summary>How a campaign day ended: its drafts, or only its grounding when it was a check.</summary>
 public sealed record CampaignDayOutcome(
     string Campaign, DateOnly Day, string Kind, string Tool, string UseCase, IReadOnlyList<string> Grounding, int Passages,
@@ -47,6 +54,7 @@ public sealed partial class CampaignDays(
     IDailyDraftStore drafts,
     IDailyPostPlanStore plans,
     IAgentRunNotifier notifier,
+    IAgentRunDraftStore draftStore,
     ILogger<CampaignDays> logger)
 {
     public const string TimeZone = "America/New_York";
@@ -147,6 +155,102 @@ public sealed partial class CampaignDays(
         {
             foreach (var mediaId in staged) await graphics.AbandonAsync(workspace.Id, mediaId).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Draws a campaign day's graphics again (Jeff, 9 Dec 2026), for every place or for <see cref="CampaignRedrawRequest.Place"/>, in the
+    /// approved layout with the plan's art as it is now, each keeping its callout, its line, its caption and its orange line exactly; with
+    /// <see cref="CampaignRedrawRequest.Headline"/>, that place's headline is replaced first, held to the copy rules and checked to fit
+    /// with each callout. The drafts are saved with their new graphics in one write and wait for approval as before. Only drafts waiting
+    /// for approval are drawn again: an approved one may already be scheduled. The writer is not asked anything; the old graphics stay on
+    /// the media server.
+    /// </summary>
+    public async Task<IReadOnlyList<(AgentRunDraft Before, AgentRunDraft After)>> RedrawAsync(
+        Workspace workspace, string campaign, DateOnly day, CampaignRedrawRequest request, CancellationToken ct)
+    {
+        if (request.Headline is not null && request.Place is null) throw new DailyPostRefusal("A new headline names the place it is for.");
+        var listed = await draftStore.ListAsync(workspace.Id, GeekApplication.Models.Workspaces.StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
+        if (!listed.IsSuccess) throw new DailyPostRefusal($"The drafts could not be read: {listed.Error}");
+        var chosen = listed.Value!.Where(d => d.Method == AgentRunDraftMethods.CampaignPost && d.Campaign == campaign && d.PlannedFor == day
+                && (request.Place is null || d.Platform == request.Place))
+            .OrderBy(d => d.Platform, StringComparer.Ordinal).ThenBy(d => d.Variant, StringComparer.Ordinal).ToList();
+        if (chosen.Count == 0)
+            throw new DailyPostRefusal($"Campaign {campaign} has no draft for {day:yyyy-MM-dd}{(request.Place is null ? "" : $" on {request.Place}")}.");
+        if (chosen.FirstOrDefault(d => d.ReviewState != DraftReviewStates.Waiting) is { } moved)
+            throw new DailyPostRefusal($"The {moved.Platform} {moved.Variant} draft is {moved.ReviewState}, not waiting for approval, so the day was not drawn again.");
+
+        var headline = request.Headline?.Trim();
+        var kinds = chosen.Select(d => (d.PostKind, d.Tool, d.UseCase)).Distinct().ToList();
+        if (kinds.Count != 1 || kinds[0].PostKind is null || kinds[0].Tool is null || kinds[0].UseCase is null)
+            throw new DailyPostRefusal("The day's drafts do not share one kind, tool and Use Case, so they were not drawn again.");
+        var (kind, tool, useCase) = (kinds[0].PostKind!, kinds[0].Tool!, kinds[0].UseCase!);
+
+        var words = new List<(AgentRunDraft Draft, DailyPostWords Words, string OrangeLine, JsonObject Graphic)>();
+        var problems = new List<string>();
+        foreach (var draft in chosen)
+        {
+            var graphic = draft.Graphic is { } kept && JsonNode.Parse(kept.GetRawText()) is JsonObject held ? held : new JsonObject();
+            var line = graphic["line"]?.GetValue<string>() ?? throw new DailyPostRefusal($"The {draft.Platform} {draft.Variant} draft keeps no record of its line.");
+            var orangeLine = graphic["orangeLine"]?.GetValue<string>() ?? DailyPostGraphics.OrangeLine(kind, tool);
+            var post = new DailyPostWords(draft.Platform, headline ?? draft.Title ?? "", draft.Callout ?? "", line, draft.BodyText);
+            if (headline is not null)
+            {
+                // The new headline adds no figure: the draft's own words stand for the sources its figures were checked against.
+                problems.AddRange(DailyPostCopyRules.Check(new DailyPostText(post.Place, post.Caption, post.Headline, post.Burst, post.Line),
+                        $"{draft.BodyText}\n{draft.Title}\n{line}", draft.BodyText.Contains(DailyPostCopyRules.LearnMore, StringComparison.Ordinal) ? LandingOf(draft.BodyText) : null,
+                        DailyPostWriter.MaxCalloutWords, DailyPostWriter.MaxCalloutCharacters)
+                    .Select(p => $"{DailyPostWriter.PlaceWords(post.Place)} {draft.Variant}: {p}"));
+                if (DailyPostGraphics.Refusal(post, orangeLine) is { } fit) problems.Add($"{DailyPostWriter.PlaceWords(post.Place)} {draft.Variant}: {fit}");
+            }
+
+            words.Add((draft, post, orangeLine, graphic));
+        }
+
+        if (problems.Count > 0) throw new DailyPostRefusal(string.Join(" ", problems.Distinct(StringComparer.Ordinal)));
+
+        var mascot = (await plans.ListAsync(workspace.Id, ct).ConfigureAwait(false)) is { IsSuccess: true } read
+            ? read.Value!.Select(p => p.MascotMediaId).FirstOrDefault(m => m is not null)
+            : null;
+        var art = await graphics.ArtAsync(workspace.Id, mascot, ct).ConfigureAwait(false);
+        var staged = new List<Guid>();
+        try
+        {
+            var redrawn = new List<NewCampaignDraft>(words.Count);
+            foreach (var (draft, post, orangeLine, graphic) in words)
+            {
+                var (mediaId, heroShare) = await graphics.StageAsync(workspace.Id, post, orangeLine, art, day, ct, draft.Variant).ConfigureAwait(false);
+                staged.Add(mediaId);
+                graphic["headline"] = post.Headline;
+                graphic["orangeLine"] = orangeLine;
+                graphic["heroShare"] = Math.Round(heroShare, 3);
+                graphic["logo"] = art.LogoName;
+                graphic["mascot"] = art.MascotName;
+                redrawn.Add(new NewCampaignDraft(draft.Platform, draft.Variant!, draft.Callout!, draft.PlannedAt!.Value, post.Headline, draft.BodyText,
+                    mediaId, JsonSerializer.SerializeToElement(graphic, Web)));
+            }
+
+            var saved = await drafts.SaveCampaignAsync(workspace.Id, new SaveCampaignDraftsCommand(campaign, day, kind, tool, useCase, redrawn), ct)
+                .ConfigureAwait(false);
+            if (!saved.IsSuccess) throw new DailyPostRefusal($"The redrawn drafts could not be saved: {saved.Error}");
+            staged.Clear();
+            foreach (var draft in saved.Value!) await notifier.DraftUpdatedAsync(workspace.Id, draft.Id, CancellationToken.None).ConfigureAwait(false);
+            LogRedrawn(campaign, day, saved.Value!.Count, headline);
+            return chosen.Select(before => (before, saved.Value!.Single(after => after.Platform == before.Platform && after.Variant == before.Variant))).ToList();
+        }
+        finally
+        {
+            foreach (var mediaId in staged) await graphics.AbandonAsync(workspace.Id, mediaId).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The landing page a caption's "Learn more:" line names.</summary>
+    private static string? LandingOf(string caption)
+    {
+        var at = caption.LastIndexOf(DailyPostCopyRules.LearnMore, StringComparison.Ordinal);
+        if (at < 0) return null;
+        var rest = caption[(at + DailyPostCopyRules.LearnMore.Length)..];
+        var end = rest.IndexOf('\n', StringComparison.Ordinal);
+        return (end < 0 ? rest : rest[..end]).Trim();
     }
 
     /// <summary>
@@ -279,6 +383,9 @@ public sealed partial class CampaignDays(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Campaign grounding for {Tool}: {Passages} passages. {Grounding}")]
     private partial void LogGrounded(string tool, int passages, string grounding);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Campaign {Campaign}: {Day} drawn again, {Count} drafts; new headline: {Headline}.")]
+    private partial void LogRedrawn(string campaign, DateOnly day, int count, string? headline);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Campaign {Campaign}: {Day} ({Tool}) written, {Count} drafts waiting for approval.")]
     private partial void LogWritten(string campaign, DateOnly day, string tool, int count);

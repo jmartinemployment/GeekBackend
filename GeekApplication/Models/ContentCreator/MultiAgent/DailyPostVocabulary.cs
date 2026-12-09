@@ -26,6 +26,33 @@ public static class AgentRunDraftMethods
 }
 
 /// <summary>
+/// How an approved daily or campaign draft stands with its publishing (migration 0133; Jeff, 9 Dec 2026: approving is the only step).
+/// Null on every other draft.
+/// </summary>
+public static class DraftPublishStates
+{
+    /// <summary>Approved; its place has no connected account yet. Scheduled when one connects, if its slot has not come by then.</summary>
+    public const string WaitingAccount = "waiting_account";
+
+    /// <summary>GeekAPI is scheduling it now.</summary>
+    public const string Scheduling = "scheduling";
+
+    /// <summary>Scheduled: its post publishes it at its slot.</summary>
+    public const string Scheduled = "scheduled";
+
+    /// <summary>Its slot passed before it could be scheduled. It is never published late.</summary>
+    public const string Missed = "missed";
+
+    /// <summary>The schedule refused it; the draft's note says why.</summary>
+    public const string Refused = "refused";
+
+    public static readonly IReadOnlyList<string> All = [WaitingAccount, Scheduling, Scheduled, Missed, Refused];
+
+    /// <summary>How a draft's scheduling can end.</summary>
+    public static readonly IReadOnlyList<string> Settled = [WaitingAccount, Scheduled, Missed, Refused];
+}
+
+/// <summary>
 /// A test campaign's callouts (Jeff, 9 Dec 2026): each day of a campaign has three starburst callouts, A, B and C, one for each time
 /// slot, and everything else on the day's graphic and caption is the same, so results can be compared callout by callout.
 /// </summary>

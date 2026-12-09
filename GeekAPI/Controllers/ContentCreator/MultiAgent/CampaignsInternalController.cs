@@ -45,7 +45,47 @@ public sealed partial class CampaignsInternalController(
         }
     }
 
+    /// <summary>
+    /// Draws a campaign day's graphics again in the approved layout (one place, or all), keeping each callout, line, caption and orange
+    /// line; with a headline, that place's headline is replaced first. Only drafts waiting for approval; they still wait.
+    /// </summary>
+    [HttpPost("{campaign}/days/{day}/redraw")]
+    public async Task<IActionResult> Redraw(string campaign, string day, [FromBody] CampaignRedrawRequest? request, CancellationToken ct)
+    {
+        var workspace = await operators.GetOperatorAsync(ct);
+        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        if (!DateOnly.TryParseExact(day, "yyyy-MM-dd", out var date)) return Failure(this, "A day is written as yyyy-MM-dd.", StoreFailureCodes.InvalidRequest);
+        request ??= new CampaignRedrawRequest();
+        if (request.Place is not null && !GeekApplication.Models.ContentCreator.MultiAgent.DailyPostPlaces.All.Contains(request.Place))
+            return Failure(this, $"A place is one of {string.Join(", ", GeekApplication.Models.ContentCreator.MultiAgent.DailyPostPlaces.All)}.", StoreFailureCodes.InvalidRequest);
+
+        LogRedraw(Caller, campaign, date, request.Place ?? "every place", request.Headline is not null);
+        try
+        {
+            var redrawn = await days.RedrawAsync(workspace.Value!, campaign, date, request, ct);
+            return Ok(redrawn.Select(pair => new
+            {
+                draftId = pair.After.Id,
+                platform = pair.After.Platform,
+                variant = pair.After.Variant,
+                oldHeadline = pair.Before.Title,
+                headline = pair.After.Title,
+                callout = pair.After.Callout,
+                oldMediaId = pair.Before.MediaId,
+                newMediaId = pair.After.MediaId,
+                reviewState = pair.After.ReviewState,
+            }).ToList());
+        }
+        catch (DailyPostRefusal ex)
+        {
+            return Failure(this, ex.Message, StoreFailureCodes.InvalidRequest);
+        }
+    }
+
     private string Caller => HttpContext.Items[ApiCallerKeys.CallerItem] as string ?? "unknown";
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked campaign {Campaign} to draw {Day} again ({Place}), new headline: {Headline}.")]
+    private partial void LogRedraw(string caller, string campaign, DateOnly day, string place, bool headline);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked campaign {Campaign} to write {Day} ({Tool}), check only: {Check}.")]
     private partial void LogAsked(string caller, string campaign, DateOnly day, string tool, bool check);

@@ -150,6 +150,7 @@ public static class ServiceRegistration
         services.AddScoped<AgentRunDraftRepository>();
         services.AddScoped<IAgentRunDraftStore>(sp => sp.GetRequiredService<AgentRunDraftRepository>());
         services.AddScoped<IDailyDraftStore>(sp => sp.GetRequiredService<AgentRunDraftRepository>());
+        services.AddScoped<IDraftPublishStore>(sp => sp.GetRequiredService<AgentRunDraftRepository>());
         services.AddScoped<IDailyPostPlanStore, DailyPostPlanRepository>();
         services.AddScoped<ICtaStore, CtaRepository>();
         services.AddScoped<IProjectMarkStore, ProjectMarkRepository>();

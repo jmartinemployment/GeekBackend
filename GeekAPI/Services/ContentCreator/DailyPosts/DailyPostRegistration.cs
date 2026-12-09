@@ -10,6 +10,11 @@ public static class DailyPostRegistration
         services.AddScoped<DailyPostGraphics>();
         services.AddScoped<DailyPostDays>();
         services.AddScoped<CampaignDays>();
+        // Approving is scheduling (9 Dec 2026): the Planner's Schedule and an approval schedule through the same DraftPosts.
+        services.AddScoped<GeekAPI.Services.Publishing.DraftPosts>();
+        services.AddScoped<ApprovedDrafts>();
+        services.AddSingleton<ApprovedDraftWork>();
+        services.AddSingleton<GeekAPI.Services.Scheduling.IScheduledWork>(sp => sp.GetRequiredService<ApprovedDraftWork>());
         services.AddScoped<GeekAPI.Services.Publishing.Metrics.PostMetricsPull>();
         services.AddSingleton<DailyPostQueue>();
         services.AddHostedService<DailyPostSchedule>();
