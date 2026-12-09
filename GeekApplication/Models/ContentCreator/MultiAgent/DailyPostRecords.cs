@@ -38,7 +38,37 @@ public sealed record DailyPostPlan(
     DateTimeOffset? LastFinishedAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    string? LandingUrl = null);
+    string? LandingUrl = null,
+    DateOnly? RotationStartsOn = null);
+
+/// <summary>
+/// One partner of a daily plan's rotation (content_creator.daily_post_partners, migration 0129): its place in the turn
+/// (<see cref="Position"/>, from 0), its name as the posts say it, its own site, which its posts are grounded on through
+/// <see cref="ProjectId"/> (the operator's project that lists it; null is the plan's project), and its landing page on Jeff's site.
+/// </summary>
+public sealed record DailyPostPartner(
+    Guid Id,
+    Guid WorkspaceId,
+    Guid PlanId,
+    short Position,
+    string PartnerName,
+    string PartnerUrl,
+    string? LandingUrl,
+    Guid? ProjectId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>
+/// A plan's rotation: from <see cref="StartsOn"/>, each day is written about the next of <see cref="Partners"/> in order, and the turn
+/// repeats; a day before it, or a plan with no partners here, is written about the plan's own partner.
+/// </summary>
+public sealed record DailyPostRotation(Guid PlanId, DateOnly? StartsOn, IReadOnlyList<DailyPostPartner> Partners);
+
+/// <summary>One partner of a rotation as it is saved, in its place in the list.</summary>
+public sealed record NewDailyPostPartner(string PartnerName, string PartnerUrl, string? LandingUrl = null, Guid? ProjectId = null);
+
+/// <summary>A plan's rotation as it is saved, whole: the partners in order and the day the turn starts. No partners take it away.</summary>
+public sealed record SaveDailyPostRotationCommand(DateOnly? StartsOn, IReadOnlyList<NewDailyPostPartner>? Partners);
 
 /// <summary>
 /// A workspace's daily plan as it is saved: found by its project and partner, and written whole. <see cref="LandingUrl"/> is the
@@ -61,6 +91,44 @@ public sealed record FinishDailyPostDayCommand(DateOnly Day, string State, strin
 /// words and the tagline are), so it can change without the graphic being drawn again.
 /// </summary>
 public sealed record DailyCaptionCommand(string BodyText);
+
+/// <summary>The limits a plan's rotation is held to, in the code as in migration 0129.</summary>
+public static partial class DailyPostRotationLimits
+{
+    public const int MaxPartners = 31;
+    public const int MaxNameCharacters = 32;
+
+    /// <summary>A partner's name as the posts and the graphic say it: letters, digits, spaces, "&amp;", "." and "'", and never a dash.</summary>
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[\p{L}\p{N}][\p{L}\p{N} &.']*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant, 1000)]
+    private static partial System.Text.RegularExpressions.Regex Name();
+
+    /// <summary>Why <paramref name="command"/> cannot be saved, or null when it can be.</summary>
+    public static string? Problem(SaveDailyPostRotationCommand? command)
+    {
+        if (command is null) return "A rotation is required.";
+        var partners = command.Partners ?? [];
+        if (partners.Count > MaxPartners) return $"A rotation turns through at most {MaxPartners} partners.";
+        if (partners.Count > 0 && command.StartsOn is null) return "A rotation names the day it starts.";
+        var hosts = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var partner in partners)
+        {
+            if (partner is null) return "Each partner of a rotation is named.";
+            var name = partner.PartnerName?.Trim() ?? "";
+            if (name.Length is 0 or > MaxNameCharacters || !Name().IsMatch(name))
+                return $"A partner's name is 1 to {MaxNameCharacters} letters, digits and spaces, with no dash: \"{partner.PartnerName}\" is not.";
+            if (string.IsNullOrWhiteSpace(partner.PartnerUrl) || partner.PartnerUrl.Length > DailyPostPlanLimits.MaxPartnerUrlCharacters
+                || partner.PartnerUrl.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
+                || !Uri.TryCreate(partner.PartnerUrl, UriKind.Absolute, out var site) || site.Scheme is not ("http" or "https") || site.Host.Length == 0)
+                return $"{name} is named by the http or https address of its own site.";
+            var host = site.Host.ToLowerInvariant();
+            if (!hosts.Add(host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host)) return $"{name}'s site is in the rotation twice.";
+            if (partner.LandingUrl is not null && DailyPostPlanLimits.LandingUrlProblem(partner.LandingUrl) is { } landing) return $"{name}: {landing}";
+            if (partner.ProjectId == Guid.Empty) return $"{name}'s project id cannot be empty.";
+        }
+
+        return null;
+    }
+}
 
 /// <summary>The limits a daily plan is held to, in the code as in migration 0127.</summary>
 public static class DailyPostPlanLimits

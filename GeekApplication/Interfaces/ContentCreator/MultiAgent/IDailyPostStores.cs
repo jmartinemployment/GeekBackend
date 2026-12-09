@@ -44,6 +44,15 @@ public interface IDailyPostPlanStore
     /// </summary>
     Task<Result<DailyPostPlan>> SaveAsync(Guid workspaceId, SaveDailyPostPlanCommand command, CancellationToken ct = default);
 
+    /// <summary>The plan's rotation: the day it starts and its partners in order (none when it has no rotation).</summary>
+    Task<Result<DailyPostRotation>> GetRotationAsync(Guid workspaceId, Guid planId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Saves the plan's rotation whole, in one write: its partners in the order given and the day it starts. Refused (a conflict) while
+    /// the plan is writing a day. No partners take the rotation away, and the plan's own partner writes every day again.
+    /// </summary>
+    Task<Result<DailyPostRotation>> SaveRotationAsync(Guid workspaceId, Guid planId, SaveDailyPostRotationCommand command, CancellationToken ct = default);
+
     /// <summary>Every plan that is on, in every workspace, for the daily writing.</summary>
     Task<Result<IReadOnlyList<DailyPostPlan>>> ListEnabledAsync(CancellationToken ct = default);
 

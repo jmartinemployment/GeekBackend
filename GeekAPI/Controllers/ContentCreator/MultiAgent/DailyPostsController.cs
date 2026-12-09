@@ -69,6 +69,33 @@ public sealed class DailyPostsController(
         return Answer(this, saved);
     }
 
+    /// <summary>The plan's partner rotation: the day it starts and its partners in order.</summary>
+    [HttpGet("daily-posts/plans/{planId:guid}/rotation")]
+    public async Task<IActionResult> Rotation(Guid planId, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        return Answer(this, await plans.GetRotationAsync(workspace!.Id, planId, ct));
+    }
+
+    /// <summary>
+    /// Saves the plan's partner rotation whole. A partner named without a project is grounded on the operator's project that lists its
+    /// site (the plan's own when several do); one that no project lists is kept, and its days fail naming why.
+    /// </summary>
+    [HttpPut("daily-posts/plans/{planId:guid}/rotation")]
+    public async Task<IActionResult> SaveRotation(Guid planId, [FromBody] SaveDailyPostRotationCommand? command, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        var listed = await plans.ListAsync(workspace!.Id, ct);
+        if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+        if (listed.Value!.FirstOrDefault(p => p.Id == planId) is not { } plan) return Failure(this, "That daily plan is not one of yours.", StoreFailureCodes.NotFound);
+        var viewer = RepurposingRagAccess.ViewerOf(workspace.OwnerUserId, isOperator: true);
+        var (resolved, problem, code) = await DailyPostPlanning.ResolveRotationAsync(ownProjects, viewer, plan, command, ct);
+        if (problem is not null) return Failure(this, problem, code!);
+        return Answer(this, await plans.SaveRotationAsync(workspace.Id, planId, resolved!, ct));
+    }
+
     /// <summary>Writes a day of the plan now, again if it was written before. 202: the day ends ready or failed on the plan.</summary>
     [HttpPost("daily-posts/plans/{planId:guid}/days/{day}")]
     public async Task<IActionResult> WriteDay(Guid planId, string day, CancellationToken ct)
@@ -112,6 +139,7 @@ public sealed partial class DailyPostsInternalController(
     DailyPostDays days,
     IDailyDraftStore daily,
     IAgentRunNotifier notifier,
+    DailyPostWriter writer,
     ILogger<DailyPostsInternalController> logger) : ControllerBase
 {
     /// <summary>The partner's landing page a waiting daily draft's caption is to name.</summary>
@@ -175,6 +203,74 @@ public sealed partial class DailyPostsInternalController(
             queue.Wake();
         }
 
+        return Answer(this, saved);
+    }
+
+    /// <summary>
+    /// The plan's partner rotation, with whether each partner's posts can be grounded: the operator's project that lists its site and
+    /// that site's indexed crawl, found as a day's writing finds them (nothing is searched or crawled), or why not. And the first turn:
+    /// each day from the start, its kind and its partner.
+    /// </summary>
+    [HttpGet("plans/{planId:guid}/rotation")]
+    public async Task<IActionResult> Rotation(Guid planId, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        var listed = await plans.ListAsync(workspace!.Id, ct);
+        if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+        if (listed.Value!.FirstOrDefault(p => p.Id == planId) is not { } plan) return Failure(this, "That daily plan is not the operator's.", StoreFailureCodes.NotFound);
+        var rotation = await plans.GetRotationAsync(workspace.Id, planId, ct);
+        if (!rotation.IsSuccess) return Failure(this, rotation.Error, rotation.ErrorCode);
+
+        var partners = new List<object>();
+        foreach (var partner in rotation.Value!.Partners)
+        {
+            var dayPartner = DailyPostRotationDays.Of(plan, partner);
+            string grounding;
+            Guid? crawlRunId = null;
+            string? projectName = null;
+            try
+            {
+                var (run, name) = await writer.PartnerCrawlAsync(workspace, dayPartner, ct);
+                (grounding, crawlRunId, projectName) = ("ready", run.RunId, name);
+            }
+            catch (DailyPostRefusal ex)
+            {
+                grounding = ex.Message;
+            }
+
+            partners.Add(new
+            {
+                partner.Position, name = partner.PartnerName, partner.PartnerUrl, partner.LandingUrl,
+                projectId = dayPartner.ProjectId, projectListsIt = partner.ProjectId is not null, projectName, grounding, crawlRunId,
+            });
+        }
+
+        var firstTurn = rotation.Value.StartsOn is { } start
+            ? Enumerable.Range(0, rotation.Value.Partners.Count).Select(i => start.AddDays(i))
+                .Select(d => new { day = d, kind = DailyPostKinds.On(d), partner = DailyPostRotationDays.PartnerOn(plan, rotation.Value, d).Name }).ToList()
+            : [];
+        return Ok(new { planId, rotation.Value.StartsOn, partners, firstTurn });
+    }
+
+    /// <summary>
+    /// Saves the plan's partner rotation whole (<see cref="SaveDailyPostRotationCommand"/>). A partner named without a project is grounded
+    /// on the operator's project that lists its site (the plan's own when several do); one no project lists is kept, and its days fail
+    /// naming why, as <c>GET plans/{planId}/rotation</c> says beforehand.
+    /// </summary>
+    [HttpPut("plans/{planId:guid}/rotation")]
+    public async Task<IActionResult> SaveRotation(Guid planId, [FromBody] SaveDailyPostRotationCommand? command, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        var listed = await plans.ListAsync(workspace!.Id, ct);
+        if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+        if (listed.Value!.FirstOrDefault(p => p.Id == planId) is not { } plan) return Failure(this, "That daily plan is not the operator's.", StoreFailureCodes.NotFound);
+        var viewer = RepurposingRagAccess.ViewerOf(workspace.OwnerUserId, isOperator: true);
+        var (resolved, problem, code) = await DailyPostPlanning.ResolveRotationAsync(ownProjects, viewer, plan, command, ct);
+        if (problem is not null) return Failure(this, problem, code!);
+        var saved = await plans.SaveRotationAsync(workspace.Id, planId, resolved!, ct);
+        if (saved.IsSuccess) LogRotationSaved(Caller, planId, saved.Value!.Partners.Count, saved.Value.StartsOn);
         return Answer(this, saved);
     }
 
@@ -308,6 +404,9 @@ public sealed partial class DailyPostsInternalController(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked daily plan {PlanId} to write {Day}.")]
     private partial void LogDayAsked(string caller, Guid planId, DateOnly day);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} saved daily plan {PlanId}'s rotation: {Count} partner(s) from {StartsOn}.")]
+    private partial void LogRotationSaved(string caller, Guid planId, int count, DateOnly? startsOn);
 }
 
 /// <summary>Which of the operator's projects lists a partner, read only, so a plan names a project that does.</summary>
@@ -326,6 +425,55 @@ public static class DailyPostPlanning
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// The rotation as it is saved: each partner with the operator's project that grounds it. A project named is checked to list the
+    /// partner's site; with none named, the one project that lists it is taken, the plan's own when several do (more than one other is
+    /// refused, to be named), and none when no project lists it: that partner's days then fail, naming why. The operator's projects are
+    /// read once.
+    /// </summary>
+    public static async Task<(SaveDailyPostRotationCommand? Command, string? Problem, string? Code)> ResolveRotationAsync(
+        IGccOwnProjectRepository projects, GeekApplication.Models.ContentCreator.GccViewer viewer, DailyPostPlan plan,
+        SaveDailyPostRotationCommand? command, CancellationToken ct)
+    {
+        if (DailyPostRotationLimits.Problem(command) is { } problem) return (null, problem, StoreFailureCodes.InvalidRequest);
+        var partners = command!.Partners ?? [];
+        var known = new List<(Guid Id, string Name, HashSet<string> Hosts)>();
+        if (partners.Count > 0)
+        {
+            foreach (var listed in await projects.ListAsync(viewer, ct))
+            {
+                var project = await projects.GetAsync(listed.Id, viewer, ct);
+                if (project is not null)
+                    known.Add((listed.Id, listed.Name, project.PartnerUrls.Select(DailyPostWriter.HostOf).ToHashSet(StringComparer.Ordinal)));
+            }
+        }
+
+        var resolved = new List<NewDailyPostPartner>(partners.Count);
+        foreach (var partner in partners)
+        {
+            var host = DailyPostWriter.HostOf(partner.PartnerUrl);
+            var listing = known.Where(p => p.Hosts.Contains(host)).ToList();
+            Guid? projectId;
+            if (partner.ProjectId is { } chosen)
+            {
+                if (!known.Any(p => p.Id == chosen)) return (null, $"{partner.PartnerName}: that project is not one of the operator's.", StoreFailureCodes.InvalidRequest);
+                if (!listing.Any(p => p.Id == chosen))
+                    return (null, $"{partner.PartnerName}: project '{known.First(p => p.Id == chosen).Name}' does not list {partner.PartnerUrl} as a partner.", StoreFailureCodes.InvalidRequest);
+                projectId = chosen;
+            }
+            else if (listing.Count <= 1) projectId = listing.Count == 1 ? listing[0].Id : null;
+            else if (listing.Any(p => p.Id == plan.ProjectId)) projectId = plan.ProjectId;
+            else
+                return (null,
+                    $"{listing.Count} projects of the operator list {partner.PartnerUrl} ({string.Join("; ", listing.Select(p => $"{p.Name} {p.Id}"))}). Name one with projectId.",
+                    StoreFailureCodes.Conflict);
+
+            resolved.Add(new NewDailyPostPartner(partner.PartnerName.Trim(), partner.PartnerUrl.Trim(), partner.LandingUrl?.Trim(), projectId));
+        }
+
+        return (command with { Partners = resolved }, null, null);
     }
 
     /// <summary>Why the project cannot carry a plan for the partner (not the operator's, or not listing it), or null when it can.</summary>

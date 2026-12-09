@@ -101,6 +101,12 @@ public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStor
     Task<Result<DailyPostPlan>> IDailyPostPlanStore.SaveAsync(Guid workspaceId, SaveDailyPostPlanCommand command, CancellationToken ct) =>
         SendAsync<DailyPostPlan>(workspaceId, HttpMethod.Put, "repo/content-creator/daily-post-plans", command, ct);
 
+    Task<Result<DailyPostRotation>> IDailyPostPlanStore.GetRotationAsync(Guid workspaceId, Guid planId, CancellationToken ct) =>
+        SendAsync<DailyPostRotation>(workspaceId, HttpMethod.Get, $"repo/content-creator/daily-post-plans/{planId}/rotation", null, ct);
+
+    Task<Result<DailyPostRotation>> IDailyPostPlanStore.SaveRotationAsync(Guid workspaceId, Guid planId, SaveDailyPostRotationCommand command, CancellationToken ct) =>
+        SendAsync<DailyPostRotation>(workspaceId, HttpMethod.Put, $"repo/content-creator/daily-post-plans/{planId}/rotation", command, ct);
+
     async Task<Result<IReadOnlyList<DailyPostPlan>>> IDailyPostPlanStore.ListEnabledAsync(CancellationToken ct) =>
         AsReadOnly(await SendAsync<List<DailyPostPlan>>(null, HttpMethod.Get, "repo/content-creator/daily-post-worker/plans", null, ct).ConfigureAwait(false));
 

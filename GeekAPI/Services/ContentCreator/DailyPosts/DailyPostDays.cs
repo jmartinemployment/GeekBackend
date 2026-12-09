@@ -76,9 +76,13 @@ public sealed partial class DailyPostDays(
             throw new DailyPostRefusal("The daily posts are written from the RAG library, which only the operator's workspace may use, and this workspace is not the operator's.");
 
         var kind = DailyPostKinds.On(day);
+        // The day's partner: the rotation's for the day (migration 0129), or the plan's own before it starts or with none.
+        var rotation = await plans.GetRotationAsync(plan.WorkspaceId, plan.Id, ct).ConfigureAwait(false);
+        if (!rotation.IsSuccess) throw new DailyPostRefusal($"The plan's partner rotation could not be read: {rotation.Error}");
+        var partner = DailyPostRotationDays.PartnerOn(plan, rotation.Value, day);
         var art = await graphics.ArtAsync(plan.WorkspaceId, plan, ct).ConfigureAwait(false);
-        var sources = await writer.GroundAsync(workspace.Value, plan, kind, day, ct).ConfigureAwait(false);
-        var posts = await writer.WriteAsync(sources, kind, day, plan.LandingUrl, ct).ConfigureAwait(false);
+        var sources = await writer.GroundAsync(workspace.Value, partner, kind, day, ct).ConfigureAwait(false);
+        var posts = await writer.WriteAsync(sources, kind, day, partner.LandingUrl, ct).ConfigureAwait(false);
 
         var orangeLine = DailyPostGraphics.OrangeLine(kind, sources.PartnerName);
         var drafted = new List<NewDailyDraft>(posts.Count);
@@ -89,6 +93,7 @@ public sealed partial class DailyPostDays(
             drafted.Add(new NewDailyDraft(post.Place, post.Headline, post.Caption, mediaId, GraphicOf(post, orangeLine, art, heroShare, new
             {
                 partnerRunId = sources.PartnerRunId,
+                partnerUrl = sources.PartnerUrl,
                 passages = sources.Passages.Count,
                 headlines = sources.Headlines.Select(h => h.Headline).ToList(),
             }, sources.PartnerName)));

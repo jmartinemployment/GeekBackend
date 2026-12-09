@@ -593,4 +593,124 @@ public sealed class DailyPostTests
         Assert.DoesNotContain("title", update, StringComparison.Ordinal);
         Assert.DoesNotContain("SET review_state", update, StringComparison.Ordinal);
     }
+
+    // ----- The partner rotation (Jeff, 9 Dec 2026) -----
+
+    private static readonly (string Name, string Site, string Landing)[] Six =
+    [
+        ("GoHighLevel", "https://www.gohighlevel.com", "https://geekatyourspot.com/tools/business-operations/ai-customer-relationship-management-crm/gohighlevel"),
+        ("Gusto", "https://gusto.com", "https://geekatyourspot.com/tools/accounting/tax-compliance-regulations/ai-payroll-tax/gusto"),
+        ("Melio", "https://melio.com", "https://geekatyourspot.com/tools/accounting/accounts-payable/ai-payment-execution/melio"),
+        ("Deel", "https://www.deel.com", "https://geekatyourspot.com/tools/accounting/tax-compliance-regulations/ai-payroll-tax/deel"),
+        ("Rippling", "https://www.rippling.com", "https://geekatyourspot.com/tools/accounting/tax-compliance-regulations/ai-payroll-tax/rippling"),
+        ("QuickBooks", "https://quickbooks.intuit.com", "https://geekatyourspot.com/tools/accounting/cash-flow-forecasting/ai-resource-planning/quickbooks"),
+    ];
+
+    private static readonly Guid PlanProject = Guid.Parse("d21a4796-e460-46c1-96b8-a64090fb38e4");
+
+    private static DailyPostPlan CometlyPlan(DateOnly? startsOn) => new(
+        Guid.NewGuid(), Guid.NewGuid(), PlanProject, "https://www.cometly.com", true, 7, "America/New_York", null,
+        null, null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, Landing, startsOn);
+
+    private static DailyPostRotation RotationOf(DailyPostPlan plan) => new(plan.Id, plan.RotationStartsOn, Six.Select((p, i) =>
+        new DailyPostPartner(Guid.NewGuid(), plan.WorkspaceId, plan.Id, (short)i, p.Name, p.Site, p.Landing, i == 0 ? Guid.NewGuid() : null,
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)).Reverse().ToList());
+
+    [Theory]
+    [InlineData(2026, 12, 10, "GoHighLevel")]
+    [InlineData(2026, 12, 11, "Gusto")]
+    [InlineData(2026, 12, 12, "Melio")]
+    [InlineData(2026, 12, 13, "Deel")]
+    [InlineData(2026, 12, 14, "Rippling")]
+    [InlineData(2026, 12, 15, "QuickBooks")]
+    [InlineData(2026, 12, 16, "GoHighLevel")]
+    [InlineData(2027, 1, 1, "Rippling")]
+    public void From_the_start_each_day_is_the_next_partner_in_order_and_the_turn_repeats(int year, int month, int day, string partner)
+    {
+        var plan = CometlyPlan(new DateOnly(2026, 12, 10));
+        var on = DailyPostRotationDays.PartnerOn(plan, RotationOf(plan), new DateOnly(year, month, day));
+        Assert.Equal(partner, on.Name);
+        var six = Six.Single(p => p.Name == partner);
+        Assert.Equal((six.Site, six.Landing), (on.PartnerUrl, on.LandingUrl));
+    }
+
+    [Fact]
+    public void Before_the_start_or_with_no_rotation_the_plan_writes_its_own_partner()
+    {
+        var plan = CometlyPlan(new DateOnly(2026, 12, 10));
+        var dec9 = DailyPostRotationDays.PartnerOn(plan, RotationOf(plan), new DateOnly(2026, 12, 9));
+        Assert.Equal(new DailyPostDayPartner("Cometly", "https://www.cometly.com", Landing, PlanProject), dec9);
+        Assert.Equal("Cometly", DailyPostRotationDays.PartnerOn(plan, new DailyPostRotation(plan.Id, null, []), new DateOnly(2026, 12, 10)).Name);
+        Assert.Equal("Cometly", DailyPostRotationDays.PartnerOn(plan, null, new DateOnly(2026, 12, 20)).Name);
+        // A partner names its own project, or is grounded on the plan's.
+        var rotation = RotationOf(plan);
+        Assert.NotEqual(PlanProject, DailyPostRotationDays.PartnerOn(plan, rotation, new DateOnly(2026, 12, 10)).ProjectId);
+        Assert.Equal(PlanProject, DailyPostRotationDays.PartnerOn(plan, rotation, new DateOnly(2026, 12, 11)).ProjectId);
+        // The kinds keep their own turn: 10 December is a Prize day.
+        Assert.Equal(DailyPostKinds.Prize, DailyPostKinds.On(new DateOnly(2026, 12, 10)));
+    }
+
+    public static TheoryData<string, string> SixOnEachKind()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var (name, _, _) in Six)
+            foreach (var kind in DailyPostKinds.All)
+                data.Add(name, kind);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(SixOnEachKind))]
+    public void Each_partner_name_keeps_the_copy_rules_and_fits_the_approved_graphic(string partner, string kind)
+    {
+        var orange = DailyPostGraphics.OrangeLine(kind, partner);
+        Assert.Empty(DailyPostCopyRules.CheckDrawnWords("the orange line", orange));
+        if (kind != DailyPostKinds.News) Assert.EndsWith(partner, orange, StringComparison.Ordinal);
+        foreach (var place in DailyPostPlaces.All)
+            Assert.Null(DailyPostGraphics.Refusal(new DailyPostWords(place, "Stop Wasting Ad Spend Today", "Find the hidden leaks",
+                "See every sale your ads bring in, from click to customer.", Good), orange));
+    }
+
+    [Fact]
+    public void A_rotation_is_held_to_its_limits()
+    {
+        var good = new SaveDailyPostRotationCommand(new DateOnly(2026, 12, 10), Six.Select(p => new NewDailyPostPartner(p.Name, p.Site, p.Landing)).ToList());
+        Assert.Null(DailyPostRotationLimits.Problem(good));
+        Assert.Null(DailyPostRotationLimits.Problem(new SaveDailyPostRotationCommand(null, [])));
+        Assert.NotNull(DailyPostRotationLimits.Problem(good with { StartsOn = null }));
+        Assert.NotNull(DailyPostRotationLimits.Problem(good with { Partners = [.. good.Partners!, new NewDailyPostPartner("Gusto Again", "https://www.gusto.com")] }));
+        Assert.NotNull(DailyPostRotationLimits.Problem(good with { Partners = [new NewDailyPostPartner("Go\u2013HighLevel", "https://www.gohighlevel.com")] }));
+        Assert.NotNull(DailyPostRotationLimits.Problem(good with { Partners = [new NewDailyPostPartner("Go-HighLevel", "https://www.gohighlevel.com")] }));
+        Assert.NotNull(DailyPostRotationLimits.Problem(good with { Partners = [new NewDailyPostPartner("Gusto", "gusto.com")] }));
+        Assert.NotNull(DailyPostRotationLimits.Problem(good with { Partners = [new NewDailyPostPartner("Gusto", "https://gusto.com", "http://geekatyourspot.com/x")] }));
+        Assert.NotNull(DailyPostRotationLimits.Problem(good with { Partners = [new NewDailyPostPartner("Gusto", "https://gusto.com", null, Guid.Empty)] }));
+    }
+
+    [Fact]
+    public void Migration_0129_only_adds_the_rotation_table_and_the_plan_start_day()
+    {
+        var script = Regex.Replace(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository",
+            "Migrations", "Sql", "0129_daily_post_rotation.sql"))), @"--[^\n]*", string.Empty);
+        Assert.DoesNotMatch(new Regex(@"\b(DROP\s+(TABLE|COLUMN|CONSTRAINT|INDEX)|DELETE\s+FROM|UPDATE\s+[\w.]+\s+SET|TRUNCATE|RENAME|ALTER\s+COLUMN)\b", RegexOptions.IgnoreCase), script);
+        Assert.Contains("CREATE TABLE IF NOT EXISTS content_creator.daily_post_partners (", script, StringComparison.Ordinal);
+        Assert.Contains("REFERENCES content_creator.daily_post_plans (workspace_id, id) ON DELETE CASCADE", script, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE content_creator.daily_post_plans ADD COLUMN IF NOT EXISTS rotation_starts_on date NULL", script, StringComparison.Ordinal);
+        Assert.Contains($"partner_name varchar({DailyPostRotationLimits.MaxNameCharacters})", script, StringComparison.Ordinal);
+        Assert.Contains($"position BETWEEN 0 AND {DailyPostRotationLimits.MaxPartners - 1}", script, StringComparison.Ordinal);
+        // The plan's one-enabled index stands: one plan still writes a workspace's day.
+        Assert.DoesNotContain("ux_daily_post_plans_one_enabled", script, StringComparison.Ordinal);
+        Assert.Equal(typeof(DateOnly?), typeof(DailyPostPlanRepository).GetNestedType("PlanRow", System.Reflection.BindingFlags.NonPublic)!
+            .GetProperty("RotationStartsOn")!.PropertyType);
+    }
+
+    [Fact]
+    public void A_day_is_grounded_and_closed_on_its_own_partner()
+    {
+        var days = File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GeekAPI",
+            "Services", "ContentCreator", "DailyPosts", "DailyPostDays.cs")));
+        Assert.Contains("var partner = DailyPostRotationDays.PartnerOn(plan, rotation.Value, day);", days, StringComparison.Ordinal);
+        Assert.Contains("writer.GroundAsync(workspace.Value, partner, kind, day, ct)", days, StringComparison.Ordinal);
+        Assert.Contains("writer.WriteAsync(sources, kind, day, partner.LandingUrl, ct)", days, StringComparison.Ordinal);
+        Assert.Contains("DailyPostGraphics.OrangeLine(kind, sources.PartnerName)", days, StringComparison.Ordinal);
+    }
 }

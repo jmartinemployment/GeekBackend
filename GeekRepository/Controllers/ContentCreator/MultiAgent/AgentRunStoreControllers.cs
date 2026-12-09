@@ -264,6 +264,20 @@ public sealed class DailyPostPlansStoreController(IDailyPostPlanStore plans) : C
         if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
         return command is null ? Missing(this, "A daily plan") : ToAction(this, await plans.SaveAsync(workspaceId, command, ct));
     }
+
+    [HttpGet("{planId:guid}/rotation")]
+    public async Task<IActionResult> Rotation(Guid planId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await plans.GetRotationAsync(workspaceId, planId, ct));
+    }
+
+    [HttpPut("{planId:guid}/rotation")]
+    public async Task<IActionResult> SaveRotation(Guid planId, [FromBody] SaveDailyPostRotationCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A rotation") : ToAction(this, await plans.SaveRotationAsync(workspaceId, planId, command, ct));
+    }
 }
 
 /// <summary>

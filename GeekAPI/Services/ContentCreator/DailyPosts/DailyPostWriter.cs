@@ -94,26 +94,35 @@ public sealed class DailyPostWriter(
         return host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
     }
 
-    /// <summary>The sources of <paramref name="day"/>: the partner's passages, and on a News day the headlines.</summary>
-    public async Task<DailyPostSources> GroundAsync(Workspace workspace, DailyPostPlan plan, string kind, DateOnly day, CancellationToken ct)
+    /// <summary>
+    /// The indexed crawl <paramref name="day"/>'s partner is grounded on: the partner's own site among the partner crawls of the project
+    /// that lists it, found through the RAG library's ordinary path, or a refusal naming why there is none. Nothing is searched or crawled.
+    /// </summary>
+    public async Task<(CorpusRun Run, string ProjectName)> PartnerCrawlAsync(Workspace workspace, DailyPostDayPartner day, CancellationToken ct)
     {
         var viewer = RepurposingRagAccess.ViewerOf(workspace.OwnerUserId, workspace.OperatorSince is not null);
         ProjectCorpora corpora;
         try
         {
-            corpora = await ProjectCorpora.LoadAsync(projects, rag, viewer, plan.ProjectId, ct).ConfigureAwait(false);
+            corpora = await ProjectCorpora.LoadAsync(projects, rag, viewer, day.ProjectId, ct).ConfigureAwait(false);
         }
         catch (RepurposeStepException ex)
         {
-            throw new DailyPostRefusal($"The project's crawls could not be loaded: {ex.Message}", ex);
+            throw new DailyPostRefusal($"The crawls of {day.Name}'s project could not be loaded: {ex.Message}", ex);
         }
 
-        var host = HostOf(plan.PartnerUrl);
+        var host = HostOf(day.PartnerUrl);
         var run = corpora.Of(ProjectCorpora.Partner)
             .FirstOrDefault(r => r.Name.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Any(u => HostOf(u) == host))
-            ?? throw new DailyPostRefusal($"Project '{corpora.ProjectName}' does not list {plan.PartnerUrl} as a partner with an indexed crawl, so there is nothing to write from.");
+            ?? throw new DailyPostRefusal($"Project '{corpora.ProjectName}' does not list {day.PartnerUrl} as a partner with an indexed crawl, so there is nothing to write {day.Name}'s posts from.");
+        return (run, corpora.ProjectName);
+    }
 
-        var partner = PartnerNameOf(plan.PartnerUrl);
+    /// <summary>The sources of <paramref name="day"/>: its partner's passages, and on a News day the headlines.</summary>
+    public async Task<DailyPostSources> GroundAsync(Workspace workspace, DailyPostDayPartner dayPartner, string kind, DateOnly day, CancellationToken ct)
+    {
+        var (run, _) = await PartnerCrawlAsync(workspace, dayPartner, ct).ConfigureAwait(false);
+        var partner = dayPartner.Name;
         var passages = new List<DailyPostPassage>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var need in NeedsFor(kind, partner))
@@ -142,7 +151,7 @@ public sealed class DailyPostWriter(
         logger.LogInformation(
             "Daily posts for {Day} ({Kind}) are written from {Passages} passages of {Partner}'s crawl {RunId} and {Headlines} headlines.",
             day, kind, passages.Count, partner, run.RunId, headlines.Count);
-        return new DailyPostSources(partner, plan.PartnerUrl, run.RunId, passages, headlines);
+        return new DailyPostSources(partner, dayPartner.PartnerUrl, run.RunId, passages, headlines);
     }
 
     /// <summary>

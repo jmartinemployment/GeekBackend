@@ -32,8 +32,103 @@ public sealed class DailyPostPlanRepository(IDbConnectionFactory db, ILogger<Dai
         last_finished_at AS LastFinishedAt,
         created_at AS CreatedAt,
         updated_at AS UpdatedAt,
-        landing_url AS LandingUrl
+        landing_url AS LandingUrl,
+        rotation_starts_on AS RotationStartsOn
         """;
+
+    /// <summary>content_creator.daily_post_partners (migration 0129), a plan's rotation.</summary>
+    internal const string PartnerColumns = """
+        id AS Id,
+        workspace_id AS WorkspaceId,
+        plan_id AS PlanId,
+        position AS Position,
+        partner_name AS PartnerName,
+        partner_url AS PartnerUrl,
+        landing_url AS LandingUrl,
+        project_id AS ProjectId,
+        created_at AS CreatedAt,
+        updated_at AS UpdatedAt
+        """;
+
+    public async Task<Result<DailyPostRotation>> GetRotationAsync(Guid workspaceId, Guid planId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || planId == Guid.Empty) return Invalid<DailyPostRotation>("A workspace and a plan are required.");
+        await using var conn = await OpenAsync(db, ct);
+        var plan = await conn.QuerySingleOrDefaultAsync<PlanRow>(new CommandDefinition(
+            $"SELECT {Columns} FROM content_creator.daily_post_plans WHERE id = @planId AND workspace_id = @workspaceId;",
+            new { planId, workspaceId }, cancellationToken: ct));
+        if (plan is null) return NotFound<DailyPostRotation>("No daily plan of this workspace has that id.");
+        return Result<DailyPostRotation>.Success(await RotationOfAsync(conn, null, plan, ct));
+    }
+
+    public async Task<Result<DailyPostRotation>> SaveRotationAsync(Guid workspaceId, Guid planId, SaveDailyPostRotationCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || planId == Guid.Empty) return Invalid<DailyPostRotation>("A workspace and a plan are required.");
+        if (DailyPostRotationLimits.Problem(command) is { } problem) return Invalid<DailyPostRotation>(problem);
+        var partners = command.Partners ?? [];
+
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        try
+        {
+            var plan = await conn.QuerySingleOrDefaultAsync<PlanRow>(new CommandDefinition(
+                $"SELECT {Columns} FROM content_creator.daily_post_plans WHERE id = @planId AND workspace_id = @workspaceId FOR UPDATE;",
+                new { planId, workspaceId }, tx, cancellationToken: ct));
+            if (plan is null) return NotFound<DailyPostRotation>("No daily plan of this workspace has that id.");
+            if (plan.LastState == DailyPostPlanStates.Running)
+                return Conflict<DailyPostRotation>($"This daily plan is writing {DayOf(plan.LastDay)}; change its rotation once that ends.");
+
+            await conn.ExecuteAsync(new CommandDefinition(
+                "DELETE FROM content_creator.daily_post_partners WHERE plan_id = @planId AND workspace_id = @workspaceId;",
+                new { planId, workspaceId }, tx, cancellationToken: ct));
+            for (var position = 0; position < partners.Count; position++)
+            {
+                var partner = partners[position];
+                await conn.ExecuteAsync(new CommandDefinition("""
+                    INSERT INTO content_creator.daily_post_partners (workspace_id, plan_id, position, partner_name, partner_url, landing_url, project_id)
+                    VALUES (@workspaceId, @planId, @position, @name, @partnerUrl, @landingUrl, @ProjectId);
+                    """,
+                    new
+                    {
+                        workspaceId,
+                        planId,
+                        position = (short)position,
+                        name = partner.PartnerName.Trim(),
+                        partnerUrl = partner.PartnerUrl.Trim(),
+                        landingUrl = partner.LandingUrl?.Trim(),
+                        partner.ProjectId,
+                    }, tx, cancellationToken: ct));
+            }
+
+            var saved = await conn.QuerySingleAsync<PlanRow>(new CommandDefinition($"""
+                UPDATE content_creator.daily_post_plans
+                   SET rotation_starts_on = @startsOn::date,
+                       updated_at = now()
+                 WHERE id = @planId AND workspace_id = @workspaceId
+                RETURNING {Columns};
+                """,
+                new { planId, workspaceId, startsOn = partners.Count == 0 ? (DateTime?)null : command.StartsOn!.Value.ToDateTime(TimeOnly.MinValue) },
+                tx, cancellationToken: ct));
+            var rotation = await RotationOfAsync(conn, tx, saved, ct);
+            await tx.CommitAsync(ct);
+            logger.LogInformation("Daily plan {PlanId} of workspace {WorkspaceId}: rotation of {Count} partner(s) from {StartsOn} saved.",
+                planId, workspaceId, rotation.Partners.Count, rotation.StartsOn);
+            return Result<DailyPostRotation>.Success(rotation);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            logger.LogWarning("A daily plan's rotation was refused by a check: constraint {Constraint}.", ex.ConstraintName);
+            return Invalid<DailyPostRotation>("The rotation was refused by the database.");
+        }
+    }
+
+    private static async Task<DailyPostRotation> RotationOfAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, PlanRow plan, CancellationToken ct)
+    {
+        var rows = await conn.QueryAsync<PartnerRow>(new CommandDefinition(
+            $"SELECT {PartnerColumns} FROM content_creator.daily_post_partners WHERE plan_id = @planId AND workspace_id = @workspaceId ORDER BY position;",
+            new { planId = plan.Id, workspaceId = plan.WorkspaceId }, tx, cancellationToken: ct));
+        return new DailyPostRotation(plan.Id, plan.RotationStartsOn, rows.Select(r => r.ToModel()).ToList());
+    }
 
     public async Task<Result<IReadOnlyList<DailyPostPlan>>> ListAsync(Guid workspaceId, CancellationToken ct = default)
     {
@@ -199,10 +294,28 @@ public sealed class DailyPostPlanRepository(IDbConnectionFactory db, ILogger<Dai
         public DateTime UpdatedAt { get; init; }
         /// <summary>The partner's landing page on Jeff's site (migration 0128), or null.</summary>
         public string? LandingUrl { get; init; }
+        /// <summary>The day the plan's rotation starts (migration 0129), a date column read as a DateOnly; null when it has none.</summary>
+        public DateOnly? RotationStartsOn { get; init; }
 
         public DailyPostPlan ToModel() => new(
             Id, WorkspaceId, ProjectId, PartnerUrl, Enabled, Hour, TimeZone, MascotMediaId,
             LastDay, LastState, LastError, Utc(LastStartedAt), Utc(LastFinishedAt),
-            Utc(CreatedAt), Utc(UpdatedAt), LandingUrl);
+            Utc(CreatedAt), Utc(UpdatedAt), LandingUrl, RotationStartsOn);
+    }
+
+    internal sealed class PartnerRow
+    {
+        public Guid Id { get; init; }
+        public Guid WorkspaceId { get; init; }
+        public Guid PlanId { get; init; }
+        public short Position { get; init; }
+        public string PartnerName { get; init; } = "";
+        public string PartnerUrl { get; init; } = "";
+        public string? LandingUrl { get; init; }
+        public Guid? ProjectId { get; init; }
+        public DateTime CreatedAt { get; init; }
+        public DateTime UpdatedAt { get; init; }
+
+        public DailyPostPartner ToModel() => new(Id, WorkspaceId, PlanId, Position, PartnerName, PartnerUrl, LandingUrl, ProjectId, Utc(CreatedAt), Utc(UpdatedAt));
     }
 }

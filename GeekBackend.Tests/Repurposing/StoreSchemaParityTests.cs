@@ -29,7 +29,7 @@ public sealed class StoreSchemaParityTests
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
     /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
-    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql", "0126_logos_folder.sql", DailyPostsName, "0128_daily_post_plans_landing_url.sql"];
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql", "0126_logos_folder.sql", DailyPostsName, "0128_daily_post_plans_landing_url.sql", "0129_daily_post_rotation.sql"];
 
     private const string DailyPostsName = "0127_daily_post_drafts.sql";
 
@@ -330,6 +330,7 @@ public sealed class StoreSchemaParityTests
         { "geek_workspaces", "workspaces", ConstantOf(typeof(GeekWorkspaceRepository), "Columns"), "WorkspaceRow", typeof(GeekWorkspaceRepository) },
         { "content_creator", "project_marks", ConstantOf(typeof(ProjectMarkRepository), "Columns"), "MarkRow", typeof(ProjectMarkRepository) },
         { "content_creator", "daily_post_plans", ConstantOf(typeof(DailyPostPlanRepository), "Columns"), "PlanRow", typeof(DailyPostPlanRepository) },
+        { "content_creator", "daily_post_partners", ConstantOf(typeof(DailyPostPlanRepository), "PartnerColumns"), "PartnerRow", typeof(DailyPostPlanRepository) },
     };
 
     [Theory]
@@ -354,6 +355,7 @@ public sealed class StoreSchemaParityTests
     [InlineData(typeof(AgentRunStepRepository), "StepRow", typeof(AgentRunStep))]
     [InlineData(typeof(ProjectMarkRepository), "MarkRow", typeof(ProjectMark))]
     [InlineData(typeof(DailyPostPlanRepository), "PlanRow", typeof(DailyPostPlan))]
+    [InlineData(typeof(DailyPostPlanRepository), "PartnerRow", typeof(DailyPostPartner))]
     public void Each_row_becomes_a_model_with_the_same_fields(Type owner, string row, Type model) =>
         Assert.Equal(Properties(model), Properties(NestedRow(owner, row)));
 
