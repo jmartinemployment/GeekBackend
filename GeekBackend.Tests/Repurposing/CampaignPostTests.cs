@@ -226,4 +226,35 @@ public sealed class CampaignPostTests
         var columns = Regex.Matches(constant, @"AS (\w+)").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal);
         Assert.Equal(Names(row), columns);
     }
+
+    // ----- Jeff's page about the tool -----
+
+    [Fact]
+    public async Task A_tool_page_is_read_by_its_address_from_the_site_crawl_that_holds_it()
+    {
+        var pageId = Guid.NewGuid();
+        var tool = "https://geekatyourspot.com/use-cases/ad-spend-optimization";
+        GeekAPI.HttpClients.GeekCrawlerPageDto Listed(string url, Guid id) =>
+            new(id, GeekBackend.Tests.Social.SitePagesTests.ThisMorning, "https://geekatyourspot.com", url, url, 200, true, null, null, DateTimeOffset.UtcNow, "Page");
+        var library = new GeekBackend.Tests.ContentCreator.GccCompetitorAnalysisResolverTests.FakeRag(pageText: (id, run) =>
+            id == pageId.ToString("D") && run == GeekBackend.Tests.Social.SitePagesTests.ThisMorning.ToString("D")
+                ? new GeekAPI.Services.GeekCrawler.GeekCrawlerRagPageText { PageId = id, RunId = run, Url = tool, Title = "Ad Spend Optimization", Text = "Ad spend goes where the leads are." }
+                : null);
+        var pages = new GeekBackend.Tests.ContentCreator.GccCompetitorAnalysisResolverTests.FakePages([Listed("https://geekatyourspot.com/about", Guid.NewGuid()), Listed(tool, pageId)]);
+        var sitePages = GeekBackend.Tests.Social.SitePagesTests.Over(library: library);
+        var over = new GeekAPI.Services.Social.Content.SitePages(
+            new GeekBackend.Tests.Social.SitePagesTests.OneProject(GeekBackend.Tests.Social.SitePagesTests.Jeff, GeekBackend.Tests.Social.SitePagesTests.Project),
+            new GeekBackend.Tests.Social.SitePagesTests.NewestIsThisMorning(), pages, library);
+        var viewer = GeekAPI.Services.ContentCreator.MultiAgent.RepurposingRagAccess.ViewerOf(GeekBackend.Tests.Social.SitePagesTests.Jeff, isOperator: true);
+
+        var read = await over.ReadAddressAsync(viewer, GeekBackend.Tests.Social.SitePagesTests.Project, tool + "/", 12, default);
+        Assert.True(read.IsSuccess, read.Error);
+        Assert.Equal(GeekBackend.Tests.Social.SitePagesTests.ThisMorning, read.Value.RunId);
+        Assert.Equal("Ad spend goes where the leads are.", read.Value.Page.Text);
+
+        var missing = await over.ReadAddressAsync(viewer, GeekBackend.Tests.Social.SitePagesTests.Project, "https://geekatyourspot.com/tools/none", 12, default);
+        Assert.False(missing.IsSuccess);
+        Assert.Contains(GeekBackend.Tests.Social.SitePagesTests.ThisMorning.ToString(), missing.Error, StringComparison.Ordinal);
+        Assert.NotNull(sitePages);
+    }
 }

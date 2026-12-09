@@ -124,6 +124,55 @@ public sealed partial class SitePages(
         }
     }
 
+    /// <summary>
+    /// The text of the page at <paramref name="address"/> on the project's site, from the newest of its site's finished crawls that holds
+    /// it, looking at most <paramref name="maxCrawls"/> crawls back (a page the newest crawl missed is still in an earlier one), with that
+    /// crawl's id; or why it could not be read. The project must be the person's, as for <see cref="ReadAsync"/>.
+    /// </summary>
+    public async Task<Result<(SitePageSource Page, Guid RunId)>> ReadAddressAsync(
+        GccViewer viewer, Guid projectId, string address, int maxCrawls, CancellationToken ct, Guid? alsoRun = null)
+    {
+        try
+        {
+            if (!Uri.TryCreate(address, UriKind.Absolute, out var wanted)) return Result<(SitePageSource, Guid)>.Failure("That is not an address.", SocialFailureCodes.InvalidRequest);
+            var crawled = await CrawlsAsync(viewer, projectId, ct).ConfigureAwait(false);
+            if (!crawled.IsSuccess) return Result<(SitePageSource, Guid)>.Failure(crawled.Error!, crawled.ErrorCode!);
+            if (!library.IsEnabled)
+                return Result<(SitePageSource, Guid)>.Failure("The RAG Library is not connected, so the page's text could not be read.", SocialFailureCodes.StoreUnavailable);
+
+            var key = Key(wanted.GetLeftPart(UriPartial.Path));
+            var looked = new List<Guid>();
+            // The site's own crawls, newest first; then the crawl named, when the page is in none of them.
+            var runs = crawled.Value!.Take(Math.Max(1, maxCrawls)).Select(crawl => crawl.RunId).ToList();
+            if (alsoRun is { } named && named != Guid.Empty && !runs.Contains(named)) runs.Add(named);
+            foreach (var runId in runs)
+            {
+                looked.Add(runId);
+                Guid? pageId = null;
+                for (var offset = 0; pageId is null; offset += PageBatch)
+                {
+                    var batch = await pages.ListPageBlocksAsync(runId, PageBatch, offset, ct).ConfigureAwait(false);
+                    pageId = batch.FirstOrDefault(page => Uri.TryCreate(string.IsNullOrWhiteSpace(page.FinalUrl) ? page.Url : page.FinalUrl, UriKind.Absolute, out var url)
+                        && Key(url.GetLeftPart(UriPartial.Path)) == key && page.StatusCode == 200)?.Id;
+                    if (batch.Count < PageBatch) break;
+                }
+
+                if (pageId is not { } found) continue;
+                var page = await library.GetPageTextAsync(found.ToString("D"), ct, runId.ToString("D")).ConfigureAwait(false);
+                if (page is null || string.IsNullOrWhiteSpace(page.Text)) continue;
+                var title = string.IsNullOrWhiteSpace(page.Title) ? TitleOf(wanted.AbsolutePath.Trim('/')) : page.Title.Trim();
+                return Result<(SitePageSource, Guid)>.Success((new SitePageSource(title, wanted.GetLeftPart(UriPartial.Path), page.Text), runId));
+            }
+
+            return Result<(SitePageSource, Guid)>.Failure(
+                $"{address} has no text in the {looked.Count} crawl(s) looked through ({string.Join(", ", looked)}).", SocialFailureCodes.NotFound);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            return Result<(SitePageSource, Guid)>.Failure($"The page could not be read just now ({ex.GetType().Name}).", SocialFailureCodes.StoreUnavailable);
+        }
+    }
+
     private async Task<Result<SiteCrawl>> NewestAsync(GccViewer viewer, Guid projectId, CancellationToken ct)
     {
         var crawled = await CrawlsAsync(viewer, projectId, ct).ConfigureAwait(false);

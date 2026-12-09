@@ -9,6 +9,7 @@ using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Models.ContentCreator;
 using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.GeekCrawler;
 using GeekApplication.Models.Workspaces;
 
 namespace GeekAPI.Services.ContentCreator.DailyPosts;
@@ -16,12 +17,13 @@ namespace GeekAPI.Services.ContentCreator.DailyPosts;
 /// <summary>
 /// One day of a test campaign as it is asked for: the kind (Problem or Prize, whose orange line names the tool), the Use Case and its
 /// top tool, Jeff's page about the tool (the landing line of every caption), optionally the tool's own site (else found among the
-/// operator's projects by the tool's name), the operator's project whose site crawl holds Jeff's page, and the robot. With
-/// <see cref="Check"/>, only the grounding is found and said: nothing is written, drawn or saved.
+/// operator's projects by the tool's name), the operator's project whose site crawls hold Jeff's page (looked through newest first,
+/// then <see cref="SiteRunId"/> when it is named), and the robot. With <see cref="Check"/>, only the grounding is found and said:
+/// nothing is written, drawn or saved.
 /// </summary>
 public sealed record CampaignDayRequest(
     string? Kind, string? UseCase, string? Tool, string? ToolPageUrl, string? ToolSiteUrl = null, Guid? SiteProjectId = null,
-    Guid? MascotMediaId = null, bool Check = false);
+    Guid? MascotMediaId = null, bool Check = false, Guid? SiteRunId = null);
 
 /// <summary>How a campaign day ended: its drafts, or only its grounding when it was a check.</summary>
 public sealed record CampaignDayOutcome(
@@ -49,6 +51,8 @@ public sealed partial class CampaignDays(
 {
     public const string TimeZone = "America/New_York";
     private const int MaxPagePassages = 8;
+    /// <summary>How many of the site's crawls, newest first, are looked through for Jeff's page about the tool.</summary>
+    private const int MaxSiteCrawls = 12;
     private const int MinPassageCharacters = 40;
     private const int MinJoinedCharacters = 280;
     private const int MaxPassageCharacters = 900;
@@ -159,32 +163,28 @@ public sealed partial class CampaignDays(
         var passages = new List<DailyPostPassage>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        // Jeff's page about the tool, from the newest crawl of his site.
-        var listed = await sitePages.ListAsync(viewer, request.SiteProjectId!.Value, ct).ConfigureAwait(false);
-        if (!listed.IsSuccess) grounding.Add($"Jeff's tool page: the site's pages could not be listed ({listed.Error}).");
-        else if (listed.Value!.Pages.FirstOrDefault(p => SameAddress(p.Url, toolPage)) is not { } page)
-            grounding.Add($"Jeff's tool page: {toolPage} is not in crawl {listed.Value.RunId} of the site.");
+        // Jeff's page about the tool, from the newest crawl of his site that holds it.
+        var read = await sitePages.ReadAddressAsync(viewer, request.SiteProjectId!.Value, toolPage, MaxSiteCrawls, ct, request.SiteRunId).ConfigureAwait(false);
+        if (!read.IsSuccess) grounding.Add($"Jeff's tool page: {read.Error}");
         else
         {
-            var read = await sitePages.ReadAsync(viewer, request.SiteProjectId.Value, listed.Value.RunId, page.PageId, ct).ConfigureAwait(false);
-            if (!read.IsSuccess) grounding.Add($"Jeff's tool page: {toolPage} could not be read from crawl {listed.Value.RunId} ({read.Error}).");
-            else
-            {
-                var found = 0;
-                foreach (var paragraph in Paragraphs(read.Value!.Text).Take(MaxPagePassages))
+            var found = 0;
+            foreach (var paragraph in Paragraphs(read.Value.Page.Text).Take(MaxPagePassages))
+                if (seen.Add(paragraph))
                 {
-                    if (seen.Add(paragraph)) passages.Add(new DailyPostPassage(read.Value.Url, read.Value.Title, paragraph));
+                    passages.Add(new DailyPostPassage(read.Value.Page.Url, read.Value.Page.Title, paragraph));
                     found++;
                 }
 
-                grounding.Add($"Jeff's tool page {toolPage}: {found} passages from crawl {listed.Value.RunId} of the site.");
-            }
+            grounding.Add($"Jeff's tool page {toolPage}: {found} passages from crawl {read.Value.RunId} of his site.");
         }
 
-        // The tool's own site, through a project of the operator that lists it with an indexed partner crawl.
+        // The tool's own site: the address asked for, and each address a project of the operator lists for it as a partner, each
+        // index-checked alone (as ProjectCorpora checks every declared address) and searched as its partner crawl.
         var host = string.IsNullOrWhiteSpace(request.ToolSiteUrl) ? null : DailyPostWriter.HostOf(request.ToolSiteUrl);
         var slug = Regex.Replace(tool.ToLowerInvariant(), "[^a-z0-9]", "");
-        var listing = new List<(Guid Id, string Name, string Url)>();
+        var addresses = new List<string>();
+        if (!string.IsNullOrWhiteSpace(request.ToolSiteUrl)) addresses.Add(request.ToolSiteUrl.Trim());
         foreach (var project in await projects.ListAsync(viewer, ct).ConfigureAwait(false))
         {
             var full = await projects.GetAsync(project.Id, viewer, ct).ConfigureAwait(false);
@@ -194,41 +194,30 @@ public sealed partial class CampaignDays(
                 var partnerHost = DailyPostWriter.HostOf(url);
                 var label = Regex.Replace(partnerHost.Split('.')[0], "[^a-z0-9]", "");
                 if (host is not null ? partnerHost == host : label.Length > 2 && (label.Contains(slug, StringComparison.Ordinal) || slug.Contains(label, StringComparison.Ordinal)))
-                    listing.Add((project.Id, project.Name, url));
+                    addresses.Add(url);
             }
         }
 
-        if (listing.Count == 0)
-            grounding.Add($"{tool}'s own site: no project of the operator lists {(host ?? $"a site named like {tool}")} as a partner, so its crawl was not searched.");
-        foreach (var (projectId, projectName, url) in listing.DistinctBy(l => l.Id))
+        if (addresses.Count == 0)
+            grounding.Add($"{tool}'s own site: no project of the operator lists a site named like {tool} as a partner, so no crawl of it was searched.");
+        foreach (var url in addresses.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            ProjectCorpora corpora;
-            try
+            var (indexed, refusal) = await GccIndexedRuns.CheckAsync(rag, tool, [url], CrawlTypes.Partner, ct).ConfigureAwait(false);
+            if (refusal is not null || indexed.Count == 0 || !Guid.TryParse(indexed[0].RunId, out var runId))
             {
-                corpora = await ProjectCorpora.LoadAsync(projects, rag, viewer, projectId, ct).ConfigureAwait(false);
-            }
-            catch (RepurposeStepException ex)
-            {
-                grounding.Add($"{tool}'s own site {url}: project '{projectName}' could not load its crawls ({ex.Message}).");
-                continue;
-            }
-
-            var partnerHost = DailyPostWriter.HostOf(url);
-            var run = corpora.Of(ProjectCorpora.Partner)
-                .FirstOrDefault(r => r.Name.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Any(u => DailyPostWriter.HostOf(u) == partnerHost));
-            if (run is null)
-            {
-                grounding.Add($"{tool}'s own site {url}: project '{projectName}' has no indexed crawl of it.");
+                grounding.Add($"{tool}'s own site {url}: {refusal ?? "no indexed crawl"}");
                 continue;
             }
 
             var found = 0;
+            var failed = false;
             foreach (var need in DailyPostWriter.NeedsFor(kind, tool))
             {
-                var answer = await rag.QueryAsync(new GeekCrawlerRagQuery(need, run.RunId, run.CrawlType, TopK: RagLibraryTools.PassagesPerSearch), ct).ConfigureAwait(false);
+                var answer = await rag.QueryAsync(new GeekCrawlerRagQuery(need, runId, CrawlTypes.Partner, TopK: RagLibraryTools.PassagesPerSearch), ct).ConfigureAwait(false);
                 if (answer is null || answer.Failed)
                 {
-                    grounding.Add($"{tool}'s own site {url}: the search of crawl {run.RunId} failed ({answer?.Error ?? "the RAG library is not configured"}).");
+                    grounding.Add($"{tool}'s own site {url}: the search of crawl {runId} failed ({answer?.Error ?? "the RAG library is not configured"}).");
+                    failed = true;
                     break;
                 }
 
@@ -241,7 +230,8 @@ public sealed partial class CampaignDays(
                         }
             }
 
-            grounding.Add($"{tool}'s own site {url}: {found} passages above the quality floor from partner crawl {run.RunId} (project '{projectName}').");
+            if (failed) continue;
+            grounding.Add($"{tool}'s own site {url}: {found} passages above the quality floor from partner crawl {runId}.");
             break;
         }
 
