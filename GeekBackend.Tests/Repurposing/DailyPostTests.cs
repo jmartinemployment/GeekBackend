@@ -458,4 +458,54 @@ public sealed class DailyPostTests
     public void Words_too_long_for_the_graphic_are_refused_before_drawing() =>
         Assert.NotNull(DailyPostGraphics.Refusal(new DailyPostWords(PostPlatforms.GoogleBusiness,
             string.Concat(Enumerable.Repeat("Attribution ", 30)), "Stop Guessing", "See every sale.", Good), "Fix It With Cometly"));
+
+    // ----- The partner's landing page (Jeff, 9 Dec 2026) -----
+
+    private const string Landing = "https://geekatyourspot.com/tools/marketing/ad-spend-optimization/ai-precision-lead-acquisition/cometly";
+
+    [Fact]
+    public void The_landing_line_goes_just_before_the_closing_lines_and_nothing_else_changes()
+    {
+        var withLine = DailyPostCopyRules.WithLandingLine(Good, Landing);
+        Assert.Equal(Good[..^DailyPostCopyRules.Closing.Length] + "\n\nLearn more: " + Landing + DailyPostCopyRules.Closing, withLine);
+        Assert.Equal(withLine, DailyPostCopyRules.WithLandingLine(withLine, Landing));
+        Assert.Throws<ArgumentException>(() => DailyPostCopyRules.WithLandingLine(withLine, "https://geekatyourspot.com/tools/other"));
+        Assert.Equal(withLine, DailyPostCopyRules.WithClosing(Good[..^DailyPostCopyRules.Closing.Length], Landing));
+    }
+
+    [Fact]
+    public void Exactly_the_configured_landing_page_is_allowed_and_every_other_link_is_still_refused()
+    {
+        var withLine = DailyPostCopyRules.WithLandingLine(Good, Landing);
+        Assert.Empty(DailyPostCopyRules.Check(Post(withLine), Sources, Landing));
+        // With no landing page configured, the same line is a link and is refused.
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(withLine), Sources));
+        // Another address on the line, a second link in the words, or the line missing: refused.
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(withLine), Sources, "https://geekatyourspot.com/tools/other"));
+        var extra = DailyPostCopyRules.WithLandingLine(Caption("Read more at https://cometly.com today.\nGeek @ Your Spot can help small businesses."), Landing);
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(extra), Sources, Landing));
+        Assert.NotEmpty(DailyPostCopyRules.Check(Post(Good), Sources, Landing));
+    }
+
+    [Theory]
+    [InlineData("http://geekatyourspot.com/tools/x")]
+    [InlineData("https://geekatyourspot.com/tools/x?y=1")]
+    [InlineData("https://geekatyourspot.com/tools x")]
+    [InlineData("")]
+    public void A_landing_page_is_one_plain_https_address(string url) => Assert.NotNull(DailyPostCopyRules.LandingUrlProblem(url));
+
+    [Fact]
+    public void A_daily_caption_is_changed_alone_and_only_while_it_waits()
+    {
+        var repository = File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository",
+            "Repositories", "ContentCreator", "MultiAgent", "AgentRunDraftRepository.cs")));
+        var update = Regex.Match(repository, @"UpdateCaptionAsync.*?UPDATE content_creator\.agent_run_drafts(.*?)RETURNING", RegexOptions.Singleline).Groups[1].Value;
+        Assert.Contains("SET body_text = @BodyText,", update, StringComparison.Ordinal);
+        Assert.Contains("updated_at = now()", update, StringComparison.Ordinal);
+        Assert.Contains("AND method = '{AgentRunDraftMethods.DailyPost}'", update, StringComparison.Ordinal);
+        Assert.Contains("AND review_state = '{DraftReviewStates.Waiting}'", update, StringComparison.Ordinal);
+        Assert.DoesNotContain("media_id", update, StringComparison.Ordinal);
+        Assert.DoesNotContain("title", update, StringComparison.Ordinal);
+        Assert.DoesNotContain("SET review_state", update, StringComparison.Ordinal);
+    }
 }

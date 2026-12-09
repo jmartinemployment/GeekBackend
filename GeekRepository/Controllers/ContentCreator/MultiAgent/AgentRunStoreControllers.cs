@@ -142,6 +142,14 @@ public sealed class AgentRunDraftsStoreController(IAgentRunDraftStore drafts, ID
         return ToAction(this, await daily.ApproveAsync(workspaceId, draftId, ct));
     }
 
+    /// <summary>A waiting daily draft's caption, changed alone.</summary>
+    [HttpPost("{draftId:guid}/daily-caption")]
+    public async Task<IActionResult> DailyCaption(Guid draftId, [FromBody] DailyCaptionCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A caption") : ToAction(this, await daily.UpdateCaptionAsync(workspaceId, draftId, command, ct));
+    }
+
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] int limit = StoreLimits.DefaultListLimit, CancellationToken ct = default)
     {

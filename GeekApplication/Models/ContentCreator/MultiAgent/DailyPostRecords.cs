@@ -51,6 +51,12 @@ public sealed record StartDailyPostDayCommand(DateOnly Day, bool Again = false);
 /// <summary>How a day's writing ended: <see cref="DailyPostPlanStates.Ready"/>, or <see cref="DailyPostPlanStates.Failed"/> with its reason.</summary>
 public sealed record FinishDailyPostDayCommand(DateOnly Day, string State, string? Error);
 
+/// <summary>
+/// A daily draft's caption, changed while it waits for approval: the caption is not drawn on its graphic (the headline, the starburst's
+/// words and the tagline are), so it can change without the graphic being drawn again.
+/// </summary>
+public sealed record DailyCaptionCommand(string BodyText);
+
 /// <summary>The limits a daily plan is held to, in the code as in migration 0127.</summary>
 public static class DailyPostPlanLimits
 {

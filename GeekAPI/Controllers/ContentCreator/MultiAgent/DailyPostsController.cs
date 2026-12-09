@@ -110,8 +110,12 @@ public sealed partial class DailyPostsInternalController(
     DrawnMedia drawn,
     DailyPostQueue queue,
     DailyPostDays days,
+    IDailyDraftStore daily,
+    IAgentRunNotifier notifier,
     ILogger<DailyPostsInternalController> logger) : ControllerBase
 {
+    /// <summary>The partner's landing page a waiting daily draft's caption is to name.</summary>
+    public sealed record LandingRequest(string? Url);
     /// <summary>A plan as an internal caller saves it: the partner's address, and optionally the project, hour, zone, switch and mascot.</summary>
     public sealed record PlanRequest(string? PartnerUrl, Guid? ProjectId = null, short? Hour = null, string? TimeZone = null, bool? Enabled = null, Guid? MascotMediaId = null);
 
@@ -202,6 +206,50 @@ public sealed partial class DailyPostsInternalController(
         }).ToList());
     }
 
+    /// <summary>
+    /// Puts the partner's landing page in a waiting daily draft's caption (Jeff, 9 Dec 2026): "Learn more: " and the address on its own line
+    /// just before the closing lines, every other character of the caption kept as it is, by code and never by the writer. The caption is
+    /// checked by the copy rules with that one address allowed, and saved alone: the headline, the graphic and the waiting state are kept.
+    /// </summary>
+    [HttpPost("drafts/{draftId:guid}/learn-more")]
+    public async Task<IActionResult> LearnMore(Guid draftId, [FromBody] LandingRequest? request, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        var url = request?.Url?.Trim();
+        if (DailyPostCopyRules.LandingUrlProblem(url) is { } bad) return Failure(this, bad, StoreFailureCodes.InvalidRequest);
+
+        var draft = await drafts.GetAsync(workspace!.Id, draftId, ct);
+        if (!draft.IsSuccess) return Failure(this, draft.Error, draft.ErrorCode);
+        var current = draft.Value!;
+        if (current.Method != AgentRunDraftMethods.DailyPost) return Failure(this, "Only a daily post's caption is changed this way.", StoreFailureCodes.InvalidRequest);
+
+        string caption;
+        try
+        {
+            caption = DailyPostCopyRules.WithLandingLine(current.BodyText, url!);
+        }
+        catch (ArgumentException ex)
+        {
+            return Failure(this, ex.Message, StoreFailureCodes.InvalidRequest);
+        }
+
+        if (caption == current.BodyText) return Ok(current);
+        var graphic = current.Graphic is { } kept ? kept : default;
+        string Field(string name) => graphic.ValueKind == System.Text.Json.JsonValueKind.Object && graphic.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
+        // The figures were checked against their sources when the day was written; the edit adds none, so the caption's own words stand for them.
+        var problems = DailyPostCopyRules.Check(
+            new DailyPostText(current.Platform, caption, current.Title ?? "", Field("burst"), Field("line")),
+            $"{current.BodyText}\n{current.Title}\n{Field("burst")}\n{Field("line")}", url);
+        if (problems.Count > 0) return Failure(this, string.Join(" ", problems), StoreFailureCodes.InvalidRequest);
+
+        var saved = await daily.UpdateCaptionAsync(workspace.Id, draftId, new DailyCaptionCommand(caption), ct);
+        if (!saved.IsSuccess) return Failure(this, saved.Error, saved.ErrorCode);
+        await notifier.DraftUpdatedAsync(workspace.Id, draftId, ct);
+        LogLanding(Caller, draftId, url!);
+        return Ok(saved.Value);
+    }
+
     /// <summary>The operator's daily drafts of one day, from the same store and in the same shape as the Planner reads them.</summary>
     [HttpGet("drafts")]
     public async Task<IActionResult> Drafts([FromQuery] string? day, CancellationToken ct)
@@ -241,6 +289,9 @@ public sealed partial class DailyPostsInternalController(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked daily plan {PlanId} to draw {Day}'s graphics again.")]
     private partial void LogRedraw(string caller, Guid planId, DateOnly day);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} put the landing page {Url} in daily draft {DraftId}'s caption.")]
+    private partial void LogLanding(string caller, Guid draftId, string url);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked daily plan {PlanId} to write {Day}.")]
     private partial void LogDayAsked(string caller, Guid planId, DateOnly day);

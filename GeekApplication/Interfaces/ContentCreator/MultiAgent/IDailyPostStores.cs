@@ -21,6 +21,12 @@ public interface IDailyDraftStore
     /// stopped is a conflict. Nothing is scheduled or published by it.
     /// </summary>
     Task<Result<AgentRunDraft>> ApproveAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Changes a daily draft's caption and nothing else, while it waits for approval: its headline, its graphic and its state are kept. A
+    /// draft that is not a daily post, or not waiting, is a conflict with nothing written.
+    /// </summary>
+    Task<Result<AgentRunDraft>> UpdateCaptionAsync(Guid workspaceId, Guid draftId, DailyCaptionCommand command, CancellationToken ct = default);
 }
 
 /// <summary>

@@ -56,7 +56,42 @@ public static partial class DailyPostCopyRules
     };
 
     /// <summary>The caption as it is saved: the writer's words, then the closing lines, added here and never by the writer.</summary>
-    public static string WithClosing(string words) => words.Trim() + Closing;
+    public static string WithClosing(string words, string? landingUrl = null) =>
+        words.Trim() + (landingUrl is null ? "" : LandingBlock(landingUrl)) + Closing;
+
+    /// <summary>The words before the partner's landing page (Jeff, 9 Dec 2026), on its own line just before the closing lines.</summary>
+    public const string LearnMore = "Learn more: ";
+
+    /// <summary>The landing page's paragraph as a caption carries it: a blank line, then "Learn more: " and the address as plain text.</summary>
+    public static string LandingBlock(string landingUrl) => $"\n\n{LearnMore}{landingUrl}";
+
+    /// <summary>Why <paramref name="landingUrl"/> cannot be a partner's landing page in a caption, or null when it can be.</summary>
+    public static string? LandingUrlProblem(string? landingUrl)
+    {
+        if (string.IsNullOrWhiteSpace(landingUrl) || landingUrl.Length > 2048 || landingUrl.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            return "A landing page is one https address with no spaces.";
+        return Uri.TryCreate(landingUrl, UriKind.Absolute, out var address) && address.Scheme == Uri.UriSchemeHttps && address.Host.Length > 0
+            && address.Query.Length == 0 && address.Fragment.Length == 0
+            ? null
+            : "A landing page is one https address, with no query or fragment.";
+    }
+
+    /// <summary>
+    /// The caption with the partner's landing page put on its own line just before the closing lines, every other character kept as it
+    /// is; the caption as it is when that line is already there. A caption without the closing lines, or with another landing line, is
+    /// refused.
+    /// </summary>
+    public static string WithLandingLine(string caption, string landingUrl)
+    {
+        if (LandingUrlProblem(landingUrl) is { } problem) throw new ArgumentException(problem, nameof(landingUrl));
+        var text = caption ?? "";
+        if (!text.EndsWith(Closing, StringComparison.Ordinal)) throw new ArgumentException("The caption does not end with its closing lines.", nameof(caption));
+        var body = text[..^Closing.Length];
+        if (body.EndsWith(LandingBlock(landingUrl), StringComparison.Ordinal)) return text;
+        if (body.Contains(LearnMore.Trim(), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The caption already has a landing line for another address.", nameof(caption));
+        return body.TrimEnd() + LandingBlock(landingUrl) + Closing;
+    }
 
     private const int Timeout = 2000;
 
@@ -110,10 +145,33 @@ public static partial class DailyPostCopyRules
     /// Every rule <paramref name="post"/> breaks, each as a sentence naming where; none when it keeps them all. <paramref name="sources"/>
     /// is the text every figure must come from: the retrieved passages, and on a News day the headlines.
     /// </summary>
-    public static IReadOnlyList<string> Check(DailyPostText post, string sources)
+    public static IReadOnlyList<string> Check(DailyPostText post, string sources) => Check(post, sources, null);
+
+    /// <summary>
+    /// <see cref="Check(DailyPostText, string)"/>, with the partner's landing page allowed in exactly one place: its own line, "Learn more: "
+    /// and <paramref name="landingUrl"/> as plain text, just before the closing lines, which the caption must then carry. Any other link,
+    /// or that address anywhere else, is refused as before. With no landing page, a caption may carry no link at all.
+    /// </summary>
+    public static IReadOnlyList<string> Check(DailyPostText post, string sources, string? landingUrl)
     {
         ArgumentNullException.ThrowIfNull(post);
         var problems = new List<string>();
+        if (landingUrl is not null)
+        {
+            if (LandingUrlProblem(landingUrl) is { } wrong) return [wrong];
+            var full = (post.Caption ?? "").Replace("\r\n", "\n", StringComparison.Ordinal);
+            var block = LandingBlock(landingUrl) + Closing;
+            if (!full.EndsWith(block, StringComparison.Ordinal))
+                problems.Add($"The caption does not carry \"{LearnMore}{landingUrl}\" on its own line just before its closing lines.");
+            else
+            {
+                var max = MaxCaptionCharacters(post.Place);
+                if (max > 0 && full.Length > max) problems.Add($"The caption is {full.Length:N0} characters; on {post.Place} it is at most {max:N0}. Use fewer words.");
+                // The one allowed link is taken out, and the rest is held to every rule as a caption with no link.
+                post = post with { Caption = full[..^block.Length] + Closing };
+            }
+        }
+
         var parts = new (string Name, string Text)[]
         {
             ("the caption", post.Caption ?? ""),

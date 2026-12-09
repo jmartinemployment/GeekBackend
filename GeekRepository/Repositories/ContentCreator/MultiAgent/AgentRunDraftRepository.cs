@@ -272,6 +272,33 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         return Result<AgentRunDraft>.Success(approved.ToModel());
     }
 
+    public async Task<Result<AgentRunDraft>> UpdateCaptionAsync(Guid workspaceId, Guid draftId, DailyCaptionCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || draftId == Guid.Empty) return Invalid<AgentRunDraft>("A workspace and a draft are required.");
+        if (command is null || Blank(command.BodyText)) return Invalid<AgentRunDraft>("A caption is required.");
+        if (command.BodyText.Contains('\0')) return Invalid<AgentRunDraft>("A caption cannot hold a NUL character.");
+
+        await using var conn = await OpenAsync(db, ct);
+        // Only a daily post's caption, and only while it waits: its graphic does not carry the caption, so nothing drawn goes stale.
+        var row = await conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition($"""
+            UPDATE content_creator.agent_run_drafts
+               SET body_text = @BodyText,
+                   updated_at = now()
+             WHERE id = @draftId
+               AND workspace_id = @workspaceId
+               AND method = '{AgentRunDraftMethods.DailyPost}'
+               AND review_state = '{DraftReviewStates.Waiting}'
+            RETURNING {Columns};
+            """, new { workspaceId, draftId, command.BodyText }, cancellationToken: ct));
+        if (row is not null) return Result<AgentRunDraft>.Success(row.ToModel());
+
+        var current = await ReadAsync(conn, null, workspaceId, draftId, lockRow: false, ct);
+        if (current is null) return NotFound<AgentRunDraft>("No draft of yours has that id.");
+        return Conflict<AgentRunDraft>(current.Method != AgentRunDraftMethods.DailyPost
+            ? "Only a daily post's caption is changed this way."
+            : "Only a caption waiting for approval is changed this way.");
+    }
+
     /// <summary>Why a day's daily drafts cannot be saved, or null when they can be.</summary>
     public static string? DailyDraftsProblem(SaveDailyDraftsCommand? command)
     {
