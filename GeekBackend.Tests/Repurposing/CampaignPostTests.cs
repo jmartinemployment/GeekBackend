@@ -269,9 +269,106 @@ public sealed class CampaignPostTests
         Assert.NotEmpty(redraw);
         Assert.Contains("d.ReviewState != DraftReviewStates.Waiting", redraw, StringComparison.Ordinal);
         Assert.Contains("var orangeLine = graphic[\"orangeLine\"]?.GetValue<string>() ?? DailyPostGraphics.OrangeLine(kind, tool);", redraw, StringComparison.Ordinal);
-        Assert.Contains("new DailyPostWords(draft.Platform, headline ?? draft.Title ?? \"\", draft.Callout ?? \"\", line, draft.BodyText)", redraw, StringComparison.Ordinal);
+        Assert.Contains("new DailyPostWords(draft.Platform, headline ?? draft.Title ?? \"\", draft.Callout ?? \"\", line, draft.BodyText, address)", redraw, StringComparison.Ordinal);
+        // The link at the foot comes from the tool page the captions name, checked live; the captions themselves are not changed.
+        Assert.Contains("var address = await shortLinks.VerifiedAsync(toolPage, ct)", redraw, StringComparison.Ordinal);
+        Assert.Contains("ToolPageProblem(tool, toolPage)", redraw, StringComparison.Ordinal);
         Assert.Contains("DailyPostGraphics.Refusal(post, orangeLine)", redraw, StringComparison.Ordinal);
         Assert.Contains("graphics.StageAsync(workspace.Id, post, orangeLine, art, day, ct, draft.Variant)", redraw, StringComparison.Ordinal);
         Assert.DoesNotContain("writer.", redraw, StringComparison.Ordinal);
+    }
+
+    // ----- The tool's own page and its short link (Jeff, 9 Dec 2026: the ads must carry the tool's own address) -----
+
+    /// <summary>The test week's tools, each with its own page on Jeff's site and the short link the site redirects to it.</summary>
+    public static TheoryData<string, string, string> WeekTools() => new()
+    {
+        { "GoHighLevel", "/tools/business-operations/ai-customer-relationship-management-crm/gohighlevel", "geekatyourspot.com/gohighlevel" },
+        { "Gusto", "/tools/accounting/tax-compliance-regulations/ai-payroll-tax/gusto", "geekatyourspot.com/gusto" },
+        { "Dapta", "/tools/business-operations/ai-receptionist/dapta", "geekatyourspot.com/dapta" },
+        { "ActiveCampaign", "/tools/marketing/marketing-automation-platforms/ai-personalized-email-campaigns/activecampaign", "geekatyourspot.com/activecampaign" },
+        { "Melio", "/tools/accounting/accounts-payable/ai-payment-execution/melio", "geekatyourspot.com/melio" },
+        { "QuickBooks", "/tools/accounting/cash-flow-forecasting/ai-resource-planning/quickbooks", "geekatyourspot.com/quickbooks" },
+        { "BotPenguin", "/tools/business-operations/ai-chatbot/botpenguin", "geekatyourspot.com/botpenguin" },
+    };
+
+    [Theory]
+    [MemberData(nameof(WeekTools))]
+    public void Each_tool_is_paired_with_its_own_page_and_that_pages_short_link(string tool, string path, string printed)
+    {
+        var page = "https://geekatyourspot.com" + path;
+        Assert.Null(CampaignDays.ToolPageProblem(tool, page));
+        Assert.Equal("https://" + printed, ToolShortLinks.CandidateOf(page));
+        Assert.Equal(printed, ToolShortLinks.Printed(ToolShortLinks.CandidateOf(page)!));
+        // The link printed on the graphic keeps the copy rules for words on a graphic: plain text, no scheme, no www, no dash.
+        Assert.Empty(DailyPostCopyRules.CheckDrawnWords("the link at the foot", printed));
+    }
+
+    [Fact]
+    public void A_page_of_another_tool_or_a_use_case_page_is_refused_for_a_tool()
+    {
+        Assert.NotNull(CampaignDays.ToolPageProblem("GoHighLevel", "https://geekatyourspot.com/tools/marketing/pipedrive"));
+        Assert.NotNull(CampaignDays.ToolPageProblem("GoHighLevel", "https://geekatyourspot.com/use-cases/business-operations/ai-customer-relationship-management-crm"));
+        Assert.NotNull(CampaignDays.ToolPageProblem("Melio", "https://geekatyourspot.com/tools/accounting/accounts-payable/ai-payment-execution/bill"));
+        Assert.NotNull(CampaignDays.ToolPageProblem("Gusto", "https://gusto.com/payroll"));
+        Assert.Null(CampaignDays.ToolPageProblem("Performance Max", "https://geekatyourspot.com/tools/marketing/ad-spend-optimization/ai-precision-lead-acquisition/google-performance-max"));
+        Assert.Null(CampaignDays.ToolPageProblem("QuickBooks Online Advanced", "https://geekatyourspot.com/tools/accounting/cash-flow-forecasting/ai-resource-planning/quickbooks"));
+        Assert.NotNull(CampaignDays.Problem("test-week-1", new CampaignDayRequest(DailyPostKinds.Prize, "AI Customer Relationship Management (CRM)", "GoHighLevel",
+            "https://geekatyourspot.com/tools/marketing/pipedrive", null, Guid.NewGuid())));
+        Assert.Null(ToolShortLinks.CandidateOf("https://geekatyourspot.com/use-cases/accounting"));
+        Assert.Null(ToolShortLinks.CandidateOf("https://example.com/tools/x/gusto"));
+    }
+
+    /// <summary>The site as the short-link check sees it: each address answers where it lands and with what status.</summary>
+    private sealed class Site(Func<Uri, (int Status, string Landed)> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var (status, landed) = answer(request.RequestUri!);
+            if (status < 0) throw new HttpRequestException("The site could not be reached.");
+            return Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)status) { RequestMessage = new HttpRequestMessage(HttpMethod.Get, landed) });
+        }
+    }
+
+    private sealed class Clients(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private static ToolShortLinks Links(Func<Uri, (int, string)> answer) =>
+        new(new Clients(new Site(answer)), Microsoft.Extensions.Logging.Abstractions.NullLogger<ToolShortLinks>.Instance);
+
+    [Fact]
+    public async Task A_short_link_is_printed_only_when_it_lands_on_the_tool_page_with_200()
+    {
+        const string page = "https://geekatyourspot.com/tools/business-operations/ai-customer-relationship-management-crm/gohighlevel";
+        Assert.Equal("geekatyourspot.com/gohighlevel", await Links(_ => (200, page)).VerifiedAsync(page, default));
+        Assert.Null(await Links(_ => (200, "https://geekatyourspot.com/tools/marketing/pipedrive")).VerifiedAsync(page, default));
+        Assert.Null(await Links(uri => (404, uri.AbsoluteUri)).VerifiedAsync(page, default));
+        Assert.Null(await Links(_ => (-1, "")).VerifiedAsync(page, default));
+        Assert.Null(await Links(_ => (200, page)).VerifiedAsync("https://geekatyourspot.com/use-cases/accounting", default));
+    }
+
+    public static TheoryData<string, string> PlacesAndLinks()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var place in DailyPostPlaces.All)
+            foreach (var link in new[] { "geekatyourspot.com/activecampaign", "geekatyourspot.com/gohighlevel", "geekatyourspot.com/gusto" })
+                data.Add(place, link);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(PlacesAndLinks))]
+    public void The_tools_short_link_fits_at_the_foot_of_every_place_with_the_longest_words(string place, string link)
+    {
+        var words = new DailyPostWords(place, "Automate Payments, Reduce Errors, Improve Cash Flow", "Stop Losing Leads to Slow Follow-Up",
+            "See every sale your ads bring in, from click to customer.", DailyPostCopyRules.WithClosing("Gusto runs payroll.\nGeek @ Your Spot sets it up.", Page), link);
+        Assert.Equal(link, DailyPostGraphics.AddressOf(words));
+        Assert.Null(DailyPostGraphics.Refusal(words, DailyPostGraphics.OrangeLine(DailyPostKinds.Problem, "ActiveCampaign")));
+        // A link with a scheme is refused on a graphic, as the copy rules refuse it anywhere else drawn.
+        Assert.NotNull(DailyPostGraphics.Refusal(words with { Address = "https://" + link }, "Fix It With Gusto"));
+        // A daily post keeps the site's address.
+        Assert.Equal("https://geekatyourspot.com", DailyPostGraphics.AddressOf(words with { Address = null }));
     }
 }

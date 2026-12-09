@@ -69,6 +69,8 @@ public sealed partial class CampaignsInternalController(
                 platform = pair.After.Platform,
                 variant = pair.After.Variant,
                 oldHeadline = pair.Before.Title,
+                oldAddress = pair.Before.Graphic is { } before && before.TryGetProperty("address", out var was) ? was.GetString() : null,
+                address = pair.After.Graphic is { } after && after.TryGetProperty("address", out var now) ? now.GetString() : null,
                 headline = pair.After.Title,
                 callout = pair.After.Callout,
                 oldMediaId = pair.Before.MediaId,

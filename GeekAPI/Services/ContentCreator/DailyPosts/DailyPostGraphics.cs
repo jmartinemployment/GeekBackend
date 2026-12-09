@@ -57,6 +57,9 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
     /// <summary>The site's address as Jeff's sample ad prints it, in orange. Drawn as plain text: a picture holds no link.</summary>
     public const string Address = "https://geekatyourspot.com";
 
+    /// <summary>The link printed at a graphic's foot: its own (a campaign tool's short link), or the site's address.</summary>
+    public static string AddressOf(DailyPostWords words) => words.Address ?? Address;
+
     /// <summary>The starburst's words are at most this many, in capitals.</summary>
     public const int MaxBurstWords = 6;
 
@@ -111,12 +114,13 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
     /// </summary>
     private static string? WordProblems(DailyPostWords words, string orangeLine)
     {
-        var drawn = new[] { ("the orange line", orangeLine), ("the tagline", Tagline) }
-            .SelectMany(part => DailyPostCopyRules.CheckDrawnWords(part.Item1, part.Item2)).ToList();
+        var parts = new List<(string, string)> { ("the orange line", orangeLine), ("the tagline", Tagline) };
+        if (words.Address is { } link) parts.Add(("the link at the foot", link));
+        var drawn = parts.SelectMany(part => DailyPostCopyRules.CheckDrawnWords(part.Item1, part.Item2)).ToList();
         if (drawn.Count > 0) return string.Join(" ", drawn);
         return SocialGraphicRenderer.Refusal(new SocialGraphicContent
         {
-            Headline = words.Headline, OrangeWords = orangeLine, Line = Tagline, Shape = "starburst", ShapeWords = BurstWords(words.Burst), Target = Address,
+            Headline = words.Headline, OrangeWords = orangeLine, Line = Tagline, Shape = "starburst", ShapeWords = BurstWords(words.Burst), Target = AddressOf(words),
         });
     }
 
@@ -217,7 +221,7 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
                     });
                     row.ConstantItem(robotWidth).Height(heroHeight).AlignBottom().Image(mascot.Png).FitArea();
                 });
-                column.Item().Text(SocialGraphicRenderer.Words(Address)).FontFamily(titleFace, textFace).FontSize(size.Width * 0.034f)
+                column.Item().Text(SocialGraphicRenderer.Words(AddressOf(words))).FontFamily(titleFace, textFace).FontSize(size.Width * 0.034f)
                     .FontColor(GccLinkedInDocumentPdfRenderer.Orange).AlignCenter();
             });
         });

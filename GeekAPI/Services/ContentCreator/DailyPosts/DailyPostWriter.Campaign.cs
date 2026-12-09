@@ -40,7 +40,11 @@ public sealed partial class DailyPostWriter
     public const int MaxCalloutWords = DailyPostGraphics.MaxBurstWords;
     public const int MaxCalloutCharacters = 40;
 
-    public async Task<CampaignDayWords> WriteCampaignAsync(CampaignSources sources, string kind, DateOnly day, CancellationToken ct)
+    /// <summary>
+    /// The day's words, checked; <paramref name="address"/> is the link each graphic prints at its foot (the tool's short link), laid out
+    /// with every place and callout; null is the site's address.
+    /// </summary>
+    public async Task<CampaignDayWords> WriteCampaignAsync(CampaignSources sources, string kind, DateOnly day, CancellationToken ct, string? address = null)
     {
         var provider = agents.Provider is { } chosen
             ? providers.GetToolCalling(chosen)
@@ -67,7 +71,7 @@ public sealed partial class DailyPostWriter
             var call = reply.Calls.FirstOrDefault(c => c.Name == SubmitCampaignTool)
                 ?? throw new DailyPostRefusal("The writer did not submit the campaign day.");
             var (words, refusal) = ReadCampaign(call.ArgumentsJson, sources.ToolPageUrl);
-            problems = refusal is not null ? [refusal] : CampaignProblems(words!, figureSource, orangeLine, sources.ToolPageUrl);
+            problems = refusal is not null ? [refusal] : CampaignProblems(words!, figureSource, orangeLine, sources.ToolPageUrl, address);
             logger.LogInformation("Campaign day {Day} ({Tool}), attempt {Attempt} ({Model}): {Problems} broken rule(s).",
                 day, sources.Tool, attempt, reply.ModelUsed, problems.Count);
             if (problems.Count == 0) return words!;
@@ -84,7 +88,7 @@ public sealed partial class DailyPostWriter
     /// Every rule a campaign day breaks: the three callouts (3 to 6 words each, different from each other, each keeping the rules of words
     /// drawn on a graphic), then each place with each callout through the copy rules (the landing line allowed) and the graphic's layout.
     /// </summary>
-    public static IReadOnlyList<string> CampaignProblems(CampaignDayWords day, string figureSource, string orangeLine, string landingUrl)
+    public static IReadOnlyList<string> CampaignProblems(CampaignDayWords day, string figureSource, string orangeLine, string landingUrl, string? address = null)
     {
         var problems = new List<string>();
         if (day.Callouts.Count != CampaignVariants.All.Count) problems.Add($"Write exactly {CampaignVariants.All.Count} callouts, A, B and C.");
@@ -102,7 +106,7 @@ public sealed partial class DailyPostWriter
         foreach (var place in day.Places)
             foreach (var callout in day.Callouts)
             {
-                var post = place.With(callout);
+                var post = place.With(callout) with { Address = address };
                 problems.AddRange(DailyPostCopyRules.Check(new DailyPostText(post.Place, post.Caption, post.Headline, post.Burst, post.Line), figureSource,
                         landingUrl, MaxCalloutWords, MaxCalloutCharacters)
                     .Select(p => $"{PlaceWords(post.Place)}: {p}"));

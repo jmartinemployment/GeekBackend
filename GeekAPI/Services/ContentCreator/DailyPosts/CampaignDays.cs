@@ -55,6 +55,7 @@ public sealed partial class CampaignDays(
     IDailyPostPlanStore plans,
     IAgentRunNotifier notifier,
     IAgentRunDraftStore draftStore,
+    ToolShortLinks shortLinks,
     ILogger<CampaignDays> logger)
 {
     public const string TimeZone = "America/New_York";
@@ -82,6 +83,7 @@ public sealed partial class CampaignDays(
         if (request.ToolPageUrl is null || !Uri.TryCreate(request.ToolPageUrl, UriKind.Absolute, out var page)
             || DailyPostWriter.HostOf(request.ToolPageUrl) != DailyPostCopyRules.SiteAddress || !page.AbsolutePath.StartsWith("/tools/", StringComparison.Ordinal))
             return $"A campaign day names the tool's page on {DailyPostCopyRules.SiteAddress}, under /tools/.";
+        if (ToolPageProblem(request.Tool!, request.ToolPageUrl) is { } wrongPage) return wrongPage;
         if (request.SiteProjectId is null || request.SiteProjectId == Guid.Empty) return "A campaign day names the operator's project whose site crawl holds the tool's page.";
         return null;
     }
@@ -102,7 +104,9 @@ public sealed partial class CampaignDays(
         }
 
         var art = await graphics.ArtAsync(workspace.Id, mascot, ct).ConfigureAwait(false);
-        var words = await writer.WriteCampaignAsync(sources, kind, day, ct).ConfigureAwait(false);
+        // The tool's short link, printed at each graphic's foot when it lands on the tool page; the site's address otherwise.
+        var address = await shortLinks.VerifiedAsync(sources.ToolPageUrl, ct).ConfigureAwait(false);
+        var words = await writer.WriteCampaignAsync(sources, kind, day, ct, address).ConfigureAwait(false);
         var orangeLine = DailyPostGraphics.OrangeLine(kind, tool);
         var zone = TimeZoneInfo.FindSystemTimeZoneById(TimeZone);
 
@@ -116,7 +120,7 @@ public sealed partial class CampaignDays(
                 {
                     var variant = CampaignVariants.All[i];
                     var callout = words.Callouts[i];
-                    var post = place.With(callout);
+                    var post = place.With(callout) with { Address = address };
                     var (mediaId, heroShare) = await graphics.StageAsync(workspace.Id, post, orangeLine, art, day, ct, variant).ConfigureAwait(false);
                     staged.Add(mediaId);
                     var size = DailyPostGraphics.SizeOf(post.Place);
@@ -127,7 +131,7 @@ public sealed partial class CampaignDays(
                         tagline = DailyPostGraphics.Tagline,
                         burst = callout,
                         line = post.Line,
-                        address = DailyPostGraphics.Address,
+                        address = DailyPostGraphics.AddressOf(post),
                         width = size.Width,
                         height = size.Height,
                         heroShare = Math.Round(heroShare, 3),
@@ -185,6 +189,15 @@ public sealed partial class CampaignDays(
             throw new DailyPostRefusal("The day's drafts do not share one kind, tool and Use Case, so they were not drawn again.");
         var (kind, tool, useCase) = (kinds[0].PostKind!, kinds[0].Tool!, kinds[0].UseCase!);
 
+        // The tool page every caption of the day names (its "Learn more:" line): one page, the tool's own. Its short link is printed at
+        // each graphic's foot when it lands on that page; otherwise the graphic keeps the site's address.
+        var pages = chosen.Select(d => LandingOf(d.BodyText)).Distinct(StringComparer.Ordinal).ToList();
+        if (pages.Count != 1 || pages[0] is null)
+            throw new DailyPostRefusal($"The day's captions do not name one tool page ({string.Join(", ", pages.Select(p => p ?? "none"))}), so they were not drawn again.");
+        var toolPage = pages[0]!;
+        if (ToolPageProblem(tool, toolPage) is { } wrongPage) throw new DailyPostRefusal(wrongPage);
+        var address = await shortLinks.VerifiedAsync(toolPage, ct).ConfigureAwait(false);
+
         var words = new List<(AgentRunDraft Draft, DailyPostWords Words, string OrangeLine, JsonObject Graphic)>();
         var problems = new List<string>();
         foreach (var draft in chosen)
@@ -192,7 +205,9 @@ public sealed partial class CampaignDays(
             var graphic = draft.Graphic is { } kept && JsonNode.Parse(kept.GetRawText()) is JsonObject held ? held : new JsonObject();
             var line = graphic["line"]?.GetValue<string>() ?? throw new DailyPostRefusal($"The {draft.Platform} {draft.Variant} draft keeps no record of its line.");
             var orangeLine = graphic["orangeLine"]?.GetValue<string>() ?? DailyPostGraphics.OrangeLine(kind, tool);
-            var post = new DailyPostWords(draft.Platform, headline ?? draft.Title ?? "", draft.Callout ?? "", line, draft.BodyText);
+            var post = new DailyPostWords(draft.Platform, headline ?? draft.Title ?? "", draft.Callout ?? "", line, draft.BodyText, address);
+            if (headline is null && DailyPostGraphics.Refusal(post, orangeLine) is { } fits)
+                problems.Add($"{DailyPostWriter.PlaceWords(post.Place)} {draft.Variant}: {fits}");
             if (headline is not null)
             {
                 // The new headline adds no figure: the draft's own words stand for the sources its figures were checked against.
@@ -225,6 +240,7 @@ public sealed partial class CampaignDays(
                 graphic["heroShare"] = Math.Round(heroShare, 3);
                 graphic["logo"] = art.LogoName;
                 graphic["mascot"] = art.MascotName;
+                graphic["address"] = DailyPostGraphics.AddressOf(post);
                 redrawn.Add(new NewCampaignDraft(draft.Platform, draft.Variant!, draft.Callout!, draft.PlannedAt!.Value, post.Headline, draft.BodyText,
                     mediaId, JsonSerializer.SerializeToElement(graphic, Web)));
             }
@@ -243,8 +259,26 @@ public sealed partial class CampaignDays(
         }
     }
 
+    /// <summary>
+    /// Why <paramref name="toolPageUrl"/> cannot be the page of <paramref name="tool"/>, or null when it can: a page under /tools/ on Jeff's
+    /// site whose last part names the tool (gohighlevel for GoHighLevel, google-performance-max for Performance Max). A page of another
+    /// tool, or a Use Case page, is refused before anything is written or drawn.
+    /// </summary>
+    public static string? ToolPageProblem(string tool, string? toolPageUrl)
+    {
+        if (toolPageUrl is null || !Uri.TryCreate(toolPageUrl, UriKind.Absolute, out var page)
+            || DailyPostWriter.HostOf(toolPageUrl) != DailyPostCopyRules.SiteAddress || !page.AbsolutePath.StartsWith("/tools/", StringComparison.Ordinal))
+            return $"A campaign day names {tool}'s own page on {DailyPostCopyRules.SiteAddress}, under /tools/.";
+        static string Plain(string text) => Regex.Replace(text.ToLowerInvariant(), "[^a-z0-9]", "");
+        var name = Plain(tool);
+        var last = Plain(page.AbsolutePath.TrimEnd('/').Split('/').Last());
+        return name.Length > 0 && last.Length > 2 && (last.Contains(name, StringComparison.Ordinal) || name.Contains(last, StringComparison.Ordinal))
+            ? null
+            : $"{toolPageUrl} is not {tool}'s own page: its last part names another tool.";
+    }
+
     /// <summary>The landing page a caption's "Learn more:" line names.</summary>
-    private static string? LandingOf(string caption)
+    internal static string? LandingOf(string caption)
     {
         var at = caption.LastIndexOf(DailyPostCopyRules.LearnMore, StringComparison.Ordinal);
         if (at < 0) return null;

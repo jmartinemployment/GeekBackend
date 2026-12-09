@@ -31,8 +31,11 @@ public sealed record DailyPostSources(string PartnerName, string PartnerUrl, Gui
             .Append(day.ToString("d MMMM yyyy", CultureInfo.InvariantCulture)));
 }
 
-/// <summary>One place's post as written and checked: the words on its graphic and its caption with the closing lines.</summary>
-public sealed record DailyPostWords(string Place, string Headline, string Burst, string Line, string Caption);
+/// <summary>
+/// One place's post as written and checked: the words on its graphic and its caption with the closing lines. <see cref="Address"/> is the
+/// link printed at the graphic's foot, as plain text; null prints the site's address (<see cref="DailyPostGraphics.Address"/>).
+/// </summary>
+public sealed record DailyPostWords(string Place, string Headline, string Burst, string Line, string Caption, string? Address = null);
 
 /// <summary>
 /// Writes one day's daily posts, one for each of <see cref="DailyPostPlaces.All"/>, from the partner's indexed crawl through the RAG
