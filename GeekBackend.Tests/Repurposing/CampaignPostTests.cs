@@ -268,13 +268,19 @@ public sealed class CampaignPostTests
         var redraw = Regex.Match(days, @"public async Task<IReadOnlyList<\(AgentRunDraft Before, AgentRunDraft After\)>> RedrawAsync.*?\n    \}\n", RegexOptions.Singleline).Value;
         Assert.NotEmpty(redraw);
         Assert.Contains("d.ReviewState != DraftReviewStates.Waiting", redraw, StringComparison.Ordinal);
-        Assert.Contains("var orangeLine = graphic[\"orangeLine\"]?.GetValue<string>() ?? DailyPostGraphics.OrangeLine(kind, tool);", redraw, StringComparison.Ordinal);
-        Assert.Contains("new DailyPostWords(draft.Platform, headline ?? draft.Title ?? \"\", draft.Callout ?? \"\", line, draft.BodyText, address)", redraw, StringComparison.Ordinal);
-        // The link at the foot comes from the tool page the captions name, checked live; the captions themselves are not changed.
+        // The link at the foot comes from the tool page the captions name, checked live.
         Assert.Contains("var address = await shortLinks.VerifiedAsync(toolPage, ct)", redraw, StringComparison.Ordinal);
         Assert.Contains("ToolPageProblem(tool, toolPage)", redraw, StringComparison.Ordinal);
-        Assert.Contains("DailyPostGraphics.Refusal(post, orangeLine)", redraw, StringComparison.Ordinal);
+        // Every word and the layout are checked by the planner before anything is drawn; nothing is drawn when a check fails.
+        Assert.Contains("var (planned, problems) = PlanRedraw(chosen, request, kind, tool, toolPage, address);", redraw, StringComparison.Ordinal);
+        Assert.Contains("if (problems.Count > 0) throw new DailyPostRefusal", redraw, StringComparison.Ordinal);
         Assert.Contains("graphics.StageAsync(workspace.Id, post, orangeLine, art, day, ct, draft.Variant)", redraw, StringComparison.Ordinal);
+        var plan = Regex.Match(days, @"public static \(IReadOnlyList<CampaignRedrawn> Planned, IReadOnlyList<string> Problems\) PlanRedraw.*?\n    \}\n", RegexOptions.Singleline).Value;
+        // The orange line is kept; a caption not given stays as it is; a caption given keeps the code's landing line and closing lines.
+        Assert.Contains("var orangeLine = OrangeLineOf(draft) ?? DailyPostGraphics.OrangeLine(kind, tool);", plan, StringComparison.Ordinal);
+        Assert.Contains("copy?.Caption is { } words ? DailyPostCopyRules.WithClosing(words, toolPage) : draft.BodyText", plan, StringComparison.Ordinal);
+        Assert.Contains("DailyPostWriter.CampaignProblems(dayWords, figureSource, planned[0].OrangeLine, toolPage, address)", plan, StringComparison.Ordinal);
+        Assert.Contains("DailyPostGraphics.Refusal(p.Words, p.OrangeLine)", plan, StringComparison.Ordinal);
         Assert.DoesNotContain("writer.", redraw, StringComparison.Ordinal);
     }
 
@@ -370,5 +376,95 @@ public sealed class CampaignPostTests
         Assert.NotNull(DailyPostGraphics.Refusal(words with { Address = "https://" + link }, "Fix It With Gusto"));
         // A daily post keeps the site's address.
         Assert.Equal("https://geekatyourspot.com", DailyPostGraphics.AddressOf(words with { Address = null }));
+    }
+
+    // ----- New words for a campaign day: empathy copy (Jeff, 9 Dec 2026) -----
+
+    private static IReadOnlyList<AgentRunDraft> DayDrafts()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(CampaignDays.TimeZone);
+        var day = new DateOnly(2026, 12, 11);
+        var graphic = JsonSerializer.SerializeToElement(new { line = "Run payroll and file taxes in minutes.", orangeLine = "Fix It With Gusto", address = "geekatyourspot.com/gusto" });
+        return DailyPostPlaces.All.SelectMany(place => CampaignVariants.All.Select(v => new AgentRunDraft(
+            Guid.NewGuid(), Guid.NewGuid(), null, AgentRunDraftMethods.CampaignPost, place, PostTypes.Graphic, "Payroll Taxes Without the Panic",
+            DailyPostCopyRules.WithClosing("Gusto runs payroll and files payroll taxes.\nGeek @ Your Spot sets it up for small businesses.", Page), Guid.NewGuid(),
+            null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, Graphic: graphic, ReviewState: DraftReviewStates.Waiting, PlannedFor: day,
+            PostKind: DailyPostKinds.Problem, Campaign: "test-week-1", Variant: v, Callout: $"Old callout number {v}", Tool: "Gusto", UseCase: "AI Payroll Tax",
+            PlannedAt: CampaignVariants.PlannedAt(day, v, zone)))).ToList();
+    }
+
+    private const string Empathy =
+        "It is Monday morning and you are at your desk with half finished tax forms. That worry follows you all week.\n\n" +
+        "That is your reality as an owner, and we will not pretend it is ours.\n\n" +
+        "Gusto handles payroll tax filings and helps classify each worker. Geek @ Your Spot sets it up with you.";
+
+    private static CampaignRedrawRequest EmpathyRequest(string? captionFor = null, string? caption = null) => new(
+        Callouts: ["Payroll rules keep changing on you", "That payroll dread is real", "You should not do this alone"],
+        Places: DailyPostPlaces.All.ToDictionary(place => place, place => new CampaignPlaceCopy("Monday Morning, Buried in Payroll Forms",
+            place == captionFor ? caption : Empathy)));
+
+    [Fact]
+    public void New_words_give_each_place_one_headline_and_caption_and_each_variant_its_callout()
+    {
+        var (planned, problems) = CampaignDays.PlanRedraw(DayDrafts(), EmpathyRequest(), DailyPostKinds.Problem, "Gusto", Page, "geekatyourspot.com/gusto");
+        Assert.Empty(problems);
+        Assert.Equal(12, planned.Count);
+        foreach (var p in planned)
+        {
+            Assert.Equal(EmpathyRequest().Callouts![CampaignVariants.All.ToList().IndexOf(p.Draft.Variant!)], p.Callout);
+            Assert.Equal("Monday Morning, Buried in Payroll Forms", p.Words.Headline);
+            Assert.Equal(DailyPostCopyRules.WithClosing(Empathy, Page), p.Words.Caption);
+            Assert.Single(Regex.Matches(p.Words.Caption, "Learn more:"));
+            Assert.EndsWith(DailyPostCopyRules.LandingBlock(Page) + DailyPostCopyRules.Closing, p.Words.Caption, StringComparison.Ordinal);
+            Assert.Equal(("Fix It With Gusto", "geekatyourspot.com/gusto", "Run payroll and file taxes in minutes."), (p.OrangeLine, p.Words.Address, p.Words.Line));
+        }
+
+        // The three slots of a place share one headline and one caption: the callout alone differs.
+        Assert.All(planned.GroupBy(p => p.Draft.Platform), place => Assert.Single(place.Select(p => (p.Words.Headline, p.Words.Caption)).Distinct()));
+        Assert.All(planned.GroupBy(p => p.Draft.Platform), place => Assert.Equal(3, place.Select(p => p.Callout).Distinct().Count()));
+    }
+
+    [Theory]
+    [InlineData("You lost \u2014 again. Geek @ Your Spot helps.")]
+    [InlineData("Most SMBs struggle here. Geek @ Your Spot helps.")]
+    [InlineData("Owners lose 12 hours a week. Geek @ Your Spot helps.")]
+    [InlineData("Payroll is hard, and nobody tells you why.")]
+    [InlineData("Learn more: https://geekatyourspot.com/gusto. Geek @ Your Spot helps.")]
+    public void New_words_that_break_a_rule_are_refused_before_anything_is_drawn(string caption)
+    {
+        var (_, problems) = CampaignDays.PlanRedraw(DayDrafts(), EmpathyRequest(PostPlatforms.Facebook, caption), DailyPostKinds.Problem, "Gusto", Page, "geekatyourspot.com/gusto");
+        Assert.NotEmpty(problems);
+    }
+
+    [Fact]
+    public void Callouts_must_be_three_different_ones_of_three_to_six_words_and_the_request_must_be_whole()
+    {
+        var drafts = DayDrafts();
+        Assert.NotEmpty(CampaignDays.PlanRedraw(drafts, EmpathyRequest() with { Callouts = ["Too short", "That payroll dread is real", "You should not do this alone"] },
+            DailyPostKinds.Problem, "Gusto", Page, null).Problems);
+        Assert.NotEmpty(CampaignDays.PlanRedraw(drafts, EmpathyRequest() with { Callouts = ["That payroll dread is real", "That payroll dread is real", "You should not do this alone"] },
+            DailyPostKinds.Problem, "Gusto", Page, null).Problems);
+        Assert.NotNull(CampaignDays.RedrawProblem(new CampaignRedrawRequest(Callouts: ["One two three", "Four five six"])));
+        Assert.NotNull(CampaignDays.RedrawProblem(new CampaignRedrawRequest(Place: PostPlatforms.Facebook, Callouts: ["A b c", "D e f", "G h i"])));
+        Assert.NotNull(CampaignDays.RedrawProblem(EmpathyRequest() with { Place = PostPlatforms.Facebook }));
+        Assert.NotNull(CampaignDays.RedrawProblem(new CampaignRedrawRequest(Places: new Dictionary<string, CampaignPlaceCopy> { ["tiktok"] = new("A", "B.") })));
+        Assert.Null(CampaignDays.RedrawProblem(EmpathyRequest()));
+
+        // With no new words, nothing changes but the drawing: the words stay, and only the layout is checked.
+        var (kept, problems) = CampaignDays.PlanRedraw(drafts, new CampaignRedrawRequest(), DailyPostKinds.Problem, "Gusto", Page, "geekatyourspot.com/gusto");
+        Assert.Empty(problems);
+        Assert.All(kept, p => Assert.Equal((p.Draft.Title, p.Draft.BodyText, p.Draft.Callout), (p.Words.Headline, p.Words.Caption, p.Callout)));
+    }
+
+    [Fact]
+    public void The_writer_is_asked_for_empathy_and_the_three_kinds_of_callout()
+    {
+        var brief = DailyPostWriter.CampaignBrief(new CampaignSources("Gusto", "AI Payroll Tax", Page, [new DailyPostPassage(Page, "Gusto", "Payroll tax.")], []),
+            DailyPostKinds.Problem, new DateOnly(2026, 12, 11));
+        Assert.Contains("Lead with empathy for the owner", brief, StringComparison.Ordinal);
+        Assert.Contains("A is cognitive", brief, StringComparison.Ordinal);
+        Assert.Contains("B is affective", brief, StringComparison.Ordinal);
+        Assert.Contains("C is compassionate", brief, StringComparison.Ordinal);
+        Assert.Contains("this\n  is their reality and not ours", brief.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
     }
 }

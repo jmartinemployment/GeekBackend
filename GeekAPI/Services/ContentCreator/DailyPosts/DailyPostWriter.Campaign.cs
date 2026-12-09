@@ -185,14 +185,23 @@ public sealed partial class DailyPostWriter
             ? $"Today is a Prize day: show what a small business gains with {sources.Tool} for {sources.UseCase}, and that Geek @ Your Spot helps small businesses set it up."
             : $"Today is a Problem day: show one problem in {sources.UseCase} as a small business feels it, and that Geek @ Your Spot helps small businesses solve it with {sources.Tool}.");
         text.AppendLine();
+        // Jeff, 9 Dec 2026: the ads must lead with empathy for the owner, cognitive, affective and compassionate.
+        text.AppendLine("Lead with empathy for the owner, whose experience is their own, not ours.");
+        text.AppendLine("- Each headline names one real moment the owner lives through in this Use Case, as the passages describe it, in the owner's voice or");
+        text.AppendLine("  in the second person (a missed call while on a job, payroll on a Sunday night). Not the tool or its features.");
+        text.AppendLine("- Each caption opens with that experience and the feeling it brings, in two sentences; then says plainly, in its own words, that this");
+        text.AppendLine("  is their reality and not ours; then says how the tool and Geek @ Your Spot help, from the passages only. The same caption goes with");
+        text.AppendLine("  all three callouts, so it carries understanding, feeling and help, in that order.");
+        text.AppendLine();
         text.AppendLine(CultureInfo.InvariantCulture, $"Passages about {sources.Tool}, as the RAG library returned them:");
         var number = 1;
         foreach (var passage in sources.Passages)
             text.AppendLine(CultureInfo.InvariantCulture, $"[{number++}] {passage.Title}: {passage.Text}");
         text.AppendLine();
-        text.AppendLine("Also write three different callouts for the orange starburst, A, B and C. Each is 3 to 6 words and takes its own angle");
-        text.AppendLine("(for example a question, a gain, a nudge to act). The same headline, line and caption go with each callout, so the callouts");
-        text.AppendLine("are what is compared; every callout must fit every place's post.");
+        text.AppendLine("Also write three different callouts for the orange starburst, A, B and C, each 3 to 6 words, one kind of empathy each:");
+        text.AppendLine("A is cognitive (it shows you understand the owner's situation and why it happens), B is affective (it names the feeling:");
+        text.AppendLine("frustration, worry, exhaustion), C is compassionate (it moves to help: they should not have to do this alone). The same");
+        text.AppendLine("headline, line and caption go with each callout, so the callouts are what is compared; every callout must fit every place's post.");
         text.AppendLine();
         text.AppendLine("Each place takes:");
         text.AppendLine("- facebook (Facebook Page): a caption of 60 to 120 words in two or three short paragraphs, warm and conversational.");

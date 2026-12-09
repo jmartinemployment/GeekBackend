@@ -27,10 +27,21 @@ public sealed record CampaignDayRequest(
     Guid? MascotMediaId = null, bool Check = false, Guid? SiteRunId = null);
 
 /// <summary>
-/// A campaign day's graphics drawn again: for one place or all, and for that place a new headline when one is given (the callouts, lines,
-/// captions and orange lines are kept).
+/// A campaign day's graphics drawn again: for one place or all, and for that place a new headline when one is given. With
+/// <see cref="Callouts"/> (the whole day only), the day's three starburst callouts, A, B and C, are replaced; with <see cref="Places"/>,
+/// each place named gets its new headline and its new caption words (the caption without its "Learn more:" line and its closing lines,
+/// which code keeps). The orange lines, the tool page, the slots and the states are kept. With <see cref="Check"/>, every check runs and
+/// nothing is drawn or saved: the answer is the drafts as they would be.
 /// </summary>
-public sealed record CampaignRedrawRequest(string? Place = null, string? Headline = null);
+public sealed record CampaignRedrawRequest(
+    string? Place = null, string? Headline = null, IReadOnlyList<string>? Callouts = null, IReadOnlyDictionary<string, CampaignPlaceCopy>? Places = null,
+    bool Check = false);
+
+/// <summary>One place's new words on a campaign day: its headline, and its caption's words without the lines code adds.</summary>
+public sealed record CampaignPlaceCopy(string? Headline = null, string? Caption = null);
+
+/// <summary>One draft of a campaign day as it is to be drawn again: its words on the graphic and in the caption, and its callout.</summary>
+public sealed record CampaignRedrawn(AgentRunDraft Draft, DailyPostWords Words, string Callout, string OrangeLine);
 
 /// <summary>How a campaign day ended: its drafts, or only its grounding when it was a check.</summary>
 public sealed record CampaignDayOutcome(
@@ -172,7 +183,7 @@ public sealed partial class CampaignDays(
     public async Task<IReadOnlyList<(AgentRunDraft Before, AgentRunDraft After)>> RedrawAsync(
         Workspace workspace, string campaign, DateOnly day, CampaignRedrawRequest request, CancellationToken ct)
     {
-        if (request.Headline is not null && request.Place is null) throw new DailyPostRefusal("A new headline names the place it is for.");
+        if (RedrawProblem(request) is { } asked) throw new DailyPostRefusal(asked);
         var listed = await draftStore.ListAsync(workspace.Id, GeekApplication.Models.Workspaces.StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
         if (!listed.IsSuccess) throw new DailyPostRefusal($"The drafts could not be read: {listed.Error}");
         var chosen = listed.Value!.Where(d => d.Method == AgentRunDraftMethods.CampaignPost && d.Campaign == campaign && d.PlannedFor == day
@@ -183,7 +194,6 @@ public sealed partial class CampaignDays(
         if (chosen.FirstOrDefault(d => d.ReviewState != DraftReviewStates.Waiting) is { } moved)
             throw new DailyPostRefusal($"The {moved.Platform} {moved.Variant} draft is {moved.ReviewState}, not waiting for approval, so the day was not drawn again.");
 
-        var headline = request.Headline?.Trim();
         var kinds = chosen.Select(d => (d.PostKind, d.Tool, d.UseCase)).Distinct().ToList();
         if (kinds.Count != 1 || kinds[0].PostKind is null || kinds[0].Tool is null || kinds[0].UseCase is null)
             throw new DailyPostRefusal("The day's drafts do not share one kind, tool and Use Case, so they were not drawn again.");
@@ -198,30 +208,10 @@ public sealed partial class CampaignDays(
         if (ToolPageProblem(tool, toolPage) is { } wrongPage) throw new DailyPostRefusal(wrongPage);
         var address = await shortLinks.VerifiedAsync(toolPage, ct).ConfigureAwait(false);
 
-        var words = new List<(AgentRunDraft Draft, DailyPostWords Words, string OrangeLine, JsonObject Graphic)>();
-        var problems = new List<string>();
-        foreach (var draft in chosen)
-        {
-            var graphic = draft.Graphic is { } kept && JsonNode.Parse(kept.GetRawText()) is JsonObject held ? held : new JsonObject();
-            var line = graphic["line"]?.GetValue<string>() ?? throw new DailyPostRefusal($"The {draft.Platform} {draft.Variant} draft keeps no record of its line.");
-            var orangeLine = graphic["orangeLine"]?.GetValue<string>() ?? DailyPostGraphics.OrangeLine(kind, tool);
-            var post = new DailyPostWords(draft.Platform, headline ?? draft.Title ?? "", draft.Callout ?? "", line, draft.BodyText, address);
-            if (headline is null && DailyPostGraphics.Refusal(post, orangeLine) is { } fits)
-                problems.Add($"{DailyPostWriter.PlaceWords(post.Place)} {draft.Variant}: {fits}");
-            if (headline is not null)
-            {
-                // The new headline adds no figure: the draft's own words stand for the sources its figures were checked against.
-                problems.AddRange(DailyPostCopyRules.Check(new DailyPostText(post.Place, post.Caption, post.Headline, post.Burst, post.Line),
-                        $"{draft.BodyText}\n{draft.Title}\n{line}", draft.BodyText.Contains(DailyPostCopyRules.LearnMore, StringComparison.Ordinal) ? LandingOf(draft.BodyText) : null,
-                        DailyPostWriter.MaxCalloutWords, DailyPostWriter.MaxCalloutCharacters)
-                    .Select(p => $"{DailyPostWriter.PlaceWords(post.Place)} {draft.Variant}: {p}"));
-                if (DailyPostGraphics.Refusal(post, orangeLine) is { } fit) problems.Add($"{DailyPostWriter.PlaceWords(post.Place)} {draft.Variant}: {fit}");
-            }
-
-            words.Add((draft, post, orangeLine, graphic));
-        }
-
-        if (problems.Count > 0) throw new DailyPostRefusal(string.Join(" ", problems.Distinct(StringComparer.Ordinal)));
+        var (planned, problems) = PlanRedraw(chosen, request, kind, tool, toolPage, address);
+        if (problems.Count > 0) throw new DailyPostRefusal(string.Join(" ", problems));
+        if (request.Check)
+            return planned.Select(p => (p.Draft, p.Draft with { Title = p.Words.Headline, BodyText = p.Words.Caption, Callout = p.Callout })).ToList();
 
         var mascot = (await plans.ListAsync(workspace.Id, ct).ConfigureAwait(false)) is { IsSuccess: true } read
             ? read.Value!.Select(p => p.MascotMediaId).FirstOrDefault(m => m is not null)
@@ -230,18 +220,23 @@ public sealed partial class CampaignDays(
         var staged = new List<Guid>();
         try
         {
-            var redrawn = new List<NewCampaignDraft>(words.Count);
-            foreach (var (draft, post, orangeLine, graphic) in words)
+            var redrawn = new List<NewCampaignDraft>(planned.Count);
+            var callouts = planned.Where(p => p.Draft.Platform == planned[0].Draft.Platform).OrderBy(p => p.Draft.Variant, StringComparer.Ordinal)
+                .Select(p => p.Callout).ToList();
+            foreach (var (draft, post, callout, orangeLine) in planned)
             {
                 var (mediaId, heroShare) = await graphics.StageAsync(workspace.Id, post, orangeLine, art, day, ct, draft.Variant).ConfigureAwait(false);
                 staged.Add(mediaId);
+                var graphic = draft.Graphic is { } kept && JsonNode.Parse(kept.GetRawText()) is JsonObject held ? held : new JsonObject();
                 graphic["headline"] = post.Headline;
+                graphic["burst"] = callout;
+                if (request.Callouts is not null) graphic["callouts"] = new JsonArray(callouts.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray());
                 graphic["orangeLine"] = orangeLine;
                 graphic["heroShare"] = Math.Round(heroShare, 3);
                 graphic["logo"] = art.LogoName;
                 graphic["mascot"] = art.MascotName;
                 graphic["address"] = DailyPostGraphics.AddressOf(post);
-                redrawn.Add(new NewCampaignDraft(draft.Platform, draft.Variant!, draft.Callout!, draft.PlannedAt!.Value, post.Headline, draft.BodyText,
+                redrawn.Add(new NewCampaignDraft(draft.Platform, draft.Variant!, callout, draft.PlannedAt!.Value, post.Headline, post.Caption,
                     mediaId, JsonSerializer.SerializeToElement(graphic, Web)));
             }
 
@@ -250,7 +245,7 @@ public sealed partial class CampaignDays(
             if (!saved.IsSuccess) throw new DailyPostRefusal($"The redrawn drafts could not be saved: {saved.Error}");
             staged.Clear();
             foreach (var draft in saved.Value!) await notifier.DraftUpdatedAsync(workspace.Id, draft.Id, CancellationToken.None).ConfigureAwait(false);
-            LogRedrawn(campaign, day, saved.Value!.Count, headline);
+            LogRedrawn(campaign, day, saved.Value!.Count, request.Headline ?? (request.Places is null ? null : "per place"));
             return chosen.Select(before => (before, saved.Value!.Single(after => after.Platform == before.Platform && after.Variant == before.Variant))).ToList();
         }
         finally
@@ -258,6 +253,75 @@ public sealed partial class CampaignDays(
             foreach (var mediaId in staged) await graphics.AbandonAsync(workspace.Id, mediaId).ConfigureAwait(false);
         }
     }
+
+    /// <summary>Why a redraw request cannot be followed as it is asked, or null when it can.</summary>
+    public static string? RedrawProblem(CampaignRedrawRequest request)
+    {
+        if (request.Headline is not null && request.Place is null) return "A new headline names the place it is for.";
+        if (request.Places is not null && (request.Place is not null || request.Headline is not null))
+            return "New words for several places are asked for the whole day, without a place or a headline of its own.";
+        if (request.Callouts is not null && request.Place is not null)
+            return "The callouts are the day's, the same on every place: draw the whole day to change them.";
+        if (request.Callouts is not null && request.Callouts.Count != CampaignVariants.All.Count)
+            return $"A day has {CampaignVariants.All.Count} callouts, A, B and C.";
+        if (request.Places?.Keys.FirstOrDefault(place => !DailyPostPlaces.All.Contains(place)) is { } unknown)
+            return $"{unknown} is not a place; a place is one of {string.Join(", ", DailyPostPlaces.All)}.";
+        return null;
+    }
+
+    /// <summary>
+    /// The day's drafts as they are to be drawn again, or every rule the new words break: each place's headline and caption (one for its
+    /// three slots, so the callout alone differs between A, B and C), the day's callouts, and the link at the foot, held to the campaign's
+    /// checks (the copy rules with the tool page as the landing line, three different callouts of 3 to 6 words, and the layout at every
+    /// place with every callout). New words add no figure: the day's own words are what any figure is checked against. With no new words
+    /// at all, only the layout is checked, with the link at the foot.
+    /// </summary>
+    public static (IReadOnlyList<CampaignRedrawn> Planned, IReadOnlyList<string> Problems) PlanRedraw(
+        IReadOnlyList<AgentRunDraft> chosen, CampaignRedrawRequest request, string kind, string tool, string toolPage, string? address)
+    {
+        var problems = new List<string>();
+        var planned = new List<CampaignRedrawn>();
+        var figureSource = string.Join("\n", chosen.Select(d => $"{d.BodyText}\n{d.Title}\n{LineOf(d)}").Distinct(StringComparer.Ordinal));
+        string CalloutOf(AgentRunDraft d) => request.Callouts is { } callouts
+            ? callouts[CampaignVariants.All.ToList().IndexOf(d.Variant ?? "")].Trim()
+            : d.Callout ?? "";
+        foreach (var draft in chosen)
+        {
+            if (draft.Variant is null || !CampaignVariants.All.Contains(draft.Variant)) { problems.Add($"The {draft.Platform} draft has no variant."); continue; }
+            var copy = request.Places is { } places && places.TryGetValue(draft.Platform, out var given) ? given : null;
+            var headline = (copy?.Headline ?? (request.Place == draft.Platform ? request.Headline : null) ?? draft.Title ?? "").Trim();
+            var caption = copy?.Caption is { } words ? DailyPostCopyRules.WithClosing(words, toolPage) : draft.BodyText;
+            var orangeLine = OrangeLineOf(draft) ?? DailyPostGraphics.OrangeLine(kind, tool);
+            var post = new DailyPostWords(draft.Platform, headline, CalloutOf(draft), LineOf(draft) ?? "", caption, address);
+            if (LineOf(draft) is null) problems.Add($"The {draft.Platform} {draft.Variant} draft keeps no record of its line.");
+            planned.Add(new CampaignRedrawn(draft, post, post.Burst, orangeLine));
+        }
+
+        var changed = request.Callouts is not null || request.Places is not null || request.Headline is not null;
+        if (changed && planned.Count > 0)
+        {
+            // Checked as the writer's words are: one headline and one caption for each place, and the day's callouts in order.
+            var byPlace = planned.GroupBy(p => p.Draft.Platform).ToList();
+            foreach (var place in byPlace.Where(g => g.Select(p => (p.Words.Headline, p.Words.Caption)).Distinct().Count() > 1))
+                problems.Add($"{DailyPostWriter.PlaceWords(place.Key)}: its three slots do not share one headline and one caption.");
+            var callouts = byPlace[0].OrderBy(p => p.Draft.Variant, StringComparer.Ordinal).Select(p => p.Callout).ToList();
+            var dayWords = new CampaignDayWords(byPlace.Select(g => g.First()).Select(p => new CampaignPlaceWords(p.Draft.Platform, p.Words.Headline, p.Words.Line, p.Words.Caption)).ToList(), callouts);
+            problems.AddRange(DailyPostWriter.CampaignProblems(dayWords, figureSource, planned[0].OrangeLine, toolPage, address));
+        }
+        else
+        {
+            foreach (var p in planned)
+                if (DailyPostGraphics.Refusal(p.Words, p.OrangeLine) is { } fits) problems.Add($"{DailyPostWriter.PlaceWords(p.Draft.Platform)} {p.Draft.Variant}: {fits}");
+        }
+
+        return (planned, problems.Distinct(StringComparer.Ordinal).ToList());
+    }
+
+    private static string? LineOf(AgentRunDraft draft) =>
+        draft.Graphic is { ValueKind: JsonValueKind.Object } g && g.TryGetProperty("line", out var line) ? line.GetString() : null;
+
+    private static string? OrangeLineOf(AgentRunDraft draft) =>
+        draft.Graphic is { ValueKind: JsonValueKind.Object } g && g.TryGetProperty("orangeLine", out var orange) ? orange.GetString() : null;
 
     /// <summary>
     /// Why <paramref name="toolPageUrl"/> cannot be the page of <paramref name="tool"/>, or null when it can: a page under /tools/ on Jeff's
