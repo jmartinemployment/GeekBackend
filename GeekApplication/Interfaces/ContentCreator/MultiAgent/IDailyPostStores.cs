@@ -27,6 +27,18 @@ public interface IDailyDraftStore
     /// draft that is not a daily post, or not waiting, is a conflict with nothing written.
     /// </summary>
     Task<Result<AgentRunDraft>> UpdateCaptionAsync(Guid workspaceId, Guid draftId, DailyCaptionCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Saves one day of a test campaign in one transaction (migration 0131): each draft is inserted, or replaces the draft already saved
+    /// for its campaign, slot and place, and waits for approval. Each graphic is marked stored in the same write, as a daily draft's is.
+    /// </summary>
+    Task<Result<IReadOnlyList<AgentRunDraft>>> SaveCampaignAsync(Guid workspaceId, SaveCampaignDraftsCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// The person approves every daily and campaign draft waiting for approval and planned for a day in the range, in one write, and
+    /// is answered the drafts approved. A draft in any other state is left as it is. Nothing is scheduled or published by it.
+    /// </summary>
+    Task<Result<IReadOnlyList<AgentRunDraft>>> ApproveRangeAsync(Guid workspaceId, ApproveDraftsCommand command, CancellationToken ct = default);
 }
 
 /// <summary>

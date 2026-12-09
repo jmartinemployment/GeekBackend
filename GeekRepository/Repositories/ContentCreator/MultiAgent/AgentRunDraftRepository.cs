@@ -39,7 +39,13 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         review_state AS ReviewState,
         reviewed_at AS ReviewedAt,
         planned_for AS PlannedFor,
-        post_kind AS PostKind
+        post_kind AS PostKind,
+        campaign AS Campaign,
+        variant AS Variant,
+        callout AS Callout,
+        tool AS Tool,
+        use_case AS UseCase,
+        planned_at AS PlannedAt
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -232,6 +238,105 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         return Result<IReadOnlyList<AgentRunDraft>>.Success(saved);
     }
 
+    public async Task<Result<IReadOnlyList<AgentRunDraft>>> SaveCampaignAsync(Guid workspaceId, SaveCampaignDraftsCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<IReadOnlyList<AgentRunDraft>>("A workspace is required.");
+        if (CampaignLimits.Problem(command) is { } problem) return Invalid<IReadOnlyList<AgentRunDraft>>(problem);
+
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        var saved = new List<AgentRunDraft>(command.Drafts.Count);
+        try
+        {
+            foreach (var draft in command.Drafts)
+            {
+                // One campaign draft for each place at each slot of a campaign (ux_agent_run_drafts_campaign_slot): a day written again
+                // replaces its drafts, which wait for approval again.
+                var row = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
+                    INSERT INTO content_creator.agent_run_drafts
+                        (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, graphic, review_state, reviewed_at,
+                         planned_for, post_kind, campaign, variant, callout, tool, use_case, planned_at)
+                    VALUES (@workspaceId, NULL, '{AgentRunDraftMethods.CampaignPost}', @Platform, '{PostTypes.Graphic}', @Title, @BodyText, @MediaId,
+                            @Graphic::jsonb, '{DraftReviewStates.Waiting}', NULL, @plannedFor::date, @postKind, @campaign, @Variant, @Callout,
+                            @tool, @useCase, @PlannedAt)
+                    ON CONFLICT (workspace_id, campaign, planned_at, platform) WHERE method = '{AgentRunDraftMethods.CampaignPost}'
+                    DO UPDATE SET title = EXCLUDED.title,
+                                  body_text = EXCLUDED.body_text,
+                                  media_id = EXCLUDED.media_id,
+                                  graphic = EXCLUDED.graphic,
+                                  planned_for = EXCLUDED.planned_for,
+                                  post_kind = EXCLUDED.post_kind,
+                                  variant = EXCLUDED.variant,
+                                  callout = EXCLUDED.callout,
+                                  tool = EXCLUDED.tool,
+                                  use_case = EXCLUDED.use_case,
+                                  review_state = EXCLUDED.review_state,
+                                  reviewed_at = NULL,
+                                  updated_at = now()
+                    RETURNING {Columns};
+                    """,
+                    new
+                    {
+                        workspaceId,
+                        draft.Platform,
+                        Title = draft.Title.Trim(),
+                        draft.BodyText,
+                        draft.MediaId,
+                        Graphic = JsonText(draft.Graphic),
+                        plannedFor = command.PlannedFor.ToDateTime(TimeOnly.MinValue),
+                        postKind = command.PostKind,
+                        campaign = command.Campaign.Trim(),
+                        draft.Variant,
+                        Callout = draft.Callout.Trim(),
+                        tool = command.Tool.Trim(),
+                        useCase = command.UseCase.Trim(),
+                        PlannedAt = draft.PlannedAt.UtcDateTime,
+                    },
+                    tx, cancellationToken: ct));
+
+                if (!await MarkDrawnFileStoredAsync(conn, tx, workspaceId, draft.MediaId, MediaFileKinds.Image, null, ct))
+                {
+                    await tx.RollbackAsync(ct);
+                    return Conflict<IReadOnlyList<AgentRunDraft>>(
+                        $"The {draft.Platform} {draft.Variant} graphic is not one drawn for the campaign and waiting for its draft. Nothing was written.");
+                }
+
+                saved.Add(row.ToModel());
+            }
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            await tx.RollbackAsync(ct);
+            return Invalid<IReadOnlyList<AgentRunDraft>>($"A campaign draft was refused by the database ({ex.ConstraintName}). Nothing was written.");
+        }
+
+        await tx.CommitAsync(ct);
+        return Result<IReadOnlyList<AgentRunDraft>>.Success(saved);
+    }
+
+    public async Task<Result<IReadOnlyList<AgentRunDraft>>> ApproveRangeAsync(Guid workspaceId, ApproveDraftsCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<IReadOnlyList<AgentRunDraft>>("A workspace is required.");
+        if (CampaignLimits.Problem(command) is { } problem) return Invalid<IReadOnlyList<AgentRunDraft>>(problem);
+
+        await using var conn = await OpenAsync(db, ct);
+        // Only drafts waiting for approval move: one being rewritten, stopped or already approved is left as it is.
+        var rows = await conn.QueryAsync<DraftRow>(new CommandDefinition($"""
+            UPDATE content_creator.agent_run_drafts
+               SET review_state = '{DraftReviewStates.Approved}',
+                   reviewed_at = now(),
+                   updated_at = now()
+             WHERE workspace_id = @workspaceId
+               AND method IN ('{AgentRunDraftMethods.DailyPost}', '{AgentRunDraftMethods.CampaignPost}')
+               AND review_state = '{DraftReviewStates.Waiting}'
+               AND planned_for BETWEEN @from::date AND @to::date
+            RETURNING {Columns};
+            """,
+            new { workspaceId, from = command.From.ToDateTime(TimeOnly.MinValue), to = command.To.ToDateTime(TimeOnly.MinValue) },
+            cancellationToken: ct));
+        return Result<IReadOnlyList<AgentRunDraft>>.Success(rows.Select(r => r.ToModel()).ToList());
+    }
+
     public async Task<Result<AgentRunDraft>> ApproveAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default)
     {
         if (workspaceId == Guid.Empty || draftId == Guid.Empty) return Invalid<AgentRunDraft>("A workspace and a draft are required.");
@@ -399,10 +504,16 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         /// <summary>A date column, which Npgsql reads as a DateOnly.</summary>
         public DateOnly? PlannedFor { get; init; }
         public string? PostKind { get; init; }
+        public string? Campaign { get; init; }
+        public string? Variant { get; init; }
+        public string? Callout { get; init; }
+        public string? Tool { get; init; }
+        public string? UseCase { get; init; }
+        public DateTime? PlannedAt { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
             Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId, ReviewState, Utc(ReviewedAt),
-            PlannedFor, PostKind);
+            PlannedFor, PostKind, Campaign, Variant, Callout, Tool, UseCase, Utc(PlannedAt));
     }
 }

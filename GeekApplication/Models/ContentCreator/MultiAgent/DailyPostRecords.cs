@@ -92,6 +92,68 @@ public sealed record FinishDailyPostDayCommand(DateOnly Day, string State, strin
 /// </summary>
 public sealed record DailyCaptionCommand(string BodyText);
 
+/// <summary>
+/// One campaign draft to save (migration 0131): its place, its variant and the callout drawn on its starburst, the instant it is planned
+/// for, the headline, its caption, and its graphic, drawn by GeekAPI and recorded on the media server not yet stored.
+/// </summary>
+public sealed record NewCampaignDraft(
+    string Platform, string Variant, string Callout, DateTimeOffset PlannedAt, string Title, string BodyText, Guid MediaId, JsonElement? Graphic = null);
+
+/// <summary>
+/// One day of a test campaign, saved together or not at all: the campaign, the day and its kind, the tool and the Use Case it advertises,
+/// and one draft for each place and variant. A draft already saved for that campaign, slot and place is replaced and waits again.
+/// </summary>
+public sealed record SaveCampaignDraftsCommand(
+    string Campaign, DateOnly PlannedFor, string PostKind, string Tool, string UseCase, IReadOnlyList<NewCampaignDraft> Drafts);
+
+/// <summary>Approves every draft waiting for approval that is planned for a day from <see cref="From"/> to <see cref="To"/>, both included.</summary>
+public sealed record ApproveDraftsCommand(DateOnly From, DateOnly To);
+
+/// <summary>The limits a campaign day and a range approval are held to, in the code as in migration 0131.</summary>
+public static class CampaignLimits
+{
+    public const int MaxCampaignCharacters = 64;
+    public const int MaxCalloutCharacters = 64;
+    public const int MaxToolCharacters = 64;
+    public const int MaxUseCaseCharacters = 128;
+    /// <summary>The most days one approval covers: a month, so a slip of the date cannot approve a year.</summary>
+    public const int MaxApproveDays = 31;
+
+    public static string? Problem(SaveCampaignDraftsCommand? command)
+    {
+        if (command is null || command.Drafts is null || command.Drafts.Count == 0) return "A campaign day's drafts are required.";
+        if (Blank(command.Campaign, MaxCampaignCharacters)) return $"A campaign is named in 1 to {MaxCampaignCharacters} characters.";
+        if (!DailyPostKinds.All.Contains(command.PostKind)) return $"A campaign day's kind is one of {string.Join(", ", DailyPostKinds.All)}.";
+        if (Blank(command.Tool, MaxToolCharacters)) return $"A campaign day names its tool in 1 to {MaxToolCharacters} characters.";
+        if (Blank(command.UseCase, MaxUseCaseCharacters)) return $"A campaign day names its Use Case in 1 to {MaxUseCaseCharacters} characters.";
+        var slots = new HashSet<(string, DateTimeOffset)>();
+        foreach (var draft in command.Drafts)
+        {
+            if (draft is null || !DailyPostPlaces.All.Contains(draft.Platform)) return $"A campaign draft's place is one of {string.Join(", ", DailyPostPlaces.All)}.";
+            if (!CampaignVariants.All.Contains(draft.Variant)) return $"A campaign draft's variant is one of {string.Join(", ", CampaignVariants.All)}.";
+            if (Blank(draft.Callout, MaxCalloutCharacters)) return $"A campaign draft's callout is 1 to {MaxCalloutCharacters} characters.";
+            if (string.IsNullOrWhiteSpace(draft.Title) || string.IsNullOrWhiteSpace(draft.BodyText)) return "A campaign draft has a headline and a caption.";
+            if (draft.MediaId == Guid.Empty) return "A campaign draft names its graphic.";
+            if (DateOnly.FromDateTime(draft.PlannedAt.UtcDateTime.AddHours(-14)) > command.PlannedFor
+                || DateOnly.FromDateTime(draft.PlannedAt.UtcDateTime.AddHours(14)) < command.PlannedFor)
+                return "A campaign draft is planned for an instant of its day.";
+            if (!slots.Add((draft.Platform, draft.PlannedAt))) return "A campaign day has one draft for each place at each slot.";
+        }
+
+        return null;
+    }
+
+    public static string? Problem(ApproveDraftsCommand? command)
+    {
+        if (command is null) return "The days to approve are required.";
+        if (command.To < command.From) return "The days to approve run from the first to the last.";
+        if (command.To.DayNumber - command.From.DayNumber + 1 > MaxApproveDays) return $"At most {MaxApproveDays} days are approved at once.";
+        return null;
+    }
+
+    private static bool Blank(string? text, int max) => string.IsNullOrWhiteSpace(text) || text.Trim().Length > max;
+}
+
 /// <summary>The limits a plan's rotation is held to, in the code as in migration 0129.</summary>
 public static partial class DailyPostRotationLimits
 {

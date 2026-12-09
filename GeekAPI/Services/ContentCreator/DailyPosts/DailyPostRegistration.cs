@@ -9,6 +9,8 @@ public static class DailyPostRegistration
         services.AddScoped<DailyPostWriter>();
         services.AddScoped<DailyPostGraphics>();
         services.AddScoped<DailyPostDays>();
+        services.AddScoped<CampaignDays>();
+        services.AddScoped<GeekAPI.Services.Publishing.Metrics.PostMetricsPull>();
         services.AddSingleton<DailyPostQueue>();
         services.AddHostedService<DailyPostSchedule>();
         return services;

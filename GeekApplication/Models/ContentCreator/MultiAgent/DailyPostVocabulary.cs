@@ -13,7 +13,45 @@ public static class AgentRunDraftMethods
     /// <summary>A daily post: one graphic for each of <see cref="DailyPostPlaces.All"/>, written by a workspace's daily plan for one day.</summary>
     public const string DailyPost = "daily_post";
 
-    public static readonly IReadOnlyList<string> All = [Repurpose, DailyPost];
+    /// <summary>
+    /// A campaign post (migration 0131): one graphic for one place at one time slot of a test campaign's day, with one of the day's
+    /// starburst callouts (<see cref="CampaignVariants"/>), waiting for approval like a daily draft.
+    /// </summary>
+    public const string CampaignPost = "campaign_post";
+
+    public static readonly IReadOnlyList<string> All = [Repurpose, DailyPost, CampaignPost];
+
+    /// <summary>The drafts planned for a day, which wait for the person's approval: the daily and the campaign drafts.</summary>
+    public static readonly IReadOnlyList<string> Planned = [DailyPost, CampaignPost];
+}
+
+/// <summary>
+/// A test campaign's callouts (Jeff, 9 Dec 2026): each day of a campaign has three starburst callouts, A, B and C, one for each time
+/// slot, and everything else on the day's graphic and caption is the same, so results can be compared callout by callout.
+/// </summary>
+public static class CampaignVariants
+{
+    public const string A = "A";
+    public const string B = "B";
+    public const string C = "C";
+
+    public static readonly IReadOnlyList<string> All = [A, B, C];
+
+    /// <summary>The time of day each variant is planned for, in the campaign's time zone: 9:00 AM, 12:30 PM and 6:00 PM.</summary>
+    public static TimeOnly SlotOf(string variant) => variant switch
+    {
+        A => new TimeOnly(9, 0),
+        B => new TimeOnly(12, 30),
+        C => new TimeOnly(18, 0),
+        _ => throw new ArgumentException($"\"{variant}\" is not a campaign variant.", nameof(variant)),
+    };
+
+    /// <summary>The instant a variant of a day is planned for, in <paramref name="zone"/>.</summary>
+    public static DateTimeOffset PlannedAt(DateOnly day, string variant, TimeZoneInfo zone)
+    {
+        var wall = day.ToDateTime(SlotOf(variant), DateTimeKind.Unspecified);
+        return new DateTimeOffset(wall, zone.GetUtcOffset(wall)).ToUniversalTime();
+    }
 }
 
 /// <summary>

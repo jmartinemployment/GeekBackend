@@ -248,7 +248,10 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
     });
 
     /// <summary>The logo and the robot, read before anything is written, so a day without its art is refused before the writer is paid.</summary>
-    public async Task<DailyPostArt> ArtAsync(Guid workspaceId, DailyPostPlan plan, CancellationToken ct)
+    public Task<DailyPostArt> ArtAsync(Guid workspaceId, DailyPostPlan plan, CancellationToken ct) => ArtAsync(workspaceId, plan.MascotMediaId, ct);
+
+    /// <summary>The white logo and the robot <paramref name="mascotMediaId"/> names (GeekAPI's own robot when null).</summary>
+    public async Task<DailyPostArt> ArtAsync(Guid workspaceId, Guid? mascotMediaId, CancellationToken ct)
     {
         var chosen = await logos.ListLogosAsync(workspaceId, ct).ConfigureAwait(false);
         if (!chosen.IsSuccess) throw new DailyPostRefusal($"Your logos could not be read: {chosen.Error}");
@@ -269,7 +272,7 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
             throw new DailyPostRefusal(ex.Message, ex);
         }
 
-        if (plan.MascotMediaId is not { } mascotId)
+        if (mascotMediaId is not { } mascotId)
             return new DailyPostArt(logo, white.FileName, MascotCutout.Prepare(SocialGraphicRenderer.Robot), "robot-cartoon.jpg (held by GeekAPI)");
         var mascot = await drawn.ReadAsync(workspaceId, mascotId, MediaFileKinds.Image, ct).ConfigureAwait(false);
         if (!mascot.IsSuccess) throw new DailyPostRefusal($"The plan's robot ({mascotId}) could not be read from the media server: {mascot.Error}");
@@ -284,7 +287,8 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
     }
 
     /// <summary>Draws a post's graphic and stages it on the media server for no run; answers its id there, or refuses naming why.</summary>
-    public async Task<(Guid MediaId, double HeroShare)> StageAsync(Guid workspaceId, DailyPostWords words, string orangeLine, DailyPostArt art, DateOnly day, CancellationToken ct)
+    public async Task<(Guid MediaId, double HeroShare)> StageAsync(
+        Guid workspaceId, DailyPostWords words, string orangeLine, DailyPostArt art, DateOnly day, CancellationToken ct, string? variant = null)
     {
         var place = DailyPostWriter.PlaceWords(words.Place);
         var image = Draw(words, orangeLine, art);
@@ -293,7 +297,7 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
         var size = SizeOf(words.Place);
         var staged = await drawn.StageAsync(
             workspaceId, null, MediaFileKinds.Image, RunGraphics.ContentType,
-            $"{day:yyyy-MM-dd} {RunGraphics.FileNameStem(words.Headline)} {words.Place} {size.Name}.jpg",
+            $"{day:yyyy-MM-dd} {RunGraphics.FileNameStem(words.Headline)} {words.Place}{(variant is null ? "" : $" {variant}")} {size.Name}.jpg",
             image.Value!.Jpeg, $"The {place} graphic for {day:yyyy-MM-dd}", ct).ConfigureAwait(false);
         if (!staged.IsSuccess) throw new DailyPostRefusal(staged.Error!);
         return (staged.Value, image.Value.HeroShare);

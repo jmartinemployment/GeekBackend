@@ -208,7 +208,11 @@ public sealed class DailyPostTests
         Assert.Equal(DraftReviewStates.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_agent_run_drafts_review_state")));
         Assert.Equal(DailyPostKinds.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_agent_run_drafts_post_kind")));
         Assert.Equal(DailyPostPlanStates.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_daily_post_plans_last_state")));
-        Assert.Equal(AgentRunDraftMethods.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_agent_run_drafts_method")));
+        // 0131 widened the methods to the campaign drafts; 0127's are all among them.
+        var script0131 = Regex.Replace(File.ReadAllText(Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0131_campaign_drafts.sql"))), @"--[^\n]*", string.Empty);
+        Assert.Equal(AgentRunDraftMethods.All.Order(StringComparer.Ordinal), Quoted(CheckOf(script0131, "ck_agent_run_drafts_method")));
+        Assert.Subset(AgentRunDraftMethods.All.ToHashSet(), Quoted(CheckOf(Script, "ck_agent_run_drafts_method")).ToHashSet());
         Assert.Contains(PostPlatforms.GoogleBusiness, Quoted(CheckOf(Script, "ck_agent_run_drafts_platform")));
 
         var daily = CheckOf(Script, "ck_agent_run_drafts_daily");

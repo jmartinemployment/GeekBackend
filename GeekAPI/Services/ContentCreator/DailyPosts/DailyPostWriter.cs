@@ -48,7 +48,7 @@ public sealed record DailyPostWords(string Place, string Headline, string Burst,
 /// naming each rule.
 /// </para>
 /// </summary>
-public sealed class DailyPostWriter(
+public sealed partial class DailyPostWriter(
     IGccOwnProjectRepository projects,
     IGeekCrawlerRagClient rag,
     IContentProviderFactory providers,

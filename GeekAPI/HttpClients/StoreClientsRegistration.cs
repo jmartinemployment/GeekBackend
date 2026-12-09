@@ -33,6 +33,7 @@ public static class StoreClientsRegistration
         services.AddScoped<IDailyPostPlanStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
         services.AddScoped<ICtaStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
         services.AddScoped<IProjectMarkStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
+        services.AddScoped<IPostMetricsStore>(sp => sp.GetRequiredService<HttpAgentRunStores>());
 
         services.AddScoped(sp => new HttpPublishingStores(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),

@@ -135,6 +135,22 @@ public sealed class AgentRunDraftsStoreController(IAgentRunDraftStore drafts, ID
         return command is null ? Missing(this, "A day's daily drafts") : ToAction(this, await daily.SaveDailyAsync(workspaceId, command, ct));
     }
 
+    /// <summary>One day of a test campaign's drafts, saved in one transaction, each replacing the draft saved for its slot and place.</summary>
+    [HttpPost("campaign")]
+    public async Task<IActionResult> SaveCampaign([FromBody] SaveCampaignDraftsCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A campaign day's drafts") : ToAction(this, await daily.SaveCampaignAsync(workspaceId, command, ct));
+    }
+
+    /// <summary>Every daily and campaign draft waiting for approval in a range of days, approved in one write.</summary>
+    [HttpPost("approve-range")]
+    public async Task<IActionResult> ApproveRange([FromBody] ApproveDraftsCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "The days to approve") : ToAction(this, await daily.ApproveRangeAsync(workspaceId, command, ct));
+    }
+
     [HttpPost("{draftId:guid}/approve")]
     public async Task<IActionResult> Approve(Guid draftId, CancellationToken ct)
     {

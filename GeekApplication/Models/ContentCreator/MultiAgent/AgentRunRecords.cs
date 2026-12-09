@@ -234,7 +234,13 @@ public sealed record AgentRunDraft(
     string ReviewState = DraftReviewStates.Approved,
     DateTimeOffset? ReviewedAt = null,
     DateOnly? PlannedFor = null,
-    string? PostKind = null);
+    string? PostKind = null,
+    string? Campaign = null,
+    string? Variant = null,
+    string? Callout = null,
+    string? Tool = null,
+    string? UseCase = null,
+    DateTimeOffset? PlannedAt = null);
 
 /// <summary>
 /// A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.

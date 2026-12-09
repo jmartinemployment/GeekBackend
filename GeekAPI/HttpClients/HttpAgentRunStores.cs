@@ -1,5 +1,7 @@
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Models.Publishing;
 using GeekApplication.Results;
 
 namespace GeekAPI.HttpClients;
@@ -10,7 +12,7 @@ namespace GeekAPI.HttpClients;
 /// </summary>
 public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStores> logger)
     : HttpStoreClient(http, logger), IAgentRunStore, IAgentRunStepStore, IAgentRunDraftStore, IDailyDraftStore, IDailyPostPlanStore, ICtaStore,
-        IProjectMarkStore
+        IProjectMarkStore, IPostMetricsStore
 {
     // ----- Runs -----
 
@@ -100,6 +102,21 @@ public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStor
 
     Task<Result<DailyPostPlan>> IDailyPostPlanStore.SaveAsync(Guid workspaceId, SaveDailyPostPlanCommand command, CancellationToken ct) =>
         SendAsync<DailyPostPlan>(workspaceId, HttpMethod.Put, "repo/content-creator/daily-post-plans", command, ct);
+
+    async Task<Result<IReadOnlyList<AgentRunDraft>>> IDailyDraftStore.SaveCampaignAsync(Guid workspaceId, SaveCampaignDraftsCommand command, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<AgentRunDraft>>(workspaceId, HttpMethod.Post, "repo/content-creator/drafts/campaign", command, ct).ConfigureAwait(false));
+
+    async Task<Result<IReadOnlyList<AgentRunDraft>>> IDailyDraftStore.ApproveRangeAsync(Guid workspaceId, ApproveDraftsCommand command, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<AgentRunDraft>>(workspaceId, HttpMethod.Post, "repo/content-creator/drafts/approve-range", command, ct).ConfigureAwait(false));
+
+    // ----- Published posts' engagement (migration 0132) -----
+
+    Task<Result<PostMetrics>> IPostMetricsStore.SaveAsync(Guid workspaceId, SavePostMetricsCommand command, CancellationToken ct) =>
+        SendAsync<PostMetrics>(workspaceId, HttpMethod.Put, "repo/publishing/post-metrics", command, ct);
+
+    async Task<Result<IReadOnlyList<PostMetrics>>> IPostMetricsStore.ListAsync(Guid workspaceId, string? campaign, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<PostMetrics>>(workspaceId, HttpMethod.Get,
+            $"repo/publishing/post-metrics{(string.IsNullOrWhiteSpace(campaign) ? "" : $"?campaign={Uri.EscapeDataString(campaign.Trim())}")}", null, ct).ConfigureAwait(false));
 
     Task<Result<DailyPostRotation>> IDailyPostPlanStore.GetRotationAsync(Guid workspaceId, Guid planId, CancellationToken ct) =>
         SendAsync<DailyPostRotation>(workspaceId, HttpMethod.Get, $"repo/content-creator/daily-post-plans/{planId}/rotation", null, ct);

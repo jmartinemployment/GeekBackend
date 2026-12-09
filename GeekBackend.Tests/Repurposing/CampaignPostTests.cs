@@ -1,0 +1,229 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using GeekAPI.Services.ContentCreator.DailyPosts;
+using GeekAPI.Services.Publishing.Metrics;
+using GeekApplication.Models.ContentCreator.MultiAgent;
+using GeekApplication.Models.Publishing;
+
+namespace GeekBackend.Tests.Repurposing;
+
+/// <summary>
+/// The test campaign (Jeff, 9 Dec 2026): three time slots a day, each with its own starburst callout and everything else the same; the
+/// campaign drafts beside the daily drafts (migration 0131); approving a range of days; and reading back published posts' engagement
+/// (migration 0132).
+/// </summary>
+public sealed class CampaignPostTests
+{
+    private const string Page = "https://geekatyourspot.com/tools/accounting/tax-compliance-regulations/ai-payroll-tax/gusto";
+    private const string Sources = "Gusto runs payroll, files payroll taxes and pays teams on time. Small businesses save hours every month.";
+
+    private static string Script(string name) => Regex.Replace(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+        "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", name))), @"--[^\n]*", string.Empty);
+
+    private static string Source(params string[] path) => File.ReadAllText(Path.GetFullPath(Path.Combine(
+        [AppContext.BaseDirectory, "..", "..", "..", "..", .. path])));
+
+    // ----- Slots and variants -----
+
+    [Fact]
+    public void Each_variant_has_its_slot_in_new_york_time()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(CampaignDays.TimeZone);
+        var day = new DateOnly(2026, 12, 10);
+        Assert.Equal(new DateTimeOffset(2026, 12, 10, 14, 0, 0, TimeSpan.Zero), CampaignVariants.PlannedAt(day, CampaignVariants.A, zone));
+        Assert.Equal(new DateTimeOffset(2026, 12, 10, 17, 30, 0, TimeSpan.Zero), CampaignVariants.PlannedAt(day, CampaignVariants.B, zone));
+        Assert.Equal(new DateTimeOffset(2026, 12, 10, 23, 0, 0, TimeSpan.Zero), CampaignVariants.PlannedAt(day, CampaignVariants.C, zone));
+        Assert.Equal(["A", "B", "C"], CampaignVariants.All);
+    }
+
+    // ----- The writer's day -----
+
+    private static string Submitted(params string[] callouts) =>
+        "{\"posts\":[" + string.Join(",", DailyPostPlaces.All.Select(p =>
+            $"{{\"place\":\"{p}\",\"headline\":\"Payroll Taxes Without the Panic\",\"line\":\"Run payroll and file taxes in minutes.\",\"caption\":\"Gusto runs payroll and files payroll taxes for small businesses.\\nGeek @ Your Spot sets it up for you.\"}}"))
+        + "],\"callouts\":[" + string.Join(",", callouts.Select(c => $"\"{c}\"")) + "]}";
+
+    [Fact]
+    public void A_good_day_reads_with_the_landing_line_and_breaks_no_rule_with_any_callout()
+    {
+        var (day, refusal) = DailyPostWriter.ReadCampaign(Submitted("Payroll Taxes Done Right", "Still Doing Payroll By Hand", "Get Your Weekends Back Now"), Page);
+        Assert.Null(refusal);
+        Assert.Equal(DailyPostPlaces.All, day!.Places.Select(p => p.Place));
+        Assert.All(day.Places, p => Assert.EndsWith(DailyPostCopyRules.LandingBlock(Page) + DailyPostCopyRules.Closing, p.Caption, StringComparison.Ordinal));
+        Assert.All(day.Places, p => Assert.Single(Regex.Matches(p.Caption, "Learn more:")));
+        Assert.Empty(DailyPostWriter.CampaignProblems(day, Sources, DailyPostGraphics.OrangeLine(DailyPostKinds.Prize, "Gusto"), Page));
+    }
+
+    [Theory]
+    [InlineData("Payroll Done", "Still Doing Payroll By Hand", "Get Your Weekends Back Now")]
+    [InlineData("Payroll Taxes Done Right", "PAYROLL TAXES DONE RIGHT", "Get Your Weekends Back Now")]
+    [InlineData("Payroll Taxes Done Right Today For Everyone", "Still Doing Payroll By Hand", "Get Your Weekends Back Now")]
+    [InlineData("Payroll Taxes — Done Right", "Still Doing Payroll By Hand", "Get Your Weekends Back Now")]
+    public void Callouts_are_three_to_six_words_different_and_keep_the_copy_rules(string a, string b, string c)
+    {
+        var (day, _) = DailyPostWriter.ReadCampaign(Submitted(a, b, c), Page);
+        Assert.NotEmpty(DailyPostWriter.CampaignProblems(day!, Sources, DailyPostGraphics.OrangeLine(DailyPostKinds.Problem, "Gusto"), Page));
+    }
+
+    [Fact]
+    public void Two_callouts_or_a_missing_place_are_refused()
+    {
+        var (day, _) = DailyPostWriter.ReadCampaign(Submitted("Payroll Taxes Done Right", "Still Doing Payroll By Hand"), Page);
+        Assert.NotEmpty(DailyPostWriter.CampaignProblems(day!, Sources, "Fix It With Gusto", Page));
+        Assert.NotNull(DailyPostWriter.ReadCampaign("{\"posts\":[],\"callouts\":[]}", Page).Refusal);
+        Assert.NotNull(DailyPostWriter.ReadCampaign("not json", Page).Refusal);
+    }
+
+    public static TheoryData<string> Places() => [.. DailyPostPlaces.All];
+
+    [Theory]
+    [MemberData(nameof(Places))]
+    public void A_six_word_callout_fits_the_approved_graphic_at_every_place(string place)
+    {
+        var words = new DailyPostWords(place, "Payroll Taxes Without the Panic", "Stop Losing Sleep Over Payroll Taxes",
+            "Run payroll and file taxes in minutes.", DailyPostCopyRules.WithClosing("Gusto runs payroll.\nGeek @ Your Spot sets it up.", Page));
+        foreach (var tool in new[] { "GoHighLevel", "QuickBooks", "Gusto", "Melio" })
+            Assert.Null(DailyPostGraphics.Refusal(words, DailyPostGraphics.OrangeLine(DailyPostKinds.Problem, tool)));
+    }
+
+    // ----- The request -----
+
+    private static CampaignDayRequest Request(string kind = DailyPostKinds.Prize, string page = Page) =>
+        new(kind, "AI Payroll Tax", "Gusto", page, null, Guid.NewGuid());
+
+    [Fact]
+    public void A_campaign_day_is_a_problem_or_prize_day_about_a_tool_page_on_jeffs_site()
+    {
+        Assert.Null(CampaignDays.Problem("test-week-1", Request()));
+        Assert.NotNull(CampaignDays.Problem("Test Week", Request()));
+        Assert.NotNull(CampaignDays.Problem("test-week-1", Request(DailyPostKinds.News)));
+        Assert.NotNull(CampaignDays.Problem("test-week-1", Request(page: "https://gusto.com/payroll")));
+        Assert.NotNull(CampaignDays.Problem("test-week-1", Request(page: "https://geekatyourspot.com/use-cases/accounting")));
+        Assert.NotNull(CampaignDays.Problem("test-week-1", Request() with { Tool = "Go-HighLevel" }));
+        Assert.NotNull(CampaignDays.Problem("test-week-1", Request() with { SiteProjectId = null }));
+    }
+
+    [Fact]
+    public void A_tool_page_is_found_by_its_address_and_read_as_passages()
+    {
+        Assert.True(CampaignDays.SameAddress(Page + "/", "https://www.geekatyourspot.com/tools/accounting/tax-compliance-regulations/ai-payroll-tax/gusto"));
+        Assert.False(CampaignDays.SameAddress(Page, Page.Replace("gusto", "deel", StringComparison.Ordinal)));
+        var text = "Home\nTools\n" + string.Join("\n", Enumerable.Range(1, 12).Select(i => $"Sentence number {i} says what Gusto does for a small business."));
+        var passages = CampaignDays.Paragraphs(text).ToList();
+        Assert.NotEmpty(passages);
+        Assert.All(passages, p => Assert.DoesNotContain("Home", p, StringComparison.Ordinal));
+        Assert.All(passages, p => Assert.InRange(p.Length, 40, 900));
+    }
+
+    // ----- Saving and approving -----
+
+    private static SaveCampaignDraftsCommand Day()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(CampaignDays.TimeZone);
+        var day = new DateOnly(2026, 12, 10);
+        return new SaveCampaignDraftsCommand("test-week-1", day, DailyPostKinds.Prize, "Gusto", "AI Payroll Tax",
+            DailyPostPlaces.All.SelectMany(place => CampaignVariants.All.Select(v =>
+                new NewCampaignDraft(place, v, $"Callout {v}", CampaignVariants.PlannedAt(day, v, zone), "Headline", "Caption.", Guid.NewGuid()))).ToList());
+    }
+
+    [Fact]
+    public void A_campaign_day_is_held_to_its_limits()
+    {
+        var day = Day();
+        Assert.Equal(12, day.Drafts.Count);
+        Assert.Null(CampaignLimits.Problem(day));
+        Assert.NotNull(CampaignLimits.Problem(day with { Drafts = [.. day.Drafts, day.Drafts[0]] }));
+        Assert.NotNull(CampaignLimits.Problem(day with { Drafts = [day.Drafts[0] with { Variant = "D" }] }));
+        Assert.NotNull(CampaignLimits.Problem(day with { Drafts = [day.Drafts[0] with { Platform = PostPlatforms.YouTube }] }));
+        Assert.NotNull(CampaignLimits.Problem(day with { Drafts = [day.Drafts[0] with { PlannedAt = day.Drafts[0].PlannedAt.AddDays(2) }] }));
+        Assert.NotNull(CampaignLimits.Problem(day with { PostKind = "ad" }));
+        Assert.NotNull(CampaignLimits.Problem(day with { Tool = " " }));
+    }
+
+    [Fact]
+    public void A_range_approval_is_a_week_or_a_month_at_most_and_runs_forwards()
+    {
+        Assert.Null(CampaignLimits.Problem(new ApproveDraftsCommand(new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 16))));
+        Assert.Null(CampaignLimits.Problem(new ApproveDraftsCommand(new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 10))));
+        Assert.NotNull(CampaignLimits.Problem(new ApproveDraftsCommand(new DateOnly(2026, 12, 16), new DateOnly(2026, 12, 10))));
+        Assert.NotNull(CampaignLimits.Problem(new ApproveDraftsCommand(new DateOnly(2026, 12, 1), new DateOnly(2027, 1, 31))));
+        Assert.NotNull(CampaignLimits.Problem((ApproveDraftsCommand?)null));
+    }
+
+    [Fact]
+    public void Approving_a_range_moves_only_waiting_daily_and_campaign_drafts_of_the_workspace_and_schedules_nothing()
+    {
+        var repository = Source("GeekRepository", "Repositories", "ContentCreator", "MultiAgent", "AgentRunDraftRepository.cs");
+        var update = Regex.Match(repository, @"ApproveRangeAsync.*?UPDATE content_creator\.agent_run_drafts(.*?)RETURNING", RegexOptions.Singleline).Groups[1].Value;
+        Assert.Contains("WHERE workspace_id = @workspaceId", update, StringComparison.Ordinal);
+        Assert.Contains("AND method IN ('{AgentRunDraftMethods.DailyPost}', '{AgentRunDraftMethods.CampaignPost}')", update, StringComparison.Ordinal);
+        Assert.Contains("AND review_state = '{DraftReviewStates.Waiting}'", update, StringComparison.Ordinal);
+        Assert.Contains("AND planned_for BETWEEN @from::date AND @to::date", update, StringComparison.Ordinal);
+        var method = Regex.Match(repository, @"ApproveRangeAsync\(Guid workspaceId.*?\n    \}\n", RegexOptions.Singleline).Value;
+        Assert.NotEmpty(method);
+        Assert.DoesNotContain("geek_publishing", method, StringComparison.Ordinal);
+
+        var controller = Source("GeekAPI", "Controllers", "ContentCreator", "MultiAgent", "DailyPostsController.cs");
+        var route = Regex.Match(controller, @"\[HttpPost\(""drafts/approve-range""\)\](.*?)\n    \}", RegexOptions.Singleline).Groups[1].Value;
+        Assert.Contains("OperatorAsync(ct)", route, StringComparison.Ordinal);
+        Assert.Contains("daily.ApproveRangeAsync", route, StringComparison.Ordinal);
+        Assert.DoesNotContain("Schedule", route, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Migration_0131_only_adds_campaign_columns_widens_two_checks_and_adds_its_own()
+    {
+        var script = Script("0131_campaign_drafts.sql");
+        Assert.DoesNotMatch(new Regex(@"\b(DROP\s+(TABLE|COLUMN|INDEX)|DELETE\s+FROM|UPDATE\s+[\w.]+\s+SET|TRUNCATE|RENAME|ALTER\s+COLUMN)\b", RegexOptions.IgnoreCase), script);
+        foreach (var column in new[] { "campaign varchar(64)", "variant varchar(1)", "callout varchar(64)", "tool varchar(64)", "use_case varchar(128)", "planned_at timestamptz" })
+            Assert.Contains($"ADD COLUMN IF NOT EXISTS {column} NULL", script, StringComparison.Ordinal);
+        Assert.Contains("CHECK (method IN ('repurpose', 'daily_post', 'campaign_post'))", script, StringComparison.Ordinal);
+        Assert.Equal(AgentRunDraftMethods.All, ["repurpose", "daily_post", "campaign_post"]);
+        Assert.Contains("ON content_creator.agent_run_drafts (workspace_id, campaign, planned_at, platform)", script, StringComparison.Ordinal);
+        Assert.Contains("WHERE method = 'campaign_post'", script, StringComparison.Ordinal);
+        Assert.Contains("variant IN ('A', 'B', 'C')", script, StringComparison.Ordinal);
+        // The daily drafts' one-a-day index is not touched.
+        Assert.DoesNotContain("ux_agent_run_drafts_daily_place", script, StringComparison.Ordinal);
+        // Every constraint dropped is added again in the same script.
+        foreach (Match dropped in Regex.Matches(script, @"DROP CONSTRAINT IF EXISTS (\w+)"))
+            Assert.Contains($"ADD CONSTRAINT {dropped.Groups[1].Value} CHECK", script, StringComparison.Ordinal);
+    }
+
+    // ----- Engagement -----
+
+    [Fact]
+    public void Migration_0132_only_adds_the_post_metrics_table()
+    {
+        var script = Script("0132_post_metrics.sql");
+        Assert.DoesNotMatch(new Regex(@"\b(DROP|DELETE\s+FROM|UPDATE\s+[\w.]+\s+SET|TRUNCATE|RENAME|ALTER\s+TABLE)\b", RegexOptions.IgnoreCase), script);
+        Assert.Contains("CREATE TABLE IF NOT EXISTS geek_publishing.post_metrics (", script, StringComparison.Ordinal);
+        Assert.Contains("REFERENCES geek_publishing.posts (id) ON DELETE CASCADE", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Meta_is_asked_the_counts_each_post_has_and_a_missing_count_stays_null()
+    {
+        Assert.Equal("like_count,comments_count", PostMetricsPull.FieldsFor(PostPlatforms.Instagram, "1789"));
+        Assert.EndsWith(",shares", PostMetricsPull.FieldsFor(PostPlatforms.Facebook, "123_456"), StringComparison.Ordinal);
+        Assert.DoesNotContain("shares", PostMetricsPull.FieldsFor(PostPlatforms.Facebook, "456"), StringComparison.Ordinal);
+
+        var facebook = JsonDocument.Parse("""{"id":"123_456","reactions":{"data":[],"summary":{"total_count":12}},"comments":{"data":[],"summary":{"total_count":3}},"shares":{"count":2}}""").RootElement;
+        Assert.Equal((12, 3, 2), PostMetricsPull.CountsOf(PostPlatforms.Facebook, facebook));
+        var photo = JsonDocument.Parse("""{"id":"456","reactions":{"summary":{"total_count":5}}}""").RootElement;
+        Assert.Equal((5, (int?)null, (int?)null), PostMetricsPull.CountsOf(PostPlatforms.Facebook, photo));
+        var instagram = JsonDocument.Parse("""{"id":"1789","like_count":40,"comments_count":6}""").RootElement;
+        Assert.Equal((40, 6, (int?)null), PostMetricsPull.CountsOf(PostPlatforms.Instagram, instagram));
+    }
+
+    [Fact]
+    public void The_metrics_row_becomes_a_model_with_the_same_fields()
+    {
+        static IEnumerable<string> Names(Type type) => type.GetProperties().Select(p => p.Name).Order(StringComparer.Ordinal);
+        var row = typeof(GeekRepository.Repositories.Publishing.PostMetricsRepository).GetNestedType("MetricsRow", System.Reflection.BindingFlags.NonPublic)!;
+        Assert.Equal(Names(typeof(PostMetrics)), Names(row));
+        var constant = (string)typeof(GeekRepository.Repositories.Publishing.PostMetricsRepository)
+            .GetField("Columns", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        var columns = Regex.Matches(constant, @"AS (\w+)").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal);
+        Assert.Equal(Names(row), columns);
+    }
+}

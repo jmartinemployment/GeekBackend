@@ -158,7 +158,14 @@ public static partial class DailyPostCopyRules
     /// and <paramref name="landingUrl"/> as plain text, just before the closing lines, which the caption must then carry. Any other link,
     /// or that address anywhere else, is refused as before. With no landing page, a caption may carry no link at all.
     /// </summary>
-    public static IReadOnlyList<string> Check(DailyPostText post, string sources, string? landingUrl)
+    public static IReadOnlyList<string> Check(DailyPostText post, string sources, string? landingUrl) =>
+        Check(post, sources, landingUrl, MaxBurstWords, MaxBurstCharacters);
+
+    /// <summary>
+    /// <see cref="Check(DailyPostText, string, string?)"/> with the starburst held to <paramref name="maxBurstWords"/> words and
+    /// <paramref name="maxBurstCharacters"/> characters: a campaign's callouts are longer than a daily post's starburst words.
+    /// </summary>
+    public static IReadOnlyList<string> Check(DailyPostText post, string sources, string? landingUrl, int maxBurstWords, int maxBurstCharacters)
     {
         ArgumentNullException.ThrowIfNull(post);
         var problems = new List<string>();
@@ -195,7 +202,7 @@ public static partial class DailyPostCopyRules
         foreach (var (name, text) in parts) DrawnWordProblems(name, text, problems);
 
         CheckCaption(post, problems);
-        CheckGraphicWords(post, problems);
+        CheckGraphicWords(post, problems, maxBurstWords, maxBurstCharacters);
         CheckPersonas(parts.Select(p => (p.Name, p.Text)), problems);
         CheckFigures(parts, sources ?? "", problems);
         return problems.Distinct(StringComparer.Ordinal).ToList();
@@ -259,7 +266,7 @@ public static partial class DailyPostCopyRules
         }
     }
 
-    private static void CheckGraphicWords(DailyPostText post, List<string> problems)
+    private static void CheckGraphicWords(DailyPostText post, List<string> problems, int maxBurstWords, int maxBurstCharacters)
     {
         var headline = (post.Headline ?? "").Trim();
         if (headline.Length == 0) problems.Add("The graphic has no headline.");
@@ -269,8 +276,8 @@ public static partial class DailyPostCopyRules
 
         var burst = (post.Burst ?? "").Trim();
         if (burst.Length == 0) problems.Add("The starburst has no words.");
-        else if (Words(burst) > MaxBurstWords || burst.Length > MaxBurstCharacters)
-            problems.Add($"The starburst's words are too long: at most {MaxBurstWords} words and {MaxBurstCharacters} characters.");
+        else if (Words(burst) > maxBurstWords || burst.Length > maxBurstCharacters)
+            problems.Add($"The starburst's words are too long: at most {maxBurstWords} words and {maxBurstCharacters} characters.");
 
         var line = (post.Line ?? "").Trim();
         if (line.Length == 0) problems.Add("The graphic has no line under the picture.");

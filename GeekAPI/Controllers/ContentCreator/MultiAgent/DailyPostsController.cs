@@ -46,6 +46,23 @@ public sealed class DailyPostsController(
         return Answer(this, approved);
     }
 
+    /// <summary>
+    /// Jeff approves every daily and campaign draft waiting for approval and planned for a day from <c>from</c> to <c>to</c> (the
+    /// Planner's "Approve this day" and "Approve this week"), in one write. A draft being rewritten, stopped or already approved is left as
+    /// it is. Answers the drafts approved. Nothing is scheduled or published.
+    /// </summary>
+    [HttpPost("drafts/approve-range")]
+    public async Task<IActionResult> ApproveRange([FromBody] ApproveDraftsCommand? command, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        if (CampaignLimits.Problem(command) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
+        var approved = await daily.ApproveRangeAsync(workspace!.Id, command!, ct);
+        if (approved.IsSuccess)
+            foreach (var draft in approved.Value!) await notifier.DraftUpdatedAsync(workspace.Id, draft.Id, ct);
+        return Answer(this, approved);
+    }
+
     [HttpGet("daily-posts/plans")]
     public async Task<IActionResult> Plans(CancellationToken ct)
     {
@@ -368,7 +385,8 @@ public sealed partial class DailyPostsInternalController(
         if (!DateOnly.TryParseExact(day, "yyyy-MM-dd", out var date)) return Failure(this, "A day is written as yyyy-MM-dd.", StoreFailureCodes.InvalidRequest);
         var listed = await drafts.ListAsync(workspace!.Id, StoreLimits.MaxListLimit, ct);
         if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
-        return Ok(listed.Value!.Where(d => d.Method == AgentRunDraftMethods.DailyPost && d.PlannedFor == date).ToList());
+        return Ok(listed.Value!.Where(d => AgentRunDraftMethods.Planned.Contains(d.Method) && d.PlannedFor == date)
+            .OrderBy(d => d.PlannedAt).ThenBy(d => d.Platform, StringComparer.Ordinal).ToList());
     }
 
     /// <summary>A daily draft's graphic, as the Planner shows it.</summary>
