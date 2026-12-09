@@ -116,8 +116,14 @@ public sealed partial class DailyPostsInternalController(
 {
     /// <summary>The partner's landing page a waiting daily draft's caption is to name.</summary>
     public sealed record LandingRequest(string? Url);
-    /// <summary>A plan as an internal caller saves it: the partner's address, and optionally the project, hour, zone, switch and mascot.</summary>
-    public sealed record PlanRequest(string? PartnerUrl, Guid? ProjectId = null, short? Hour = null, string? TimeZone = null, bool? Enabled = null, Guid? MascotMediaId = null);
+    /// <summary>
+    /// A plan as an internal caller saves it: the partner's address, and optionally the project, hour, zone, switch, mascot and landing page.
+    /// A field left out keeps the saved plan's value (or the default, for a new plan); an empty <see cref="LandingUrl"/> takes the landing
+    /// page away.
+    /// </summary>
+    public sealed record PlanRequest(
+        string? PartnerUrl, Guid? ProjectId = null, short? Hour = null, string? TimeZone = null, bool? Enabled = null, Guid? MascotMediaId = null,
+        string? LandingUrl = null);
 
     [HttpGet("plans")]
     public async Task<IActionResult> Plans(CancellationToken ct)
@@ -149,8 +155,15 @@ public sealed partial class DailyPostsInternalController(
             projectId = found[0].Id;
         }
 
-        var command = new SaveDailyPostPlanCommand(projectId, request.PartnerUrl.Trim(), request.Enabled ?? true, request.Hour ?? 7,
-            request.TimeZone ?? "America/New_York", request.MascotMediaId);
+        // The saved plan for this project and partner, whose values stand for every field the request leaves out: a plan is written whole.
+        var partnerUrl = request.PartnerUrl.Trim();
+        var listed = await plans.ListAsync(workspace.Id, ct);
+        if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+        var existing = listed.Value!.FirstOrDefault(p => p.ProjectId == projectId && p.PartnerUrl == partnerUrl);
+        var landingUrl = request.LandingUrl is { } asked ? (string.IsNullOrWhiteSpace(asked) ? null : asked.Trim()) : existing?.LandingUrl;
+        var command = new SaveDailyPostPlanCommand(projectId, partnerUrl, request.Enabled ?? existing?.Enabled ?? true,
+            request.Hour ?? existing?.Hour ?? 7, request.TimeZone ?? existing?.TimeZone ?? "America/New_York",
+            request.MascotMediaId ?? existing?.MascotMediaId, landingUrl);
         if (DailyPostPlanLimits.Problem(command) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
         if (await DailyPostPlanning.PartnerRefusalAsync(ownProjects, viewer, projectId, command.PartnerUrl, ct) is { } notListed)
             return Failure(this, notListed, StoreFailureCodes.InvalidRequest);

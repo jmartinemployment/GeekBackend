@@ -37,10 +37,15 @@ public sealed record DailyPostPlan(
     DateTimeOffset? LastStartedAt,
     DateTimeOffset? LastFinishedAt,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? LandingUrl = null);
 
-/// <summary>A workspace's daily plan as it is saved: found by its project and partner, and written whole.</summary>
-public sealed record SaveDailyPostPlanCommand(Guid ProjectId, string PartnerUrl, bool Enabled, short Hour, string TimeZone, Guid? MascotMediaId);
+/// <summary>
+/// A workspace's daily plan as it is saved: found by its project and partner, and written whole. <see cref="LandingUrl"/> is the
+/// partner's landing page on Jeff's site (migration 0128), which each new daily caption names as "Learn more: " and the address; null names
+/// none.
+/// </summary>
+public sealed record SaveDailyPostPlanCommand(Guid ProjectId, string PartnerUrl, bool Enabled, short Hour, string TimeZone, Guid? MascotMediaId, string? LandingUrl = null);
 
 /// <summary>
 /// The start of a day's writing: the plan's last day becomes <see cref="Day"/>, running. Refused (a conflict) while the plan is running,
@@ -76,6 +81,21 @@ public static class DailyPostPlanLimits
         if (string.IsNullOrWhiteSpace(command.TimeZone) || command.TimeZone.Trim().Length > MaxTimeZoneCharacters)
             return "A daily plan names its time zone, such as America/New_York.";
         if (command.MascotMediaId == Guid.Empty) return "A mascot's media id cannot be empty.";
+        if (command.LandingUrl is not null && LandingUrlProblem(command.LandingUrl) is { } landing) return landing;
         return null;
+    }
+
+    /// <summary>
+    /// Why <paramref name="landingUrl"/> cannot be a partner's landing page in a caption, or null when it can be: one https address, no
+    /// spaces, no query or fragment, at most <see cref="MaxPartnerUrlCharacters"/> characters (migration 0128 holds the https and the spaces).
+    /// </summary>
+    public static string? LandingUrlProblem(string? landingUrl)
+    {
+        if (string.IsNullOrWhiteSpace(landingUrl) || landingUrl.Length > MaxPartnerUrlCharacters || landingUrl.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+            return "A landing page is one https address with no spaces.";
+        return Uri.TryCreate(landingUrl, UriKind.Absolute, out var address) && address.Scheme == Uri.UriSchemeHttps && address.Host.Length > 0
+            && address.Query.Length == 0 && address.Fragment.Length == 0
+            ? null
+            : "A landing page is one https address, with no query or fragment.";
     }
 }

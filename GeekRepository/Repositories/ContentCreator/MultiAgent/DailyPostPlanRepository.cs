@@ -31,7 +31,8 @@ public sealed class DailyPostPlanRepository(IDbConnectionFactory db, ILogger<Dai
         last_started_at AS LastStartedAt,
         last_finished_at AS LastFinishedAt,
         created_at AS CreatedAt,
-        updated_at AS UpdatedAt
+        updated_at AS UpdatedAt,
+        landing_url AS LandingUrl
         """;
 
     public async Task<Result<IReadOnlyList<DailyPostPlan>>> ListAsync(Guid workspaceId, CancellationToken ct = default)
@@ -53,13 +54,14 @@ public sealed class DailyPostPlanRepository(IDbConnectionFactory db, ILogger<Dai
         try
         {
             var row = await conn.QuerySingleAsync<PlanRow>(new CommandDefinition($"""
-                INSERT INTO content_creator.daily_post_plans (workspace_id, project_id, partner_url, enabled, hour, time_zone, mascot_media_id)
-                VALUES (@workspaceId, @ProjectId, @partnerUrl, @Enabled, @Hour, @timeZone, @MascotMediaId)
+                INSERT INTO content_creator.daily_post_plans (workspace_id, project_id, partner_url, enabled, hour, time_zone, mascot_media_id, landing_url)
+                VALUES (@workspaceId, @ProjectId, @partnerUrl, @Enabled, @Hour, @timeZone, @MascotMediaId, @LandingUrl)
                 ON CONFLICT (workspace_id, project_id, partner_url)
                 DO UPDATE SET enabled = EXCLUDED.enabled,
                               hour = EXCLUDED.hour,
                               time_zone = EXCLUDED.time_zone,
                               mascot_media_id = EXCLUDED.mascot_media_id,
+                              landing_url = EXCLUDED.landing_url,
                               updated_at = now()
                 RETURNING {Columns};
                 """,
@@ -72,6 +74,7 @@ public sealed class DailyPostPlanRepository(IDbConnectionFactory db, ILogger<Dai
                     command.Hour,
                     timeZone = command.TimeZone.Trim(),
                     command.MascotMediaId,
+                    command.LandingUrl,
                 }, cancellationToken: ct));
             logger.LogInformation("Daily plan {PlanId} of workspace {WorkspaceId} saved: project {ProjectId}, on {Enabled}, at {Hour}:00 {TimeZone}.",
                 row.Id, workspaceId, row.ProjectId, row.Enabled, row.Hour, row.TimeZone);
@@ -194,10 +197,12 @@ public sealed class DailyPostPlanRepository(IDbConnectionFactory db, ILogger<Dai
         public DateTime? LastFinishedAt { get; init; }
         public DateTime CreatedAt { get; init; }
         public DateTime UpdatedAt { get; init; }
+        /// <summary>The partner's landing page on Jeff's site (migration 0128), or null.</summary>
+        public string? LandingUrl { get; init; }
 
         public DailyPostPlan ToModel() => new(
             Id, WorkspaceId, ProjectId, PartnerUrl, Enabled, Hour, TimeZone, MascotMediaId,
             LastDay, LastState, LastError, Utc(LastStartedAt), Utc(LastFinishedAt),
-            Utc(CreatedAt), Utc(UpdatedAt));
+            Utc(CreatedAt), Utc(UpdatedAt), LandingUrl);
     }
 }

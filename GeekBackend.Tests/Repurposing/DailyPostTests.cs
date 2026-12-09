@@ -275,6 +275,24 @@ public sealed class DailyPostTests
     }
 
     [Fact]
+    public void With_a_landing_page_each_submitted_caption_gets_exactly_one_landing_line_before_the_closing_lines()
+    {
+        // One caption already ends with the landing line, as a writer told not to might write it: it is not given a second.
+        var json = "{\"posts\":[" + string.Join(",", DailyPostPlaces.All.Select((p, i) =>
+            $"{{\"place\":\"{p}\",\"headline\":\"Know Which Ads Pay\",\"burst\":\"Stop Guessing\",\"line\":\"See every sale.\",\"caption\":\"Geek @ Your Spot helps small businesses.{(i == 0 ? "\\n\\nLearn more: " + Landing : "")}\"}}")) + "]}";
+        var (posts, refusal) = DailyPostWriter.Read(json, Landing);
+        Assert.Null(refusal);
+        Assert.All(posts!, p =>
+        {
+            Assert.EndsWith(DailyPostCopyRules.LandingBlock(Landing) + DailyPostCopyRules.Closing, p.Caption, StringComparison.Ordinal);
+            Assert.Single(Regex.Matches(p.Caption, "Learn more:"));
+        });
+        Assert.Equal(posts![1].Caption, posts[0].Caption);
+        Assert.All(DailyPostWriter.Read(json.Replace("\\n\\nLearn more: " + Landing, "", StringComparison.Ordinal)).Posts!,
+            p => Assert.DoesNotContain("Learn more:", p.Caption, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Each_kind_searches_the_partner_by_name_and_the_partner_is_named_from_its_address()
     {
         Assert.Equal("Cometly", DailyPostWriter.PartnerNameOf("https://www.cometly.com/"));
@@ -485,6 +503,73 @@ public sealed class DailyPostTests
         var extra = DailyPostCopyRules.WithLandingLine(Caption("Read more at https://cometly.com today.\nGeek @ Your Spot can help small businesses."), Landing);
         Assert.NotEmpty(DailyPostCopyRules.Check(Post(extra), Sources, Landing));
         Assert.NotEmpty(DailyPostCopyRules.Check(Post(Good), Sources, Landing));
+    }
+
+    [Fact]
+    public void The_landing_line_is_added_once_however_often_the_caption_is_closed()
+    {
+        var words = Good[..^DailyPostCopyRules.Closing.Length];
+        var once = DailyPostCopyRules.WithClosing(words, Landing);
+        Assert.Equal(once, DailyPostCopyRules.WithClosing(words + DailyPostCopyRules.LandingBlock(Landing), Landing));
+        Assert.Equal(once, DailyPostCopyRules.WithLandingLine(once, Landing));
+        Assert.Single(Regex.Matches(once, "Learn more:"));
+        Assert.Equal(Good, DailyPostCopyRules.WithClosing(words));
+    }
+
+    [Fact]
+    public void A_learn_more_line_the_writer_wrote_is_refused_and_learn_more_in_a_sentence_is_not()
+    {
+        var stray = Caption("Learn more: cometly.com.\nGeek @ Your Spot helps small businesses see which ads pay.");
+        Assert.Contains(DailyPostCopyRules.Check(Post(stray), Sources), p => p.Contains("Learn more", StringComparison.Ordinal));
+        var twice = DailyPostCopyRules.WithClosing(stray[..^DailyPostCopyRules.Closing.Length], Landing);
+        Assert.Contains(DailyPostCopyRules.Check(Post(twice), Sources, Landing), p => p.Contains("exactly one", StringComparison.Ordinal));
+        Assert.Throws<ArgumentException>(() => DailyPostCopyRules.WithLandingLine(stray, Landing));
+
+        var prose = DailyPostCopyRules.WithClosing(Good[..^DailyPostCopyRules.Closing.Length] + "\nWe can help you learn more about your ads.", Landing);
+        Assert.DoesNotContain(DailyPostCopyRules.Check(Post(prose), Sources, Landing), p => p.Contains("Learn more", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_plan_landing_page_is_held_to_the_same_rule_as_the_caption()
+    {
+        var plan = new SaveDailyPostPlanCommand(Guid.NewGuid(), "https://www.cometly.com", true, 7, "America/New_York", null, Landing);
+        Assert.Null(DailyPostPlanLimits.Problem(plan));
+        Assert.Null(DailyPostPlanLimits.Problem(plan with { LandingUrl = null }));
+        Assert.NotNull(DailyPostPlanLimits.Problem(plan with { LandingUrl = "http://geekatyourspot.com/tools/x" }));
+        Assert.NotNull(DailyPostPlanLimits.Problem(plan with { LandingUrl = "https://geekatyourspot.com/tools/x#y" }));
+        Assert.NotNull(DailyPostPlanLimits.Problem(plan with { LandingUrl = "https://geekatyourspot.com/" + new string('a', 2048) }));
+    }
+
+    [Fact]
+    public void Migration_0128_only_adds_the_landing_page_column_and_its_check()
+    {
+        var script = Regex.Replace(File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository",
+            "Migrations", "Sql", "0128_daily_post_plans_landing_url.sql"))), @"--[^\n]*", string.Empty);
+        var statements = script.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(
+        [
+            "ALTER TABLE content_creator.daily_post_plans ADD COLUMN IF NOT EXISTS landing_url varchar(2048) NULL",
+            "ALTER TABLE content_creator.daily_post_plans DROP CONSTRAINT IF EXISTS ck_daily_post_plans_landing_url",
+            "ALTER TABLE content_creator.daily_post_plans ADD CONSTRAINT ck_daily_post_plans_landing_url CHECK (landing_url IS NULL OR landing_url ~ '^https://[^[:space:][:cntrl:]]+$')",
+        ], statements);
+        Assert.Equal(DailyPostPlanLimits.MaxPartnerUrlCharacters, 2048);
+        // The check holds what the code's rule holds: https only, no spaces.
+        var check = new Regex("^https://[^\\s\\p{Cc}]+$");
+        Assert.Matches(check, Landing);
+        Assert.DoesNotMatch(check, "http://geekatyourspot.com/tools/x");
+        Assert.DoesNotMatch(check, "https://geekatyourspot.com/tools x");
+    }
+
+    [Fact]
+    public void Drawing_a_day_again_keeps_each_caption_as_it_is()
+    {
+        var days = File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GeekAPI",
+            "Services", "ContentCreator", "DailyPosts", "DailyPostDays.cs")));
+        var redraw = Regex.Match(days, @"RedrawAsync\(DailyPostPlan plan.*?private async Task FinishAsync", RegexOptions.Singleline).Value;
+        Assert.Contains("new NewDailyDraft(draft.Platform, words.Headline, draft.BodyText, mediaId,", redraw, StringComparison.Ordinal);
+        Assert.DoesNotContain("WithClosing", redraw, StringComparison.Ordinal);
+        Assert.DoesNotContain("WithLandingLine", redraw, StringComparison.Ordinal);
+        Assert.DoesNotContain("LandingUrl", redraw, StringComparison.Ordinal);
     }
 
     [Theory]

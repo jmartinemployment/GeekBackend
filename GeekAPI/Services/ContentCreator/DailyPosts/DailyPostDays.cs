@@ -78,7 +78,7 @@ public sealed partial class DailyPostDays(
         var kind = DailyPostKinds.On(day);
         var art = await graphics.ArtAsync(plan.WorkspaceId, plan, ct).ConfigureAwait(false);
         var sources = await writer.GroundAsync(workspace.Value, plan, kind, day, ct).ConfigureAwait(false);
-        var posts = await writer.WriteAsync(sources, kind, day, ct).ConfigureAwait(false);
+        var posts = await writer.WriteAsync(sources, kind, day, plan.LandingUrl, ct).ConfigureAwait(false);
 
         var orangeLine = DailyPostGraphics.OrangeLine(kind, sources.PartnerName);
         var drafted = new List<NewDailyDraft>(posts.Count);

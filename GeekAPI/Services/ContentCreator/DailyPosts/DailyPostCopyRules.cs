@@ -55,9 +55,18 @@ public static partial class DailyPostCopyRules
         _ => 0,
     };
 
-    /// <summary>The caption as it is saved: the writer's words, then the closing lines, added here and never by the writer.</summary>
-    public static string WithClosing(string words, string? landingUrl = null) =>
-        words.Trim() + (landingUrl is null ? "" : LandingBlock(landingUrl)) + Closing;
+    /// <summary>
+    /// The caption as it is saved: the writer's words, then the partner's landing line when there is one, then the closing lines, added here
+    /// and never by the writer. Words that already end with that landing line are not given it twice.
+    /// </summary>
+    public static string WithClosing(string words, string? landingUrl = null)
+    {
+        var body = (words ?? "").Trim();
+        if (landingUrl is null) return body + Closing;
+        var line = LandingBlock(landingUrl).TrimStart('\n');
+        if (body.EndsWith(line, StringComparison.Ordinal)) body = body[..^line.Length].TrimEnd();
+        return body + LandingBlock(landingUrl) + Closing;
+    }
 
     /// <summary>The words before the partner's landing page (Jeff, 9 Dec 2026), on its own line just before the closing lines.</summary>
     public const string LearnMore = "Learn more: ";
@@ -65,16 +74,9 @@ public static partial class DailyPostCopyRules
     /// <summary>The landing page's paragraph as a caption carries it: a blank line, then "Learn more: " and the address as plain text.</summary>
     public static string LandingBlock(string landingUrl) => $"\n\n{LearnMore}{landingUrl}";
 
-    /// <summary>Why <paramref name="landingUrl"/> cannot be a partner's landing page in a caption, or null when it can be.</summary>
-    public static string? LandingUrlProblem(string? landingUrl)
-    {
-        if (string.IsNullOrWhiteSpace(landingUrl) || landingUrl.Length > 2048 || landingUrl.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
-            return "A landing page is one https address with no spaces.";
-        return Uri.TryCreate(landingUrl, UriKind.Absolute, out var address) && address.Scheme == Uri.UriSchemeHttps && address.Host.Length > 0
-            && address.Query.Length == 0 && address.Fragment.Length == 0
-            ? null
-            : "A landing page is one https address, with no query or fragment.";
-    }
+    /// <summary>Why <paramref name="landingUrl"/> cannot be a partner's landing page in a caption, or null when it can be (one rule, the plan's).</summary>
+    public static string? LandingUrlProblem(string? landingUrl) =>
+        GeekApplication.Models.ContentCreator.MultiAgent.DailyPostPlanLimits.LandingUrlProblem(landingUrl);
 
     /// <summary>
     /// The caption with the partner's landing page put on its own line just before the closing lines, every other character kept as it
@@ -88,7 +90,7 @@ public static partial class DailyPostCopyRules
         if (!text.EndsWith(Closing, StringComparison.Ordinal)) throw new ArgumentException("The caption does not end with its closing lines.", nameof(caption));
         var body = text[..^Closing.Length];
         if (body.EndsWith(LandingBlock(landingUrl), StringComparison.Ordinal)) return text;
-        if (body.Contains(LearnMore.Trim(), StringComparison.OrdinalIgnoreCase))
+        if (StrayLearnMore().IsMatch(body))
             throw new ArgumentException("The caption already has a landing line for another address.", nameof(caption));
         return body.TrimEnd() + LandingBlock(landingUrl) + Closing;
     }
@@ -131,6 +133,10 @@ public static partial class DailyPostCopyRules
     [GeneratedRegex(@"\bexample\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, Timeout)]
     private static partial Regex ExampleWord();
 
+    /// <summary>"Learn more:" anywhere, as the landing line starts; "learn more about" in a sentence is not it.</summary>
+    [GeneratedRegex(@"\blearn\s+more\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, Timeout)]
+    private static partial Regex StrayLearnMore();
+
     /// <summary>A figure as written: digits with their separators, an optional decimal part and an optional percent sign.</summary>
     [GeneratedRegex(@"\d[\d,]*(?:\.\d+)?%?", RegexOptions.CultureInvariant, Timeout)]
     private static partial Regex Figure();
@@ -171,6 +177,12 @@ public static partial class DailyPostCopyRules
                 post = post with { Caption = full[..^block.Length] + Closing };
             }
         }
+
+        // The landing line is added in one place and carried once: any other "Learn more:" (a second one, or one with no landing page) is refused.
+        if (StrayLearnMore().IsMatch(post.Caption ?? ""))
+            problems.Add(landingUrl is null
+                ? $"The caption has a \"{LearnMore.Trim()}\" line; this plan names no landing page, so the caption carries none."
+                : $"The caption has a \"{LearnMore.Trim()}\" line besides the one just before its closing lines; it carries exactly one.");
 
         var parts = new (string Name, string Text)[]
         {

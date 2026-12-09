@@ -145,8 +145,12 @@ public sealed class DailyPostWriter(
         return new DailyPostSources(partner, plan.PartnerUrl, run.RunId, passages, headlines);
     }
 
-    /// <summary>The day's four posts, each checked and each graphic laid out, or a refusal naming every rule still broken.</summary>
-    public async Task<IReadOnlyList<DailyPostWords>> WriteAsync(DailyPostSources sources, string kind, DateOnly day, CancellationToken ct)
+    /// <summary>
+    /// The day's four posts, each checked and each graphic laid out, or a refusal naming every rule still broken. With
+    /// <paramref name="landingUrl"/> (the plan's landing page), each caption carries "Learn more: " and that address on its own line just
+    /// before the closing lines, added here once and never by the writer.
+    /// </summary>
+    public async Task<IReadOnlyList<DailyPostWords>> WriteAsync(DailyPostSources sources, string kind, DateOnly day, string? landingUrl, CancellationToken ct)
     {
         var provider = agents.Provider is { } chosen
             ? providers.GetToolCalling(chosen)
@@ -172,8 +176,8 @@ public sealed class DailyPostWriter(
 
             var call = reply.Calls.FirstOrDefault(c => c.Name == SubmitTool)
                 ?? throw new DailyPostRefusal("The writer did not submit the posts.");
-            var (posts, refusal) = Read(call.ArgumentsJson);
-            problems = refusal is not null ? [refusal] : posts!.SelectMany(p => ProblemsOf(p, figureSource, orangeLine)).ToList();
+            var (posts, refusal) = Read(call.ArgumentsJson, landingUrl);
+            problems = refusal is not null ? [refusal] : posts!.SelectMany(p => ProblemsOf(p, figureSource, orangeLine, landingUrl)).ToList();
             logger.LogInformation("Daily posts for {Day}, attempt {Attempt} ({Model}): {Problems} broken rule(s).", day, attempt, reply.ModelUsed, problems.Count);
             if (problems.Count == 0) return posts!;
 
@@ -185,17 +189,20 @@ public sealed class DailyPostWriter(
         throw new DailyPostRefusal($"The posts for {day:yyyy-MM-dd} still break these rules after one revision: {string.Join(" ", problems)}");
     }
 
-    /// <summary>Every rule one post breaks: the copy rules, and whether its graphic's words fit its size.</summary>
-    public static IReadOnlyList<string> ProblemsOf(DailyPostWords post, string figureSource, string orangeLine)
+    /// <summary>Every rule one post breaks: the copy rules (with the plan's landing page, if any), and whether its graphic's words fit its size.</summary>
+    public static IReadOnlyList<string> ProblemsOf(DailyPostWords post, string figureSource, string orangeLine, string? landingUrl = null)
     {
-        var problems = DailyPostCopyRules.Check(new DailyPostText(post.Place, post.Caption, post.Headline, post.Burst, post.Line), figureSource)
+        var problems = DailyPostCopyRules.Check(new DailyPostText(post.Place, post.Caption, post.Headline, post.Burst, post.Line), figureSource, landingUrl)
             .Select(p => $"{PlaceWords(post.Place)}: {p}").ToList();
         if (DailyPostGraphics.Refusal(post, orangeLine) is { } fit) problems.Add($"{PlaceWords(post.Place)}: {fit}");
         return problems;
     }
 
-    /// <summary>The four posts the writer submitted, each caption with the closing lines added, or why they cannot be read.</summary>
-    internal static (IReadOnlyList<DailyPostWords>? Posts, string? Refusal) Read(string argumentsJson)
+    /// <summary>
+    /// The four posts the writer submitted, each caption with the landing line (when <paramref name="landingUrl"/> is given) and the closing
+    /// lines added, or why they cannot be read.
+    /// </summary>
+    internal static (IReadOnlyList<DailyPostWords>? Posts, string? Refusal) Read(string argumentsJson, string? landingUrl = null)
     {
         Submitted? submitted;
         try
@@ -213,7 +220,7 @@ public sealed class DailyPostWriter(
             return (null, $"Submit exactly one post for each of {string.Join(", ", DailyPostPlaces.All)}.");
 
         return (DailyPostPlaces.All.Select(place => posts.Single(p => p.Place == place)).Select(p => new DailyPostWords(
-            p.Place!, (p.Headline ?? "").Trim(), (p.Burst ?? "").Trim(), (p.Line ?? "").Trim(), DailyPostCopyRules.WithClosing(p.Caption ?? ""))).ToList(), null);
+            p.Place!, (p.Headline ?? "").Trim(), (p.Burst ?? "").Trim(), (p.Line ?? "").Trim(), DailyPostCopyRules.WithClosing(p.Caption ?? "", landingUrl))).ToList(), null);
     }
 
     public static string PlaceWords(string place) => place switch
@@ -243,7 +250,7 @@ public sealed class DailyPostWriter(
                   "headline": { "type": "string", "description": "The headline drawn on the graphic: at most {{DailyPostCopyRules.MaxHeadlineWords}} words, no full stop." },
                   "burst": { "type": "string", "description": "The words on the orange starburst: two to {{DailyPostCopyRules.MaxBurstWords}} words." },
                   "line": { "type": "string", "description": "One full sentence drawn under the picture, at most {{DailyPostCopyRules.MaxLineCharacters}} characters." },
-                  "caption": { "type": "string", "description": "The caption in full sentences, without the call to action or the site's address, which code adds." }
+                  "caption": { "type": "string", "description": "The caption in full sentences, without a Learn more line, the call to action or the site's address, which code adds." }
                 },
                 "required": ["place", "headline", "burst", "line", "caption"],
                 "additionalProperties": false
@@ -269,7 +276,8 @@ public sealed class DailyPostWriter(
         - Write the company's name exactly as Geek @ Your Spot, and name it in every caption.
         - Plain text only: no markup, no asterisks, no hashtags, no emoji, no link. Never write http, https or www. If an address is
           needed at all, write it as plain text such as cometly.com.
-        - Never write the call to action "Get Your Free AI Assessment" or geekatyourspot.com: code adds them.
+        - Never write the call to action "Get Your Free AI Assessment" or geekatyourspot.com, and never a "Learn more:" line: code adds
+          them.
         - Every figure (a number, a percentage, an amount, a length of time) must be word for word in the passages or headlines you are
           given. If you are not sure, use no figure.
         - Say only what the passages or headlines support. Never invent a customer, a result or a feature.

@@ -29,7 +29,7 @@ public sealed class StoreSchemaParityTests
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
     /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
-    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql", "0126_logos_folder.sql", DailyPostsName];
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql", "0126_logos_folder.sql", DailyPostsName, "0128_daily_post_plans_landing_url.sql"];
 
     private const string DailyPostsName = "0127_daily_post_drafts.sql";
 
@@ -255,14 +255,14 @@ public sealed class StoreSchemaParityTests
             .Where(name => name != "CONSTRAINT");
 
     /// <summary>
-    /// A table's columns as they now stand: one a later script creates, from its CREATE TABLE; any other as 0113 leaves it, with the
-    /// columns the later scripts add.
+    /// A table's columns as they now stand: one a later script creates, from its CREATE TABLE; any other as 0113 leaves it; either with
+    /// the columns the later scripts add.
     /// </summary>
     private static HashSet<string> TableColumns(string schema, string table)
     {
-        if (Regex.IsMatch(Later, $@"CREATE TABLE IF NOT EXISTS {schema}\.{table} \("))
-            return ColumnsOf(CreateBlock(Later, $"{schema}.{table}", ifNotExists: true)).ToHashSet(StringComparer.Ordinal);
-        var columns = ColumnsAfter0113(schema, table);
+        var columns = Regex.IsMatch(Later, $@"CREATE TABLE IF NOT EXISTS {schema}\.{table} \(")
+            ? ColumnsOf(CreateBlock(Later, $"{schema}.{table}", ifNotExists: true)).ToHashSet(StringComparer.Ordinal)
+            : ColumnsAfter0113(schema, table);
         columns.UnionWith(Regex.Matches(Later, $@"ALTER TABLE {schema}\.{table} ADD COLUMN IF NOT EXISTS (\w+)").Select(m => m.Groups[1].Value));
         return columns;
     }
