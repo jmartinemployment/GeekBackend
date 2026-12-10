@@ -12,8 +12,10 @@ namespace GeekApplication.Models.ContentCreator.MultiAgent;
 public sealed record NewDailyDraft(string Platform, string Title, string BodyText, Guid MediaId, JsonElement? Graphic = null);
 
 /// <summary>
-/// One day's daily drafts, saved together or not at all, one for each place. A draft already saved for that day and place is replaced
-/// and waits for approval again; the graphics are marked stored in the same write.
+/// One day's daily drafts, saved together or not at all, one for each place. A draft already written for that day and place (migration
+/// 0135's written_for) is replaced where it stands, its moved time kept, and waits for approval again; a place of that day that holds a
+/// draft written for another day and moved there is left to it, and nothing is saved for that place. The graphics saved are marked stored
+/// in the same write.
 /// </summary>
 public sealed record SaveDailyDraftsCommand(DateOnly PlannedFor, string PostKind, IReadOnlyList<NewDailyDraft> Drafts);
 
@@ -103,7 +105,8 @@ public sealed record NewCampaignDraft(
 
 /// <summary>
 /// One day of a test campaign, saved together or not at all: the campaign, the day and its kind, the tool and the Use Case it advertises,
-/// and one draft for each place and variant. A draft already saved for that campaign, slot and place is replaced and waits again.
+/// and one draft for each place and variant, each at its variant's slot. A draft already written for that campaign, day, place and
+/// variant (migration 0135's written_for) is replaced where it stands, its moved time kept, and waits again; a new one is put at its slot.
 /// </summary>
 public sealed record SaveCampaignDraftsCommand(
     string Campaign, DateOnly PlannedFor, string PostKind, string Tool, string UseCase, IReadOnlyList<NewCampaignDraft> Drafts);
@@ -126,10 +129,39 @@ public sealed record ApproveDraftsCommand(DateOnly From, DateOnly To);
 public sealed record RescheduleDraftCommand(DateTimeOffset PlannedAt, DateOnly PlannedFor, string? MovedPostNote = null);
 
 /// <summary>
-/// A draft as a move left it, and the post that was moved with it (null when it had none to move). A draft approved and not scheduled
-/// comes back <see cref="DraftPublishStates.WaitingAccount"/> at its new time, to be scheduled again by approving's own pass.
+/// A draft as a move left it, the post that was moved with it (null when it had none to move), and the post a revival took away
+/// (<see cref="RemovedPostId"/>: a post still scheduled for a time that had passed, or one that ended without being sent, deleted in the
+/// same write so nothing is left to send it). A draft approved and not scheduled comes back <see cref="DraftPublishStates.WaitingAccount"/>
+/// at its new time, to be scheduled again by approving's own pass; a revived one comes back waiting for approval.
 /// </summary>
-public sealed record RescheduledDraft(AgentRunDraft Draft, Post? MovedPost);
+public sealed record RescheduledDraft(AgentRunDraft Draft, Post? MovedPost, Guid? RemovedPostId = null);
+
+/// <summary>What a move does to a draft's post, once the draft and the post are locked.</summary>
+public enum MovePostStep
+{
+    /// <summary>The draft has no post to touch: none, or it is gone.</summary>
+    None,
+
+    /// <summary>The post moves to the new time with the draft, by a compare-and-set on its state.</summary>
+    Move,
+
+    /// <summary>The post is deleted, by a compare-and-set on its state, because the draft is revived: it never goes out.</summary>
+    Delete,
+}
+
+/// <summary>
+/// How a move goes (<see cref="RescheduleLimits.Decide"/>): refused with <see cref="Refusal"/> and its <see cref="Code"/>, or followed, the
+/// draft <see cref="Revives"/> (back to waiting for approval) or keeps its review, and its post takes <see cref="PostStep"/>, which is
+/// only ever done to a post in <see cref="PostStatus"/>.
+/// </summary>
+public sealed record MoveDecision(string? Refusal, string? Code, bool Revives, MovePostStep PostStep, string? PostStatus)
+{
+    public static MoveDecision Refused(string words, string code) => new(words, code, false, MovePostStep.None, null);
+
+    public static MoveDecision Plain(MovePostStep step = MovePostStep.None, string? postStatus = null) => new(null, null, false, step, postStatus);
+
+    public static MoveDecision Revive(MovePostStep step = MovePostStep.None, string? postStatus = null) => new(null, null, true, step, postStatus);
+}
 
 /// <summary>The rules a move is held to, in GeekAPI and in GeekRepository alike.</summary>
 public static class RescheduleLimits
@@ -151,6 +183,7 @@ public static class RescheduleLimits
     public static string? Problem(RescheduleDraftCommand? command)
     {
         if (command is null || command.PlannedAt == default) return "A draft is moved to a time: plannedAt, an instant such as 2026-12-11T17:30:00Z.";
+        if (MinuteProblem(command.PlannedAt) is { } minute) return minute;
         if (DateOnly.FromDateTime(command.PlannedAt.UtcDateTime.AddHours(-14)) > command.PlannedFor
             || DateOnly.FromDateTime(command.PlannedAt.UtcDateTime.AddHours(14)) < command.PlannedFor)
             return "A moved draft's day is the day its new time falls on.";
@@ -160,8 +193,17 @@ public static class RescheduleLimits
     }
 
     /// <summary>
+    /// Why <paramref name="at"/> is not a time a draft is moved to: a draft goes out on a whole minute (the Planner's week rows are half
+    /// hours, and any minute is allowed), never part way through one. Null when it is a whole minute.
+    /// </summary>
+    public static string? MinuteProblem(DateTimeOffset at) => at.UtcTicks % TimeSpan.TicksPerMinute == 0
+        ? null
+        : "A draft is moved to a whole minute, such as 2026-12-11T17:30:00Z, with no seconds.";
+
+    /// <summary>
     /// Why the draft is never moved as it stands (its method, its review, its publishing), with the code it is refused with
-    /// (<c>invalid_request</c> or <c>conflict</c>), or null when it can be.
+    /// (<c>invalid_request</c> or <c>conflict</c>), or null when it can be. A stopped or missed draft is moved: the move brings it back
+    /// waiting for approval (<see cref="Decide"/>).
     /// </summary>
     public static (string Words, string Code)? DraftRefusal(AgentRunDraft draft)
     {
@@ -169,17 +211,54 @@ public static class RescheduleLimits
             return ("Only a daily or a campaign draft is moved on the calendar.", StoreFailureCodes.InvalidRequest);
         if (draft.ReviewState == DraftReviewStates.Rewriting)
             return ("This draft is being rewritten. Move it once it is waiting again.", StoreFailureCodes.Conflict);
-        if (draft.ReviewState == DraftReviewStates.Stopped)
-            return ("This draft was stopped by its checks. Write it again before moving it.", StoreFailureCodes.Conflict);
         if (draft.PublishState == DraftPublishStates.Scheduling)
             return ("This draft is being scheduled right now. Move it again in a moment.", StoreFailureCodes.Conflict);
-        if (draft.PublishState == DraftPublishStates.Missed)
-            return ("This draft's time passed before it could be scheduled, so it was missed and never published. A missed draft is not moved.",
-                StoreFailureCodes.Conflict);
         return null;
     }
 
-    /// <summary>Why a draft's post is not moved with it (being sent, sent, failed, not sent, or prepared at its network), or null when it is.</summary>
+    /// <summary>
+    /// How moving <paramref name="draft"/> to a time ahead goes, read with its post as it stands (<paramref name="post"/>: the post the
+    /// draft names, or null when it names none or that post is gone) at <paramref name="now"/>. Jeff, 10 Dec 2026: "Can we enable Drag and
+    /// Drop of prior day or expired jobs." A draft that never published and cannot publish where it stands is revived: it comes back
+    /// waiting for approval at its new time, never approved and never scheduled by the move, and Jeff approves it again.
+    /// <list type="bullet">
+    /// <item>Waiting for approval, its time passed or not: it moves and still waits.</item>
+    /// <item>Stopped (nothing in GeekAPI or GeekRepository acts on a stopped draft, so waiting again starts nothing), missed (its slot
+    /// passed before it could be scheduled) or refused by the schedule: revived.</item>
+    /// <item>Approved and waiting for its account, or approved before approving scheduled: revived when its time has passed; otherwise it
+    /// stays approved and approving's own pass schedules it for its new time, as Jeff approved it.</item>
+    /// <item>Scheduled, its post still scheduled: the post moves with it, or when the post's time has passed, the post is deleted and the
+    /// draft revived, so it never goes out late. A post being sent, sent, or failed in a way whose cause must be fixed refuses the move, as
+    /// does a post prepared at its network for a time still ahead. A post that failed only for its time or the network's processing, or
+    /// that ended without being sent, never reached anyone: it is deleted and the draft revived. A post that is gone: as one waiting for its
+    /// account.</item>
+    /// </list>
+    /// </summary>
+    public static MoveDecision Decide(AgentRunDraft draft, Post? post, DateTimeOffset now)
+    {
+        if (DraftRefusal(draft) is { } refusal) return MoveDecision.Refused(refusal.Words, refusal.Code);
+        if (draft.ReviewState == DraftReviewStates.Waiting) return MoveDecision.Plain();
+        if (draft.ReviewState == DraftReviewStates.Stopped) return MoveDecision.Revive();
+        if (draft.PublishState is DraftPublishStates.Missed or DraftPublishStates.Refused) return MoveDecision.Revive();
+
+        var passed = (draft.PublishAt ?? draft.PlannedAt) is { } due && due <= now;
+        if (draft.PublishState != DraftPublishStates.Scheduled || post is null || post.DraftId != draft.Id)
+            return passed ? MoveDecision.Revive() : MoveDecision.Plain();
+
+        return post.Status switch
+        {
+            PostStatuses.Scheduled when post.ScheduledFor <= now => MoveDecision.Revive(MovePostStep.Delete, PostStatuses.Scheduled),
+            PostStatuses.Scheduled when post.PreparedAt is null => MoveDecision.Plain(MovePostStep.Move, PostStatuses.Scheduled),
+            PostStatuses.Failed when PostFailureKinds.IsTryAgain(post.FailureKind) => MoveDecision.Revive(MovePostStep.Delete, PostStatuses.Failed),
+            PostStatuses.NotSent => MoveDecision.Revive(MovePostStep.Delete, PostStatuses.NotSent),
+            _ => MoveDecision.Refused(PostRefusal(post) ?? $"Its post is {post.Status}, so it was not moved.", StoreFailureCodes.Conflict),
+        };
+    }
+
+    /// <summary>
+    /// Why a draft's post is not moved with it (being sent, sent, failed in a way whose cause must be fixed, or prepared at its network), or
+    /// null when it is.
+    /// </summary>
     public static string? PostRefusal(Post post) => post.Status switch
     {
         PostStatuses.Scheduled when post.PreparedAt is not null =>
@@ -192,6 +271,13 @@ public static class RescheduleLimits
         PostStatuses.NotSent => "Its post was ended without being sent (a demo workspace's post), so it was not moved.",
         _ => $"Its post is {post.Status}, so it was not moved.",
     };
+
+    /// <summary>
+    /// A revived draft's review and publishing: waiting for approval, never reviewed, with no publishing state, no time to publish, no post
+    /// and no note. The draft's new time is written beside it.
+    /// </summary>
+    public static (string Review, string? State, DateTimeOffset? PublishAt, Guid? PostId, string? Note) Revived() =>
+        (DraftReviewStates.Waiting, null, null, null, null);
 
     /// <summary>
     /// The refusal for a slot another draft holds by the draft's own unique key: a daily draft's place on <paramref name="day"/> (one daily
@@ -231,6 +317,81 @@ public static class RescheduleLimits
             ? (DraftPublishStates.Scheduled, at, post, movedPostNote ?? draft.PublishNote)
             : (DraftPublishStates.WaitingAccount, at, null, null);
     }
+}
+
+/// <summary>
+/// A daily or campaign draft's words changed in the Planner (Jeff, 10 Dec 2026: "Can we change the Calendar to allow edits"), checked by
+/// GeekAPI against the same copy rules its writer is held to: the caption (<see cref="BodyText"/>, whole, its closing lines included), the
+/// headline drawn on its graphic (<see cref="Title"/>), and a campaign draft's starburst callout (<see cref="Callout"/>; null on a daily
+/// draft, whose starburst words live in its graphic's record alone). When the headline or the callout changed, GeekAPI drew the graphic
+/// again: <see cref="MediaId"/> is the new file, recorded and not yet stored, and <see cref="Graphic"/> what it is made of; both or
+/// neither. <see cref="ExpectedUpdatedAt"/> is the draft's <c>updated_at</c> as GeekAPI read it: a draft changed since is not written over.
+/// </summary>
+public sealed record EditDraftCommand(
+    DateTimeOffset ExpectedUpdatedAt, string BodyText, string? Title, string? Callout, Guid? MediaId = null, JsonElement? Graphic = null);
+
+/// <summary>A draft as an edit left it, and its scheduled post when the edit was copied into it (null when it has none still to send).</summary>
+public sealed record EditedDraft(AgentRunDraft Draft, Post? EditedPost);
+
+/// <summary>The rules an edit in the Planner is held to, in GeekAPI and in GeekRepository alike.</summary>
+public static class EditLimits
+{
+    /// <summary>The longest caption any place takes (LinkedIn's and Facebook's 3,000); GeekAPI holds each place to its own.</summary>
+    public const int MaxBodyCharacters = 3000;
+
+    /// <summary>Why <paramref name="command"/> cannot be written as it is, or null when it can be.</summary>
+    public static string? Problem(EditDraftCommand? command)
+    {
+        if (command is null || command.ExpectedUpdatedAt == default) return "An edit names the draft as it was read: expectedUpdatedAt.";
+        if (string.IsNullOrWhiteSpace(command.BodyText)) return "A draft's caption cannot be empty.";
+        if (command.BodyText.Length > MaxBodyCharacters) return $"A caption is at most {MaxBodyCharacters:N0} characters.";
+        if (command.BodyText.Contains('\0')) return "A caption cannot hold a NUL character.";
+        if (string.IsNullOrWhiteSpace(command.Title)) return "A graphic's headline cannot be empty.";
+        if (command.Title.Trim().Length > 255 || command.Title.Any(char.IsControl)) return "A headline is one line of at most 255 characters.";
+        if (command.Callout is { } callout && (string.IsNullOrWhiteSpace(callout) || callout.Trim().Length > CampaignLimits.MaxCalloutCharacters
+                || callout.Any(char.IsControl)))
+            return $"A callout is one line of 1 to {CampaignLimits.MaxCalloutCharacters} characters.";
+        if (command.MediaId == Guid.Empty) return "A redrawn graphic's id cannot be empty.";
+        if ((command.MediaId is null) != (command.Graphic is null)) return "A redrawn graphic comes with the record of what it is made of, and only then.";
+        return null;
+    }
+
+    /// <summary>
+    /// Why the draft's words are not changed as it stands, with the code it is refused with, or null when they can be. Editable: waiting
+    /// for approval (its time passed or not), and approved and not yet published (waiting for its account, scheduled, missed, or refused
+    /// by the schedule). An edit changes words alone: a missed or past draft stays where it is, and a move to a time ahead revives it.
+    /// </summary>
+    public static (string Words, string Code)? DraftRefusal(AgentRunDraft draft)
+    {
+        if (!AgentRunDraftMethods.Planned.Contains(draft.Method))
+            return ("Only a daily or a campaign draft is edited in the Planner.", StoreFailureCodes.InvalidRequest);
+        if (draft.PostType != PostTypes.Graphic) return ("Only a graphic's words are edited in the Planner.", StoreFailureCodes.InvalidRequest);
+        if (draft.ReviewState == DraftReviewStates.Rewriting)
+            return ("This draft is being rewritten. Edit it once it is waiting again.", StoreFailureCodes.Conflict);
+        if (draft.ReviewState == DraftReviewStates.Stopped)
+            return ("This draft was stopped by its checks. Move it to a time ahead to bring it back waiting for approval, then edit it.",
+                StoreFailureCodes.Conflict);
+        if (draft.PublishState == DraftPublishStates.Scheduling)
+            return ("This draft is being scheduled right now. Edit it again in a moment.", StoreFailureCodes.Conflict);
+        return null;
+    }
+
+    /// <summary>
+    /// Why an edit cannot reach the draft's post (being sent, sent, failed, or prepared at its network), or null when it can: a post still
+    /// scheduled takes the new words and graphic in the same write, and a post that ended without being sent (a demo workspace's) is left
+    /// as it is, the draft alone changing.
+    /// </summary>
+    public static string? PostRefusal(Post post) => post.Status switch
+    {
+        PostStatuses.Scheduled when post.PreparedAt is not null =>
+            $"Its post has already been prepared at {post.Platform} for its time, so its words cannot change now.",
+        PostStatuses.Scheduled or PostStatuses.NotSent => null,
+        PostStatuses.Publishing => "Its post is being sent right now, so it was not edited.",
+        PostStatuses.Published => "Its post was already published, so it was not edited.",
+        PostStatuses.Failed =>
+            $"Its post failed: {post.ErrorMessage} Delete the failed post in the Planner's list, then edit the draft.",
+        _ => $"Its post is {post.Status}, so it was not edited.",
+    };
 }
 
 /// <summary>The limits a campaign day and a range approval are held to, in the code as in migration 0131.</summary>

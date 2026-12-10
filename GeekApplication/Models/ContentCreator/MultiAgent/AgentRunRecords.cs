@@ -213,6 +213,9 @@ public sealed record FinishAgentRunStepCommand(
 /// <see cref="RunId"/> is also null on a daily post (<see cref="AgentRunDraftMethods.DailyPost"/>), which no run writes: it carries the
 /// day it is planned for (<see cref="PlannedFor"/>) and its kind (<see cref="PostKind"/>), and waits for the person's approval
 /// (<see cref="ReviewState"/>, <see cref="DraftReviewStates"/>). Every other draft has no day and no kind, and reads approved.
+/// <see cref="WrittenFor"/> is the day a daily or campaign draft was written for (migration 0135), set when it is written and never
+/// changed by a move: writing or drawing that day again finds the draft by it, wherever it was moved to. Null on every other draft, and
+/// on a campaign draft whose day could not be told when 0135 ran.
 /// </summary>
 public sealed record AgentRunDraft(
     Guid Id,
@@ -244,7 +247,8 @@ public sealed record AgentRunDraft(
     string? PublishState = null,
     DateTimeOffset? PublishAt = null,
     Guid? PostId = null,
-    string? PublishNote = null);
+    string? PublishNote = null,
+    DateOnly? WrittenFor = null);
 
 /// <summary>
 /// A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.

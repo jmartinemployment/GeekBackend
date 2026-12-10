@@ -100,6 +100,9 @@ public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStor
     Task<Result<RescheduledDraft>> IDailyDraftStore.RescheduleAsync(Guid workspaceId, Guid draftId, RescheduleDraftCommand command, CancellationToken ct) =>
         SendAsync<RescheduledDraft>(workspaceId, HttpMethod.Post, $"repo/content-creator/drafts/{draftId}/reschedule", command, ct);
 
+    Task<Result<EditedDraft>> IDailyDraftStore.EditAsync(Guid workspaceId, Guid draftId, EditDraftCommand command, CancellationToken ct) =>
+        SendAsync<EditedDraft>(workspaceId, HttpMethod.Post, $"repo/content-creator/drafts/{draftId}/edit", command, ct);
+
     async Task<Result<IReadOnlyList<DailyPostPlan>>> IDailyPostPlanStore.ListAsync(Guid workspaceId, CancellationToken ct) =>
         AsReadOnly(await SendAsync<List<DailyPostPlan>>(workspaceId, HttpMethod.Get, "repo/content-creator/daily-post-plans", null, ct).ConfigureAwait(false));
 

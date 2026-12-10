@@ -35,9 +35,10 @@ public sealed class DailyPostsController(
     IAgentRunNotifier notifier,
     DailyPostQueue queue,
     ApprovedDrafts approvedDrafts,
-    MovedDrafts movedDrafts) : ControllerBase
+    MovedDrafts movedDrafts,
+    EditedDrafts editedDrafts) : ControllerBase
 {
-    /// <summary>The time a draft is moved to: an instant with its offset, such as 2026-12-11T17:30:00Z.</summary>
+    /// <summary>The time a draft is moved to: an instant with its offset on a whole minute, such as 2026-12-11T17:30:00Z.</summary>
     public sealed record RescheduleRequest(DateTimeOffset? PlannedAt);
 
     /// <summary>
@@ -77,11 +78,14 @@ public sealed class DailyPostsController(
 
     /// <summary>
     /// Jeff drags a daily or campaign draft to another time on the Planner's calendar (10 Dec 2026): its day (in New York) and its time
-    /// change, and when it is scheduled its post moves to the same instant in the same write, so it goes out once, at the new time
-    /// (<see cref="MovedDrafts"/>). An approved draft not yet scheduled is scheduled again for its new time, as approving does. The draft
-    /// and its post are announced. Answers the draft as it then stands. 400 for a time that has passed or is under a minute away, and for a
-    /// draft that is not a daily or campaign draft; 409 for a draft being rewritten, stopped, being scheduled or missed, one whose post is
-    /// being sent, sent or failed, a slot another draft holds, and a day the daily plan has still to write.
+    /// change, to any whole minute ahead, and when it is scheduled its post moves to the same instant in the same write, so it goes out
+    /// once, at the new time (<see cref="MovedDrafts"/>). An approved draft not yet scheduled is scheduled again for its new time, as
+    /// approving does. A draft that never published and cannot where it stands (stopped, missed, refused by the schedule, or its time
+    /// passed) is revived: it comes back waiting for approval at its new time, and a post of it that could still go out is deleted in the
+    /// same write. The draft and its post are announced. Answers the draft as it then stands. 400 for a time that has passed, is under a
+    /// minute away or is not a whole minute, and for a draft that is not a daily or campaign draft; 409 for a draft being rewritten or
+    /// being scheduled, one whose post is being sent, sent, or failed in a way whose cause must be fixed, a slot another draft holds, and a
+    /// day the daily plan is writing at that moment.
     /// </summary>
     [HttpPost("drafts/{draftId:guid}/reschedule")]
     public async Task<IActionResult> Reschedule(Guid draftId, [FromBody] RescheduleRequest? request, CancellationToken ct)
@@ -91,6 +95,22 @@ public sealed class DailyPostsController(
         if (request?.PlannedAt is not { } plannedAt)
             return Failure(this, "A draft is moved to a time: plannedAt, an instant such as 2026-12-11T17:30:00Z.", StoreFailureCodes.InvalidRequest);
         return Answer(this, await movedDrafts.MoveAsync(workspace!.Id, draftId, plannedAt, ct));
+    }
+
+    /// <summary>
+    /// Jeff edits a daily or campaign draft in the Planner (10 Dec 2026): <c>{ "bodyText", "headline", "callout" }</c>, each optional,
+    /// one left out kept as it is (<see cref="EditedDrafts"/>). The words are held to the copy rules their writer is held to; a new headline
+    /// or callout draws the graphic again (a new <c>mediaId</c>). The draft keeps its time, its review and its approval, and its scheduled
+    /// post takes the new words and graphic in the same write. Answers the draft as it then stands. 400 for words that break a rule (each
+    /// named) or an empty edit; 404; 409 for a draft being rewritten, stopped or being scheduled, one changed while it was being edited, and
+    /// one whose post is being sent, sent, failed or prepared; 503 when the new graphic could not be drawn and put on the media server.
+    /// </summary>
+    [HttpPost("drafts/{draftId:guid}/edit")]
+    public async Task<IActionResult> Edit(Guid draftId, [FromBody] DraftEditRequest? request, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        return Answer(this, await editedDrafts.EditAsync(workspace!.Id, draftId, request, ct));
     }
 
     [HttpGet("daily-posts/plans")]
@@ -455,6 +475,50 @@ public sealed partial class DailyPostsInternalController(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} saved daily plan {PlanId}'s rotation: {Count} partner(s) from {StartsOn}.")]
     private partial void LogRotationSaved(string caller, Guid planId, int count, DateOnly? startsOn);
+}
+
+/// <summary>
+/// The Planner's move and edit behind the internal key (ApiKeyMiddleware's <c>/api/{x}/internal/*</c> convention), for the operator's
+/// workspace (<see cref="IOperatorWorkspaces"/>), never a browser session: so a move or an edit can be checked without Jeff's sign-in. Each
+/// runs the very path the operator's route runs (<see cref="MovedDrafts.MoveAsync"/>, <see cref="EditedDrafts.EditAsync"/>), with the same
+/// rules and answers. Neither approves, schedules or publishes anything: a move keeps a draft's approval or revives it to waiting.
+/// </summary>
+[ApiController]
+[Route("api/geek-content-creator/internal/drafts")]
+[StoreFailureIsSaid]
+public sealed partial class DraftsInternalController(
+    IOperatorWorkspaces operators,
+    MovedDrafts movedDrafts,
+    EditedDrafts editedDrafts,
+    ILogger<DraftsInternalController> logger) : ControllerBase
+{
+    [HttpPost("{draftId:guid}/reschedule")]
+    public async Task<IActionResult> Reschedule(Guid draftId, [FromBody] DailyPostsController.RescheduleRequest? request, CancellationToken ct)
+    {
+        var workspace = await operators.GetOperatorAsync(ct);
+        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        if (request?.PlannedAt is not { } plannedAt)
+            return Failure(this, "A draft is moved to a time: plannedAt, an instant such as 2026-12-11T17:30:00Z.", StoreFailureCodes.InvalidRequest);
+        LogMove(Caller, draftId, plannedAt);
+        return Answer(this, await movedDrafts.MoveAsync(workspace.Value!.Id, draftId, plannedAt, ct));
+    }
+
+    [HttpPost("{draftId:guid}/edit")]
+    public async Task<IActionResult> Edit(Guid draftId, [FromBody] DraftEditRequest? request, CancellationToken ct)
+    {
+        var workspace = await operators.GetOperatorAsync(ct);
+        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        LogEdit(Caller, draftId);
+        return Answer(this, await editedDrafts.EditAsync(workspace.Value!.Id, draftId, request, ct));
+    }
+
+    private string Caller => HttpContext.Items[ApiCallerKeys.CallerItem] as string ?? "unknown";
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked to move draft {DraftId} to {PlannedAt}.")]
+    private partial void LogMove(string caller, Guid draftId, DateTimeOffset plannedAt);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked to edit draft {DraftId}.")]
+    private partial void LogEdit(string caller, Guid draftId);
 }
 
 /// <summary>Which of the operator's projects lists a partner, read only, so a plan names a project that does.</summary>

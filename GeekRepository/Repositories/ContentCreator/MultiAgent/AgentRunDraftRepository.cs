@@ -50,7 +50,8 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         publish_state AS PublishState,
         publish_at AS PublishAt,
         post_id AS PostId,
-        publish_note AS PublishNote
+        publish_note AS PublishNote,
+        written_for AS WrittenFor
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -193,33 +194,12 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         await using var conn = await OpenAsync(db, ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         var saved = new List<AgentRunDraft>(command.Drafts.Count);
-        for (var i = 0; i < command.Drafts.Count; i++)
+        try
         {
-            var draft = command.Drafts[i];
-            // One daily draft for each place on each day (ux_agent_run_drafts_daily_place): a day written again replaces its drafts,
-            // which wait for approval again. A post already scheduled from a replaced draft keeps the copy it was scheduled with.
-            var row = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
-                INSERT INTO content_creator.agent_run_drafts
-                    (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, graphic, review_state, reviewed_at,
-                     planned_for, post_kind)
-                VALUES (@workspaceId, NULL, '{AgentRunDraftMethods.DailyPost}', @Platform, '{PostTypes.Graphic}', @Title, @BodyText, @MediaId,
-                        @Graphic::jsonb, '{DraftReviewStates.Waiting}', NULL, @plannedFor::date, @postKind)
-                ON CONFLICT (workspace_id, planned_for, platform) WHERE method = '{AgentRunDraftMethods.DailyPost}'
-                DO UPDATE SET title = EXCLUDED.title,
-                              body_text = EXCLUDED.body_text,
-                              media_id = EXCLUDED.media_id,
-                              graphic = EXCLUDED.graphic,
-                              post_kind = EXCLUDED.post_kind,
-                              review_state = EXCLUDED.review_state,
-                              reviewed_at = NULL,
-                              publish_state = NULL,
-                              publish_at = NULL,
-                              post_id = NULL,
-                              publish_note = NULL,
-                              updated_at = now()
-                RETURNING {Columns};
-                """,
-                new
+            for (var i = 0; i < command.Drafts.Count; i++)
+            {
+                var draft = command.Drafts[i];
+                var values = new
                 {
                     workspaceId,
                     draft.Platform,
@@ -227,20 +207,80 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                     draft.BodyText,
                     draft.MediaId,
                     Graphic = JsonText(draft.Graphic),
-                    plannedFor = command.PlannedFor.ToDateTime(TimeOnly.MinValue),
+                    day = command.PlannedFor.ToDateTime(TimeOnly.MinValue),
                     postKind = command.PostKind,
-                },
-                tx, cancellationToken: ct));
+                };
 
-            // The graphic was drawn and recorded for no run, not yet stored; it is marked stored only here, by the write that names it.
-            if (!await MarkDrawnFileStoredAsync(conn, tx, workspaceId, draft.MediaId, MediaFileKinds.Image, null, ct))
-            {
-                await tx.RollbackAsync(ct);
-                return Conflict<IReadOnlyList<AgentRunDraft>>(
-                    $"The {draft.Platform} graphic is not one drawn for the daily posts and waiting for its draft. Nothing was written.");
+                // The draft written for this day and place, wherever it was moved (migration 0135): its words and graphic are replaced
+                // where it stands, its time kept, and it waits for approval again. A post already scheduled from it keeps the copy it was
+                // scheduled with. A row of the day with no written_for yet (written before 0135 reached every row) is this day's own.
+                var row = await conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition($"""
+                    UPDATE content_creator.agent_run_drafts
+                       SET title = @Title,
+                           body_text = @BodyText,
+                           media_id = @MediaId,
+                           graphic = @Graphic::jsonb,
+                           post_kind = @postKind,
+                           written_for = @day::date,
+                           review_state = '{DraftReviewStates.Waiting}',
+                           reviewed_at = NULL,
+                           publish_state = NULL,
+                           publish_at = NULL,
+                           post_id = NULL,
+                           publish_note = NULL,
+                           updated_at = now()
+                     WHERE id = (SELECT id
+                                   FROM content_creator.agent_run_drafts
+                                  WHERE workspace_id = @workspaceId
+                                    AND method = '{AgentRunDraftMethods.DailyPost}'
+                                    AND platform = @Platform
+                                    AND (written_for = @day::date OR (written_for IS NULL AND planned_for = @day::date))
+                                  ORDER BY written_for IS NULL, id
+                                  LIMIT 1)
+                    RETURNING {Columns};
+                    """, values, tx, cancellationToken: ct));
+
+                if (row is null)
+                {
+                    // A draft written for another day and moved onto this day's place holds it (ux_agent_run_drafts_daily_place): it is
+                    // left as Jeff put it, and nothing is saved for this place. Its graphic is not marked stored; GeekAPI takes it back.
+                    if (await conn.ExecuteScalarAsync<int>(new CommandDefinition($"""
+                            SELECT count(*)::int
+                              FROM content_creator.agent_run_drafts
+                             WHERE workspace_id = @workspaceId
+                               AND method = '{AgentRunDraftMethods.DailyPost}'
+                               AND platform = @Platform
+                               AND planned_for = @day::date;
+                            """, values, tx, cancellationToken: ct)) > 0)
+                        continue;
+
+                    row = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
+                        INSERT INTO content_creator.agent_run_drafts
+                            (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, graphic, review_state, reviewed_at,
+                             planned_for, post_kind, written_for)
+                        VALUES (@workspaceId, NULL, '{AgentRunDraftMethods.DailyPost}', @Platform, '{PostTypes.Graphic}', @Title, @BodyText, @MediaId,
+                                @Graphic::jsonb, '{DraftReviewStates.Waiting}', NULL, @day::date, @postKind, @day::date)
+                        RETURNING {Columns};
+                        """, values, tx, cancellationToken: ct));
+                }
+
+                // The graphic was drawn and recorded for no run, not yet stored; it is marked stored only here, by the write that names it.
+                if (!await MarkDrawnFileStoredAsync(conn, tx, workspaceId, draft.MediaId, MediaFileKinds.Image, null, ct))
+                {
+                    await tx.RollbackAsync(ct);
+                    return Conflict<IReadOnlyList<AgentRunDraft>>(
+                        $"The {draft.Platform} graphic is not one drawn for the daily posts and waiting for its draft. Nothing was written.");
+                }
+
+                saved.Add(row.ToModel());
             }
-
-            saved.Add(row.ToModel());
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            // A draft moved onto one of the day's places while the day was being saved.
+            logger.LogWarning("A day's daily drafts were refused by a unique index: {Constraint}.", ex.ConstraintName);
+            return Conflict<IReadOnlyList<AgentRunDraft>>(
+                $"A draft was moved onto {command.PlannedFor:yyyy-MM-dd} while its daily posts were being saved, so nothing was written. Write the day again.");
         }
 
         await tx.CommitAsync(ct);
@@ -259,53 +299,70 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         {
             foreach (var draft in command.Drafts)
             {
-                // One campaign draft for each place at each slot of a campaign (ux_agent_run_drafts_campaign_slot): a day written again
-                // replaces its drafts, which wait for approval again.
-                var row = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
+                var values = new
+                {
+                    workspaceId,
+                    draft.Platform,
+                    Title = draft.Title.Trim(),
+                    draft.BodyText,
+                    draft.MediaId,
+                    Graphic = JsonText(draft.Graphic),
+                    day = command.PlannedFor.ToDateTime(TimeOnly.MinValue),
+                    postKind = command.PostKind,
+                    campaign = command.Campaign.Trim(),
+                    draft.Variant,
+                    Callout = draft.Callout.Trim(),
+                    tool = command.Tool.Trim(),
+                    useCase = command.UseCase.Trim(),
+                    PlannedAt = draft.PlannedAt.UtcDateTime,
+                };
+
+                // The draft written for this campaign, day, place and variant, wherever it was moved (ux_agent_run_drafts_campaign_written,
+                // migration 0135): its words and graphic are replaced where it stands, its time kept, and it waits for approval again. A
+                // row with no written_for yet (written before 0135 reached every row) is this one when it stands on its slot.
+                var row = await conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition($"""
+                    UPDATE content_creator.agent_run_drafts
+                       SET title = @Title,
+                           body_text = @BodyText,
+                           media_id = @MediaId,
+                           graphic = @Graphic::jsonb,
+                           post_kind = @postKind,
+                           callout = @Callout,
+                           tool = @tool,
+                           use_case = @useCase,
+                           written_for = @day::date,
+                           review_state = '{DraftReviewStates.Waiting}',
+                           reviewed_at = NULL,
+                           publish_state = NULL,
+                           publish_at = NULL,
+                           post_id = NULL,
+                           publish_note = NULL,
+                           updated_at = now()
+                     WHERE id = (SELECT id
+                                   FROM content_creator.agent_run_drafts
+                                  WHERE workspace_id = @workspaceId
+                                    AND method = '{AgentRunDraftMethods.CampaignPost}'
+                                    AND campaign = @campaign
+                                    AND platform = @Platform
+                                    AND variant = @Variant
+                                    AND (written_for = @day::date
+                                         OR (written_for IS NULL AND planned_for = @day::date AND planned_at = @PlannedAt))
+                                  ORDER BY written_for IS NULL, id
+                                  LIMIT 1)
+                    RETURNING {Columns};
+                    """, values, tx, cancellationToken: ct));
+
+                // None yet: a new draft at its slot. A slot another draft of the campaign was moved onto refuses the day
+                // (ux_agent_run_drafts_campaign_slot), below.
+                row ??= await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
                     INSERT INTO content_creator.agent_run_drafts
                         (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, graphic, review_state, reviewed_at,
-                         planned_for, post_kind, campaign, variant, callout, tool, use_case, planned_at)
+                         planned_for, post_kind, campaign, variant, callout, tool, use_case, planned_at, written_for)
                     VALUES (@workspaceId, NULL, '{AgentRunDraftMethods.CampaignPost}', @Platform, '{PostTypes.Graphic}', @Title, @BodyText, @MediaId,
-                            @Graphic::jsonb, '{DraftReviewStates.Waiting}', NULL, @plannedFor::date, @postKind, @campaign, @Variant, @Callout,
-                            @tool, @useCase, @PlannedAt)
-                    ON CONFLICT (workspace_id, campaign, planned_at, platform) WHERE method = '{AgentRunDraftMethods.CampaignPost}'
-                    DO UPDATE SET title = EXCLUDED.title,
-                                  body_text = EXCLUDED.body_text,
-                                  media_id = EXCLUDED.media_id,
-                                  graphic = EXCLUDED.graphic,
-                                  planned_for = EXCLUDED.planned_for,
-                                  post_kind = EXCLUDED.post_kind,
-                                  variant = EXCLUDED.variant,
-                                  callout = EXCLUDED.callout,
-                                  tool = EXCLUDED.tool,
-                                  use_case = EXCLUDED.use_case,
-                                  review_state = EXCLUDED.review_state,
-                                  reviewed_at = NULL,
-                                  publish_state = NULL,
-                                  publish_at = NULL,
-                                  post_id = NULL,
-                                  publish_note = NULL,
-                                  updated_at = now()
+                            @Graphic::jsonb, '{DraftReviewStates.Waiting}', NULL, @day::date, @postKind, @campaign, @Variant, @Callout,
+                            @tool, @useCase, @PlannedAt, @day::date)
                     RETURNING {Columns};
-                    """,
-                    new
-                    {
-                        workspaceId,
-                        draft.Platform,
-                        Title = draft.Title.Trim(),
-                        draft.BodyText,
-                        draft.MediaId,
-                        Graphic = JsonText(draft.Graphic),
-                        plannedFor = command.PlannedFor.ToDateTime(TimeOnly.MinValue),
-                        postKind = command.PostKind,
-                        campaign = command.Campaign.Trim(),
-                        draft.Variant,
-                        Callout = draft.Callout.Trim(),
-                        tool = command.Tool.Trim(),
-                        useCase = command.UseCase.Trim(),
-                        PlannedAt = draft.PlannedAt.UtcDateTime,
-                    },
-                    tx, cancellationToken: ct));
+                    """, values, tx, cancellationToken: ct));
 
                 if (!await MarkDrawnFileStoredAsync(conn, tx, workspaceId, draft.MediaId, MediaFileKinds.Image, null, ct))
                 {
@@ -321,6 +378,13 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         {
             await tx.RollbackAsync(ct);
             return Invalid<IReadOnlyList<AgentRunDraft>>($"A campaign draft was refused by the database ({ex.ConstraintName}). Nothing was written.");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            await tx.RollbackAsync(ct);
+            logger.LogWarning("A campaign day was refused by a unique index: {Constraint}.", ex.ConstraintName);
+            return Conflict<IReadOnlyList<AgentRunDraft>>(
+                $"Another draft of campaign {command.Campaign.Trim()} stands at a slot of {command.PlannedFor:yyyy-MM-dd} for the same place, so the day's new draft could not go there. Move that draft, then write the day again. Nothing was written.");
         }
 
         await tx.CommitAsync(ct);
@@ -489,8 +553,10 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
     // ----- A draft moved on the Planner's calendar (Jeff, 10 Dec 2026: "can you make the calendar drag and drop") -----
 
     /// <summary>
-    /// The move, in one transaction with the draft and its post locked; the rules are <see cref="RescheduleLimits"/>'s, which GeekAPI's
-    /// tests hold. Nothing is written when any of them refuses.
+    /// The move, in one transaction with the draft and its post locked; the rules are <see cref="RescheduleLimits"/>'s
+    /// (<see cref="RescheduleLimits.Decide"/>), which GeekAPI's tests hold. Nothing is written when any of them refuses. A revived draft
+    /// comes back waiting for approval, never approved and never scheduled by the move, and a post of it that could still go out is deleted
+    /// in this same write.
     /// </summary>
     public async Task<Result<RescheduledDraft>> RescheduleAsync(Guid workspaceId, Guid draftId, RescheduleDraftCommand command, CancellationToken ct = default)
     {
@@ -510,6 +576,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             if (RescheduleLimits.DraftRefusal(draft) is { } refusal) return refusal.Code == StoreFailureCodes.InvalidRequest
                 ? Invalid<RescheduledDraft>(refusal.Words)
                 : Conflict<RescheduledDraft>(refusal.Words);
+            var now = Utc(await conn.ExecuteScalarAsync<DateTime>(new CommandDefinition("SELECT now();", null, tx, cancellationToken: ct)));
             if (!await conn.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT @at > now();", new { at }, tx, cancellationToken: ct)))
                 return Invalid<RescheduledDraft>("That time has passed. A draft is moved to a time still ahead.");
 
@@ -517,41 +584,66 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             // ux_agent_run_drafts_campaign_slot); the index stands behind it.
             if (await SlotTakenAsync(conn, tx, workspaceId, row, day, at, ct)) return Conflict<RescheduledDraft>(RescheduleLimits.SlotTaken(draft, day));
 
-            PostRepository.PostRow? moved = null;
-            if (draft.PublishState == DraftPublishStates.Scheduled && draft.PostId is { } postId)
+            // The post the draft names, locked: the sender claims a post by a compare-and-set on its state, so it waits for this write.
+            PostRepository.PostRow? post = null;
+            if (draft.PostId is { } postId)
             {
-                var post = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition(
+                post = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition(
                     $"SELECT {PostRepository.Columns} FROM geek_publishing.posts WHERE id = @postId AND workspace_id = @workspaceId FOR UPDATE;",
                     new { workspaceId, postId }, tx, cancellationToken: ct));
-                // A post that is gone (unscheduled in the Planner's list, or its account disconnected) leaves nothing to move: the draft
-                // waits at its new time and approving's pass schedules it again.
-                if (post is not null && post.DraftId == draftId)
-                {
-                    if (RescheduleLimits.PostRefusal(post.ToModel()) is { } cannot) return Conflict<RescheduledDraft>(cannot);
-                    if (post.AccountId is { } accountId && await AccessEndsBeforeAsync(conn, tx, workspaceId, accountId, at, ct) is { } ends)
-                        return Invalid<RescheduledDraft>(
-                            $"The account's access ends {ends:yyyy-MM-dd HH:mm} UTC and {post.Platform} gave no way to renew it, so its post cannot go out then. Choose a time before that, or connect the account again.");
-
-                    // Compare-and-set on the post's state: the sender takes a post only at the time it reads here, so a timer armed for
-                    // the old time takes nothing and the post goes out once, at the new one.
-                    moved = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition($"""
-                        UPDATE geek_publishing.posts
-                           SET scheduled_for = @at
-                         WHERE id = @postId
-                           AND workspace_id = @workspaceId
-                           AND status = 'scheduled'
-                           AND prepared_at IS NULL
-                        RETURNING {PostRepository.Columns};
-                        """, new { workspaceId, postId, at }, tx, cancellationToken: ct));
-                    if (moved is null) return Conflict<RescheduledDraft>("Its post changed while it was being moved, so nothing was moved. Try again.");
-                }
+                // A post that is gone (unscheduled in the Planner's list, or its account disconnected) leaves nothing to move.
+                if (post is not null && post.DraftId != draftId) post = null;
             }
 
-            var (state, publishAt, newPostId, note) = RescheduleLimits.PublishingAfterMove(draft, command.PlannedAt, moved?.Id, command.MovedPostNote);
+            var decision = RescheduleLimits.Decide(draft, post?.ToModel(), now);
+            if (decision.Refusal is { } words) return decision.Code == StoreFailureCodes.InvalidRequest
+                ? Invalid<RescheduledDraft>(words)
+                : Conflict<RescheduledDraft>(words);
+
+            PostRepository.PostRow? moved = null;
+            Guid? removed = null;
+            if (decision.PostStep == MovePostStep.Move && post is not null)
+            {
+                if (post.AccountId is { } accountId && await AccessEndsBeforeAsync(conn, tx, workspaceId, accountId, at, ct) is { } ends)
+                    return Invalid<RescheduledDraft>(
+                        $"The account's access ends {ends:yyyy-MM-dd HH:mm} UTC and {post.Platform} gave no way to renew it, so its post cannot go out then. Choose a time before that, or connect the account again.");
+
+                // Compare-and-set on the post's state: the sender takes a post only at the time it reads here, so a timer armed for
+                // the old time takes nothing and the post goes out once, at the new one.
+                moved = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition($"""
+                    UPDATE geek_publishing.posts
+                       SET scheduled_for = @at
+                     WHERE id = @Id
+                       AND workspace_id = @workspaceId
+                       AND status = 'scheduled'
+                       AND prepared_at IS NULL
+                    RETURNING {PostRepository.Columns};
+                    """, new { workspaceId, post.Id, at }, tx, cancellationToken: ct));
+                if (moved is null) return Conflict<RescheduledDraft>("Its post changed while it was being moved, so nothing was moved. Try again.");
+            }
+            else if (decision.PostStep == MovePostStep.Delete && post is not null)
+            {
+                // The draft is revived, so the post it named never goes out: deleted as the Planner's list unschedules a post, by a
+                // compare-and-set on the state it was read in. A post the sender took a moment ago is not deleted, and nothing is moved.
+                removed = await conn.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition("""
+                    DELETE FROM geek_publishing.posts
+                     WHERE id = @Id
+                       AND workspace_id = @workspaceId
+                       AND status = @PostStatus
+                    RETURNING id;
+                    """, new { workspaceId, post.Id, decision.PostStatus }, tx, cancellationToken: ct));
+                if (removed is null) return Conflict<RescheduledDraft>("Its post changed while the draft was being moved, so nothing was moved. Try again.");
+            }
+
+            var (review, state, publishAt, newPostId, note) = decision.Revives
+                ? RescheduleLimits.Revived()
+                : WithReview(draft.ReviewState, RescheduleLimits.PublishingAfterMove(draft, command.PlannedAt, moved?.Id, command.MovedPostNote));
             var after = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
                 UPDATE content_creator.agent_run_drafts
                    SET planned_for = @plannedFor::date,
                        planned_at = @at,
+                       review_state = @review,
+                       reviewed_at = CASE WHEN @revives THEN NULL ELSE reviewed_at END,
                        publish_state = @state,
                        publish_at = @publishAt,
                        post_id = @newPostId,
@@ -567,13 +659,15 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                     draftId,
                     plannedFor = day.ToDateTime(TimeOnly.MinValue),
                     at,
+                    review,
+                    revives = decision.Revives,
                     state,
                     publishAt = publishAt?.UtcDateTime,
                     newPostId,
                     note,
                 }, tx, cancellationToken: ct));
             await tx.CommitAsync(ct);
-            return Result<RescheduledDraft>.Success(new RescheduledDraft(after.ToModel(), moved?.ToModel()));
+            return Result<RescheduledDraft>.Success(new RescheduledDraft(after.ToModel(), moved?.ToModel(), removed));
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
         {
@@ -583,6 +677,107 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         {
             logger.LogWarning("A draft move was refused by a check: constraint {Constraint}.", ex.ConstraintName);
             return Invalid<RescheduledDraft>("The move was refused by the database. Nothing was moved.");
+        }
+    }
+
+    private static (string Review, string? State, DateTimeOffset? PublishAt, Guid? PostId, string? Note) WithReview(
+        string review, (string? State, DateTimeOffset? PublishAt, Guid? PostId, string? Note) publishing) =>
+        (review, publishing.State, publishing.PublishAt, publishing.PostId, publishing.Note);
+
+    // ----- A draft's words edited in the Planner (Jeff, 10 Dec 2026: "Can we change the Calendar to allow edits") -----
+
+    /// <summary>
+    /// The edit, in one transaction with the draft and its post locked; the rules are <see cref="EditLimits"/>'s, which GeekAPI's tests
+    /// hold. The draft keeps its time, its day, its review and its publishing; a post still scheduled from it takes the same words and
+    /// graphic in the same write, by a compare-and-set on its state, so it goes out as edited. Nothing is written when any rule refuses.
+    /// </summary>
+    public async Task<Result<EditedDraft>> EditAsync(Guid workspaceId, Guid draftId, EditDraftCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || draftId == Guid.Empty) return Invalid<EditedDraft>("A workspace and a draft are required.");
+        if (EditLimits.Problem(command) is { } problem) return Invalid<EditedDraft>(problem);
+
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        try
+        {
+            // Locked first, as a move locks it: approving's pass and a move wait for the edit, or the edit waits for them.
+            var row = await ReadAsync(conn, tx, workspaceId, draftId, lockRow: true, ct);
+            if (row is null) return NotFound<EditedDraft>("No draft of yours has that id.");
+            var draft = row.ToModel();
+            if (draft.UpdatedAt != command.ExpectedUpdatedAt)
+                return Conflict<EditedDraft>("The draft changed while it was being edited, so nothing was changed. Open it again and make the edit again.");
+            if (EditLimits.DraftRefusal(draft) is { } refusal) return refusal.Code == StoreFailureCodes.InvalidRequest
+                ? Invalid<EditedDraft>(refusal.Words)
+                : Conflict<EditedDraft>(refusal.Words);
+            if ((command.Callout is not null) != (draft.Method == AgentRunDraftMethods.CampaignPost))
+                return Invalid<EditedDraft>("A campaign draft is edited with its callout, and only a campaign draft has one.");
+
+            PostRepository.PostRow? edited = null;
+            if (draft.PostId is { } postId)
+            {
+                var post = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition(
+                    $"SELECT {PostRepository.Columns} FROM geek_publishing.posts WHERE id = @postId AND workspace_id = @workspaceId FOR UPDATE;",
+                    new { workspaceId, postId }, tx, cancellationToken: ct));
+                // A post that is gone leaves the draft alone to change; one that ended without being sent is left as it is.
+                if (post is not null && post.DraftId == draftId)
+                {
+                    if (EditLimits.PostRefusal(post.ToModel()) is { } cannot) return Conflict<EditedDraft>(cannot);
+                    if (post.Status == PostStatuses.Scheduled)
+                    {
+                        // Compare-and-set on the post's state: the sender reads a post's words and file when it takes it, so a post still
+                        // scheduled here goes out with the new ones; one taken a moment ago is not changed, and nothing is.
+                        edited = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition($"""
+                            UPDATE geek_publishing.posts
+                               SET title = @Title,
+                                   body_text = @BodyText,
+                                   media_id = COALESCE(@MediaId::uuid, media_id),
+                                   updated_at = now()
+                             WHERE id = @postId
+                               AND workspace_id = @workspaceId
+                               AND status = 'scheduled'
+                               AND prepared_at IS NULL
+                            RETURNING {PostRepository.Columns};
+                            """, new { workspaceId, postId, Title = command.Title!.Trim(), command.BodyText, command.MediaId }, tx, cancellationToken: ct));
+                        if (edited is null)
+                            return Conflict<EditedDraft>("Its post changed while the draft was being edited, so nothing was changed. Try again.");
+                    }
+                }
+            }
+
+            var after = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
+                UPDATE content_creator.agent_run_drafts
+                   SET title = @Title,
+                       body_text = @BodyText,
+                       callout = COALESCE(@Callout, callout),
+                       media_id = COALESCE(@MediaId::uuid, media_id),
+                       graphic = COALESCE(@Graphic::jsonb, graphic),
+                       updated_at = now()
+                 WHERE id = @draftId
+                   AND workspace_id = @workspaceId
+                RETURNING {Columns};
+                """,
+                new
+                {
+                    workspaceId,
+                    draftId,
+                    Title = command.Title!.Trim(),
+                    command.BodyText,
+                    Callout = command.Callout?.Trim(),
+                    command.MediaId,
+                    Graphic = JsonText(command.Graphic),
+                }, tx, cancellationToken: ct));
+
+            // A graphic drawn again was recorded for no run, not yet stored; it is marked stored only here, by the write that names it.
+            if (command.MediaId is { } mediaId && !await MarkDrawnFileStoredAsync(conn, tx, workspaceId, mediaId, MediaFileKinds.Image, null, ct))
+                return Conflict<EditedDraft>("The new graphic is not one drawn for this draft and waiting for it. Nothing was changed.");
+
+            await tx.CommitAsync(ct);
+            return Result<EditedDraft>.Success(new EditedDraft(after.ToModel(), edited?.ToModel()));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            logger.LogWarning("A draft edit was refused by a check: constraint {Constraint}.", ex.ConstraintName);
+            return Invalid<EditedDraft>("The edit was refused by the database. Nothing was changed.");
         }
     }
 
@@ -737,10 +932,13 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public DateTime? PublishAt { get; init; }
         public Guid? PostId { get; init; }
         public string? PublishNote { get; init; }
+        /// <summary>A date column, which Npgsql reads as a DateOnly.</summary>
+        public DateOnly? WrittenFor { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
             Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId, ReviewState, Utc(ReviewedAt),
-            PlannedFor, PostKind, Campaign, Variant, Callout, Tool, UseCase, Utc(PlannedAt), PublishState, Utc(PublishAt), PostId, PublishNote);
+            PlannedFor, PostKind, Campaign, Variant, Callout, Tool, UseCase, Utc(PlannedAt), PublishState, Utc(PublishAt), PostId, PublishNote,
+            WrittenFor);
     }
 }

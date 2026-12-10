@@ -10,9 +10,11 @@ namespace GeekApplication.Interfaces.ContentCreator.MultiAgent;
 public interface IDailyDraftStore
 {
     /// <summary>
-    /// Saves one day's daily drafts in one transaction: each is inserted, or replaces the draft already saved for that day and place,
-    /// and waits for approval. Each graphic must be one GeekAPI drew and recorded not yet stored; it is marked stored in the same write,
-    /// and a graphic that is not is a conflict with nothing written.
+    /// Saves one day's daily drafts in one transaction: each replaces the draft already written for that day and place wherever it was
+    /// moved (its time kept), or is inserted on that day, and waits for approval. A place of that day held by a draft written for another
+    /// day and moved there is left to it: nothing is saved for it, and its draft is not among those answered. Each graphic saved must be
+    /// one GeekAPI drew and recorded not yet stored; it is marked stored in the same write, and a graphic that is not is a conflict with
+    /// nothing written.
     /// </summary>
     Task<Result<IReadOnlyList<AgentRunDraft>>> SaveDailyAsync(Guid workspaceId, SaveDailyDraftsCommand command, CancellationToken ct = default);
 
@@ -29,8 +31,10 @@ public interface IDailyDraftStore
     Task<Result<AgentRunDraft>> UpdateCaptionAsync(Guid workspaceId, Guid draftId, DailyCaptionCommand command, CancellationToken ct = default);
 
     /// <summary>
-    /// Saves one day of a test campaign in one transaction (migration 0131): each draft is inserted, or replaces the draft already saved
-    /// for its campaign, slot and place, and waits for approval. Each graphic is marked stored in the same write, as a daily draft's is.
+    /// Saves one day of a test campaign in one transaction (migration 0131): each draft replaces the draft already written for its
+    /// campaign, day, place and variant wherever it was moved (its time kept; migration 0135), or is inserted at its slot, and waits for
+    /// approval. A slot another draft of the campaign was moved onto is a conflict with nothing written. Each graphic is marked stored in
+    /// the same write, as a daily draft's is.
     /// </summary>
     Task<Result<IReadOnlyList<AgentRunDraft>>> SaveCampaignAsync(Guid workspaceId, SaveCampaignDraftsCommand command, CancellationToken ct = default);
 
@@ -41,14 +45,25 @@ public interface IDailyDraftStore
     Task<Result<IReadOnlyList<AgentRunDraft>>> ApproveRangeAsync(Guid workspaceId, ApproveDraftsCommand command, CancellationToken ct = default);
 
     /// <summary>
-    /// Moves a daily or campaign draft to another time, in one transaction with the draft locked (the Planner's calendar): its day and its
-    /// instant change. Refused, with nothing written, for a draft being rewritten or stopped, one being scheduled, one missed, one whose
-    /// post is being sent, was sent or failed, a time that has passed, and a slot the draft's own unique key says is another draft's (a
-    /// daily draft: its place on that day; a campaign draft: its campaign, place and instant). A scheduled draft's post is moved to the
-    /// same instant in the same write, so it is never left at its old time; one whose post is gone, and an approved one waiting or refused,
-    /// comes back waiting for its account at the new time, to be scheduled again by approving's own pass.
+    /// Moves a daily or campaign draft to another time, in one transaction with the draft and its post locked (the Planner's calendar):
+    /// its day and its instant change, never the day it was written for. What happens to its review and its post is
+    /// <see cref="RescheduleLimits.Decide"/>'s: a scheduled draft's post is moved to the same instant in the same write, so it is never left
+    /// at its old time; a draft that never published and cannot where it stands (stopped, missed, refused, or its time passed) is revived,
+    /// waiting for approval again, and a post of it that is still scheduled for a passed time, or ended unsent, is deleted in the same
+    /// write. Refused, with nothing written, for a draft being rewritten or being scheduled, one whose post is being sent, was sent or
+    /// failed in a way whose cause must be fixed, a time that has passed, and a slot the draft's own unique key says is another draft's (a
+    /// daily draft: its place on that day; a campaign draft: its campaign, place and instant).
     /// </summary>
     Task<Result<RescheduledDraft>> RescheduleAsync(Guid workspaceId, Guid draftId, RescheduleDraftCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Changes a daily or campaign draft's words, and its graphic when GeekAPI drew it again, in one transaction with the draft and its
+    /// post locked (<see cref="EditLimits"/>). Its time, its day, its review and its approval are kept. When it is scheduled, its post takes
+    /// the same words and graphic in the same write, by a compare-and-set on the post's state, so it goes out as edited. Refused, with
+    /// nothing written, for a draft changed since GeekAPI read it, one <see cref="EditLimits.DraftRefusal"/> refuses, and one whose post is
+    /// being sent, was sent, failed or was prepared at its network. A new graphic is marked stored in the same write.
+    /// </summary>
+    Task<Result<EditedDraft>> EditAsync(Guid workspaceId, Guid draftId, EditDraftCommand command, CancellationToken ct = default);
 }
 
 /// <summary>

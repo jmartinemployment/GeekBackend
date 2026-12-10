@@ -101,7 +101,13 @@ public sealed partial class DailyPostDays(
 
         var saved = await dailyDrafts.SaveDailyAsync(plan.WorkspaceId, new SaveDailyDraftsCommand(day, kind, drafted), ct).ConfigureAwait(false);
         if (!saved.IsSuccess) throw new DailyPostRefusal($"The day's drafts could not be saved: {saved.Error}");
-        staged.Clear(); // Saved: the graphics are the drafts' now, and are kept.
+        // Saved: the graphics are the drafts' now, and are kept. A place a draft written for another day was moved onto is left to that
+        // draft and saved nothing, so its graphic, drawn for nothing, is taken back.
+        var kept = saved.Value!.Select(d => d.MediaId).ToHashSet();
+        var unused = staged.Where(mediaId => !kept.Contains(mediaId)).ToList();
+        staged.Clear();
+        foreach (var mediaId in unused) await graphics.AbandonAsync(plan.WorkspaceId, mediaId).ConfigureAwait(false);
+        foreach (var place in drafted.Where(d => !kept.Contains(d.MediaId))) LogPlaceKept(plan.Id, day, place.Platform);
         return saved.Value!;
     }
 
@@ -141,7 +147,8 @@ public sealed partial class DailyPostDays(
             return Result<IReadOnlyList<(AgentRunDraft, AgentRunDraft)>>.Failure("The plan is writing a day; draw its graphics again once it ends.", StoreFailureCodes.Conflict);
         var listed = await drafts.ListAsync(plan.WorkspaceId, StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
         if (!listed.IsSuccess) return Result<IReadOnlyList<(AgentRunDraft, AgentRunDraft)>>.Failure($"The drafts could not be read: {listed.Error}", listed.ErrorCode!);
-        var day_drafts = listed.Value!.Where(d => d.Method == AgentRunDraftMethods.DailyPost && d.PlannedFor == day).ToList();
+        // The drafts written for the day, wherever they were moved (migration 0135); each keeps its time.
+        var day_drafts = listed.Value!.Where(d => d.Method == AgentRunDraftMethods.DailyPost && (d.WrittenFor ?? d.PlannedFor) == day).ToList();
         if (day_drafts.Count == 0) return Result<IReadOnlyList<(AgentRunDraft, AgentRunDraft)>>.Failure($"No daily draft is planned for {day:yyyy-MM-dd}.", StoreFailureCodes.NotFound);
         var kind = day_drafts[0].PostKind ?? DailyPostKinds.On(day);
 
@@ -182,6 +189,9 @@ public sealed partial class DailyPostDays(
         var finished = await plans.FinishDayAsync(plan.Id, new FinishDailyPostDayCommand(day, state, error), CancellationToken.None).ConfigureAwait(false);
         if (!finished.IsSuccess) LogNotFinished(plan.Id, day, state, finished.Error);
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Daily plan {PlanId}: {Day}'s {Place} post was not saved: a draft written for another day was moved onto that place, and keeps it.")]
+    private partial void LogPlaceKept(Guid planId, DateOnly day, string place);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Daily plan {PlanId}: {Day} was not started: {Reason}")]
     private partial void LogNotStarted(Guid planId, DateOnly day, string? reason);

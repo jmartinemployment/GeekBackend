@@ -11,13 +11,17 @@ namespace GeekAPI.Services.ContentCreator.DailyPosts;
 
 /// <summary>
 /// A daily or campaign draft moved to another time on the Planner's calendar (Jeff, 10 Dec 2026: "can you make the calendar drag and
-/// drop"). GeekRepository moves the draft, and its post when it is scheduled, in one write with both locked
-/// (<see cref="IDailyDraftStore.RescheduleAsync"/>): the post keeps its id, its account and its copy, and only its time changes. The
-/// sender takes a post only at the time it reads (<see cref="PostSendWork"/>), so a timer armed for the old time takes nothing, and the
-/// post goes out once, at the new time. Then here: the post's timers are armed for its new time and it is announced, the draft is
-/// announced, and an approved draft that is not scheduled (waiting for its account, refused, or its post gone) is scheduled again for its
-/// new time by approving's own pass (<see cref="ApprovedDrafts"/>), which can never make a second post (one post under way per draft and
-/// account).
+/// drop", then "Can we change the Calendar to allow edits and drag and drop scheduling?" and "Can we enable Drag and Drop of prior day or
+/// expired jobs."). Any whole minute ahead; a campaign draft to any time no other draft of its campaign holds for its place, a daily draft
+/// to any day whose place it does not find taken. GeekRepository moves the draft, and its post when it is scheduled, in one write with both
+/// locked (<see cref="IDailyDraftStore.RescheduleAsync"/>, by <see cref="RescheduleLimits.Decide"/>): the post keeps its id, its account
+/// and its copy, and only its time changes. The sender takes a post only at the time it reads (<see cref="PostSendWork"/>), so a timer
+/// armed for the old time takes nothing, and the post goes out once, at the new time. A draft that never published and cannot where it
+/// stands (stopped, missed, refused, or its time passed) is revived: it comes back waiting for approval at its new time, never approved or
+/// scheduled by the move, and a post of it that could still go out is deleted in the same write, so nothing posts twice. Then here: a
+/// moved post's timers are armed for its new time and it is announced, a deleted one is forgotten and announced gone, the draft is
+/// announced, and an approved draft that is not scheduled (waiting for its account, or its post gone) is scheduled again for its new time
+/// by approving's own pass (<see cref="ApprovedDrafts"/>), which can never make a second post (one post under way per draft and account).
 /// </summary>
 public sealed partial class MovedDrafts(
     IAgentRunDraftStore drafts,
@@ -39,6 +43,7 @@ public sealed partial class MovedDrafts(
         if (plannedAt - clock.GetUtcNow() < ApprovedDrafts.MinLead)
             return Refused($"{ApprovedDrafts.Words(plannedAt)} has passed or is less than a minute away. A draft is moved to a time still ahead.",
                 StoreFailureCodes.InvalidRequest);
+        if (RescheduleLimits.MinuteProblem(plannedAt) is { } minute) return Refused(minute, StoreFailureCodes.InvalidRequest);
 
         var read = await drafts.GetAsync(workspaceId, draftId, ct).ConfigureAwait(false);
         if (!read.IsSuccess) return Refused(read.Error, read.ErrorCode);
@@ -49,8 +54,8 @@ public sealed partial class MovedDrafts(
 
         var day = RescheduleLimits.DayOf(plannedAt);
         if (draft.Method == AgentRunDraftMethods.DailyPost && draft.PlannedFor != day
-            && await WrittenOverAsync(workspaceId, draft, day, ct).ConfigureAwait(false) is { } over)
-            return Refused(over, StoreFailureCodes.Conflict);
+            && await BeingWrittenAsync(workspaceId, day, ct).ConfigureAwait(false) is { } writing)
+            return Refused(writing, StoreFailureCodes.Conflict);
 
         var note = await MovedPostNoteAsync(workspaceId, draft, plannedAt, ct).ConfigureAwait(false);
         var moved = await daily.RescheduleAsync(workspaceId, draftId, new RescheduleDraftCommand(plannedAt, day, note), ct).ConfigureAwait(false);
@@ -64,29 +69,37 @@ public sealed partial class MovedDrafts(
             await postNotifier.PostUpdatedAsync(workspaceId, post.Id, post.Status, CancellationToken.None).ConfigureAwait(false);
         }
 
-        await notifier.DraftUpdatedAsync(workspaceId, draftId, CancellationToken.None).ConfigureAwait(false);
-        LogMoved(draftId, draft.Platform, draft.PlannedAt, plannedAt, moved.Value.MovedPost?.Id);
+        if (moved.Value.RemovedPostId is { } removed)
+        {
+            // The revived draft's post was deleted with the move: its timers are dropped here, and another instance's find it gone.
+            publishing.Forget(removed);
+            await postNotifier.PostRemovedAsync(workspaceId, removed, CancellationToken.None).ConfigureAwait(false);
+        }
 
+        await notifier.DraftUpdatedAsync(workspaceId, draftId, CancellationToken.None).ConfigureAwait(false);
+        var revived = after.ReviewState == DraftReviewStates.Waiting && draft.ReviewState != DraftReviewStates.Waiting;
+        LogMoved(draftId, draft.Platform, draft.PlannedAt, plannedAt, moved.Value.MovedPost?.Id, revived, moved.Value.RemovedPostId);
+
+        // Only a draft Jeff approved and that is still approved: a revived draft waits for his approval and is never scheduled here.
         if (after.ReviewState == DraftReviewStates.Approved && after.PublishState == DraftPublishStates.WaitingAccount)
             after = (await approvedDrafts.ScheduleAsync(workspaceId, [after], ct).ConfigureAwait(false))[0];
         return Result<AgentRunDraft>.Success(after);
     }
 
     /// <summary>
-    /// Why a daily draft is not moved to another <paramref name="day"/>: a daily plan that is on still writes that day, or is writing it
-    /// now, and writing a day replaces its daily post for each place, so the draft moved there would be written over. Null when no plan
-    /// will write it. A plan that cannot be read refuses the move: whether the day is still to be written is then not known.
+    /// Why a daily draft is not moved to another <paramref name="day"/> now: a daily plan is writing that day at this moment, and its save
+    /// would meet the draft half way. A day the plan has still to write is no reason: its writing leaves a place a moved draft holds to it
+    /// (<see cref="IDailyDraftStore.SaveDailyAsync"/>). Null when no plan is writing it. A plan that cannot be read refuses the move:
+    /// whether the day is being written is then not known.
     /// </summary>
-    internal async Task<string?> WrittenOverAsync(Guid workspaceId, AgentRunDraft draft, DateOnly day, CancellationToken ct)
+    internal async Task<string?> BeingWrittenAsync(Guid workspaceId, DateOnly day, CancellationToken ct)
     {
         var listed = await plans.ListAsync(workspaceId, ct).ConfigureAwait(false);
         var date = Day(day);
         if (!listed.IsSuccess)
-            return $"The daily plan could not be read ({listed.Error}), so whether {date} is still to be written is not known, and the draft was not moved there.";
-        var writes = listed.Value!.Any(p => p.Enabled
-            && (p.LastDay is not { } last || day > last || (day == last && p.LastState == DailyPostPlanStates.Running)));
-        return writes
-            ? $"{date}'s daily posts are not written yet, and writing that day replaces its {DailyPostWriter.PlaceWords(draft.Platform)} daily post, so this one was not moved there. Move it to another time on {(draft.PlannedFor is { } own ? Day(own) : "its own day")}."
+            return $"The daily plan could not be read ({listed.Error}), so whether {date} is being written right now is not known, and the draft was not moved there.";
+        return listed.Value!.Any(p => p.LastState == DailyPostPlanStates.Running && p.LastDay == day)
+            ? $"{date}'s daily posts are being written right now, so this one was not moved there. Move it again once they are written."
             : null;
     }
 
@@ -113,6 +126,7 @@ public sealed partial class MovedDrafts(
         string.IsNullOrWhiteSpace(error) ? "The draft could not be moved, and nothing said why." : error,
         code ?? StoreFailureCodes.StoreUnavailable);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Draft {DraftId} ({Platform}) moved from {From} to {To}; post moved with it: {PostId}.")]
-    private partial void LogMoved(Guid draftId, string platform, DateTimeOffset? from, DateTimeOffset to, Guid? postId);
+    [LoggerMessage(Level = LogLevel.Information,
+        Message = "Draft {DraftId} ({Platform}) moved from {From} to {To}; post moved with it: {PostId}; revived to waiting: {Revived}; post deleted: {RemovedPostId}.")]
+    private partial void LogMoved(Guid draftId, string platform, DateTimeOffset? from, DateTimeOffset to, Guid? postId, bool revived, Guid? removedPostId);
 }

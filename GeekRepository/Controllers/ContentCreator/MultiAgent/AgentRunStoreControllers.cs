@@ -166,6 +166,14 @@ public sealed class AgentRunDraftsStoreController(IAgentRunDraftStore drafts, ID
         return command is null ? Missing(this, "A time to move the draft to") : ToAction(this, await daily.RescheduleAsync(workspaceId, draftId, command, ct));
     }
 
+    /// <summary>A daily or campaign draft's words (and graphic, when GeekAPI drew it again) edited in the Planner, its scheduled post with it in one write.</summary>
+    [HttpPost("{draftId:guid}/edit")]
+    public async Task<IActionResult> Edit(Guid draftId, [FromBody] EditDraftCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "The edit") : ToAction(this, await daily.EditAsync(workspaceId, draftId, command, ct));
+    }
+
     /// <summary>A waiting daily draft's caption, changed alone.</summary>
     [HttpPost("{draftId:guid}/daily-caption")]
     public async Task<IActionResult> DailyCaption(Guid draftId, [FromBody] DailyCaptionCommand? command, CancellationToken ct)

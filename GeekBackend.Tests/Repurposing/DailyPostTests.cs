@@ -234,7 +234,17 @@ public sealed class DailyPostTests
             Regex.Replace(Script, @"\s+", " "), StringComparison.Ordinal);
         var repository = File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository",
             "Repositories", "ContentCreator", "MultiAgent", "AgentRunDraftRepository.cs")));
-        Assert.Contains("ON CONFLICT (workspace_id, planned_for, platform) WHERE method = '{AgentRunDraftMethods.DailyPost}'", repository, StringComparison.Ordinal);
+        // Since 0135 a day written again replaces the drafts written for it, wherever they were moved, and never a draft moved onto it:
+        // found by written_for, a place a moved draft holds left to it, and a new one inserted on the day with both days set.
+        var save = Regex.Match(repository, @"public async Task<Result<IReadOnlyList<AgentRunDraft>>> SaveDailyAsync.*?\n    \}\n", RegexOptions.Singleline).Value;
+        Assert.Contains("AND (written_for = @day::date OR (written_for IS NULL AND planned_for = @day::date))", save, StringComparison.Ordinal);
+        Assert.Contains("AND planned_for = @day::date;", save, StringComparison.Ordinal);
+        Assert.Contains("continue;", save, StringComparison.Ordinal);
+        Assert.Contains("planned_for, post_kind, written_for)", save, StringComparison.Ordinal);
+        Assert.DoesNotContain("ON CONFLICT", save, StringComparison.Ordinal);
+        var update = Regex.Match(save, @"UPDATE content_creator\.agent_run_drafts(.*?)WHERE id =", RegexOptions.Singleline).Groups[1].Value;
+        Assert.DoesNotContain("planned_for", update, StringComparison.Ordinal);
+        Assert.DoesNotContain("planned_at", update, StringComparison.Ordinal);
         Assert.Contains("CREATE UNIQUE INDEX IF NOT EXISTS ux_daily_post_plans_one_enabled", Script, StringComparison.Ordinal);
     }
 

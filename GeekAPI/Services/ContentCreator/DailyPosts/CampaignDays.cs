@@ -186,7 +186,8 @@ public sealed partial class CampaignDays(
         if (RedrawProblem(request) is { } asked) throw new DailyPostRefusal(asked);
         var listed = await draftStore.ListAsync(workspace.Id, GeekApplication.Models.Workspaces.StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
         if (!listed.IsSuccess) throw new DailyPostRefusal($"The drafts could not be read: {listed.Error}");
-        var chosen = listed.Value!.Where(d => d.Method == AgentRunDraftMethods.CampaignPost && d.Campaign == campaign && d.PlannedFor == day
+        // The drafts written for the day, wherever they were moved (migration 0135): each is drawn again where it stands, its time kept.
+        var chosen = listed.Value!.Where(d => d.Method == AgentRunDraftMethods.CampaignPost && d.Campaign == campaign && d.WrittenFor == day
                 && (request.Place is null || d.Platform == request.Place))
             .OrderBy(d => d.Platform, StringComparer.Ordinal).ThenBy(d => d.Variant, StringComparer.Ordinal).ToList();
         if (chosen.Count == 0)
@@ -217,6 +218,7 @@ public sealed partial class CampaignDays(
             ? read.Value!.Select(p => p.MascotMediaId).FirstOrDefault(m => m is not null)
             : null;
         var art = await graphics.ArtAsync(workspace.Id, mascot, ct).ConfigureAwait(false);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(TimeZone);
         var staged = new List<Guid>();
         try
         {
@@ -236,8 +238,10 @@ public sealed partial class CampaignDays(
                 graphic["logo"] = art.LogoName;
                 graphic["mascot"] = art.MascotName;
                 graphic["address"] = DailyPostGraphics.AddressOf(post);
-                redrawn.Add(new NewCampaignDraft(draft.Platform, draft.Variant!, callout, draft.PlannedAt!.Value, post.Headline, post.Caption,
-                    mediaId, JsonSerializer.SerializeToElement(graphic, Web)));
+                // Saved onto the draft written for this day, place and variant, which keeps the time it stands at; the variant's slot is
+                // only where a draft not found would go.
+                redrawn.Add(new NewCampaignDraft(draft.Platform, draft.Variant!, callout, CampaignVariants.PlannedAt(day, draft.Variant!, zone), post.Headline,
+                    post.Caption, mediaId, JsonSerializer.SerializeToElement(graphic, Web)));
             }
 
             var saved = await drafts.SaveCampaignAsync(workspace.Id, new SaveCampaignDraftsCommand(campaign, day, kind, tool, useCase, redrawn), ct)

@@ -21,6 +21,9 @@ public static class DailyPostRegistration
         services.AddScoped<ApprovedDrafts>();
         // A draft dragged to another time on the Planner's calendar (10 Dec 2026): its post moves with it, or approving's pass schedules it again.
         services.AddScoped<MovedDrafts>();
+        // A draft's words edited in the Planner (10 Dec 2026): checked by its writer's rules, its graphic drawn again by the same renderer.
+        services.AddScoped<IDraftGraphics, DraftGraphics>();
+        services.AddScoped<EditedDrafts>();
         services.AddSingleton<ApprovedDraftWork>();
         services.AddSingleton<GeekAPI.Services.Scheduling.IScheduledWork>(sp => sp.GetRequiredService<ApprovedDraftWork>());
         services.AddScoped<GeekAPI.Services.Publishing.Metrics.PostMetricsPull>();
