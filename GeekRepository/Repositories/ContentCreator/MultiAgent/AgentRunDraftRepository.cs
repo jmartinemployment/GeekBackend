@@ -5,6 +5,7 @@ using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using GeekRepository.Infrastructure;
+using GeekRepository.Repositories.Publishing;
 using Npgsql;
 
 using static GeekRepository.Repositories.Workspaces.StoreDb;
@@ -483,6 +484,147 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         return Conflict<AgentRunDraft>(current.Method != AgentRunDraftMethods.DailyPost
             ? "Only a daily post's caption is changed this way."
             : "Only a caption waiting for approval is changed this way.");
+    }
+
+    // ----- A draft moved on the Planner's calendar (Jeff, 10 Dec 2026: "can you make the calendar drag and drop") -----
+
+    /// <summary>
+    /// The move, in one transaction with the draft and its post locked; the rules are <see cref="RescheduleLimits"/>'s, which GeekAPI's
+    /// tests hold. Nothing is written when any of them refuses.
+    /// </summary>
+    public async Task<Result<RescheduledDraft>> RescheduleAsync(Guid workspaceId, Guid draftId, RescheduleDraftCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || draftId == Guid.Empty) return Invalid<RescheduledDraft>("A workspace and a draft are required.");
+        if (RescheduleLimits.Problem(command) is { } problem) return Invalid<RescheduledDraft>(problem);
+        var at = command.PlannedAt.UtcDateTime;
+        var day = command.PlannedFor;
+
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        try
+        {
+            // Locked first: approving's pass takes a draft by a compare-and-set on this row, so it waits for the move or the move waits for it.
+            var row = await ReadAsync(conn, tx, workspaceId, draftId, lockRow: true, ct);
+            if (row is null) return NotFound<RescheduledDraft>("No draft of yours has that id.");
+            var draft = row.ToModel();
+            if (RescheduleLimits.DraftRefusal(draft) is { } refusal) return refusal.Code == StoreFailureCodes.InvalidRequest
+                ? Invalid<RescheduledDraft>(refusal.Words)
+                : Conflict<RescheduledDraft>(refusal.Words);
+            if (!await conn.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT @at > now();", new { at }, tx, cancellationToken: ct)))
+                return Invalid<RescheduledDraft>("That time has passed. A draft is moved to a time still ahead.");
+
+            // The draft's own unique key, asked first so the refusal says whose slot it is (ux_agent_run_drafts_daily_place,
+            // ux_agent_run_drafts_campaign_slot); the index stands behind it.
+            if (await SlotTakenAsync(conn, tx, workspaceId, row, day, at, ct)) return Conflict<RescheduledDraft>(RescheduleLimits.SlotTaken(draft, day));
+
+            PostRepository.PostRow? moved = null;
+            if (draft.PublishState == DraftPublishStates.Scheduled && draft.PostId is { } postId)
+            {
+                var post = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition(
+                    $"SELECT {PostRepository.Columns} FROM geek_publishing.posts WHERE id = @postId AND workspace_id = @workspaceId FOR UPDATE;",
+                    new { workspaceId, postId }, tx, cancellationToken: ct));
+                // A post that is gone (unscheduled in the Planner's list, or its account disconnected) leaves nothing to move: the draft
+                // waits at its new time and approving's pass schedules it again.
+                if (post is not null && post.DraftId == draftId)
+                {
+                    if (RescheduleLimits.PostRefusal(post.ToModel()) is { } cannot) return Conflict<RescheduledDraft>(cannot);
+                    if (post.AccountId is { } accountId && await AccessEndsBeforeAsync(conn, tx, workspaceId, accountId, at, ct) is { } ends)
+                        return Invalid<RescheduledDraft>(
+                            $"The account's access ends {ends:yyyy-MM-dd HH:mm} UTC and {post.Platform} gave no way to renew it, so its post cannot go out then. Choose a time before that, or connect the account again.");
+
+                    // Compare-and-set on the post's state: the sender takes a post only at the time it reads here, so a timer armed for
+                    // the old time takes nothing and the post goes out once, at the new one.
+                    moved = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition($"""
+                        UPDATE geek_publishing.posts
+                           SET scheduled_for = @at
+                         WHERE id = @postId
+                           AND workspace_id = @workspaceId
+                           AND status = 'scheduled'
+                           AND prepared_at IS NULL
+                        RETURNING {PostRepository.Columns};
+                        """, new { workspaceId, postId, at }, tx, cancellationToken: ct));
+                    if (moved is null) return Conflict<RescheduledDraft>("Its post changed while it was being moved, so nothing was moved. Try again.");
+                }
+            }
+
+            var (state, publishAt, newPostId, note) = RescheduleLimits.PublishingAfterMove(draft, command.PlannedAt, moved?.Id, command.MovedPostNote);
+            var after = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
+                UPDATE content_creator.agent_run_drafts
+                   SET planned_for = @plannedFor::date,
+                       planned_at = @at,
+                       publish_state = @state,
+                       publish_at = @publishAt,
+                       post_id = @newPostId,
+                       publish_note = @note,
+                       updated_at = now()
+                 WHERE id = @draftId
+                   AND workspace_id = @workspaceId
+                RETURNING {Columns};
+                """,
+                new
+                {
+                    workspaceId,
+                    draftId,
+                    plannedFor = day.ToDateTime(TimeOnly.MinValue),
+                    at,
+                    state,
+                    publishAt = publishAt?.UtcDateTime,
+                    newPostId,
+                    note,
+                }, tx, cancellationToken: ct));
+            await tx.CommitAsync(ct);
+            return Result<RescheduledDraft>.Success(new RescheduledDraft(after.ToModel(), moved?.ToModel()));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            return Conflict<RescheduledDraft>("Another draft already holds that slot, so this one was not moved.");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            logger.LogWarning("A draft move was refused by a check: constraint {Constraint}.", ex.ConstraintName);
+            return Invalid<RescheduledDraft>("The move was refused by the database. Nothing was moved.");
+        }
+    }
+
+    /// <summary>
+    /// Whether another draft holds the slot the draft is moved to, by the draft's own unique key (<see cref="RescheduleLimits.HoldsSlot"/>):
+    /// a daily draft's is its place on its day, a campaign draft's its campaign, place and instant.
+    /// </summary>
+    private static async Task<bool> SlotTakenAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, Guid workspaceId, DraftRow draft, DateOnly day, DateTime at, CancellationToken ct)
+    {
+        var daily = draft.Method == AgentRunDraftMethods.DailyPost;
+        return await conn.ExecuteScalarAsync<int>(new CommandDefinition("""
+            SELECT count(*)::int
+              FROM content_creator.agent_run_drafts
+             WHERE workspace_id = @workspaceId
+               AND id <> @Id
+               AND platform = @Platform
+               AND method = @Method
+               AND (@daily AND planned_for = @plannedFor::date
+                    OR NOT @daily AND campaign = @Campaign AND planned_at = @at);
+            """,
+            new { workspaceId, draft.Id, draft.Platform, draft.Method, daily, plannedFor = day.ToDateTime(TimeOnly.MinValue), draft.Campaign, at },
+            tx, cancellationToken: ct)) > 0;
+    }
+
+    /// <summary>When the account's access ends before <paramref name="at"/> and cannot be renewed, that end; otherwise null.</summary>
+    private static async Task<DateTimeOffset?> AccessEndsBeforeAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, Guid workspaceId, Guid accountId, DateTime at, CancellationToken ct)
+    {
+        var account = await conn.QuerySingleOrDefaultAsync<AccessRow>(new CommandDefinition("""
+            SELECT refresh_token IS NOT NULL AS Renewable, access_expires_at AS AccessExpiresAt
+              FROM geek_publishing.social_accounts
+             WHERE id = @accountId AND workspace_id = @workspaceId
+               FOR SHARE;
+            """, new { workspaceId, accountId }, tx, cancellationToken: ct));
+        return account is { Renewable: false } && Utc(account.AccessExpiresAt) is { } ends && new DateTimeOffset(at, TimeSpan.Zero) >= ends ? ends : null;
+    }
+
+    private sealed class AccessRow
+    {
+        public bool Renewable { get; init; }
+        public DateTime? AccessExpiresAt { get; init; }
     }
 
     /// <summary>Why a day's daily drafts cannot be saved, or null when they can be.</summary>

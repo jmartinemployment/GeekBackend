@@ -1,4 +1,6 @@
 using System.Text.Json;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 
 namespace GeekApplication.Models.ContentCreator.MultiAgent;
 
@@ -114,6 +116,122 @@ public sealed record FinishDraftPublishCommand(string State, DateTimeOffset Publ
 
 /// <summary>Approves every draft waiting for approval that is planned for a day from <see cref="From"/> to <see cref="To"/>, both included.</summary>
 public sealed record ApproveDraftsCommand(DateOnly From, DateOnly To);
+
+/// <summary>
+/// Moves a daily or campaign draft to another time (the Planner's calendar, dragged and dropped; Jeff, 10 Dec 2026):
+/// <see cref="PlannedAt"/> is the instant it goes out, <see cref="PlannedFor"/> the day that instant falls on in New York. When the draft
+/// is scheduled, its post is moved to the same instant in the same write, and <see cref="MovedPostNote"/> is the note the draft then
+/// carries.
+/// </summary>
+public sealed record RescheduleDraftCommand(DateTimeOffset PlannedAt, DateOnly PlannedFor, string? MovedPostNote = null);
+
+/// <summary>
+/// A draft as a move left it, and the post that was moved with it (null when it had none to move). A draft approved and not scheduled
+/// comes back <see cref="DraftPublishStates.WaitingAccount"/> at its new time, to be scheduled again by approving's own pass.
+/// </summary>
+public sealed record RescheduledDraft(AgentRunDraft Draft, Post? MovedPost);
+
+/// <summary>The rules a move is held to, in GeekAPI and in GeekRepository alike.</summary>
+public static class RescheduleLimits
+{
+    /// <summary>The time zone a moved draft's day is read in: the Planner's, and the campaigns'.</summary>
+    public const string TimeZone = "America/New_York";
+
+    /// <summary>
+    /// The day <paramref name="at"/> falls on in New York. GeekAPI's alone: GeekAPI's image carries the time zone data, and GeekRepository's
+    /// is not relied on to.
+    /// </summary>
+    public static DateOnly DayOf(DateTimeOffset at) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, TimeZoneInfo.FindSystemTimeZoneById(TimeZone)).DateTime);
+
+    /// <summary>
+    /// Why <paramref name="command"/> cannot be followed as it is, or null when it can be. Read with no time zone, so GeekRepository needs
+    /// none: the day is within fourteen hours of the instant's UTC date, as <see cref="CampaignLimits"/> holds a campaign draft's.
+    /// </summary>
+    public static string? Problem(RescheduleDraftCommand? command)
+    {
+        if (command is null || command.PlannedAt == default) return "A draft is moved to a time: plannedAt, an instant such as 2026-12-11T17:30:00Z.";
+        if (DateOnly.FromDateTime(command.PlannedAt.UtcDateTime.AddHours(-14)) > command.PlannedFor
+            || DateOnly.FromDateTime(command.PlannedAt.UtcDateTime.AddHours(14)) < command.PlannedFor)
+            return "A moved draft's day is the day its new time falls on.";
+        if (command.MovedPostNote is { } note && (string.IsNullOrWhiteSpace(note) || note.Length > 500))
+            return "A moved post's note is 1 to 500 characters.";
+        return null;
+    }
+
+    /// <summary>
+    /// Why the draft is never moved as it stands (its method, its review, its publishing), with the code it is refused with
+    /// (<c>invalid_request</c> or <c>conflict</c>), or null when it can be.
+    /// </summary>
+    public static (string Words, string Code)? DraftRefusal(AgentRunDraft draft)
+    {
+        if (!AgentRunDraftMethods.Planned.Contains(draft.Method))
+            return ("Only a daily or a campaign draft is moved on the calendar.", StoreFailureCodes.InvalidRequest);
+        if (draft.ReviewState == DraftReviewStates.Rewriting)
+            return ("This draft is being rewritten. Move it once it is waiting again.", StoreFailureCodes.Conflict);
+        if (draft.ReviewState == DraftReviewStates.Stopped)
+            return ("This draft was stopped by its checks. Write it again before moving it.", StoreFailureCodes.Conflict);
+        if (draft.PublishState == DraftPublishStates.Scheduling)
+            return ("This draft is being scheduled right now. Move it again in a moment.", StoreFailureCodes.Conflict);
+        if (draft.PublishState == DraftPublishStates.Missed)
+            return ("This draft's time passed before it could be scheduled, so it was missed and never published. A missed draft is not moved.",
+                StoreFailureCodes.Conflict);
+        return null;
+    }
+
+    /// <summary>Why a draft's post is not moved with it (being sent, sent, failed, not sent, or prepared at its network), or null when it is.</summary>
+    public static string? PostRefusal(Post post) => post.Status switch
+    {
+        PostStatuses.Scheduled when post.PreparedAt is not null =>
+            $"Its post has already been prepared at {post.Platform} for its time, so it was not moved.",
+        PostStatuses.Scheduled => null,
+        PostStatuses.Publishing => "Its post is being sent right now, so it was not moved.",
+        PostStatuses.Published => "Its post was already published, so it was not moved.",
+        PostStatuses.Failed =>
+            $"Its post failed: {post.ErrorMessage} Delete the failed post in the Planner's list, then move the draft again.",
+        PostStatuses.NotSent => "Its post was ended without being sent (a demo workspace's post), so it was not moved.",
+        _ => $"Its post is {post.Status}, so it was not moved.",
+    };
+
+    /// <summary>
+    /// The refusal for a slot another draft holds by the draft's own unique key: a daily draft's place on <paramref name="day"/> (one daily
+    /// post for each place each day, ux_agent_run_drafts_daily_place), a campaign draft's campaign, place and instant
+    /// (ux_agent_run_drafts_campaign_slot).
+    /// </summary>
+    public static string SlotTaken(AgentRunDraft draft, DateOnly day)
+    {
+        var date = day.ToString("dddd d MMMM", System.Globalization.CultureInfo.InvariantCulture);
+        return draft.Method == AgentRunDraftMethods.DailyPost
+            ? $"{date} already has its daily post for this place, and a day has one daily post for each place, so this one was not moved."
+            : $"Campaign {draft.Campaign} already has a draft for this place at that time on {date}, so this one was not moved.";
+    }
+
+    /// <summary>
+    /// Whether <paramref name="other"/> holds the slot <paramref name="draft"/> would move to, by the draft's own unique key: the same
+    /// method and place, and a daily draft's day, or a campaign draft's campaign and instant.
+    /// </summary>
+    public static bool HoldsSlot(AgentRunDraft other, AgentRunDraft draft, DateOnly day, DateTimeOffset at) =>
+        other.Id != draft.Id && other.WorkspaceId == draft.WorkspaceId && other.Method == draft.Method && other.Platform == draft.Platform
+        && (draft.Method == AgentRunDraftMethods.DailyPost
+            ? other.PlannedFor == day
+            : other.Campaign == draft.Campaign && other.PlannedAt == at);
+
+    /// <summary>
+    /// The draft's publishing once it is moved to <paramref name="at"/>. A draft waiting for approval, or approved before approving
+    /// scheduled (no publishing state), keeps it as it is. An approved one publishes at its new time: scheduled by its post when the post
+    /// was moved with it (<paramref name="movedPostId"/>), with <paramref name="movedPostNote"/>; otherwise (waiting for its account,
+    /// refused, or its post gone) waiting, with no note and no post, for approving's own pass to schedule it again and say how that went.
+    /// </summary>
+    public static (string? State, DateTimeOffset? PublishAt, Guid? PostId, string? Note) PublishingAfterMove(
+        AgentRunDraft draft, DateTimeOffset at, Guid? movedPostId, string? movedPostNote)
+    {
+        if (draft.ReviewState != DraftReviewStates.Approved || draft.PublishState is null)
+            return (draft.PublishState, draft.PublishAt, draft.PostId, draft.PublishNote);
+        return movedPostId is { } post
+            ? (DraftPublishStates.Scheduled, at, post, movedPostNote ?? draft.PublishNote)
+            : (DraftPublishStates.WaitingAccount, at, null, null);
+    }
+}
 
 /// <summary>The limits a campaign day and a range approval are held to, in the code as in migration 0131.</summary>
 public static class CampaignLimits

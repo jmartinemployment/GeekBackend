@@ -19,6 +19,8 @@ public static class DailyPostRegistration
         // Approving is scheduling (9 Dec 2026): the Planner's Schedule and an approval schedule through the same DraftPosts.
         services.AddScoped<GeekAPI.Services.Publishing.DraftPosts>();
         services.AddScoped<ApprovedDrafts>();
+        // A draft dragged to another time on the Planner's calendar (10 Dec 2026): its post moves with it, or approving's pass schedules it again.
+        services.AddScoped<MovedDrafts>();
         services.AddSingleton<ApprovedDraftWork>();
         services.AddSingleton<GeekAPI.Services.Scheduling.IScheduledWork>(sp => sp.GetRequiredService<ApprovedDraftWork>());
         services.AddScoped<GeekAPI.Services.Publishing.Metrics.PostMetricsPull>();

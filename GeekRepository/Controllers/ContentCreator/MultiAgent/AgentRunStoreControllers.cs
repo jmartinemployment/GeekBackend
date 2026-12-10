@@ -158,6 +158,14 @@ public sealed class AgentRunDraftsStoreController(IAgentRunDraftStore drafts, ID
         return ToAction(this, await daily.ApproveAsync(workspaceId, draftId, ct));
     }
 
+    /// <summary>A daily or campaign draft moved to another time (the Planner's calendar), its scheduled post moved with it in one write.</summary>
+    [HttpPost("{draftId:guid}/reschedule")]
+    public async Task<IActionResult> Reschedule(Guid draftId, [FromBody] RescheduleDraftCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A time to move the draft to") : ToAction(this, await daily.RescheduleAsync(workspaceId, draftId, command, ct));
+    }
+
     /// <summary>A waiting daily draft's caption, changed alone.</summary>
     [HttpPost("{draftId:guid}/daily-caption")]
     public async Task<IActionResult> DailyCaption(Guid draftId, [FromBody] DailyCaptionCommand? command, CancellationToken ct)

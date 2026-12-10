@@ -18,9 +18,9 @@ using static GeekAPI.Controllers.Workspaces.StoreAnswers;
 namespace GeekAPI.Controllers.ContentCreator.MultiAgent;
 
 /// <summary>
-/// The daily posts, for the operator (GeekOAuth's operator role, <see cref="RepurposingRagAccess"/>): approving a draft in the Planner,
-/// the workspace's daily plan, and asking for a day to be written now. The posts are written from the RAG library, which only the
-/// operator may use, so every route here asks for the role. Approving schedules and publishes nothing.
+/// The daily posts, for the operator (GeekOAuth's operator role, <see cref="RepurposingRagAccess"/>): approving a draft in the Planner
+/// (which schedules it), moving one to another time on its calendar, the workspace's daily plan, and asking for a day to be written now.
+/// The posts are written from the RAG library, which only the operator may use, so every route here asks for the role.
 /// </summary>
 [ApiController]
 [Route("api/geek-content-creator")]
@@ -34,8 +34,12 @@ public sealed class DailyPostsController(
     IGccOwnProjectRepository ownProjects,
     IAgentRunNotifier notifier,
     DailyPostQueue queue,
-    ApprovedDrafts approvedDrafts) : ControllerBase
+    ApprovedDrafts approvedDrafts,
+    MovedDrafts movedDrafts) : ControllerBase
 {
+    /// <summary>The time a draft is moved to: an instant with its offset, such as 2026-12-11T17:30:00Z.</summary>
+    public sealed record RescheduleRequest(DateTimeOffset? PlannedAt);
+
     /// <summary>
     /// Jeff approves a draft in the Planner's modal, and approving is scheduling (9 Dec 2026): a daily or campaign draft is scheduled on
     /// its place's connected account for its slot, waits for its account, or is missed when its slot has passed
@@ -69,6 +73,24 @@ public sealed class DailyPostsController(
         if (!approved.IsSuccess) return Answer(this, approved);
         foreach (var draft in approved.Value!) await notifier.DraftUpdatedAsync(workspace.Id, draft.Id, ct);
         return Ok(await approvedDrafts.ScheduleAsync(workspace.Id, approved.Value!, ct));
+    }
+
+    /// <summary>
+    /// Jeff drags a daily or campaign draft to another time on the Planner's calendar (10 Dec 2026): its day (in New York) and its time
+    /// change, and when it is scheduled its post moves to the same instant in the same write, so it goes out once, at the new time
+    /// (<see cref="MovedDrafts"/>). An approved draft not yet scheduled is scheduled again for its new time, as approving does. The draft
+    /// and its post are announced. Answers the draft as it then stands. 400 for a time that has passed or is under a minute away, and for a
+    /// draft that is not a daily or campaign draft; 409 for a draft being rewritten, stopped, being scheduled or missed, one whose post is
+    /// being sent, sent or failed, a slot another draft holds, and a day the daily plan has still to write.
+    /// </summary>
+    [HttpPost("drafts/{draftId:guid}/reschedule")]
+    public async Task<IActionResult> Reschedule(Guid draftId, [FromBody] RescheduleRequest? request, CancellationToken ct)
+    {
+        var (workspace, refusal) = await OperatorAsync(ct);
+        if (refusal is not null) return refusal;
+        if (request?.PlannedAt is not { } plannedAt)
+            return Failure(this, "A draft is moved to a time: plannedAt, an instant such as 2026-12-11T17:30:00Z.", StoreFailureCodes.InvalidRequest);
+        return Answer(this, await movedDrafts.MoveAsync(workspace!.Id, draftId, plannedAt, ct));
     }
 
     [HttpGet("daily-posts/plans")]

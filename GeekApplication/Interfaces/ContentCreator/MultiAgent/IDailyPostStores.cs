@@ -39,6 +39,16 @@ public interface IDailyDraftStore
     /// is answered the drafts approved. A draft in any other state is left as it is. Nothing is scheduled or published by it.
     /// </summary>
     Task<Result<IReadOnlyList<AgentRunDraft>>> ApproveRangeAsync(Guid workspaceId, ApproveDraftsCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Moves a daily or campaign draft to another time, in one transaction with the draft locked (the Planner's calendar): its day and its
+    /// instant change. Refused, with nothing written, for a draft being rewritten or stopped, one being scheduled, one missed, one whose
+    /// post is being sent, was sent or failed, a time that has passed, and a slot the draft's own unique key says is another draft's (a
+    /// daily draft: its place on that day; a campaign draft: its campaign, place and instant). A scheduled draft's post is moved to the
+    /// same instant in the same write, so it is never left at its old time; one whose post is gone, and an approved one waiting or refused,
+    /// comes back waiting for its account at the new time, to be scheduled again by approving's own pass.
+    /// </summary>
+    Task<Result<RescheduledDraft>> RescheduleAsync(Guid workspaceId, Guid draftId, RescheduleDraftCommand command, CancellationToken ct = default);
 }
 
 /// <summary>
