@@ -422,13 +422,16 @@ public static class SocialGraphicRenderer
     }
 
     /// <summary>The widest word of <paramref name="words"/>, in ems of Sora Bold, the face a shape's words are set in.</summary>
-    internal static float LongestWordEms(string words)
+    internal static float LongestWordEms(string words) =>
+        Math.Max(0.5f, words.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(TextEms).DefaultIfEmpty(0.5f).Max());
+
+    /// <summary>The width of <paramref name="text"/> as one line, spaces and all, in ems of Sora Bold (a headline's face too).</summary>
+    internal static float TextEms(string text)
     {
         var (cmap, metrics, unitsPerEm) = ShapeFace.Value;
-        float Ems(string word) => word.Sum(c => cmap.TryGetGlyphIndex(c, out var glyph) && glyph != 0
+        return text.Sum(c => cmap.TryGetGlyphIndex(c, out var glyph) && glyph != 0
             ? metrics.GetAdvanceWidth(glyph) / (float)unitsPerEm
             : 0.75f);
-        return Math.Max(0.5f, words.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Ems).DefaultIfEmpty(0.5f).Max());
     }
 
     private static readonly Lazy<(UglyToad.PdfPig.Fonts.TrueType.Tables.CMapTable Cmap, UglyToad.PdfPig.Fonts.TrueType.Tables.HorizontalMetricsTable Metrics, int UnitsPerEm)> ShapeFace = new(() =>

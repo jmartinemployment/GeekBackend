@@ -29,7 +29,8 @@ public sealed record DailyPostDrawing(byte[] Jpeg, double HeroShare);
 /// Draws each daily post's graphic to Jeff's sample ads (8 Dec 2026: "AI for South Florida" over "Small Business", "Work Smarter. Grow
 /// Faster.", the starburst "PUT AI TO WORK FOR YOUR BUSINESS" on the left and the robot with its laptop on the right, the address in orange
 /// at the foot), on navy, with the house's faces and shapes (<see cref="SocialGraphicRenderer"/>): at the top the white logo, the headline
-/// in white Sora, an orange line naming the partner, and the tagline in white Figtree; in the middle band one burnt orange starburst with
+/// in white Sora and the tagline in white Figtree (Jeff, 10 Dec 2026: no orange line under the headline; the orange line is still named and
+/// kept on the draft, never drawn); in the middle band one burnt orange starburst with
 /// the day's words in large white capitals, never a word broken across lines, beside the robot drawn large, 40 to 50 percent of the
 /// graphic's height; at the foot the address. The stack is centred, so what room is left is shared above and below it, never left between
 /// its parts. Each place gets its own size (<see cref="SizeOf"/>). A drawing is staged on the media server like every drawn file
@@ -60,36 +61,60 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
     /// <summary>The link printed at a graphic's foot: its own (a campaign tool's page), or the site's address.</summary>
     public static string AddressOf(DailyPostWords words) => words.Address ?? Address;
 
-    /// <summary>The link at the foot is drawn at this share of the width when it fits on one line so (the approved size).</summary>
+    /// <summary>The site's own address is drawn at this share of the width (the approved size), or smaller only when it would not fit.</summary>
     public const float AddressShare = 0.034f;
 
-    /// <summary>A link that would be smaller than this share of the width on one line is drawn on two.</summary>
-    public const float OneLineAddressShare = 0.026f;
+    /// <summary>A tool page's address is drawn at this share of the width: 20 px on a 1080 wide graphic, 22.2 px on a 1200 wide one.</summary>
+    public const float PageAddressShare = 20f / 1080f;
 
-    /// <summary>The smallest a link at the foot is drawn, as a share of the width; one that would be smaller is refused.</summary>
-    public const float MinAddressShare = 0.02f;
+    /// <summary>The smallest a link at the foot is drawn: 18 px on a 1080 wide graphic, 20 px on a 1200 wide one; smaller is refused.</summary>
+    public const float MinAddressShare = 18f / 1080f;
+
+    /// <summary>The width a line at the foot may take: the page inside its side margins, less a little so a line never touches them.</summary>
+    private static float FootRoom(SocialGraphicSize size) => size.Width * (1 - 2 * SideMargin) * 0.97f;
 
     /// <summary>
-    /// The link at the foot as it is drawn (Jeff, 10 Dec 2026: the tool's full page address, not a short link): on one line at the
-    /// approved size, or smaller when that is still at least <see cref="OneLineAddressShare"/> of the width; otherwise on two lines, split
-    /// at the slash that keeps the longer line shortest, each part whole, at the largest size both fit. Measured with the face it is drawn in.
+    /// The link at the foot as it is drawn. The site's own address keeps the approved size. A tool page's full address (Jeff, 10 Dec 2026:
+    /// the full page, smaller) is drawn at <see cref="PageAddressShare"/> of the width, on one line when it measures no wider than the
+    /// room there; otherwise on two lines, split at the slash that keeps the longer line shortest, each part whole, at that size or, only
+    /// if the longer part is still too wide, at the largest size it fits. Measured with the face it is drawn in.
     /// </summary>
     public static (IReadOnlyList<string> Lines, float Size) AddressLines(string address, SocialGraphicSize size)
     {
-        var room = size.Width * (1 - 2 * SideMargin) * 0.97f;
-        var largest = size.Width * AddressShare;
-        var one = Math.Min(largest, room / SocialGraphicRenderer.LongestWordEms(address));
-        if (one >= size.Width * OneLineAddressShare) return ([address], one);
+        var room = FootRoom(size);
+        if (address == Address) return ([address], Math.Min(size.Width * AddressShare, room / SocialGraphicRenderer.TextEms(address)));
 
-        var best = (Lines: (IReadOnlyList<string>)[address], Ems: SocialGraphicRenderer.LongestWordEms(address));
+        var chosen = size.Width * PageAddressShare;
+        if (SocialGraphicRenderer.TextEms(address) * chosen <= room) return ([address], chosen);
+
+        var best = (Lines: (IReadOnlyList<string>)[address], Ems: SocialGraphicRenderer.TextEms(address));
         for (var at = address.IndexOf('/', StringComparison.Ordinal); at > 0; at = address.IndexOf('/', at + 1))
         {
             var (first, second) = (address[..at], address[at..]);
-            var ems = Math.Max(SocialGraphicRenderer.LongestWordEms(first), SocialGraphicRenderer.LongestWordEms(second));
+            var ems = Math.Max(SocialGraphicRenderer.TextEms(first), SocialGraphicRenderer.TextEms(second));
             if (ems < best.Ems) best = ([first, second], ems);
         }
 
-        return (best.Lines, Math.Min(largest, room / best.Ems));
+        return (best.Lines, Math.Min(chosen, room / best.Ems));
+    }
+
+    /// <summary>
+    /// The headline's lines as the graphic sets them: the size the layout picks for the place (the stand-in art, as <see cref="Refusal"/>
+    /// measures), and the words laid out one after another while they fit the width inside the side margins, measured in the headline's
+    /// face. Null when the words do not fit at all.
+    /// </summary>
+    public static IReadOnlyList<string>? HeadlineLines(DailyPostWords words)
+    {
+        if (Fit(words, StandInLogo, StandInMascot.Value) is not { } chosen) return null;
+        var width = SizeOf(words.Place).Width * (1 - 2 * SideMargin);
+        var lines = new List<string>();
+        foreach (var word in (words.Headline ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (lines.Count > 0 && SocialGraphicRenderer.TextEms($"{lines[^1]} {word}") * chosen.Headline <= width) lines[^1] = $"{lines[^1]} {word}";
+            else lines.Add(word);
+        }
+
+        return lines;
     }
 
     /// <summary>The starburst's words are at most this many, in capitals.</summary>
@@ -103,7 +128,10 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
 
     private const string White = "#FFFFFF";
 
-    /// <summary>The orange line under the headline, named for the day's kind and its partner (Jeff's sample: "Small Business" in orange).</summary>
+    /// <summary>
+    /// The orange line named for the day's kind and its partner, kept on the draft as its record. It is no longer drawn (Jeff, 10 Dec 2026:
+    /// "Remove the Fix, Win... orange text after headline").
+    /// </summary>
     public static string OrangeLine(string kind, string partner) => kind switch
     {
         DailyPostKinds.Problem => $"Fix It With {partner}",
@@ -123,16 +151,16 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
         Math.Min(largest, roomWidth * 0.96f / SocialGraphicRenderer.LongestWordEms(words));
 
     /// <summary>Why a post's words cannot be drawn at its place's size, before any art is read; null when they can be.</summary>
-    public static string? Refusal(DailyPostWords words, string orangeLine) =>
-        WordProblems(words, orangeLine) ?? (Fit(words, orangeLine, StandInLogo, StandInMascot.Value) is null ? DoNotFit(words.Place) : null);
+    public static string? Refusal(DailyPostWords words) =>
+        WordProblems(words) ?? (Fit(words, StandInLogo, StandInMascot.Value) is null ? DoNotFit(words.Place) : null);
 
     /// <summary>The graphic as a JPEG at its place's size, with the share of its height the robot takes, or why it cannot be drawn.</summary>
-    public static Result<DailyPostDrawing> Draw(DailyPostWords words, string orangeLine, DailyPostArt art)
+    public static Result<DailyPostDrawing> Draw(DailyPostWords words, DailyPostArt art)
     {
-        if (WordProblems(words, orangeLine) is { } problem) return Result<DailyPostDrawing>.Failure(problem, SocialFailureCodes.InvalidRequest);
-        if (Fit(words, orangeLine, art.Logo, art.Mascot) is not { } chosen)
+        if (WordProblems(words) is { } problem) return Result<DailyPostDrawing>.Failure(problem, SocialFailureCodes.InvalidRequest);
+        if (Fit(words, art.Logo, art.Mascot) is not { } chosen)
             return Result<DailyPostDrawing>.Failure(DoNotFit(words.Place), SocialFailureCodes.InvalidRequest);
-        var jpeg = OnOnePage(words, orangeLine, art.Logo, art.Mascot, chosen.Share, chosen.Headline, Drawn);
+        var jpeg = OnOnePage(words, art.Logo, art.Mascot, chosen.Share, chosen.Headline, Drawn);
         return jpeg is null
             ? Result<DailyPostDrawing>.Failure("The graphic could not be drawn at the size its layout was measured at.", SocialFailureCodes.InvalidRequest)
             : Result<DailyPostDrawing>.Success(new DailyPostDrawing(jpeg, chosen.HeroShare));
@@ -141,12 +169,12 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
     private static string DoNotFit(string place) => $"The words do not fit on the {SizeOf(place).Width} by {SizeOf(place).Height} graphic. Use fewer.";
 
     /// <summary>
-    /// What the words code adds to the graphic break of the copy rules (the orange line, the tagline), and any character the faces cannot
-    /// draw; null when there is nothing.
+    /// What the words code adds to the graphic break of the copy rules (the tagline, the link at the foot), and any character the faces
+    /// cannot draw; null when there is nothing.
     /// </summary>
-    private static string? WordProblems(DailyPostWords words, string orangeLine)
+    private static string? WordProblems(DailyPostWords words)
     {
-        var parts = new List<(string, string)> { ("the orange line", orangeLine), ("the tagline", Tagline) };
+        var parts = new List<(string, string)> { ("the tagline", Tagline) };
         if (words.Address is { } link) parts.Add(("the link at the foot", link));
         var drawn = parts.SelectMany(part => DailyPostCopyRules.CheckDrawnWords(part.Item1, part.Item2)).ToList();
         if (drawn.Count > 0) return string.Join(" ", drawn);
@@ -155,14 +183,14 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
             return $"The link at the foot, {AddressOf(words)}, is too long to print readably on the {size.Width} by {size.Height} graphic.";
         return SocialGraphicRenderer.Refusal(new SocialGraphicContent
         {
-            Headline = words.Headline, OrangeWords = orangeLine, Line = Tagline, Shape = "starburst", ShapeWords = BurstWords(words.Burst), Target = AddressOf(words),
+            Headline = words.Headline, Line = Tagline, Shape = "starburst", ShapeWords = BurstWords(words.Burst), Target = AddressOf(words),
         });
     }
 
     private readonly record struct Chosen(double Share, float Headline, double HeroShare);
 
     /// <summary>The largest robot, then the largest headline, at which everything fits on one page; null when nothing does.</summary>
-    private static Chosen? Fit(DailyPostWords words, string orangeLine, SocialGraphicMark logo, MascotArt mascot)
+    private static Chosen? Fit(DailyPostWords words, SocialGraphicMark logo, MascotArt mascot)
     {
         var size = SizeOf(words.Place);
         foreach (var share in HeroShares)
@@ -170,7 +198,7 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
             foreach (var step in HeadlineSteps)
             {
                 var headline = step * size.Width / 1080f;
-                if (OnOnePage(words, orangeLine, logo, mascot, share, headline, Measured) is not null)
+                if (OnOnePage(words, logo, mascot, share, headline, Measured) is not null)
                     return new Chosen(share, headline, Layout(size, mascot, share).HeroHeight / size.Height);
             }
         }
@@ -201,11 +229,13 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
     private const float SideMargin = 0.05f;
 
     private static byte[]? OnOnePage(
-        DailyPostWords words, string orangeLine, SocialGraphicMark logo, MascotArt mascot, double share, float headline, ImageGenerationSettings settings)
+        DailyPostWords words, SocialGraphicMark logo, MascotArt mascot, double share, float headline, ImageGenerationSettings settings)
     {
+        // The house faces are registered (and QuestPDF's licence set) before any page is laid out, whichever check asks first.
+        _ = GccLinkedInDocumentPdfRenderer.Faces;
         try
         {
-            var pages = Document.Create(document => Page(document, words, orangeLine, logo, mascot, share, headline)).GenerateImages(settings).ToList();
+            var pages = Document.Create(document => Page(document, words, logo, mascot, share, headline)).GenerateImages(settings).ToList();
             return pages.Count == 1 ? pages[0] : null;
         }
         catch (DocumentLayoutException)
@@ -214,7 +244,7 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
         }
     }
 
-    private static void Page(IDocumentContainer document, DailyPostWords words, string orangeLine, SocialGraphicMark logo, MascotArt mascot, double share, float headline)
+    private static void Page(IDocumentContainer document, DailyPostWords words, SocialGraphicMark logo, MascotArt mascot, double share, float headline)
     {
         var size = SizeOf(words.Place);
         var (titleFace, textFace) = GccLinkedInDocumentPdfRenderer.Faces;
@@ -239,9 +269,9 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
                 column.Item().Column(block =>
                 {
                     block.Spacing(gap * 0.2f);
+                    // No orange line any more (Jeff, 10 Dec 2026): the tagline sits right under the headline, and the stack, centred, shares
+                    // the room the line took above and below it, so no gap opens inside it.
                     block.Item().Text(SocialGraphicRenderer.Words(words.Headline)).FontFamily(titleFace, textFace).FontSize(headline).LineHeight(1.04f).AlignCenter();
-                    block.Item().Text(SocialGraphicRenderer.Words(orangeLine)).FontFamily(titleFace, textFace).FontSize(headline).LineHeight(1.04f)
-                        .FontColor(GccLinkedInDocumentPdfRenderer.Orange).AlignCenter();
                     block.Item().PaddingTop(gap * 0.3f).Text(SocialGraphicRenderer.Words(Tagline)).FontFamily(figtree, textFace, titleFace)
                         .FontSize(headline * 0.44f).AlignCenter();
                 });
@@ -332,10 +362,10 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
 
     /// <summary>Draws a post's graphic and stages it on the media server for no run; answers its id there, or refuses naming why.</summary>
     public async Task<(Guid MediaId, double HeroShare)> StageAsync(
-        Guid workspaceId, DailyPostWords words, string orangeLine, DailyPostArt art, DateOnly day, CancellationToken ct, string? variant = null)
+        Guid workspaceId, DailyPostWords words, DailyPostArt art, DateOnly day, CancellationToken ct, string? variant = null)
     {
         var place = DailyPostWriter.PlaceWords(words.Place);
-        var image = Draw(words, orangeLine, art);
+        var image = Draw(words, art);
         if (!image.IsSuccess) throw new DailyPostRefusal($"The {place} graphic could not be drawn: {image.Error}");
 
         var size = SizeOf(words.Place);

@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using GeekAPI.Services.ContentCreator.DailyPosts;
 using GeekAPI.Services.Publishing.Metrics;
+using GeekAPI.Services.Social.Graphics;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
 
@@ -40,7 +41,7 @@ public sealed class CampaignPostTests
 
     private static string Submitted(params string[] callouts) =>
         "{\"posts\":[" + string.Join(",", DailyPostPlaces.All.Select(p =>
-            $"{{\"place\":\"{p}\",\"headline\":\"Payroll Taxes Without the Panic\",\"line\":\"Run payroll and file taxes in minutes.\",\"caption\":\"Sunday night, and payroll is still not done. You keep checking the forms twice.\\n\\nGusto files payroll taxes for small businesses, and Geek @ Your Spot sets it up for you.\"}}"))
+            $"{{\"place\":\"{p}\",\"headline\":\"Payroll Night\",\"line\":\"Run payroll and file taxes in minutes.\",\"caption\":\"Sunday night, and payroll is still not done. You keep checking the forms twice.\\n\\nGusto files payroll taxes for small businesses, and Geek @ Your Spot sets it up for you.\"}}"))
         + "],\"callouts\":[" + string.Join(",", callouts.Select(c => $"\"{c}\"")) + "]}";
 
     [Fact]
@@ -51,7 +52,7 @@ public sealed class CampaignPostTests
         Assert.Equal(DailyPostPlaces.All, day!.Places.Select(p => p.Place));
         Assert.All(day.Places, p => Assert.EndsWith(DailyPostCopyRules.LandingBlock(Page) + DailyPostCopyRules.Closing, p.Caption, StringComparison.Ordinal));
         Assert.All(day.Places, p => Assert.Single(Regex.Matches(p.Caption, "Learn more:")));
-        Assert.Empty(DailyPostWriter.CampaignProblems(day, Sources, DailyPostGraphics.OrangeLine(DailyPostKinds.Problem, "Gusto"), Page, null, DailyPostKinds.Problem, "Gusto"));
+        Assert.Empty(DailyPostWriter.CampaignProblems(day, Sources, Page, null, DailyPostKinds.Problem, "Gusto"));
     }
 
     [Theory]
@@ -63,7 +64,7 @@ public sealed class CampaignPostTests
     public void Callouts_are_three_to_seven_words_different_in_the_owners_voice_and_keep_the_copy_rules(string a, string b, string c)
     {
         var (day, _) = DailyPostWriter.ReadCampaign(Submitted(a, b, c), Page);
-        Assert.NotEmpty(DailyPostWriter.CampaignProblems(day!, Sources, DailyPostGraphics.OrangeLine(DailyPostKinds.Problem, "Gusto"), Page));
+        Assert.NotEmpty(DailyPostWriter.CampaignProblems(day!, Sources, Page));
     }
 
     [Fact]
@@ -84,7 +85,7 @@ public sealed class CampaignPostTests
         var words = new DailyPostWords(place, "Payroll Taxes Without the Panic", "Stop Losing Sleep Over Payroll Taxes",
             "Run payroll and file taxes in minutes.", DailyPostCopyRules.WithClosing("Gusto runs payroll.\nGeek @ Your Spot sets it up.", Page));
         foreach (var tool in new[] { "GoHighLevel", "QuickBooks", "Gusto", "Melio" })
-            Assert.Null(DailyPostGraphics.Refusal(words, DailyPostGraphics.OrangeLine(DailyPostKinds.Problem, tool)));
+            Assert.Null(DailyPostGraphics.Refusal(words));
     }
 
     // ----- The request -----
@@ -275,13 +276,13 @@ public sealed class CampaignPostTests
         // Every word and the layout are checked by the planner before anything is drawn; nothing is drawn when a check fails.
         Assert.Contains("var (planned, problems) = PlanRedraw(chosen, request, kind, tool, toolPage, address);", redraw, StringComparison.Ordinal);
         Assert.Contains("if (problems.Count > 0) throw new DailyPostRefusal", redraw, StringComparison.Ordinal);
-        Assert.Contains("graphics.StageAsync(workspace.Id, post, orangeLine, art, day, ct, draft.Variant)", redraw, StringComparison.Ordinal);
+        Assert.Contains("graphics.StageAsync(workspace.Id, post, art, day, ct, draft.Variant)", redraw, StringComparison.Ordinal);
         var plan = Regex.Match(days, @"public static \(IReadOnlyList<CampaignRedrawn> Planned, IReadOnlyList<string> Problems\) PlanRedraw.*?\n    \}\n", RegexOptions.Singleline).Value;
-        // The orange line is kept; a caption not given stays as it is; a caption given keeps the code's landing line and closing lines.
+        // The orange line is kept on the draft (never drawn); a caption not given stays as it is; a caption given keeps the code's landing line and closing lines.
         Assert.Contains("var orangeLine = OrangeLineOf(draft) ?? DailyPostGraphics.OrangeLine(kind, tool);", plan, StringComparison.Ordinal);
         Assert.Contains("copy?.Caption is { } words ? DailyPostCopyRules.WithClosing(words, toolPage) : draft.BodyText", plan, StringComparison.Ordinal);
-        Assert.Contains("DailyPostWriter.CampaignProblems(dayWords, figureSource, planned[0].OrangeLine, toolPage, address, kind, tool)", plan, StringComparison.Ordinal);
-        Assert.Contains("DailyPostGraphics.Refusal(p.Words, p.OrangeLine)", plan, StringComparison.Ordinal);
+        Assert.Contains("DailyPostWriter.CampaignProblems(dayWords, figureSource, toolPage, address, kind, tool)", plan, StringComparison.Ordinal);
+        Assert.Contains("DailyPostGraphics.Refusal(p.Words)", plan, StringComparison.Ordinal);
         Assert.DoesNotContain("writer.", redraw, StringComparison.Ordinal);
     }
 
@@ -375,19 +376,26 @@ public sealed class CampaignPostTests
         var words = new DailyPostWords(place, "Automate Payments, Reduce Errors, Improve Cash Flow", "Still recreating the same payments every month?",
             "See every sale your ads bring in, from click to customer.", DailyPostCopyRules.WithClosing("Gusto runs payroll.\nGeek @ Your Spot sets it up.", Page), link);
         Assert.Equal(link, DailyPostGraphics.AddressOf(words));
-        Assert.Null(DailyPostGraphics.Refusal(words, DailyPostGraphics.OrangeLine(DailyPostKinds.Problem, "ActiveCampaign")));
+        Assert.Null(DailyPostGraphics.Refusal(words));
 
-        // One line when it stays readable; otherwise two whole parts split at a slash, both at least 2 percent of the width.
+        // Jeff, 10 Dec 2026: smaller. 20 px on a 1080 wide graphic (22.2 on a 1200 wide one), on one line when it measures no wider than
+        // the room there; two whole parts split at a slash only when it does not; never under 18 px on 1080 (20 on 1200).
         var size = DailyPostGraphics.SizeOf(place);
         var (lines, fontSize) = DailyPostGraphics.AddressLines(link, size);
         Assert.Equal(link, string.Concat(lines));
         Assert.InRange(lines.Count, 1, 2);
         Assert.True(fontSize >= size.Width * DailyPostGraphics.MinAddressShare, $"{link} at {fontSize} on {size.Width}");
+        Assert.True(fontSize <= size.Width * DailyPostGraphics.PageAddressShare + 0.001f);
+        Assert.InRange(fontSize * 1080f / size.Width, 18f, 20.001f);
         if (lines.Count == 2) Assert.StartsWith("/", lines[1], StringComparison.Ordinal);
-        Assert.True(fontSize <= size.Width * DailyPostGraphics.AddressShare);
+        var oneLineFits = SocialGraphicRenderer.TextEms(link) * size.Width * DailyPostGraphics.PageAddressShare <= size.Width * 0.9f * 0.97f;
+        Assert.Equal(oneLineFits ? 1 : 2, lines.Count);
+        // The longest page, ActiveCampaign's, takes two lines everywhere; a short one, BotPenguin's, one.
+        if (link.EndsWith("/activecampaign", StringComparison.Ordinal)) Assert.Equal(2, lines.Count);
+        if (link.EndsWith("/botpenguin", StringComparison.Ordinal)) Assert.Single(lines);
 
         // A link with a scheme is refused on a graphic, as the copy rules refuse it anywhere else drawn.
-        Assert.NotNull(DailyPostGraphics.Refusal(words with { Address = "https://" + link }, "Fix It With Gusto"));
+        Assert.NotNull(DailyPostGraphics.Refusal(words with { Address = "https://" + link }));
         // A daily post keeps the site's address, on one line at the approved size.
         Assert.Equal("https://geekatyourspot.com", DailyPostGraphics.AddressOf(words with { Address = null }));
         Assert.Equal((1, size.Width * DailyPostGraphics.AddressShare), (DailyPostGraphics.AddressLines("https://geekatyourspot.com", size).Lines.Count,
@@ -401,8 +409,41 @@ public sealed class CampaignPostTests
         var words = new DailyPostWords(place, "I Want to Be Home for Dinner", "Still recreating the same payments every month?",
             "Run payroll and file taxes in minutes.", DailyPostCopyRules.WithClosing("Gusto runs payroll.\nGeek @ Your Spot sets it up.", Page),
             "geekatyourspot.com/tools/marketing/marketing-automation-platforms/ai-personalized-email-campaigns/activecampaign");
-        Assert.Null(DailyPostGraphics.Refusal(words, DailyPostGraphics.OrangeLine(DailyPostKinds.Prize, "ActiveCampaign")));
+        Assert.Null(DailyPostGraphics.Refusal(words));
         Assert.Equal("STILL RECREATING THE SAME PAYMENTS EVERY MONTH?", DailyPostGraphics.BurstWords(words.Burst));
+    }
+
+    [Fact]
+    public void No_orange_line_is_drawn_under_the_headline_on_any_ad()
+    {
+        // Jeff, 10 Dec 2026: "Remove the Fix, Win... orange text after headline". The line is still named and kept on the draft; only the
+        // link at the foot is drawn in orange, and the drawing and its checks no longer take the line at all.
+        var graphics = Source("GeekAPI/Services/ContentCreator/DailyPosts/DailyPostGraphics.cs");
+        var page = graphics[graphics.IndexOf("private static void Page(", StringComparison.Ordinal)..graphics.IndexOf("BurntOrangeStarburst = ", StringComparison.Ordinal)];
+        Assert.Equal(1, page.Split(".FontColor(GccLinkedInDocumentPdfRenderer.Orange)").Length - 1);
+        Assert.DoesNotContain("orangeLine", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("OrangeWords", graphics, StringComparison.Ordinal);
+        Assert.Contains("public static string? Refusal(DailyPostWords words)", graphics, StringComparison.Ordinal);
+        Assert.Equal("Win With Dapta", DailyPostGraphics.OrangeLine(DailyPostKinds.Prize, "Dapta"));
+        Assert.Contains("graphic[\"orangeLine\"] = orangeLine;", Source("GeekAPI/Services/ContentCreator/DailyPosts/CampaignDays.cs"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_headline_that_leaves_one_word_alone_on_its_last_line_is_refused()
+    {
+        // Jeff, 10 Dec 2026: v3's LinkedIn "A Team That Starts Monday Caught Up" left "Up" alone. Measured as the graphic sets it.
+        CampaignDayWords Day(string place, string headline) => new(
+            [new CampaignPlaceWords(place, headline, "Every call answered, even on the job.",
+                Closed("You finish the job and every caller already has an answer. It feels like freedom.\n\nDapta and Geek @ Your Spot got you here."))],
+            ["It answered calls while I worked", "I stayed calm with every customer", "They helped me build this calm day"]);
+        var lone = Day(PostPlatforms.GoogleBusiness, "Home for Dinner, Leads Answered");
+        Assert.Equal("Answered", DailyPostGraphics.HeadlineLines(lone.Places[0].With(lone.Callouts[0]))![^1]);
+        Assert.Contains(DailyPostWriter.CampaignProblems(lone, Sources, ToolPage, null, DailyPostKinds.Prize, "Dapta"),
+            p => p.Contains("alone on its last line", StringComparison.Ordinal));
+        var two = Day(PostPlatforms.GoogleBusiness, "Dinner at Home, Every Lead Heard Back");
+        Assert.Equal(2, DailyPostGraphics.HeadlineLines(two.Places[0].With(two.Callouts[0]))!.Count);
+        Assert.Empty(DailyPostWriter.CampaignProblems(two, Sources, ToolPage, null, DailyPostKinds.Prize, "Dapta"));
+        Assert.Single(DailyPostGraphics.HeadlineLines(Day(PostPlatforms.Facebook, "Home for Dinner").Places[0].With("It answered calls while I worked"))!);
     }
 
     // ----- New words for a campaign day: empathy copy (Jeff, 9 Dec 2026) -----
@@ -426,7 +467,7 @@ public sealed class CampaignPostTests
 
     private static CampaignRedrawRequest EmpathyRequest(string? captionFor = null, string? caption = null) => new(
         Callouts: ["Still filing payroll taxes by hand?", "Dreading payroll again this Sunday?", "Ready to stop doing payroll alone?"],
-        Places: DailyPostPlaces.All.ToDictionary(place => place, place => new CampaignPlaceCopy("Monday Morning, Buried in Payroll Forms",
+        Places: DailyPostPlaces.All.ToDictionary(place => place, place => new CampaignPlaceCopy("Payroll Night Again",
             place == captionFor ? caption : Empathy)));
 
     [Fact]
@@ -438,7 +479,7 @@ public sealed class CampaignPostTests
         foreach (var p in planned)
         {
             Assert.Equal(EmpathyRequest().Callouts![CampaignVariants.All.ToList().IndexOf(p.Draft.Variant!)], p.Callout);
-            Assert.Equal("Monday Morning, Buried in Payroll Forms", p.Words.Headline);
+            Assert.Equal("Payroll Night Again", p.Words.Headline);
             Assert.Equal(DailyPostCopyRules.WithClosing(Empathy, Page), p.Words.Caption);
             Assert.Single(Regex.Matches(p.Words.Caption, "Learn more:"));
             Assert.EndsWith(DailyPostCopyRules.LandingBlock(Page) + DailyPostCopyRules.Closing, p.Words.Caption, StringComparison.Ordinal);
@@ -497,9 +538,12 @@ public sealed class CampaignPostTests
 
         var prize = DailyPostWriter.CampaignBrief(new CampaignSources("Dapta", "AI Receptionist", Page, [new DailyPostPassage(Page, "Dapta", "Calls answered.")], []),
             DailyPostKinds.Prize, new DateOnly(2026, 12, 12));
-        Assert.Contains("Start from the dream the owner has, in their own voice", prize, StringComparison.Ordinal);
-        Assert.Contains("it never starts with the tool and lists no features", prize, StringComparison.Ordinal);
-        Assert.Contains("A is cognitive (the dream stated plainly against how the day looks now)", prize, StringComparison.Ordinal);
+        Assert.Contains("Put the owner in the good moment they are living now, then say how they got there.", prize, StringComparison.Ordinal);
+        Assert.Contains("never a wish", prize, StringComparison.Ordinal);
+        Assert.Contains("it never starts with the tool", prize, StringComparison.Ordinal);
+        Assert.Contains("each says how it happened, in the owner's own first-person words, not a question", prize, StringComparison.Ordinal);
+        Assert.Contains("A is cognitive (what happened, plainly)", prize, StringComparison.Ordinal);
+        Assert.DoesNotContain("I want to be home for dinner", prize, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Never write a line that announces empathy", prize, StringComparison.Ordinal);
     }
 
@@ -535,11 +579,11 @@ public sealed class CampaignPostTests
     [InlineData("Every call lands in your calendar automatically. You finally get your evenings back.")]
     [InlineData("You get your evenings back. Dapta puts every call in one inbox.")]
     [InlineData("You get your evenings back. Our receptionist lets you relax.")]
-    public void A_prize_caption_opens_with_the_owners_dream_not_the_tool_or_its_features(string opening) =>
+    public void A_prize_caption_opens_in_the_owners_moment_not_the_tool_or_its_features(string opening) =>
         Assert.NotEmpty(DailyPostWriter.CaptionShapeProblems(Closed(opening + "\n\nDapta helps, and Geek @ Your Spot sets it up."), DailyPostKinds.Prize, "Dapta"));
 
     [Fact]
-    public void A_prize_bridge_is_short_a_prize_headline_is_a_dream_and_callouts_are_in_the_owners_voice()
+    public void A_prize_bridge_is_short_a_prize_headline_is_the_moment_now_and_callouts_say_how_it_happened()
     {
         Assert.NotEmpty(DailyPostWriter.CaptionShapeProblems(Closed("You get your evenings back. It feels like freedom.\n\n" +
             "Dapta helps. It answers calls. It books visits. Geek @ Your Spot sets it up."), DailyPostKinds.Prize, "Dapta"));
@@ -548,16 +592,26 @@ public sealed class CampaignPostTests
 
         CampaignDayWords Day(string headline, params string[] callouts) => new(
             [new CampaignPlaceWords(PostPlatforms.Facebook, headline, "Every call answered, even on the job.",
-                Closed("You finish the job and every caller already has an answer. It feels like freedom.\n\nDapta and Geek @ Your Spot help you get there."))],
+                Closed("You finish the job and every caller already has an answer. It feels like freedom.\n\nDapta and Geek @ Your Spot got you here."))],
             callouts);
-        var good = Day("I Want to Be Home for Dinner", "Still answering calls on the job?", "Imagine every call answered tonight?", "Let us help you get there");
-        Assert.Empty(DailyPostWriter.CampaignProblems(good, Sources, "Win With Dapta", ToolPage, null, DailyPostKinds.Prize, "Dapta"));
+        // Jeff, 10 Dec 2026: a Prize headline puts the owner in the moment they are living now, and the starburst says how it happened.
+        var good = Day("Home for Dinner", "It answered calls while I worked", "I stayed calm with every customer", "They helped me build this calm day");
+        Assert.Empty(DailyPostWriter.CampaignProblems(good, Sources, ToolPage, null, DailyPostKinds.Prize, "Dapta"));
+        // The problem, or a wish, is refused as a Prize headline.
         Assert.NotEmpty(DailyPostWriter.CampaignProblems(good with { Places = [good.Places[0] with { Headline = "Still Missing Calls on the Job" }] },
-            Sources, "Win With Dapta", ToolPage, null, DailyPostKinds.Prize, "Dapta"));
-        Assert.Empty(DailyPostWriter.CampaignProblems(good with { Places = [good.Places[0] with { Headline = "Still Missing Calls on the Job" }] },
-            Sources, "Fix It With Dapta", ToolPage, null, DailyPostKinds.Problem, "Dapta"));
-        // A statement about the owner, rather than a question or a first-person line, is refused as a callout.
-        Assert.NotEmpty(DailyPostWriter.CampaignProblems(good with { Callouts = ["Calls ring while you are busy", "Imagine every call answered tonight?", "Let us help you get there"] },
-            Sources, "Win With Dapta", ToolPage, null, DailyPostKinds.Prize, "Dapta"));
+            Sources, ToolPage, null, DailyPostKinds.Prize, "Dapta"));
+        Assert.NotEmpty(DailyPostWriter.CampaignProblems(good with { Places = [good.Places[0] with { Headline = "I Want to Be Home for Dinner" }] },
+            Sources, ToolPage, null, DailyPostKinds.Prize, "Dapta"));
+        // A question, or a line not in the owner's own first person, is refused as a Prize callout.
+        Assert.NotEmpty(DailyPostWriter.CampaignProblems(good with { Callouts = ["Still answering calls on the job?", "I stayed calm with every customer", "They helped me build this calm day"] },
+            Sources, ToolPage, null, DailyPostKinds.Prize, "Dapta"));
+        Assert.NotEmpty(DailyPostWriter.CampaignProblems(good with { Callouts = ["Calls get answered on the job", "I stayed calm with every customer", "They helped me build this calm day"] },
+            Sources, ToolPage, null, DailyPostKinds.Prize, "Dapta"));
+        // A Problem day keeps its questions, and its headline may name the problem.
+        var problem = Day("Still Missing Calls on the Job", "Still answering calls on the job?", "Worried every missed call is lost?", "Ready for every caller to hear back?");
+        Assert.Empty(DailyPostWriter.CampaignProblems(problem, Sources, ToolPage, null, DailyPostKinds.Problem, "Dapta"));
+        // A statement about the owner, rather than a question or a first-person line, is refused as a callout on either day.
+        Assert.NotEmpty(DailyPostWriter.CampaignProblems(problem with { Callouts = ["Calls ring while you are busy", "Worried every missed call is lost?", "Ready for every caller to hear back?"] },
+            Sources, ToolPage, null, DailyPostKinds.Problem, "Dapta"));
     }
 }

@@ -88,7 +88,7 @@ public sealed partial class DailyPostDays(
         var drafted = new List<NewDailyDraft>(posts.Count);
         foreach (var post in posts)
         {
-            var (mediaId, heroShare) = await graphics.StageAsync(plan.WorkspaceId, post, orangeLine, art, day, ct).ConfigureAwait(false);
+            var (mediaId, heroShare) = await graphics.StageAsync(plan.WorkspaceId, post, art, day, ct).ConfigureAwait(false);
             staged.Add(mediaId);
             drafted.Add(new NewDailyDraft(post.Place, post.Headline, post.Caption, mediaId, GraphicOf(post, orangeLine, art, heroShare, new
             {
@@ -156,7 +156,7 @@ public sealed partial class DailyPostDays(
                 var partner = kept.Partner ?? DailyPostWriter.PartnerNameOf(plan.PartnerUrl);
                 var words = new DailyPostWords(draft.Platform, draft.Title ?? "", kept.Burst ?? "", kept.Line ?? "", draft.BodyText);
                 var orangeLine = DailyPostGraphics.OrangeLine(kind, partner);
-                var (mediaId, heroShare) = await graphics.StageAsync(plan.WorkspaceId, words, orangeLine, art, day, ct).ConfigureAwait(false);
+                var (mediaId, heroShare) = await graphics.StageAsync(plan.WorkspaceId, words, art, day, ct).ConfigureAwait(false);
                 staged.Add(mediaId);
                 redrawn.Add(new NewDailyDraft(draft.Platform, words.Headline, draft.BodyText, mediaId,
                     GraphicOf(words, orangeLine, art, heroShare,

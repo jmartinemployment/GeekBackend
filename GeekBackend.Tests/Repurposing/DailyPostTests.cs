@@ -435,9 +435,9 @@ public sealed class DailyPostTests
     {
         var words = new DailyPostWords(place, headline, burst, "See every sale your ads bring in, from click to customer.", Good);
         var orange = DailyPostGraphics.OrangeLine(DailyPostKinds.Problem, "Cometly");
-        Assert.Null(DailyPostGraphics.Refusal(words, orange));
+        Assert.Null(DailyPostGraphics.Refusal(words));
 
-        var drawn = DailyPostGraphics.Draw(words, orange, Art());
+        var drawn = DailyPostGraphics.Draw(words, Art());
         Assert.True(drawn.IsSuccess, drawn.Error);
         var info = new ImageMagick.MagickImageInfo(drawn.Value!.Jpeg);
         Assert.Equal(((uint)width, (uint)height), (info.Width, info.Height));
@@ -479,7 +479,7 @@ public sealed class DailyPostTests
     [Fact]
     public void Words_too_long_for_the_graphic_are_refused_before_drawing() =>
         Assert.NotNull(DailyPostGraphics.Refusal(new DailyPostWords(PostPlatforms.GoogleBusiness,
-            string.Concat(Enumerable.Repeat("Attribution ", 30)), "Stop Guessing", "See every sale.", Good), "Fix It With Cometly"));
+            string.Concat(Enumerable.Repeat("Attribution ", 30)), "Stop Guessing", "See every sale.", Good)));
 
     // ----- The partner's landing page (Jeff, 9 Dec 2026) -----
 
@@ -672,7 +672,7 @@ public sealed class DailyPostTests
         if (kind != DailyPostKinds.News) Assert.EndsWith(partner, orange, StringComparison.Ordinal);
         foreach (var place in DailyPostPlaces.All)
             Assert.Null(DailyPostGraphics.Refusal(new DailyPostWords(place, "Stop Wasting Ad Spend Today", "Find the hidden leaks",
-                "See every sale your ads bring in, from click to customer.", Good), orange));
+                "See every sale your ads bring in, from click to customer.", Good)));
     }
 
     [Fact]

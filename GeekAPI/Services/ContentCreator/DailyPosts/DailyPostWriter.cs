@@ -171,7 +171,6 @@ public sealed partial class DailyPostWriter(
         var tool = new LlmTool(SubmitTool, "Submits the day's four posts, one for each place.", SubmitSchema);
         var messages = new List<ToolTurnMessage> { new ToolTurnUserMessage(Brief(sources, kind, day)) };
         var figureSource = sources.FigureSource(day);
-        var orangeLine = DailyPostGraphics.OrangeLine(kind, sources.PartnerName);
         IReadOnlyList<string> problems = [];
         for (var attempt = 1; attempt <= 2; attempt++)
         {
@@ -189,7 +188,7 @@ public sealed partial class DailyPostWriter(
             var call = reply.Calls.FirstOrDefault(c => c.Name == SubmitTool)
                 ?? throw new DailyPostRefusal("The writer did not submit the posts.");
             var (posts, refusal) = Read(call.ArgumentsJson, landingUrl);
-            problems = refusal is not null ? [refusal] : posts!.SelectMany(p => ProblemsOf(p, figureSource, orangeLine, landingUrl)).ToList();
+            problems = refusal is not null ? [refusal] : posts!.SelectMany(p => ProblemsOf(p, figureSource, landingUrl)).ToList();
             logger.LogInformation("Daily posts for {Day}, attempt {Attempt} ({Model}): {Problems} broken rule(s).", day, attempt, reply.ModelUsed, problems.Count);
             if (problems.Count == 0) return posts!;
 
@@ -202,11 +201,11 @@ public sealed partial class DailyPostWriter(
     }
 
     /// <summary>Every rule one post breaks: the copy rules (with the plan's landing page, if any), and whether its graphic's words fit its size.</summary>
-    public static IReadOnlyList<string> ProblemsOf(DailyPostWords post, string figureSource, string orangeLine, string? landingUrl = null)
+    public static IReadOnlyList<string> ProblemsOf(DailyPostWords post, string figureSource, string? landingUrl = null)
     {
         var problems = DailyPostCopyRules.Check(new DailyPostText(post.Place, post.Caption, post.Headline, post.Burst, post.Line), figureSource, landingUrl)
             .Select(p => $"{PlaceWords(post.Place)}: {p}").ToList();
-        if (DailyPostGraphics.Refusal(post, orangeLine) is { } fit) problems.Add($"{PlaceWords(post.Place)}: {fit}");
+        if (DailyPostGraphics.Refusal(post) is { } fit) problems.Add($"{PlaceWords(post.Place)}: {fit}");
         return problems;
     }
 

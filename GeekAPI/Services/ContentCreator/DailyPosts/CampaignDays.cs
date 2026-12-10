@@ -132,7 +132,7 @@ public sealed partial class CampaignDays(
                     var variant = CampaignVariants.All[i];
                     var callout = words.Callouts[i];
                     var post = place.With(callout) with { Address = address };
-                    var (mediaId, heroShare) = await graphics.StageAsync(workspace.Id, post, orangeLine, art, day, ct, variant).ConfigureAwait(false);
+                    var (mediaId, heroShare) = await graphics.StageAsync(workspace.Id, post, art, day, ct, variant).ConfigureAwait(false);
                     staged.Add(mediaId);
                     var size = DailyPostGraphics.SizeOf(post.Place);
                     var graphic = JsonSerializer.SerializeToElement(new
@@ -225,7 +225,7 @@ public sealed partial class CampaignDays(
                 .Select(p => p.Callout).ToList();
             foreach (var (draft, post, callout, orangeLine) in planned)
             {
-                var (mediaId, heroShare) = await graphics.StageAsync(workspace.Id, post, orangeLine, art, day, ct, draft.Variant).ConfigureAwait(false);
+                var (mediaId, heroShare) = await graphics.StageAsync(workspace.Id, post, art, day, ct, draft.Variant).ConfigureAwait(false);
                 staged.Add(mediaId);
                 var graphic = draft.Graphic is { } kept && JsonNode.Parse(kept.GetRawText()) is JsonObject held ? held : new JsonObject();
                 graphic["headline"] = post.Headline;
@@ -306,12 +306,12 @@ public sealed partial class CampaignDays(
                 problems.Add($"{DailyPostWriter.PlaceWords(place.Key)}: its three slots do not share one headline and one caption.");
             var callouts = byPlace[0].OrderBy(p => p.Draft.Variant, StringComparer.Ordinal).Select(p => p.Callout).ToList();
             var dayWords = new CampaignDayWords(byPlace.Select(g => g.First()).Select(p => new CampaignPlaceWords(p.Draft.Platform, p.Words.Headline, p.Words.Line, p.Words.Caption)).ToList(), callouts);
-            problems.AddRange(DailyPostWriter.CampaignProblems(dayWords, figureSource, planned[0].OrangeLine, toolPage, address, kind, tool));
+            problems.AddRange(DailyPostWriter.CampaignProblems(dayWords, figureSource, toolPage, address, kind, tool));
         }
         else
         {
             foreach (var p in planned)
-                if (DailyPostGraphics.Refusal(p.Words, p.OrangeLine) is { } fits) problems.Add($"{DailyPostWriter.PlaceWords(p.Draft.Platform)} {p.Draft.Variant}: {fits}");
+                if (DailyPostGraphics.Refusal(p.Words) is { } fits) problems.Add($"{DailyPostWriter.PlaceWords(p.Draft.Platform)} {p.Draft.Variant}: {fits}");
         }
 
         return (planned, problems.Distinct(StringComparer.Ordinal).ToList());
