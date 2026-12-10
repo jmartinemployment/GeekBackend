@@ -66,7 +66,7 @@ public sealed partial class CampaignDays(
     IDailyPostPlanStore plans,
     IAgentRunNotifier notifier,
     IAgentRunDraftStore draftStore,
-    ToolShortLinks shortLinks,
+    ToolPageLinks pageLinks,
     ILogger<CampaignDays> logger)
 {
     public const string TimeZone = "America/New_York";
@@ -115,8 +115,8 @@ public sealed partial class CampaignDays(
         }
 
         var art = await graphics.ArtAsync(workspace.Id, mascot, ct).ConfigureAwait(false);
-        // The tool's short link, printed at each graphic's foot when it lands on the tool page; the site's address otherwise.
-        var address = await shortLinks.VerifiedAsync(sources.ToolPageUrl, ct).ConfigureAwait(false);
+        // The tool page, printed at each graphic's foot when it answers 200 there; the site's address otherwise.
+        var address = await pageLinks.VerifiedAsync(sources.ToolPageUrl, ct).ConfigureAwait(false);
         var words = await writer.WriteCampaignAsync(sources, kind, day, ct, address).ConfigureAwait(false);
         var orangeLine = DailyPostGraphics.OrangeLine(kind, tool);
         var zone = TimeZoneInfo.FindSystemTimeZoneById(TimeZone);
@@ -199,14 +199,14 @@ public sealed partial class CampaignDays(
             throw new DailyPostRefusal("The day's drafts do not share one kind, tool and Use Case, so they were not drawn again.");
         var (kind, tool, useCase) = (kinds[0].PostKind!, kinds[0].Tool!, kinds[0].UseCase!);
 
-        // The tool page every caption of the day names (its "Learn more:" line): one page, the tool's own. Its short link is printed at
-        // each graphic's foot when it lands on that page; otherwise the graphic keeps the site's address.
+        // The tool page every caption of the day names (its "Learn more:" line): one page, the tool's own. It is printed at each graphic's
+        // foot, in full, when it answers 200 there; otherwise the graphic keeps the site's address.
         var pages = chosen.Select(d => LandingOf(d.BodyText)).Distinct(StringComparer.Ordinal).ToList();
         if (pages.Count != 1 || pages[0] is null)
             throw new DailyPostRefusal($"The day's captions do not name one tool page ({string.Join(", ", pages.Select(p => p ?? "none"))}), so they were not drawn again.");
         var toolPage = pages[0]!;
         if (ToolPageProblem(tool, toolPage) is { } wrongPage) throw new DailyPostRefusal(wrongPage);
-        var address = await shortLinks.VerifiedAsync(toolPage, ct).ConfigureAwait(false);
+        var address = await pageLinks.VerifiedAsync(toolPage, ct).ConfigureAwait(false);
 
         var (planned, problems) = PlanRedraw(chosen, request, kind, tool, toolPage, address);
         if (problems.Count > 0) throw new DailyPostRefusal(string.Join(" ", problems));
@@ -306,7 +306,7 @@ public sealed partial class CampaignDays(
                 problems.Add($"{DailyPostWriter.PlaceWords(place.Key)}: its three slots do not share one headline and one caption.");
             var callouts = byPlace[0].OrderBy(p => p.Draft.Variant, StringComparer.Ordinal).Select(p => p.Callout).ToList();
             var dayWords = new CampaignDayWords(byPlace.Select(g => g.First()).Select(p => new CampaignPlaceWords(p.Draft.Platform, p.Words.Headline, p.Words.Line, p.Words.Caption)).ToList(), callouts);
-            problems.AddRange(DailyPostWriter.CampaignProblems(dayWords, figureSource, planned[0].OrangeLine, toolPage, address));
+            problems.AddRange(DailyPostWriter.CampaignProblems(dayWords, figureSource, planned[0].OrangeLine, toolPage, address, kind, tool));
         }
         else
         {

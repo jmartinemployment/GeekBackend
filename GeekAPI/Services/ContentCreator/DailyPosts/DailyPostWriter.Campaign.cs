@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using GeekAPI.Services.Workflow.Providers;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 
@@ -38,7 +39,7 @@ public sealed partial class DailyPostWriter
     public const string SubmitCampaignTool = "submit_campaign_day";
     public const int MinCalloutWords = 3;
     public const int MaxCalloutWords = DailyPostGraphics.MaxBurstWords;
-    public const int MaxCalloutCharacters = 40;
+    public const int MaxCalloutCharacters = 50;
 
     /// <summary>
     /// The day's words, checked; <paramref name="address"/> is the link each graphic prints at its foot (the tool's short link), laid out
@@ -71,7 +72,7 @@ public sealed partial class DailyPostWriter
             var call = reply.Calls.FirstOrDefault(c => c.Name == SubmitCampaignTool)
                 ?? throw new DailyPostRefusal("The writer did not submit the campaign day.");
             var (words, refusal) = ReadCampaign(call.ArgumentsJson, sources.ToolPageUrl);
-            problems = refusal is not null ? [refusal] : CampaignProblems(words!, figureSource, orangeLine, sources.ToolPageUrl, address);
+            problems = refusal is not null ? [refusal] : CampaignProblems(words!, figureSource, orangeLine, sources.ToolPageUrl, address, kind, sources.Tool);
             logger.LogInformation("Campaign day {Day} ({Tool}), attempt {Attempt} ({Model}): {Problems} broken rule(s).",
                 day, sources.Tool, attempt, reply.ModelUsed, problems.Count);
             if (problems.Count == 0) return words!;
@@ -85,12 +86,26 @@ public sealed partial class DailyPostWriter
     }
 
     /// <summary>
-    /// Every rule a campaign day breaks: the three callouts (3 to 6 words each, different from each other, each keeping the rules of words
-    /// drawn on a graphic), then each place with each callout through the copy rules (the landing line allowed) and the graphic's layout.
+    /// Every rule a campaign day breaks: the three callouts (3 to 7 words each, different from each other, each a question or a first-person
+    /// line, each keeping the rules of words drawn on a graphic), then each place with each callout through the copy rules (the landing
+    /// line allowed) and the graphic's layout, then each caption's shape (<see cref="CaptionShapeProblems"/>) and, with a
+    /// <paramref name="kind"/>, the Prize or Problem day's own rules.
     /// </summary>
-    public static IReadOnlyList<string> CampaignProblems(CampaignDayWords day, string figureSource, string orangeLine, string landingUrl, string? address = null)
+    public static IReadOnlyList<string> CampaignProblems(
+        CampaignDayWords day, string figureSource, string orangeLine, string landingUrl, string? address = null, string? kind = null, string? tool = null)
     {
         var problems = new List<string>();
+        foreach (var callout in day.Callouts.Where(c => !OwnerVoice().IsMatch(c)))
+            problems.Add($"Callout \"{callout}\" is a statement about the owner; write it as a question or a first-person line, as the owner would think it.");
+        foreach (var place in day.Places)
+        {
+            problems.AddRange(CaptionShapeProblems(place.Caption, kind, tool).Select(p => $"{PlaceWords(place.Place)}: {p}"));
+            if (kind == DailyPostKinds.Prize && ProblemHeadline().IsMatch(place.Headline))
+                problems.Add($"{PlaceWords(place.Place)}: on a Prize day the headline is the owner's dream moment, not the problem (\"{place.Headline}\").");
+            foreach (var text in new[] { place.Headline }.Concat(day.Callouts))
+                if (AnnouncedEmpathy().Match(text) is { Success: true } said)
+                    problems.Add($"{PlaceWords(place.Place)}: \"{said.Value}\" announces empathy instead of showing it.");
+        }
         if (day.Callouts.Count != CampaignVariants.All.Count) problems.Add($"Write exactly {CampaignVariants.All.Count} callouts, A, B and C.");
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < day.Callouts.Count; i++)
@@ -114,6 +129,67 @@ public sealed partial class DailyPostWriter
             }
 
         return problems.Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>A line that announces empathy instead of showing it: "your reality", "not ours", "we will not pretend", "we know how you feel".</summary>
+    [GeneratedRegex(
+        @"\byour reality\b|\bnot ours\b|\bas ours\b|\bis ours\b|\bwe (?:do not|don't|will not|won't) (?:pretend|claim)\b|\bwe (?:know|understand) how you feel\b|\bwe feel your pain\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex AnnouncedEmpathy();
+
+    /// <summary>A callout as the owner would think it: a question, or a line in the first person (I, me, my, we, us, our).</summary>
+    [GeneratedRegex(@"\?\s*$|\b(?:I|I'm|I'd|I've|I'll|me|my|we|we'll|we're|us|our)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex OwnerVoice();
+
+    /// <summary>A Prize headline framed as the problem: "Still...", "Tired of...", "Sick of...", "Stop...".</summary>
+    [GeneratedRegex(@"^\s*(?:still|tired of|sick of|stop|no more)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex ProblemHeadline();
+
+    /// <summary>A product's feature list where a Prize caption opens with the owner's dream: "puts every", "lets you", "automatically".</summary>
+    [GeneratedRegex(@"\bputs (?:every|all)\b|\blets you\b|\bautomatically\b|\bautomates?\b|\ball[ -]in[ -]one\b|\bfeatures?\b|\bdashboard\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex FeatureList();
+
+    [GeneratedRegex(@"[.!?][""')\]]*(?=\s|$)", RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex SentenceEnds();
+
+    /// <summary>
+    /// What is wrong with a campaign caption's shape (Jeff, 10 Dec 2026): four blocks, a blank line between each, and nothing else: the
+    /// opening (two sentences: on a Problem day the owner's moment and its feeling, on a Prize day the owner's dream and how that better day
+    /// feels), then the fix or the bridge (how the tool and Geek @ Your Spot help; on a Prize day at most two sentences), then the
+    /// "Learn more:" line, then the closing lines. No block announces empathy. A Prize opening starts with the owner, not the tool, and lists
+    /// no features.
+    /// </summary>
+    public static IReadOnlyList<string> CaptionShapeProblems(string caption, string? kind = null, string? tool = null)
+    {
+        var problems = new List<string>();
+        var blocks = (caption ?? "").Replace("\r\n", "\n", StringComparison.Ordinal).Split("\n\n");
+        if (blocks.Length != 4)
+        {
+            problems.Add($"The caption has {blocks.Length} blocks; it has four: the opening, the fix, the Learn more line and the closing lines.");
+            return problems;
+        }
+
+        var (opening, fix) = (blocks[0], blocks[1]);
+        if (SentenceEnds().Matches(opening).Count != 2) problems.Add("The caption's opening is two sentences.");
+        if (!fix.Contains(DailyPostCopyRules.BrandName, StringComparison.Ordinal)) problems.Add($"The caption's second block says how the tool and {DailyPostCopyRules.BrandName} help.");
+        if (!blocks[2].StartsWith(DailyPostCopyRules.LearnMore, StringComparison.Ordinal)) problems.Add("The caption's third block is its Learn more line.");
+        foreach (var block in blocks.Take(2))
+            if (AnnouncedEmpathy().Match(block) is { Success: true } said)
+                problems.Add($"\"{said.Value}\" announces empathy instead of showing it; show the moment instead.");
+        if (kind == DailyPostKinds.Prize)
+        {
+            if (FeatureList().Match(opening) is { Success: true } feature)
+                problems.Add($"A Prize caption opens with the owner's dream, not what the product does (\"{feature.Value}\").");
+            if (!string.IsNullOrWhiteSpace(tool) && Regex.Split(opening, @"(?<=[.!?])\s+")
+                    .Any(sentence => sentence.TrimStart().StartsWith(tool, StringComparison.OrdinalIgnoreCase)))
+                problems.Add($"A Prize caption's opening is about the owner; it does not start a sentence with {tool}.");
+            if (SentenceEnds().Matches(fix).Count > 2) problems.Add("A Prize caption's bridge is short: one or two sentences.");
+        }
+
+        return problems;
     }
 
     /// <summary>The day the writer submitted, each caption with the landing line and the closing lines added, or why it cannot be read.</summary>
@@ -185,23 +261,41 @@ public sealed partial class DailyPostWriter
             ? $"Today is a Prize day: show what a small business gains with {sources.Tool} for {sources.UseCase}, and that Geek @ Your Spot helps small businesses set it up."
             : $"Today is a Problem day: show one problem in {sources.UseCase} as a small business feels it, and that Geek @ Your Spot helps small businesses solve it with {sources.Tool}.");
         text.AppendLine();
-        // Jeff, 9 Dec 2026: the ads must lead with empathy for the owner, cognitive, affective and compassionate.
-        text.AppendLine("Lead with empathy for the owner, whose experience is their own, not ours.");
-        text.AppendLine("- Each headline names one real moment the owner lives through in this Use Case, as the passages describe it, in the owner's voice or");
-        text.AppendLine("  in the second person (a missed call while on a job, payroll on a Sunday night). Not the tool or its features.");
-        text.AppendLine("- Each caption opens with that experience and the feeling it brings, in two sentences; then says plainly, in its own words, that this");
-        text.AppendLine("  is their reality and not ours; then says how the tool and Geek @ Your Spot help, from the passages only. The same caption goes with");
-        text.AppendLine("  all three callouts, so it carries understanding, feeling and help, in that order.");
+        // Jeff, 9 and 10 Dec 2026: Problem days lead with empathy for the owner's moment; Prize days start from the dream the owner has.
+        if (kind == DailyPostKinds.Prize)
+        {
+            text.AppendLine("Start from the dream the owner has, in their own voice, and only then say how the tool helps them get there.");
+            text.AppendLine("- Each headline is the owner's own dream moment, in their voice (\"I want to be home for dinner\", \"A business that runs without me\").");
+            text.AppendLine("  Not a problem, and not what the product does.");
+            text.AppendLine("- Each caption opens with what the owner hopes for and how that better day feels, in two sentences, in their voice or the second");
+            text.AppendLine("  person; it never starts with the tool and lists no features. Then one short bridge (one or two sentences) says how the tool and");
+            text.AppendLine("  Geek @ Your Spot help them get there, from the passages only: \"helps\", \"so you can\", never a promised result or a figure.");
+        }
+        else
+        {
+            text.AppendLine("Lead with empathy for the owner by showing their moment, never by announcing it.");
+            text.AppendLine("- Each headline names one real moment the owner lives through in this Use Case, as the passages describe it, from their side.");
+            text.AppendLine("- Each caption opens in that moment and the feeling it brings, in two sentences; then says how the tool and Geek @ Your Spot");
+            text.AppendLine("  fix it, from the passages only.");
+        }
+
+        text.AppendLine("- Never write a line that announces empathy (\"that is your reality, not ours\", \"we will not pretend\", \"we know how you feel\").");
+        text.AppendLine("- Each caption is exactly two paragraphs: the opening, then the fix or the bridge. Code adds the Learn more line and the closing.");
         text.AppendLine();
         text.AppendLine(CultureInfo.InvariantCulture, $"Passages about {sources.Tool}, as the RAG library returned them:");
         var number = 1;
         foreach (var passage in sources.Passages)
             text.AppendLine(CultureInfo.InvariantCulture, $"[{number++}] {passage.Title}: {passage.Text}");
         text.AppendLine();
-        text.AppendLine("Also write three different callouts for the orange starburst, A, B and C, each 3 to 6 words, one kind of empathy each:");
-        text.AppendLine("A is cognitive (it shows you understand the owner's situation and why it happens), B is affective (it names the feeling:");
-        text.AppendLine("frustration, worry, exhaustion), C is compassionate (it moves to help: they should not have to do this alone). The same");
-        text.AppendLine("headline, line and caption go with each callout, so the callouts are what is compared; every callout must fit every place's post.");
+        text.AppendLine(CultureInfo.InvariantCulture,
+            $"Also write three different callouts for the orange starburst, A, B and C, each {MinCalloutWords} to {MaxCalloutWords} words, each a question or a");
+        text.AppendLine("first-person line the owner would actually think (\"Still filing payroll taxes by hand?\"), one kind of empathy each:");
+        text.AppendLine(kind == DailyPostKinds.Prize
+            ? "A is cognitive (the dream stated plainly against how the day looks now), B is affective (how that better day would feel: relief, pride,"
+              + " freedom), C is compassionate (we help you get there). None describes a feature."
+            : "A is cognitive (it names the owner's situation), B is affective (it names the feeling from inside), C is compassionate (it offers"
+              + " relief while staying about them).");
+        text.AppendLine("The same headline, line and caption go with each callout, so the callouts are what is compared; every callout must fit every place's post.");
         text.AppendLine();
         text.AppendLine("Each place takes:");
         text.AppendLine("- facebook (Facebook Page): a caption of 60 to 120 words in two or three short paragraphs, warm and conversational.");

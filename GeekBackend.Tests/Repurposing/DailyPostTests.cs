@@ -461,7 +461,7 @@ public sealed class DailyPostTests
         const float room = 300;
         var size = DailyPostGraphics.BurstWordSize(words, room, 120);
         Assert.True(SocialGraphicRenderer.LongestWordEms(words) * size <= room, $"{words} at {size} is wider than {room}.");
-        Assert.Equal("ONE TWO THREE FOUR FIVE SIX", DailyPostGraphics.BurstWords("one two three four five six seven"));
+        Assert.Equal("ONE TWO THREE FOUR FIVE SIX SEVEN", DailyPostGraphics.BurstWords("one two three four five six seven eight"));
     }
 
     [Fact]

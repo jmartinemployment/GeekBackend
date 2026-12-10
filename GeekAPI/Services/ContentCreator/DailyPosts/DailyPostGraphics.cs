@@ -57,11 +57,43 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
     /// <summary>The site's address as Jeff's sample ad prints it, in orange. Drawn as plain text: a picture holds no link.</summary>
     public const string Address = "https://geekatyourspot.com";
 
-    /// <summary>The link printed at a graphic's foot: its own (a campaign tool's short link), or the site's address.</summary>
+    /// <summary>The link printed at a graphic's foot: its own (a campaign tool's page), or the site's address.</summary>
     public static string AddressOf(DailyPostWords words) => words.Address ?? Address;
 
+    /// <summary>The link at the foot is drawn at this share of the width when it fits on one line so (the approved size).</summary>
+    public const float AddressShare = 0.034f;
+
+    /// <summary>A link that would be smaller than this share of the width on one line is drawn on two.</summary>
+    public const float OneLineAddressShare = 0.026f;
+
+    /// <summary>The smallest a link at the foot is drawn, as a share of the width; one that would be smaller is refused.</summary>
+    public const float MinAddressShare = 0.02f;
+
+    /// <summary>
+    /// The link at the foot as it is drawn (Jeff, 10 Dec 2026: the tool's full page address, not a short link): on one line at the
+    /// approved size, or smaller when that is still at least <see cref="OneLineAddressShare"/> of the width; otherwise on two lines, split
+    /// at the slash that keeps the longer line shortest, each part whole, at the largest size both fit. Measured with the face it is drawn in.
+    /// </summary>
+    public static (IReadOnlyList<string> Lines, float Size) AddressLines(string address, SocialGraphicSize size)
+    {
+        var room = size.Width * (1 - 2 * SideMargin) * 0.97f;
+        var largest = size.Width * AddressShare;
+        var one = Math.Min(largest, room / SocialGraphicRenderer.LongestWordEms(address));
+        if (one >= size.Width * OneLineAddressShare) return ([address], one);
+
+        var best = (Lines: (IReadOnlyList<string>)[address], Ems: SocialGraphicRenderer.LongestWordEms(address));
+        for (var at = address.IndexOf('/', StringComparison.Ordinal); at > 0; at = address.IndexOf('/', at + 1))
+        {
+            var (first, second) = (address[..at], address[at..]);
+            var ems = Math.Max(SocialGraphicRenderer.LongestWordEms(first), SocialGraphicRenderer.LongestWordEms(second));
+            if (ems < best.Ems) best = ([first, second], ems);
+        }
+
+        return (best.Lines, Math.Min(largest, room / best.Ems));
+    }
+
     /// <summary>The starburst's words are at most this many, in capitals.</summary>
-    public const int MaxBurstWords = 6;
+    public const int MaxBurstWords = 7;
 
     /// <summary>The shares of the graphic's height the robot is drawn at, largest first; the first at which everything fits is used.</summary>
     public static readonly IReadOnlyList<double> HeroShares = [0.50, 0.48, 0.46, 0.44, 0.42, 0.40];
@@ -118,6 +150,9 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
         if (words.Address is { } link) parts.Add(("the link at the foot", link));
         var drawn = parts.SelectMany(part => DailyPostCopyRules.CheckDrawnWords(part.Item1, part.Item2)).ToList();
         if (drawn.Count > 0) return string.Join(" ", drawn);
+        var size = SizeOf(words.Place);
+        if (size.Width > 0 && AddressLines(AddressOf(words), size).Size < size.Width * MinAddressShare)
+            return $"The link at the foot, {AddressOf(words)}, is too long to print readably on the {size.Width} by {size.Height} graphic.";
         return SocialGraphicRenderer.Refusal(new SocialGraphicContent
         {
             Headline = words.Headline, OrangeWords = orangeLine, Line = Tagline, Shape = "starburst", ShapeWords = BurstWords(words.Burst), Target = AddressOf(words),
@@ -221,8 +256,13 @@ public sealed class DailyPostGraphics(IWorkspaceLogoStore logos, DrawnMedia draw
                     });
                     row.ConstantItem(robotWidth).Height(heroHeight).AlignBottom().Image(mascot.Png).FitArea();
                 });
-                column.Item().Text(SocialGraphicRenderer.Words(AddressOf(words))).FontFamily(titleFace, textFace).FontSize(size.Width * 0.034f)
-                    .FontColor(GccLinkedInDocumentPdfRenderer.Orange).AlignCenter();
+                var (addressLines, addressSize) = AddressLines(AddressOf(words), size);
+                column.Item().Column(foot =>
+                {
+                    foreach (var addressLine in addressLines)
+                        foot.Item().Text(SocialGraphicRenderer.Words(addressLine)).FontFamily(titleFace, textFace).FontSize(addressSize).LineHeight(1.1f)
+                            .FontColor(GccLinkedInDocumentPdfRenderer.Orange).AlignCenter();
+                });
             });
         });
     }
