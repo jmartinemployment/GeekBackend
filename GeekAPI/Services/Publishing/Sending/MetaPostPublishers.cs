@@ -73,6 +73,8 @@ public sealed class FacebookTextPostPublisher(IServiceScopeFactory scopes) : IPo
         if (!string.IsNullOrWhiteSpace(post.Post.LinkUrl)) form.Add(new("link", post.Post.LinkUrl.Trim()));
         var answer = await session.Graph.PostWriteAsync($"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/feed", session.Token, form, ct)
             .ConfigureAwait(false);
+        if (!answer.IsSuccess)
+            await session.MarkIfAuthRefusedAsync(answer.ErrorCode, answer.Error, ct).ConfigureAwait(false);
         return MetaPosts.Outcome(answer, "post", value => Reels.StringOf(value, "id"));
     }
 }
@@ -113,6 +115,8 @@ public sealed class FacebookGraphicPublisher(IServiceScopeFactory scopes, Repurp
             new KeyValuePair<string, string>("url", address.Value!.AbsoluteUri),
             new("caption", caption),
         ], ct).ConfigureAwait(false);
+        if (!answer.IsSuccess)
+            await session.MarkIfAuthRefusedAsync(answer.ErrorCode, answer.Error, ct).ConfigureAwait(false);
         return MetaPosts.Outcome(answer, "graphic", value => Reels.StringOf(value, "post_id"));
     }
 }
@@ -157,13 +161,21 @@ public sealed class InstagramGraphicPublisher(IServiceScopeFactory scopes, Repur
             new KeyValuePair<string, string>("image_url", address.Value!.AbsoluteUri),
             new("caption", post.Post.BodyText.Trim()),
         ], ct).ConfigureAwait(false);
-        if (!made.IsSuccess) return PublishFailures.NotSent($"Instagram did not take the graphic. {made.Error}");
+        if (!made.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(made.ErrorCode, made.Error, ct).ConfigureAwait(false);
+            return PublishFailures.NotSent($"Instagram did not take the graphic. {made.Error}");
+        }
         if (Reels.StringOf(made.Value, "id") is not { } containerId || !Reels.IsMetaId(containerId))
             return PublishFailures.NotSent("Instagram answered the graphic without a container id it could be read by.");
 
         var status = await session.Graph.GetAsync(Uri.EscapeDataString(containerId), session.Token,
             [new KeyValuePair<string, string>("fields", "status_code,status")], ct).ConfigureAwait(false);
-        if (!status.IsSuccess) return PublishFailures.NotSent($"Instagram did not say whether the graphic was ready. {status.Error}");
+        if (!status.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(status.ErrorCode, status.Error, ct).ConfigureAwait(false);
+            return PublishFailures.NotSent($"Instagram did not say whether the graphic was ready. {status.Error}");
+        }
         var code = Reels.StringOf(status.Value, "status_code");
         if (code != "FINISHED")
         {
@@ -177,6 +189,7 @@ public sealed class InstagramGraphicPublisher(IServiceScopeFactory scopes, Repur
             [new KeyValuePair<string, string>("creation_id", containerId)], ct).ConfigureAwait(false);
         if (!published.IsSuccess)
         {
+            await session.MarkIfAuthRefusedAsync(published.ErrorCode, published.Error, ct).ConfigureAwait(false);
             return published.ErrorCode == SocialFailureCodes.OutcomeUnknown
                 ? PublishFailures.MaybeSent(Network, $"Publishing the graphic on Instagram ended without a clear answer. {published.Error}")
                 : PublishFailures.NotSent($"Instagram refused to publish the graphic. {published.Error}");
@@ -198,7 +211,11 @@ internal static class InstagramAllowance
     {
         var limit = await session.Graph.GetAsync($"{accountPath}/content_publishing_limit", session.Token,
             [new KeyValuePair<string, string>("fields", "quota_usage,config")], ct).ConfigureAwait(false);
-        if (!limit.IsSuccess) return $"Instagram did not say how many posts the account may still publish. {limit.Error}";
+        if (!limit.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(limit.ErrorCode, limit.Error, ct).ConfigureAwait(false);
+            return $"Instagram did not say how many posts the account may still publish. {limit.Error}";
+        }
 
         if (!limit.Value.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
             return "Instagram answered the publishing limit without a data list.";

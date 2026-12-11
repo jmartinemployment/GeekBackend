@@ -150,7 +150,9 @@ public sealed record SocialAccountTokens(
     string Status,
     string? StatusReason,
     DateTimeOffset ConnectedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string? TokenKeyVersion = null,
+    string? PlatformUserId = null);
 
 /// <summary>
 /// An account as a connect leaves it: new, or the workspace's own connected again (its tokens replaced, its problem cleared). The
@@ -163,7 +165,9 @@ public sealed record ConnectSocialAccountCommand(
     string AccessToken,
     string? RefreshToken,
     DateTimeOffset? AccessExpiresAt,
-    DateTimeOffset? RefreshExpiresAt);
+    DateTimeOffset? RefreshExpiresAt,
+    string? TokenKeyVersion = null,
+    string? PlatformUserId = null);
 
 /// <summary>
 /// Renewed tokens (ciphertext), written only if the account is unchanged since <see cref="ReadAt"/> (its <c>UpdatedAt</c> when they were
@@ -174,7 +178,8 @@ public sealed record RenewSocialAccountCommand(
     string AccessToken,
     string? RefreshToken,
     DateTimeOffset? AccessExpiresAt,
-    DateTimeOffset? RefreshExpiresAt);
+    DateTimeOffset? RefreshExpiresAt,
+    string? TokenKeyVersion = null);
 
 /// <summary>
 /// A demo connection for the demo account's workspace: a network and the name it is shown by. There is no sign-in, so it carries no

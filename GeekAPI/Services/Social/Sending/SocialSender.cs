@@ -1,3 +1,4 @@
+using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.Realtime;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
@@ -46,7 +47,7 @@ public sealed class SocialSender
         var result = await writer.ReplyAsync(account, token, request, ct).ConfigureAwait(false);
         await AuditAsync(account, ActionKinds.Reply, result.IsSuccess, result.ErrorCode, result.Error,
             result.IsSuccess ? result.Value!.PlatformCommentId : null, draftId, actorUserId, ct).ConfigureAwait(false);
-        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, result.Error, ct).ConfigureAwait(false);
         return result;
     }
 
@@ -60,7 +61,7 @@ public sealed class SocialSender
         var result = await publisher.PublishAsync(account, token, request, ct).ConfigureAwait(false);
         await AuditAsync(account, ActionKinds.Publish, result.IsSuccess, result.ErrorCode, result.Error,
             result.IsSuccess ? result.Value!.PlatformPostId : null, null, actorUserId, ct).ConfigureAwait(false);
-        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, result.Error, ct).ConfigureAwait(false);
         return result;
     }
 
@@ -82,7 +83,7 @@ public sealed class SocialSender
         var result = await uploader.StartAsync(account, token, request, ct).ConfigureAwait(false);
         if (!result.IsSuccess)
             _logger.LogError("A video upload on {Platform} for account {AccountId} was not opened: {Code}. {Error}", account.Platform, account.Id, result.ErrorCode, result.Error);
-        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, result.Error, ct).ConfigureAwait(false);
         return result;
     }
 
@@ -102,7 +103,7 @@ public sealed class SocialSender
             await AuditAsync(account, ActionKinds.Publish, true, null, null, videoId, null, actorUserId, ct).ConfigureAwait(false);
         else
             _logger.LogError("A video on {Platform} for account {AccountId} was not found: {Code}. {Error}", account.Platform, account.Id, result.ErrorCode, result.Error);
-        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, result.Error, ct).ConfigureAwait(false);
         return result;
     }
 
@@ -117,7 +118,7 @@ public sealed class SocialSender
         var result = await uploader.StartThumbnailAsync(account, token, request, ct).ConfigureAwait(false);
         if (!result.IsSuccess)
             _logger.LogError("A thumbnail on {Platform} for account {AccountId} was not opened: {Code}. {Error}", account.Platform, account.Id, result.ErrorCode, result.Error);
-        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, result.Error, ct).ConfigureAwait(false);
         return result;
     }
 
@@ -131,28 +132,28 @@ public sealed class SocialSender
         var result = await writer.ReactAsync(account, token, request, ct).ConfigureAwait(false);
         await AuditAsync(account, ActionKinds.React, result.IsSuccess, result.ErrorCode, result.Error,
             result.IsSuccess ? result.Value!.PlatformReactionId ?? request.PlatformTargetId : null, null, actorUserId, ct).ConfigureAwait(false);
-        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, ct).ConfigureAwait(false);
+        await RequireReconnectIfRefusedAsync(account, result.ErrorCode, result.Error, ct).ConfigureAwait(false);
         return result;
     }
 
     /// <summary>
-    /// Marks the account reconnect_required when the platform refused its token. A mark that cannot be stored is logged as an
-    /// error and does not change what is returned: the caller already has the platform's refusal.
+    /// Marks the account reconnect_required when the platform refused its token or a Meta permission (codes 10, 200-299).
+    /// A mark that cannot be stored is logged as an error and does not change what is returned: the caller already has the platform's refusal.
     /// </summary>
-    private async Task RequireReconnectIfRefusedAsync(SocialAccount account, string? code, CancellationToken ct)
+    private async Task RequireReconnectIfRefusedAsync(SocialAccount account, string? code, string? error, CancellationToken ct)
     {
-        if (code != SocialFailureCodes.TokenInvalid)
+        if (!MetaGraphClient.IsAuthOrPermissionRefusal(code, error))
             return;
 
         var marked = await _store.MarkReconnectRequiredAsync(account.TenantId, account.Id, ct).ConfigureAwait(false);
         if (!marked.IsSuccess)
         {
-            _logger.LogError("{Platform} refused the token of account {AccountId} and it could not be marked reconnect_required: {Code}.",
+            _logger.LogError("{Platform} refused the token or permission of account {AccountId} and it could not be marked reconnect_required: {Code}.",
                 account.Platform, account.Id, marked.ErrorCode);
             return;
         }
 
-        _logger.LogWarning("{Platform} refused the token of account {AccountId}, which now needs reconnecting.", account.Platform, account.Id);
+        _logger.LogWarning("{Platform} refused the token or permission of account {AccountId} ({Code}), which now needs reconnecting.", account.Platform, account.Id, code);
         await _realtime.AccountChangedAsync(account.TenantId, account.Id, SocialAccountStatuses.ReconnectRequired, ct).ConfigureAwait(false);
     }
 

@@ -310,7 +310,8 @@ public sealed class ConnectChoiceSealer
         [property: JsonPropertyName("a")] string? AccessToken,
         [property: JsonPropertyName("ae")] long? AccessExpiresTicks,
         [property: JsonPropertyName("r")] string? RefreshToken,
-        [property: JsonPropertyName("re")] long? RefreshExpiresTicks)
+        [property: JsonPropertyName("re")] long? RefreshExpiresTicks,
+        [property: JsonPropertyName("u")] string? PlatformUserId = null)
     {
         public static OfferPayload Of(ConnectOffer offer) => new(
             offer.PlatformAccountId,
@@ -318,7 +319,8 @@ public sealed class ConnectChoiceSealer
             offer.AccessToken.Reveal(),
             offer.AccessToken.ExpiresAt?.Ticks,
             offer.RefreshToken?.Reveal(),
-            offer.RefreshToken?.ExpiresAt?.Ticks);
+            offer.RefreshToken?.ExpiresAt?.Ticks,
+            offer.PlatformUserId);
 
         public ConnectOffer? ToOffer(string platform)
         {
@@ -332,7 +334,8 @@ public sealed class ConnectChoiceSealer
                 PlatformAccountId,
                 DisplayName,
                 new SocialToken(AccessToken, Utc(AccessExpiresTicks)),
-                RefreshToken is null ? null : new SocialToken(RefreshToken, Utc(RefreshExpiresTicks)));
+                RefreshToken is null ? null : new SocialToken(RefreshToken, Utc(RefreshExpiresTicks)),
+                string.IsNullOrWhiteSpace(PlatformUserId) ? null : PlatformUserId.Trim());
         }
 
         private static DateTime? Utc(long? ticks) => ticks is { } value ? new DateTime(value, DateTimeKind.Utc) : null;

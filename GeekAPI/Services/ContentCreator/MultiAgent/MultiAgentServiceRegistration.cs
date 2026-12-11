@@ -5,6 +5,7 @@ using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Scheduling;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace GeekAPI.Services.ContentCreator.MultiAgent;
@@ -24,6 +25,10 @@ public static class MultiAgentServiceRegistration
     internal static IServiceCollection AddMultiAgentRuns(this IServiceCollection services, Func<string, string?> readEnvironment)
     {
         services.AddStoreClients();
+        services.AddDataProtection();
+        services.AddSingleton<IRepositoryXmlRepository, RepositoryXmlRepository>();
+        services.AddOptions<KeyManagementOptions>()
+            .Configure<IRepositoryXmlRepository>((options, repository) => options.XmlRepository = repository);
         PublishingAccountsRegistration.AddPublishingAccounts(services, readEnvironment);
 
         // Who may use the RAG library: GeekOAuth's operator role, read from the request's token (no setting).
@@ -53,6 +58,8 @@ public static class MultiAgentServiceRegistration
         // GeekAPI's scheduler loads after the deploy overlap, as the worker's sweep does; the publishing schedule is its first client.
         services.AddScheduler(sp => new SchedulerSettings(sp.GetRequiredService<RepurposeWorkerSettings>().SweepDelay));
         PublishingSendingRegistration.AddPublishingSenders(services);
+        services.AddSingleton<RetentionPurgeWork>();
+        services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<RetentionPurgeWork>());
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();

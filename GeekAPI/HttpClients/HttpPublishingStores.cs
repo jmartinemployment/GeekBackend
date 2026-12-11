@@ -9,7 +9,8 @@ namespace GeekAPI.HttpClients;
 /// sender's calls carry no workspace (it serves every workspace); every other call names its workspace.
 /// </summary>
 public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishingStores> logger)
-    : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore
+    : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore,
+      IDataProtectionKeyStore, IPublishingStepFailureStore, IPublishingMaintenanceStore
 {
     // ----- Posts -----
 
@@ -73,6 +74,35 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
 
     Task<Result<SocialAccount>> ISocialAccountStore.MarkNeedsReconnectAsync(Guid accountId, SocialAccountProblemCommand command, CancellationToken ct) =>
         SendAsync<SocialAccount>(null, HttpMethod.Post, $"repo/publishing/sender/accounts/{accountId}/needs-reconnect", command, ct);
+
+    Task<Result<RemovedPublishingAccounts>> ISocialAccountStore.RemoveByPlatformUserAsync(RemovePublishingAccountsByPlatformUserCommand command, CancellationToken ct) =>
+        SendAsync<RemovedPublishingAccounts>(null, HttpMethod.Post, "repo/publishing/accounts/remove-by-platform-user", command, ct);
+
+    // ----- Data Protection keys -----
+
+    async Task<Result<IReadOnlyList<DataProtectionKeyRecord>>> IDataProtectionKeyStore.ListAsync(CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<DataProtectionKeyRecord>>(null, HttpMethod.Get, "repo/publishing/data-protection-keys", null, ct).ConfigureAwait(false));
+
+    Task<Result<DataProtectionKeyRecord>> IDataProtectionKeyStore.StoreAsync(StoreDataProtectionKeyCommand command, CancellationToken ct) =>
+        SendAsync<DataProtectionKeyRecord>(null, HttpMethod.Post, "repo/publishing/data-protection-keys", command, ct);
+
+    // ----- Publishing step failures -----
+
+    Task<Result<PublishingStepFailure>> IPublishingStepFailureStore.RecordAsync(RecordPublishingStepFailureCommand command, CancellationToken ct) =>
+        SendAsync<PublishingStepFailure>(null, HttpMethod.Post, "repo/publishing/step-failures", command, ct);
+
+    async Task<Result<IReadOnlyList<PublishingStepFailure>>> IPublishingStepFailureStore.ListAsync(Guid? workspaceId, int limit, CancellationToken ct)
+    {
+        var query = workspaceId is { } id
+            ? $"?workspaceId={Uri.EscapeDataString(id.ToString("D"))}&limit={Num(limit)}"
+            : $"?limit={Num(limit)}";
+        return AsReadOnly(await SendAsync<List<PublishingStepFailure>>(null, HttpMethod.Get, $"repo/publishing/step-failures{query}", null, ct).ConfigureAwait(false));
+    }
+
+    // ----- Publishing maintenance -----
+
+    Task<Result<PublishingPurgeResult>> IPublishingMaintenanceStore.PurgeExpiredAsync(PublishingPurgeCommand command, CancellationToken ct) =>
+        SendAsync<PublishingPurgeResult>(null, HttpMethod.Post, "repo/publishing/maintenance/purge", command, ct);
 
     // ----- A sign-in's offer, held while the person chooses -----
 

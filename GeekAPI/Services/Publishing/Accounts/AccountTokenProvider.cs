@@ -118,7 +118,7 @@ public sealed class AccountTokenProvider(
                 "The account holds no access token, so nothing can be sent from it. Connect it again.", StoreFailureCodes.StoreUnavailable));
         }
 
-        var opened = protector.Open(sealedAccess, TokenOwner.Of(account), account.AccessExpiresAt);
+        var opened = protector.Open(sealedAccess, TokenOwner.Of(account), account.AccessExpiresAt, account.TokenKeyVersion);
         if (!opened.IsSuccess)
         {
             logger.LogError("Account {AccountId}'s access token could not be opened: {Code}.", account.Id, opened.ErrorCode);
@@ -177,25 +177,26 @@ public sealed class AccountTokenProvider(
             return Result<UsableAccount>.Failure(renewed.Error!, renewed.ErrorCode ?? SocialFailureCodes.PlatformUnavailable);
         }
 
-        var access = protector.Seal(renewed.Value!.AccessToken, owner);
+        var access = protector.SealWithVersion(renewed.Value!.AccessToken, owner);
         if (!access.IsSuccess)
             return Result<UsableAccount>.Failure(access.Error!, access.ErrorCode!);
 
         string? sealedRefresh = null;
         if (renewed.Value.RefreshToken is { } newRefresh)
         {
-            var sealedNew = protector.Seal(newRefresh, owner);
+            var sealedNew = protector.SealWithVersion(newRefresh, owner);
             if (!sealedNew.IsSuccess)
                 return Result<UsableAccount>.Failure(sealedNew.Error!, sealedNew.ErrorCode!);
-            sealedRefresh = sealedNew.Value;
+            sealedRefresh = sealedNew.Value!.Ciphertext;
         }
 
         var stored = await accounts.RenewAsync(account.Id, new RenewSocialAccountCommand(
             account.UpdatedAt,
-            access.Value!,
+            access.Value!.Ciphertext,
             sealedRefresh,
             Utc(renewed.Value.AccessToken.ExpiresAt),
-            renewed.Value.RefreshToken is null ? null : Utc(renewed.Value.RefreshToken.ExpiresAt)), ct).ConfigureAwait(false);
+            renewed.Value.RefreshToken is null ? null : Utc(renewed.Value.RefreshToken.ExpiresAt),
+            access.Value.KeyVersion), ct).ConfigureAwait(false);
         if (stored.IsSuccess)
         {
             logger.LogInformation("Account {AccountId} ({Platform}) was renewed.", account.Id, account.Platform);
@@ -217,6 +218,30 @@ public sealed class AccountTokenProvider(
             return Result<UsableAccount>.Success(usable);
         return reassessed.Failure
             ?? Result<UsableAccount>.Failure($"{stored.Error} Its tokens still need renewing; try again.", StoreFailureCodes.Conflict);
+    }
+
+    /// <summary>
+    /// Marks <paramref name="accountId"/> <c>needs_reconnect</c> when a platform call failed with <c>token_invalid</c>
+    /// or a Meta permission refusal (<c>forbidden</c> with Meta code 10 or 200-299). A store failure while marking is
+    /// logged as an error and never masks the platform refusal the caller already holds.
+    /// </summary>
+    public async Task<bool> MarkNeedsReconnectIfAuthRefusedAsync(Guid accountId, string? errorCode, string? error, CancellationToken ct)
+    {
+        if (!GeekAPI.Services.Social.Meta.MetaGraphClient.IsAuthOrPermissionRefusal(errorCode, error))
+            return false;
+
+        var reason = string.IsNullOrWhiteSpace(error)
+            ? "The platform refused the account's authorization. Connect the account again."
+            : error.Trim();
+        var marked = await accounts.MarkNeedsReconnectAsync(accountId, new SocialAccountProblemCommand(reason), ct).ConfigureAwait(false);
+        if (!marked.IsSuccess)
+        {
+            logger.LogError("Account {AccountId} could not be marked to connect again after {Code}: {StoreCode}.", accountId, errorCode, marked.ErrorCode);
+            return false;
+        }
+
+        logger.LogWarning("Account {AccountId} must be connected again after platform refusal ({Code}).", accountId, errorCode);
+        return true;
     }
 
     private async Task<Result<UsableAccount>> NeedsReconnectAsync(SocialAccountTokens account, string reason, string code, CancellationToken ct)

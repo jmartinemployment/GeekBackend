@@ -59,4 +59,6 @@ public sealed class RemoveByPlatformUserBody
     public string PlatformUserId { get; set; } = string.Empty;
     public string? ConfirmationCode { get; set; }
     public DateTime At { get; set; }
+    /// <summary>Additional accounts already removed from geek_publishing for the same platform user so the deletion status record reflects the total.</summary>
+    public int AdditionalAccountsRemoved { get; set; }
 }

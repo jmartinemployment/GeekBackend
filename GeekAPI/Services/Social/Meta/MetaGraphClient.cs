@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
 
@@ -11,7 +12,7 @@ namespace GeekAPI.Services.Social.Meta;
 /// <see cref="SocialFailureCodes"/> value; its message names Meta's error code and trace id and
 /// nothing Meta put in the body, because a body can carry a person's name or a comment.
 /// </summary>
-public sealed class MetaGraphClient
+public sealed partial class MetaGraphClient
 {
     /// <summary>The name of the HttpClient registration that points at graph.facebook.com.</summary>
     public const string HttpClientName = "MetaGraph";
@@ -222,6 +223,25 @@ public sealed class MetaGraphClient
             ? SocialFailureCodes.PlatformUnavailable
             : SocialFailureCodes.PlatformRejected;
     }
+
+    /// <summary>
+    /// True when <paramref name="errorCode"/> is <see cref="SocialFailureCodes.Forbidden"/> and <paramref name="errorMessage"/>
+    /// carries a Meta permission error code (10 or 200 to 299) as formatted by <see cref="DescribeError"/>.
+    /// </summary>
+    public static bool IsPermissionError(string? errorCode, string? errorMessage) =>
+        errorCode == SocialFailureCodes.Forbidden
+        && !string.IsNullOrWhiteSpace(errorMessage)
+        && MetaPermissionCodePattern().IsMatch(errorMessage);
+
+    /// <summary>
+    /// True when a platform failure indicates the account's authorization is no longer valid:
+    /// <see cref="SocialFailureCodes.TokenInvalid"/> or a Meta permission refusal (<see cref="IsPermissionError"/>).
+    /// </summary>
+    public static bool IsAuthOrPermissionRefusal(string? errorCode, string? errorMessage) =>
+        errorCode == SocialFailureCodes.TokenInvalid || IsPermissionError(errorCode, errorMessage);
+
+    [GeneratedRegex(@"\berror\s+(?:10|2\d\d)\b", RegexOptions.CultureInvariant)]
+    private static partial Regex MetaPermissionCodePattern();
 
     private static string DescribeError(JsonElement root, HttpStatusCode status)
     {

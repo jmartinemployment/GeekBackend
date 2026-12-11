@@ -106,4 +106,10 @@ public interface ISocialAccountStore
 
     /// <summary>Marks the account to be connected again, saying why.</summary>
     Task<Result<SocialAccount>> MarkNeedsReconnectAsync(Guid accountId, SocialAccountProblemCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Removes every account in geek_publishing authorized by <see cref="RemovePublishingAccountsByPlatformUserCommand.PlatformUserId"/>
+    /// across workspaces (used by Meta Data Deletion and Deauthorize callbacks).
+    /// </summary>
+    Task<Result<RemovedPublishingAccounts>> RemoveByPlatformUserAsync(RemovePublishingAccountsByPlatformUserCommand command, CancellationToken ct = default);
 }

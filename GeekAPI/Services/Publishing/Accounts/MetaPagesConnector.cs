@@ -129,6 +129,10 @@ public sealed class MetaPagesConnector : IPlatformConnector
                 SocialFailureCodes.Forbidden);
         }
 
+        var userId = await AuthorizingUserIdAsync(user, ct).ConfigureAwait(false);
+        if (!userId.IsSuccess)
+            return Result<ConnectOffers>.Failure(userId.Error!, userId.ErrorCode!);
+
         var pages = await PagesAsync(user, ct).ConfigureAwait(false);
         if (!pages.IsSuccess)
             return Result<ConnectOffers>.Failure(pages.Error!, pages.ErrorCode!);
@@ -143,14 +147,14 @@ public sealed class MetaPagesConnector : IPlatformConnector
 
         if (!ForInstagram)
         {
-            var pageOffers = usable.Select(page => new ConnectOffer(Platform, page.Id, page.Name, page.Token, null)).ToList();
+            var pageOffers = usable.Select(page => new ConnectOffer(Platform, page.Id, page.Name, page.Token, null, userId.Value)).ToList();
             return Result<ConnectOffers>.Success(new ConnectOffers(pageOffers, notices));
         }
 
         var offers = new List<ConnectOffer>();
         foreach (var page in usable)
         {
-            var instagram = await InstagramOfPageAsync(page, ct).ConfigureAwait(false);
+            var instagram = await InstagramOfPageAsync(page, userId.Value, ct).ConfigureAwait(false);
             if (instagram.Offer is { } offer && !offers.Any(o => o.PlatformAccountId == offer.PlatformAccountId))
                 offers.Add(offer);
             if (instagram.Notice is not null)
@@ -185,6 +189,19 @@ public sealed class MetaPagesConnector : IPlatformConnector
         }
 
         return Result<HashSet<string>>.Success(granted);
+    }
+
+    /// <summary>The app-scoped id of the authorizing Meta user, from <c>GET /me?fields=id</c>, for Meta Data Deletion and Deauthorize callbacks.</summary>
+    private async Task<Result<string>> AuthorizingUserIdAsync(SocialToken user, CancellationToken ct)
+    {
+        var answer = await _graph.GetAsync("me", user, [new KeyValuePair<string, string>("fields", "id")], ct).ConfigureAwait(false);
+        if (!answer.IsSuccess)
+            return Result<string>.Failure($"Meta did not say who authorized the login. {answer.Error}", answer.ErrorCode!);
+
+        var id = StringOf(answer.Value, "id");
+        return id is null
+            ? Result<string>.Failure("Meta answered the login without an authorizing user id.", SocialFailureCodes.PlatformRejected)
+            : Result<string>.Success(id.Trim());
     }
 
     private sealed record Page(string Id, string Name, SocialToken Token);
@@ -223,8 +240,8 @@ public sealed class MetaPagesConnector : IPlatformConnector
                 if (id is null || name is null || token is null)
                     return Refused("Meta listed a Page without its id, name or token. Check you have a task on that Page.", SocialFailureCodes.PlatformRejected);
 
-                if (item.TryGetProperty("tasks", out var tasks) && tasks.ValueKind == JsonValueKind.Array
-                    && !tasks.EnumerateArray().Any(t => t.ValueKind == JsonValueKind.String && t.GetString() == CreateContentTask))
+                // Fail closed: a Page must explicitly carry the CREATE_CONTENT task (missing, empty, or other tasks are excluded).
+                if (!HasCreateContentTask(item))
                 {
                     notices.Add($"You cannot create content on the Page {name}, so it was left out. Ask its admin for that task, then connect again.");
                     continue;
@@ -248,13 +265,19 @@ public sealed class MetaPagesConnector : IPlatformConnector
         static Result<(List<Page>, List<string>)> Refused(string error, string code) => Result<(List<Page>, List<string>)>.Failure(error, code);
     }
 
+    internal static bool HasCreateContentTask(JsonElement page) =>
+        page.ValueKind == JsonValueKind.Object
+        && page.TryGetProperty("tasks", out var tasks)
+        && tasks.ValueKind == JsonValueKind.Array
+        && tasks.EnumerateArray().Any(t => t.ValueKind == JsonValueKind.String && string.Equals(t.GetString(), CreateContentTask, StringComparison.Ordinal));
+
     /// <summary>
     /// The Instagram professional account a Page links, read with the Page's token: <c>GET /{page-id}?fields=instagram_business_account</c>.
     /// A Page with no linked account, a read Meta refuses, or an answer without the account's id gives no account and a notice in words,
     /// so the person sees which Page's Instagram was left out and why. The account is kept with the Page's token, which is what
     /// publishing to it uses.
     /// </summary>
-    private async Task<(ConnectOffer? Offer, string? Notice)> InstagramOfPageAsync(Page page, CancellationToken ct)
+    private async Task<(ConnectOffer? Offer, string? Notice)> InstagramOfPageAsync(Page page, string platformUserId, CancellationToken ct)
     {
         var answer = await _graph.GetAsync(Uri.EscapeDataString(page.Id), page.Token,
             new[] { new KeyValuePair<string, string>("fields", "instagram_business_account{id,username}") }, ct).ConfigureAwait(false);
@@ -271,6 +294,6 @@ public sealed class MetaPagesConnector : IPlatformConnector
             return (null, $"Meta listed the Instagram account linked to the Page {page.Name} without its id, so it was not offered.");
 
         var name = StringOf(linked, "username") is { } username ? $"@{username.Trim()}" : $"Instagram account of {page.Name}";
-        return (new ConnectOffer(Platform, instagramId, name, page.Token, null), null);
+        return (new ConnectOffer(Platform, instagramId, name, page.Token, null, platformUserId), null);
     }
 }

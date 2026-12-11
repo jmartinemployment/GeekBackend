@@ -1,4 +1,6 @@
+using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.Orchestration;
+using GeekAPI.Services.Social.Realtime;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
 using GeekApplication.Results;
@@ -33,9 +35,11 @@ public sealed class SocialResync
     private readonly SocialWake _wake;
     private readonly TimeProvider _clock;
     private readonly ILogger<SocialResync> _logger;
+    private readonly ISocialRealtime? _realtime;
 
     public SocialResync(
-        IServiceProvider services, ISocialStore store, ISocialTokenProvider tokens, SocialWake wake, TimeProvider clock, ILogger<SocialResync> logger)
+        IServiceProvider services, ISocialStore store, ISocialTokenProvider tokens, SocialWake wake, TimeProvider clock, ILogger<SocialResync> logger,
+        ISocialRealtime? realtime = null)
     {
         _services = services;
         _store = store;
@@ -43,6 +47,7 @@ public sealed class SocialResync
         _wake = wake;
         _clock = clock;
         _logger = logger;
+        _realtime = realtime;
     }
 
     public async Task<Result<SocialResyncResult>> ResyncAsync(Guid tenantId, Guid accountId, CancellationToken ct)
@@ -73,8 +78,11 @@ public sealed class SocialResync
             {
                 var read = await reader.ListCommentsAsync(account.Value, token.Value!, post.PlatformPostId, cursor, ct).ConfigureAwait(false);
                 if (!read.IsSuccess)
+                {
+                    await RequireReconnectIfRefusedAsync(tenantId, account.Value, read.ErrorCode, read.Error, ct).ConfigureAwait(false);
                     return Fail<SocialResyncResult>("read comments", read.ErrorCode,
                         $"{read.Error} {result.Stored} comment(s) were stored before it.", accountId);
+                }
 
                 foreach (var comment in read.Value!.Comments)
                 {
@@ -132,6 +140,24 @@ public sealed class SocialResync
         SocialPlatforms.LinkedInOrganization => LinkedIn.LinkedInEngagementReader.CreatedCommentEventId(platformCommentId),
         _ => throw new ArgumentException($"No resync key is defined for {platform}.", nameof(platform)),
     };
+
+    private async Task RequireReconnectIfRefusedAsync(Guid tenantId, SocialAccount account, string? code, string? error, CancellationToken ct)
+    {
+        if (!MetaGraphClient.IsAuthOrPermissionRefusal(code, error))
+            return;
+
+        var marked = await _store.MarkReconnectRequiredAsync(tenantId, account.Id, ct).ConfigureAwait(false);
+        if (!marked.IsSuccess)
+        {
+            _logger.LogError("{Platform} refused the read for account {AccountId} ({Code}) and it could not be marked reconnect_required: {StoreCode}.",
+                account.Platform, account.Id, code, marked.ErrorCode);
+            return;
+        }
+
+        _logger.LogWarning("{Platform} refused the read for account {AccountId} ({Code}), which now needs reconnecting.", account.Platform, account.Id, code);
+        if (_realtime is not null)
+            await _realtime.AccountChangedAsync(tenantId, account.Id, SocialAccountStatuses.ReconnectRequired, ct).ConfigureAwait(false);
+    }
 
     private Result<T> Fail<T>(string step, string? code, string? error, Guid accountId)
     {

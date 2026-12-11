@@ -49,7 +49,9 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         status AS Status,
         status_reason AS StatusReason,
         connected_at AS ConnectedAt,
-        updated_at AS UpdatedAt
+        updated_at AS UpdatedAt,
+        token_key_version AS TokenKeyVersion,
+        platform_user_id AS PlatformUserId
         """;
 
     public async Task<Result<IReadOnlyList<SocialAccount>>> ListAsync(Guid workspaceId, CancellationToken ct = default)
@@ -74,15 +76,17 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         await using var conn = await OpenAsync(db, ct);
         var row = await conn.QuerySingleOrDefaultAsync<ViewRow>(new CommandDefinition($"""
             INSERT INTO geek_publishing.social_accounts
-                (workspace_id, platform, platform_account_id, display_name, access_token, refresh_token, access_expires_at, refresh_expires_at)
+                (workspace_id, platform, platform_account_id, display_name, access_token, refresh_token, access_expires_at, refresh_expires_at, token_key_version, platform_user_id)
             VALUES
-                (@workspaceId, @Platform, @PlatformAccountId, @DisplayName, @AccessToken, @RefreshToken, @AccessExpiresAt, @RefreshExpiresAt)
+                (@workspaceId, @Platform, @PlatformAccountId, @DisplayName, @AccessToken, @RefreshToken, @AccessExpiresAt, @RefreshExpiresAt, @TokenKeyVersion, @PlatformUserId)
             ON CONFLICT (platform, platform_account_id) DO UPDATE
                SET display_name = EXCLUDED.display_name,
                    access_token = EXCLUDED.access_token,
                    refresh_token = EXCLUDED.refresh_token,
                    access_expires_at = EXCLUDED.access_expires_at,
                    refresh_expires_at = EXCLUDED.refresh_expires_at,
+                   token_key_version = COALESCE(EXCLUDED.token_key_version, social_accounts.token_key_version),
+                   platform_user_id = COALESCE(EXCLUDED.platform_user_id, social_accounts.platform_user_id),
                    status = 'connected',
                    status_reason = NULL,
                    connected_at = now()
@@ -99,6 +103,8 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
                 command.RefreshToken,
                 AccessExpiresAt = command.AccessExpiresAt?.ToUniversalTime(),
                 RefreshExpiresAt = command.RefreshExpiresAt?.ToUniversalTime(),
+                TokenKeyVersion = CleanOptional(command.TokenKeyVersion),
+                PlatformUserId = CleanOptional(command.PlatformUserId),
             },
             cancellationToken: ct));
         return row is null
@@ -207,7 +213,8 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
                SET access_token = @AccessToken,
                    access_expires_at = @AccessExpiresAt,
                    refresh_token = COALESCE(@RefreshToken, refresh_token),
-                   refresh_expires_at = CASE WHEN @RefreshToken::text IS NULL THEN refresh_expires_at ELSE @RefreshExpiresAt END
+                   refresh_expires_at = CASE WHEN @RefreshToken::text IS NULL THEN refresh_expires_at ELSE @RefreshExpiresAt END,
+                   token_key_version = COALESCE(@TokenKeyVersion, token_key_version)
              WHERE id = @accountId
                AND status = 'connected'
                AND updated_at = @ReadAt
@@ -221,6 +228,7 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
                 AccessExpiresAt = command.AccessExpiresAt?.ToUniversalTime(),
                 RefreshExpiresAt = command.RefreshExpiresAt?.ToUniversalTime(),
                 ReadAt = command.ReadAt.ToUniversalTime(),
+                TokenKeyVersion = CleanOptional(command.TokenKeyVersion),
             },
             cancellationToken: ct));
         if (row is not null) return Result<SocialAccountTokens>.Success(row.ToModel());
@@ -249,6 +257,75 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         return row is null ? NotFound<SocialAccount>("No connected account has that id.") : Result<SocialAccount>.Success(row.ToModel());
     }
 
+    public async Task<Result<RemovedPublishingAccounts>> RemoveByPlatformUserAsync(
+        RemovePublishingAccountsByPlatformUserCommand command, CancellationToken ct = default)
+    {
+        if (command is null) return Invalid<RemovedPublishingAccounts>("A removal request is required.");
+        if (command.Platforms is null || command.Platforms.Count == 0)
+            return Invalid<RemovedPublishingAccounts>("At least one platform is required.");
+        foreach (var platform in command.Platforms)
+        {
+            if (!SocialAccountPlatforms.All.Contains(platform))
+                return Invalid<RemovedPublishingAccounts>($"A platform is one of {string.Join(", ", SocialAccountPlatforms.All)}.");
+        }
+
+        if (Blank(command.PlatformUserId) || command.PlatformUserId.Trim().Length > 255 || HasControl(command.PlatformUserId))
+            return Invalid<RemovedPublishingAccounts>("A valid platform user id is required.");
+
+        var platforms = command.Platforms.Distinct(StringComparer.Ordinal).ToArray();
+        var userId = command.PlatformUserId.Trim();
+
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+
+        var targets = (await conn.QueryAsync<Guid>(new CommandDefinition("""
+            SELECT id
+              FROM geek_publishing.social_accounts
+             WHERE platform = ANY(@platforms)
+               AND platform_user_id = @userId
+               AND NOT demo
+               FOR UPDATE;
+            """, new { platforms, userId }, tx, cancellationToken: ct))).ToArray();
+
+        if (targets.Length == 0)
+        {
+            await tx.CommitAsync(ct);
+            return Result<RemovedPublishingAccounts>.Success(new RemovedPublishingAccounts(0, [], []));
+        }
+
+        // Delete scheduled posts for these accounts (their drafts stay), and fail any in-flight publishing posts
+        // so ck_posts_under_way_account allows removing the revoked account rows immediately.
+        var removedPosts = (await conn.QueryAsync<(Guid Id, Guid? MediaId)>(new CommandDefinition("""
+            DELETE FROM geek_publishing.posts
+             WHERE account_id = ANY(@targets)
+               AND status = 'scheduled'
+            RETURNING id, media_id;
+            """, new { targets }, tx, cancellationToken: ct))).ToList();
+
+        await conn.ExecuteAsync(new CommandDefinition("""
+            UPDATE geek_publishing.posts
+               SET status = 'failed',
+                   error_message = 'The connected account was removed after the platform revoked access.',
+                   failure_kind = 'other',
+                   claim_id = NULL,
+                   claimed_until = NULL,
+                   account_id = NULL
+             WHERE account_id = ANY(@targets)
+               AND status = 'publishing';
+            """, new { targets }, tx, cancellationToken: ct));
+
+        var deleted = await conn.ExecuteAsync(new CommandDefinition("""
+            DELETE FROM geek_publishing.social_accounts
+             WHERE id = ANY(@targets);
+            """, new { targets }, tx, cancellationToken: ct));
+
+        await tx.CommitAsync(ct);
+        return Result<RemovedPublishingAccounts>.Success(new RemovedPublishingAccounts(
+            deleted,
+            removedPosts.Select(r => r.Id).ToList(),
+            removedPosts.Select(r => r.MediaId).OfType<Guid>().Distinct().ToList()));
+    }
+
     /// <summary>One workspace's account with its tokens, inside the caller's transaction when it has one.</summary>
     internal static async Task<SocialAccountTokens?> ReadTokensAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, Guid workspaceId, Guid accountId, CancellationToken ct)
     {
@@ -268,8 +345,14 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         if (Blank(command.AccessToken)) return "An access token is required.";
         if (command.RefreshToken is not null && Blank(command.RefreshToken)) return "A refresh token, when given, is not blank.";
         if (command.RefreshExpiresAt is not null && command.RefreshToken is null) return "A refresh token's expiry comes with the refresh token.";
+        if (command.TokenKeyVersion is not null && (Blank(command.TokenKeyVersion) || command.TokenKeyVersion.Trim().Length > 32 || HasControl(command.TokenKeyVersion)))
+            return "A token key version, when given, is 1 to 32 plain characters.";
+        if (command.PlatformUserId is not null && (Blank(command.PlatformUserId) || command.PlatformUserId.Trim().Length > 255 || HasControl(command.PlatformUserId)))
+            return "A platform user id, when given, is 1 to 255 plain characters.";
         return null;
     }
+
+    private static string? CleanOptional(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     /// <summary>A demo connection as GeekAPI sends it, checked here before the database's own checks see it.</summary>
     internal static string? DemoProblem(ConnectDemoAccountCommand? command)
@@ -325,9 +408,11 @@ public sealed class SocialAccountRepository(IDbConnectionFactory db, ILogger<Soc
         public string? StatusReason { get; init; }
         public DateTime ConnectedAt { get; init; }
         public DateTime UpdatedAt { get; init; }
+        public string? TokenKeyVersion { get; init; }
+        public string? PlatformUserId { get; init; }
 
         public SocialAccountTokens ToModel() => new(
             Id, WorkspaceId, Platform, PlatformAccountId, DisplayName, Demo, AccessToken, RefreshToken, Utc(AccessExpiresAt),
-            Utc(RefreshExpiresAt), Status, StatusReason, Utc(ConnectedAt), Utc(UpdatedAt));
+            Utc(RefreshExpiresAt), Status, StatusReason, Utc(ConnectedAt), Utc(UpdatedAt), TokenKeyVersion, PlatformUserId);
     }
 }

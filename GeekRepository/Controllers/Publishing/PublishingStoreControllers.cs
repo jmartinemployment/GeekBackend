@@ -92,6 +92,11 @@ public sealed class SocialAccountsStoreController(ISocialAccountStore accounts) 
         if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
         return ToAction(this, await accounts.DisconnectAsync(workspaceId, accountId, ct));
     }
+
+    /// <summary>Deletes every geek_publishing account authorized by a platform user (Meta deletion/deauthorize callbacks).</summary>
+    [HttpPost("remove-by-platform-user")]
+    public async Task<IActionResult> RemoveByPlatformUser([FromBody] RemovePublishingAccountsByPlatformUserCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A removal request") : ToAction(this, await accounts.RemoveByPlatformUserAsync(command, ct));
 }
 
 /// <summary>

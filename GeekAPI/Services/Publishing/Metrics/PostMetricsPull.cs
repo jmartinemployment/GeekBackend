@@ -62,6 +62,8 @@ public sealed class PostMetricsPull(
                 .ConfigureAwait(false);
             if (!read.IsSuccess)
             {
+                if (await tokens.MarkNeedsReconnectIfAuthRefusedAsync(accountId, read.ErrorCode, read.Error, ct).ConfigureAwait(false))
+                    opened[accountId] = (null, read.Error);
                 notRead.Add($"{post.Id} ({post.Platform}): Meta did not answer its counts ({read.Error}).");
                 continue;
             }

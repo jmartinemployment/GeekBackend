@@ -8,7 +8,13 @@ namespace GeekAPI.Services.Publishing.Accounts;
 /// sealed: to GeekRepository by <see cref="PublishingTokenProtector"/> for a connected account, or by <see cref="ConnectChoiceSealer"/>
 /// for an offer held while the person chooses. It never reaches the browser.
 /// </summary>
-public sealed record ConnectOffer(string Platform, string PlatformAccountId, string DisplayName, SocialToken AccessToken, SocialToken? RefreshToken);
+public sealed record ConnectOffer(
+    string Platform,
+    string PlatformAccountId,
+    string DisplayName,
+    SocialToken AccessToken,
+    SocialToken? RefreshToken,
+    string? PlatformUserId = null);
 
 /// <summary>What a login offers, and what it left out and the person should know, in words.</summary>
 public sealed record ConnectOffers(IReadOnlyList<ConnectOffer> Offers, IReadOnlyList<string> Notices);

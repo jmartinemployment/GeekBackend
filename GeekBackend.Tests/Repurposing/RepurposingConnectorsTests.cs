@@ -440,6 +440,8 @@ public sealed class RepurposingConnectorsTests
 
         if (path.EndsWith("/me/permissions", StringComparison.Ordinal))
             return Json(HttpStatusCode.OK, permissions ?? Permissions([.. MetaPagesConnector.InstagramPermissions, "pages_manage_posts"]));
+        if (path.EndsWith("/me", StringComparison.Ordinal))
+            return Json(HttpStatusCode.OK, """{"id":"META-USER-1"}""");
         if (path.EndsWith("/me/accounts", StringComparison.Ordinal))
             return Json(HttpStatusCode.OK, pages);
         if (page is not null && path.Split('/')[^1] is { } last && last.StartsWith("PAGE", StringComparison.Ordinal))
@@ -496,14 +498,17 @@ public sealed class RepurposingConnectorsTests
         Assert.Null(offer.AccessToken.ExpiresAt);
         Assert.Null(offer.RefreshToken);
 
-        // The code, the lasting login, the permissions, the Pages: no business id, no debug_token.
-        Assert.Equal(4, meta.Calls.Count);
+        // The code, the lasting login, the permissions, /me?fields=id (for deletion callbacks), the Pages: no business id, no debug_token.
+        Assert.Equal(5, meta.Calls.Count);
+        Assert.Equal("META-USER-1", offer.PlatformUserId);
         Assert.Contains("code=CODE1", meta.Calls[0].Body, StringComparison.Ordinal);
         Assert.Contains($"client_secret={MetaSecret}", meta.Calls[0].Body, StringComparison.Ordinal);
         Assert.Contains("fb_exchange_token=PRIVATE-SHORT-USER", meta.Calls[1].Body, StringComparison.Ordinal);
         Assert.Equal("Bearer PRIVATE-LONG-USER", meta.Calls[2].Auth);
         Assert.Equal("Bearer PRIVATE-LONG-USER", meta.Calls[3].Auth);
-        Assert.Contains("/me/accounts", meta.Calls[3].Address, StringComparison.Ordinal);
+        Assert.Contains("/me?fields=id", meta.Calls[3].Address, StringComparison.Ordinal);
+        Assert.Equal("Bearer PRIVATE-LONG-USER", meta.Calls[4].Auth);
+        Assert.Contains("/me/accounts", meta.Calls[4].Address, StringComparison.Ordinal);
         Assert.All(meta.Calls, call =>
         {
             Assert.DoesNotContain("PRIVATE", call.Address, StringComparison.Ordinal);
@@ -545,7 +550,7 @@ public sealed class RepurposingConnectorsTests
     [Fact]
     public async Task Instagram_offers_each_Pages_linked_account_with_the_Pages_token_and_names_a_Page_that_links_none()
     {
-        var pages = """{"data":[{"id":"PAGE1","name":"Mine","access_token":"PRIVATE-PAGE-1"},{"id":"PAGE2","name":"Other","access_token":"PRIVATE-PAGE-2"}]}""";
+        var pages = """{"data":[{"id":"PAGE1","name":"Mine","access_token":"PRIVATE-PAGE-1","tasks":["CREATE_CONTENT"]},{"id":"PAGE2","name":"Other","access_token":"PRIVATE-PAGE-2","tasks":["CREATE_CONTENT"]}]}""";
         var meta = Meta(pages: pages, page: id => Json(HttpStatusCode.OK, id == "PAGE1"
             ? """{"instagram_business_account":{"id":"IG1","username":"geekatyourspot"},"id":"PAGE1"}"""
             : """{"id":"PAGE2"}"""));

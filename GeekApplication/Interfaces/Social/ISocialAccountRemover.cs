@@ -25,6 +25,14 @@ public interface ISocialAccountRemover
     Task<Result<int>> RemoveAccountsOfPlatformUserAsync(
         IReadOnlyList<string> platforms, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default);
 
+    /// <summary>
+    /// Overload that folds accounts already removed from <c>geek_publishing</c> into the recorded deletion status row so
+    /// <c>meta_deletion_requests</c> reports <c>completed</c> and the combined count when either schema held accounts.
+    /// </summary>
+    Task<Result<int>> RemoveAccountsOfPlatformUserAsync(
+        IReadOnlyList<string> platforms, string platformUserId, string? confirmationCode, DateTime at, int additionalAccountsRemoved, CancellationToken ct = default) =>
+        RemoveAccountsOfPlatformUserAsync(platforms, platformUserId, confirmationCode, at, ct);
+
     /// <summary>One recorded deletion request, or not found for a code that was never issued or has been deleted.</summary>
     Task<Result<SocialDeletionRequest>> GetDeletionRequestAsync(string confirmationCode, CancellationToken ct = default);
 }

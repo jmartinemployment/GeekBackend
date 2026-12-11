@@ -1070,6 +1070,10 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
 
     public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(
         IReadOnlyList<string> platforms, string platformUserId, string? confirmationCode, DateTime at, CancellationToken ct = default) =>
+        RemoveAccountsOfPlatformUserAsync(platforms, platformUserId, confirmationCode, at, 0, ct);
+
+    public Task<Result<int>> RemoveAccountsOfPlatformUserAsync(
+        IReadOnlyList<string> platforms, string platformUserId, string? confirmationCode, DateTime at, int additionalAccountsRemoved, CancellationToken ct = default) =>
         GuardAsync("remove a platform user's accounts", async () =>
         {
             if (platforms is null || platforms.Count == 0) return Invalid<int>("At least one platform is required.");
@@ -1081,6 +1085,7 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
             if (string.IsNullOrWhiteSpace(platformUserId)) return Invalid<int>("A platform user id is required.");
             if (at == default) return Invalid<int>("at is required.");
             if (confirmationCode is not null && (confirmationCode.Length is < 8 or > 64)) return Invalid<int>("A confirmation code is 8 to 64 characters.");
+            if (additionalAccountsRemoved < 0) return Invalid<int>("additionalAccountsRemoved cannot be negative.");
 
             var userId = platformUserId.Trim();
             var platformNames = platforms.Distinct().ToList();
@@ -1096,20 +1101,21 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
                     return Result<int>.Failure("An account was not removed, so nothing was deleted.", SocialFailureCodes.Conflict);
             }
 
+            var totalRemoved = targets.Count + additionalAccountsRemoved;
             if (confirmationCode is not null)
             {
                 _db.MetaDeletionRequests.Add(new MetaDeletionRequestRow
                 {
                     ConfirmationCode = confirmationCode,
                     RequestedAt = SocialTime.Normalize(at),
-                    Status = targets.Count > 0 ? SocialDeletionStatuses.Completed : SocialDeletionStatuses.NothingFound,
-                    AccountsRemoved = targets.Count,
+                    Status = totalRemoved > 0 ? SocialDeletionStatuses.Completed : SocialDeletionStatuses.NothingFound,
+                    AccountsRemoved = totalRemoved,
                 });
                 await _db.SaveChangesAsync(ct).ConfigureAwait(false);
             }
 
             await transaction.CommitAsync(ct).ConfigureAwait(false);
-            return Result<int>.Success(targets.Count);
+            return Result<int>.Success(totalRemoved);
         }, ct);
 
     public Task<Result<SocialDeletionRequest>> GetDeletionRequestAsync(string confirmationCode, CancellationToken ct = default) =>

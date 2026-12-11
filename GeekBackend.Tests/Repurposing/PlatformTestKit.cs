@@ -128,7 +128,7 @@ internal static class PlatformTestKit
             var row = new SocialAccountTokens(
                 existing >= 0 ? Rows[existing].Id : Guid.NewGuid(), workspaceId, command.Platform, command.PlatformAccountId, command.DisplayName, false,
                 command.AccessToken, command.RefreshToken, command.AccessExpiresAt, command.RefreshExpiresAt, SocialAccountStatuses.Connected, null,
-                Tick(), Tick());
+                Tick(), Tick(), command.TokenKeyVersion, command.PlatformUserId ?? (existing >= 0 ? Rows[existing].PlatformUserId : null));
             if (existing >= 0) Rows[existing] = row;
             else Rows.Add(row);
             return Task.FromResult(Result<SocialAccount>.Success(View(row)));
@@ -197,6 +197,7 @@ internal static class PlatformTestKit
                 AccessExpiresAt = command.AccessExpiresAt,
                 RefreshToken = command.RefreshToken ?? row.RefreshToken,
                 RefreshExpiresAt = command.RefreshToken is null ? row.RefreshExpiresAt : command.RefreshExpiresAt,
+                TokenKeyVersion = command.TokenKeyVersion ?? row.TokenKeyVersion,
                 UpdatedAt = Tick(),
             };
             Rows[index] = renewed;
@@ -212,6 +213,16 @@ internal static class PlatformTestKit
                 return Task.FromResult(Result<SocialAccount>.Failure("No connected account has that id.", StoreFailureCodes.NotFound));
             Rows[index] = Rows[index] with { Status = SocialAccountStatuses.NeedsReconnect, StatusReason = command.Reason, UpdatedAt = Tick() };
             return Task.FromResult(Result<SocialAccount>.Success(View(Rows[index])));
+        }
+
+        public Task<Result<RemovedPublishingAccounts>> RemoveByPlatformUserAsync(RemovePublishingAccountsByPlatformUserCommand command, CancellationToken ct = default)
+        {
+            Calls.Add($"remove-by-platform-user {command.PlatformUserId}");
+            var matched = Rows.Where(r => !r.Demo && command.Platforms.Contains(r.Platform) && r.PlatformUserId == command.PlatformUserId).ToList();
+            var removedPosts = matched.SelectMany(m => Unscheduled.GetValueOrDefault(m.Id, [])).ToList();
+            var removedMedia = matched.SelectMany(m => UnscheduledMedia.GetValueOrDefault(m.Id, [])).Distinct().ToList();
+            Rows.RemoveAll(r => matched.Contains(r));
+            return Task.FromResult(Result<RemovedPublishingAccounts>.Success(new RemovedPublishingAccounts(matched.Count, removedPosts, removedMedia)));
         }
 
         public static SocialAccount View(SocialAccountTokens row) => new(

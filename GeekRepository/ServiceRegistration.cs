@@ -160,6 +160,9 @@ public static class ServiceRegistration
         services.AddScoped<IPostSendingStore, PostSendingRepository>();
         services.AddScoped<ISocialAccountStore, SocialAccountRepository>();
         services.AddScoped<IConnectChoiceStore, ConnectChoiceRepository>();
+        services.AddScoped<IDataProtectionKeyStore, DataProtectionKeyRepository>();
+        services.AddScoped<IPublishingStepFailureStore, PublishingStepFailureRepository>();
+        services.AddScoped<IPublishingMaintenanceStore, PublishingMaintenanceRepository>();
 
         return services;
     }

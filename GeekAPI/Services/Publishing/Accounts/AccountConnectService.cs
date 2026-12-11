@@ -339,27 +339,29 @@ public sealed class AccountConnectService(
             var offer = offers[i];
             var accountId = offer.PlatformAccountId.Trim();
             var owner = new TokenOwner(workspaceId, offer.Platform, accountId);
-            var access = protector.Seal(offer.AccessToken, owner);
+            var access = protector.SealWithVersion(offer.AccessToken, owner);
             if (!access.IsSuccess)
                 return Stopped(access.Error!, access.ErrorCode!, offer, stored.Count, offers.Count - i - 1);
 
             string? refresh = null;
             if (offer.RefreshToken is { } refreshToken)
             {
-                var sealedRefresh = protector.Seal(refreshToken, owner);
+                var sealedRefresh = protector.SealWithVersion(refreshToken, owner);
                 if (!sealedRefresh.IsSuccess)
                     return Stopped(sealedRefresh.Error!, sealedRefresh.ErrorCode!, offer, stored.Count, offers.Count - i - 1);
-                refresh = sealedRefresh.Value;
+                refresh = sealedRefresh.Value!.Ciphertext;
             }
 
             var connected = await accounts.ConnectAsync(workspaceId, new ConnectSocialAccountCommand(
                 offer.Platform,
                 accountId,
                 offer.DisplayName,
-                access.Value!,
+                access.Value!.Ciphertext,
                 refresh,
                 Utc(offer.AccessToken.ExpiresAt),
-                offer.RefreshToken is null ? null : Utc(offer.RefreshToken.ExpiresAt)), ct).ConfigureAwait(false);
+                offer.RefreshToken is null ? null : Utc(offer.RefreshToken.ExpiresAt),
+                access.Value.KeyVersion,
+                offer.PlatformUserId), ct).ConfigureAwait(false);
             if (!connected.IsSuccess)
             {
                 logger.LogError("A connected {Platform} account could not be stored: {Code}. {Error}", offer.Platform, connected.ErrorCode, connected.Error);
@@ -398,7 +400,7 @@ public sealed class AccountConnectService(
         if ((account.RefreshToken ?? account.AccessToken) is not { } sealedToken)
             return (false, "The account holds no sign-in to withdraw. Remove Geek-Social-v2 in the account's own settings.");
 
-        var token = protector.Open(sealedToken, TokenOwner.Of(account), null);
+        var token = protector.Open(sealedToken, TokenOwner.Of(account), null, account.TokenKeyVersion);
         if (!token.IsSuccess)
         {
             logger.LogError("Account {AccountId}'s sign-in could not be opened to withdraw it: {Code}.", account.Id, token.ErrorCode);
@@ -431,7 +433,7 @@ public sealed class AccountConnectService(
             if ((otherTokens.Value!.RefreshToken ?? otherTokens.Value.AccessToken) is not { } otherSealed)
                 return (false, $"{other.DisplayName} holds no sign-in, so whether it uses the same one could not be checked and access was not withdrawn.");
 
-            var otherToken = protector.Open(otherSealed, TokenOwner.Of(otherTokens.Value), null);
+            var otherToken = protector.Open(otherSealed, TokenOwner.Of(otherTokens.Value), null, otherTokens.Value.TokenKeyVersion);
             if (!otherToken.IsSuccess)
                 return (false, $"Whether {other.DisplayName} uses the same sign-in could not be checked, so access was not withdrawn. {otherToken.Error}");
             if (otherToken.Value!.HasSameValueAs(token.Value!))

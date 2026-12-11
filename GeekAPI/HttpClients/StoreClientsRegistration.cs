@@ -44,6 +44,9 @@ public static class StoreClientsRegistration
         services.AddScoped<IPostSendingStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<ISocialAccountStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<IConnectChoiceStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<IDataProtectionKeyStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<IPublishingStepFailureStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<IPublishingMaintenanceStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         return services;
     }
 }

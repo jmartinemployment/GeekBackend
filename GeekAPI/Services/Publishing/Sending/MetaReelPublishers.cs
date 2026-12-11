@@ -22,13 +22,18 @@ namespace GeekAPI.Services.Publishing.Sending;
 internal static class Reels
 {
     /// <summary>The account's usable token and the Graph API client, for one send or one preparation.</summary>
-    public sealed record Session(MetaGraphClient Graph, SocialAccountTokens Account, SocialToken Token);
+    public sealed record Session(MetaGraphClient Graph, AccountTokenProvider Tokens, SocialAccountTokens Account, SocialToken Token)
+    {
+        public Task<bool> MarkIfAuthRefusedAsync(string? errorCode, string? error, CancellationToken ct) =>
+            Tokens.MarkNeedsReconnectIfAuthRefusedAsync(Account.Id, errorCode, error, ct);
+    }
 
     public static async Task<Result<Session>> OpenAsync(IServiceProvider services, PostForSending post, string network, CancellationToken ct)
     {
-        var usable = await services.GetRequiredService<AccountTokenProvider>().GetAsync(post.Account.Id, ct).ConfigureAwait(false);
+        var tokens = services.GetRequiredService<AccountTokenProvider>();
+        var usable = await tokens.GetAsync(post.Account.Id, ct).ConfigureAwait(false);
         return usable.IsSuccess
-            ? Result<Session>.Success(new Session(services.GetRequiredService<MetaGraphClient>(), usable.Value!.Account, usable.Value.AccessToken))
+            ? Result<Session>.Success(new Session(services.GetRequiredService<MetaGraphClient>(), tokens, usable.Value!.Account, usable.Value.AccessToken))
             : Result<Session>.Failure($"The {network} account's sign-in could not be used: {usable.Error}", usable.ErrorCode!);
     }
 
@@ -125,7 +130,11 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
 
         var status = await session.Graph.GetAsync(Uri.EscapeDataString(containerId), session.Token,
             [new KeyValuePair<string, string>("fields", "status_code,status")], ct).ConfigureAwait(false);
-        if (!status.IsSuccess) return PublishFailures.NotSent($"Instagram did not say whether the Reel was ready. {status.Error}");
+        if (!status.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(status.ErrorCode, status.Error, ct).ConfigureAwait(false);
+            return PublishFailures.NotSent($"Instagram did not say whether the Reel was ready. {status.Error}");
+        }
 
         var code = Reels.StringOf(status.Value, "status_code");
         var detail = Reels.StringOf(status.Value, "status") is { } said ? $": {said}" : string.Empty;
@@ -149,6 +158,7 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
             [new KeyValuePair<string, string>("creation_id", containerId)], ct).ConfigureAwait(false);
         if (!published.IsSuccess)
         {
+            await session.MarkIfAuthRefusedAsync(published.ErrorCode, published.Error, ct).ConfigureAwait(false);
             return published.ErrorCode == SocialFailureCodes.OutcomeUnknown
                 ? PublishFailures.MaybeSent(Network, $"Publishing the Reel on Instagram ended without a clear answer. {published.Error}")
                 : PublishFailures.NotSent($"Instagram refused to publish the Reel. {published.Error}");
@@ -196,7 +206,11 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
             new("video_url", address.Value!.AbsoluteUri),
             new("caption", post.BodyText.Trim()),
         ], ct).ConfigureAwait(false);
-        if (!made.IsSuccess) return Result<string>.Failure($"Instagram did not take the Reel to prepare. {made.Error}", made.ErrorCode!);
+        if (!made.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(made.ErrorCode, made.Error, ct).ConfigureAwait(false);
+            return Result<string>.Failure($"Instagram did not take the Reel to prepare. {made.Error}", made.ErrorCode!);
+        }
 
         return Reels.StringOf(made.Value, "id") is { } id && Reels.IsMetaId(id)
             ? Result<string>.Success(id)
@@ -260,7 +274,11 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
         }
 
         var read = await session.Graph.GetAsync(videoId, session.Token, [new KeyValuePair<string, string>("fields", "status")], ct).ConfigureAwait(false);
-        if (!read.IsSuccess) return PublishFailures.NotSent($"Facebook did not say whether the Reel was ready. {read.Error}");
+        if (!read.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(read.ErrorCode, read.Error, ct).ConfigureAwait(false);
+            return PublishFailures.NotSent($"Facebook did not say whether the Reel was ready. {read.Error}");
+        }
 
         var status = read.Value.ValueKind == JsonValueKind.Object && read.Value.TryGetProperty("status", out var found) ? found : default;
         var videoStatus = Reels.StringOf(status, "video_status");
@@ -283,6 +301,7 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
         ], ct).ConfigureAwait(false);
         if (!finished.IsSuccess)
         {
+            await session.MarkIfAuthRefusedAsync(finished.ErrorCode, finished.Error, ct).ConfigureAwait(false);
             return finished.ErrorCode == SocialFailureCodes.OutcomeUnknown
                 ? PublishFailures.MaybeSent(Network, $"Publishing the Reel on Facebook ended without a clear answer. {finished.Error}")
                 : PublishFailures.NotSent($"Facebook refused to publish the Reel. {finished.Error}");
@@ -301,7 +320,11 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
 
         var started = await session.Graph.PostFormAsync($"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/video_reels", session.Token,
             [new KeyValuePair<string, string>("upload_phase", "start")], ct).ConfigureAwait(false);
-        if (!started.IsSuccess) return Result<string>.Failure($"Facebook did not start the Reel's upload. {started.Error}", started.ErrorCode!);
+        if (!started.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(started.ErrorCode, started.Error, ct).ConfigureAwait(false);
+            return Result<string>.Failure($"Facebook did not start the Reel's upload. {started.Error}", started.ErrorCode!);
+        }
 
         if (Reels.StringOf(started.Value, "video_id") is not { } videoId || !Reels.IsMetaId(videoId))
             return Result<string>.Failure("Facebook started the Reel's upload without a video id it could be read by.", SocialFailureCodes.PlatformRejected);
@@ -310,7 +333,11 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
 
         var fetched = await session.Graph.PostToUploadHostAsync(uploadUrl, session.Token,
             [new KeyValuePair<string, string>("file_url", address.Value!.AbsoluteUri)], ct).ConfigureAwait(false);
-        if (!fetched.IsSuccess) return Result<string>.Failure($"Facebook did not take the Reel's file. {fetched.Error}", fetched.ErrorCode!);
+        if (!fetched.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(fetched.ErrorCode, fetched.Error, ct).ConfigureAwait(false);
+            return Result<string>.Failure($"Facebook did not take the Reel's file. {fetched.Error}", fetched.ErrorCode!);
+        }
         return Reels.Succeeded(fetched.Value)
             ? Result<string>.Success(videoId)
             : Result<string>.Failure("Facebook answered the Reel's file without saying it took it.", SocialFailureCodes.PlatformRejected);
