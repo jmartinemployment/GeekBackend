@@ -28,6 +28,10 @@ public interface IWorkspaceStore
     /// workspace.
     /// </summary>
     Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default);
+
+    /// <summary>Records workspace owner/admin acceptance of AI triage and grounded reply drafting consent (<c>ai_consent_accepted_at</c>).</summary>
+    Task<Result<Workspace>> AcceptAiConsentAsync(Guid workspaceId, CancellationToken ct = default) =>
+        throw new NotSupportedException();
 }
 
 /// <summary>

@@ -37,6 +37,7 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
                    w.demo AS Demo,
                    w.demo_filled_at AS DemoFilledAt,
                    w.operator_since AS OperatorSince,
+                   w.ai_consent_accepted_at AS AiConsentAcceptedAt,
                    m.id AS MemberId,
                    m.user_id AS MemberUserId,
                    m.role AS MemberRole,
@@ -195,6 +196,7 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
         public bool Demo { get; init; }
         public DateTime? DemoFilledAt { get; init; }
         public DateTime? OperatorSince { get; init; }
+        public DateTime? AiConsentAcceptedAt { get; init; }
         public Guid MemberId { get; init; }
         public Guid MemberUserId { get; init; }
         public string MemberRole { get; init; } = "";
@@ -202,7 +204,7 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
         public DateTime MemberCreatedAt { get; init; }
 
         public WorkspaceMembership ToModel() => new(
-            new Workspace(WorkspaceId, OwnerUserId, WorkspaceName, StorageQuotaBytes, Utc(WorkspaceCreatedAt), Demo, Utc(DemoFilledAt), Utc(OperatorSince)),
+            new Workspace(WorkspaceId, OwnerUserId, WorkspaceName, StorageQuotaBytes, Utc(WorkspaceCreatedAt), Demo, Utc(DemoFilledAt), Utc(OperatorSince), Utc(AiConsentAcceptedAt)),
             new WorkspaceMember(MemberId, WorkspaceId, MemberUserId, MemberRole, InvitedByUserId, Utc(MemberCreatedAt)));
     }
 }

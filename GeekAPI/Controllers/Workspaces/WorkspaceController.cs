@@ -230,6 +230,19 @@ public sealed class WorkspaceController(
     }
 
     /// <summary>
+    /// Records explicit workspace AI consent (<c>ai_consent_accepted_at</c>) so inbox triage and grounded reply drafting
+    /// may run for platform-cleared channels. Restricted to workspace owners and admins (<see cref="WorkspacePermission.ManageBrandBrain"/>).
+    /// </summary>
+    [HttpPost("ai-consent")]
+    public async Task<IActionResult> AcceptAiConsent(CancellationToken ct)
+    {
+        var (workspace, member, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
+        if (refusal is not null) return refusal;
+        var accepted = await workspaces.AcceptAiConsentAsync(workspace!.Id, ct);
+        return accepted.IsSuccess ? Ok(Answer(accepted.Value!, member!.Role)) : Failure(this, accepted.Error, accepted.ErrorCode);
+    }
+
+    /// <summary>
     /// The workspace, the member's role, and whether it may start project runs: an operator's may (GeekOAuth's operator role, read from this token), and so
     /// may the demo account's.
     /// </summary>

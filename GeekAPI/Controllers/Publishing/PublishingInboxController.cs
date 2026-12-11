@@ -33,7 +33,10 @@ public sealed partial class PublishingInboxController(
     IInboxSlaScheduler slaScheduler,
     IPublishingNotifier notifier,
     TimeProvider clock,
-    IWorkspaceMemberStore? members = null) : ControllerBase
+    IWorkspaceMemberStore? members = null,
+    IInboxTriageStore? triageStore = null,
+    InboxTriageService? triageService = null,
+    InboxTriageWake? triageWake = null) : ControllerBase
 {
     private readonly IReadOnlyList<IPlatformInboxClient> _platformClients = platformClients.ToList();
 
@@ -66,6 +69,28 @@ public sealed partial class PublishingInboxController(
         var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await inbox.GetThreadDetailAsync(workspace!.Id, threadId, ct));
+    }
+
+    /// <summary>Latest AI triage verdict, grounded reply draft options, and resolved cited Brand Brain facts for a thread.</summary>
+    [HttpGet("threads/{threadId:guid}/triage")]
+    public async Task<IActionResult> GetTriage(Guid threadId, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+        if (triageStore is null)
+            return Failure(this, "Inbox triage store is not configured.", StoreFailureCodes.NotConfigured);
+        return Answer(this, await triageStore.GetLatestForThreadAsync(workspace!.Id, threadId, ct));
+    }
+
+    /// <summary>Explicit operator-triggered triage and Brand Brain grounded reply draft run (RBAC: owner/admin/editor/reviewer).</summary>
+    [HttpPost("threads/{threadId:guid}/triage")]
+    public async Task<IActionResult> RunTriage(Guid threadId, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+        if (triageService is null)
+            return Failure(this, "Inbox triage service is not configured.", StoreFailureCodes.NotConfigured);
+        return Answer(this, await triageService.TriageThreadAsync(workspace!.Id, threadId, ct));
     }
 
     [HttpPut("threads/{threadId:guid}/assign")]
@@ -304,7 +329,12 @@ public sealed partial class PublishingInboxController(
         {
             var saved = await inbox.UpsertMessageAsync(workspace.Id, msg, ct);
             if (!saved.IsSuccess) continue;
-            if (saved.Value!.MessageInserted) inserted++;
+            if (saved.Value!.MessageInserted)
+            {
+                inserted++;
+                if (msg.Direction == InboxMessageDirections.Inbound)
+                    triageWake?.Enqueue(workspace.Id, saved.Value.Thread.Id);
+            }
             var thread = saved.Value.Thread;
             if (touchedThreads.Add(thread.Id))
             {

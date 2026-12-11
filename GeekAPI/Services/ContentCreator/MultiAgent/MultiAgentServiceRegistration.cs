@@ -77,6 +77,10 @@ public static class MultiAgentServiceRegistration
         services.AddSingleton<InboxSlaWork>();
         services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<InboxSlaWork>());
         services.AddSingleton<IInboxSlaScheduler>(sp => sp.GetRequiredService<InboxSlaWork>());
+        services.AddScoped<InboxAiClearanceGate>();
+        services.AddScoped<InboxTriageService>();
+        services.AddSingleton<InboxTriageWake>();
+        services.AddHostedService<InboxTriageWorker>();
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();

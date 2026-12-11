@@ -11,7 +11,7 @@ namespace GeekAPI.HttpClients;
 public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishingStores> logger)
     : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore,
       IDataProtectionKeyStore, IPublishingStepFailureStore, IPublishingMaintenanceStore,
-      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore, IAnalyticsStore, IInboxStore
+      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore, IAnalyticsStore, IInboxStore, IInboxTriageStore
 {
     // ----- Posts -----
 
@@ -243,4 +243,12 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
 
     Task<Result<bool>> IInboxStore.DeleteSavedReplyAsync(Guid workspaceId, Guid replyId, CancellationToken ct) =>
         SendAsync<bool>(workspaceId, HttpMethod.Delete, $"repo/publishing/inbox/saved-replies/{replyId}", null, ct);
+
+    // ----- Inbox Triage & Grounded Reply Drafts -----
+
+    Task<Result<InboxTriageView>> IInboxTriageStore.SaveAsync(Guid workspaceId, SaveInboxTriageCommand command, CancellationToken ct) =>
+        SendAsync<InboxTriageView>(workspaceId, HttpMethod.Post, "repo/publishing/inbox/triage", command, ct);
+
+    Task<Result<InboxTriageView>> IInboxTriageStore.GetLatestForThreadAsync(Guid workspaceId, Guid threadId, CancellationToken ct) =>
+        SendAsync<InboxTriageView>(workspaceId, HttpMethod.Get, $"repo/publishing/inbox/triage/threads/{threadId}", null, ct);
 }

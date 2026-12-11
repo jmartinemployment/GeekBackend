@@ -75,6 +75,11 @@ public sealed class WorkspacesController(
     [HttpPost("{workspaceId:guid}/demo-filled")]
     public async Task<IActionResult> MarkDemoFilled(Guid workspaceId, CancellationToken ct) =>
         ToAction(this, await workspaces.MarkDemoFilledAsync(workspaceId, ct));
+
+    /// <summary>Records workspace owner/admin AI triage and reply drafting consent.</summary>
+    [HttpPost("{workspaceId:guid}/ai-consent")]
+    public async Task<IActionResult> AcceptAiConsent(Guid workspaceId, CancellationToken ct) =>
+        ToAction(this, await workspaces.AcceptAiConsentAsync(workspaceId, ct));
 }
 
 /// <summary>

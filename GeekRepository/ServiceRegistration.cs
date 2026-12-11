@@ -170,6 +170,7 @@ public static class ServiceRegistration
         services.AddScoped<IYouTubeQuotaStore, YouTubeQuotaRepository>();
         services.AddScoped<IAnalyticsStore, AnalyticsRepository>();
         services.AddScoped<IInboxStore, InboxRepository>();
+        services.AddScoped<IInboxTriageStore, InboxTriageRepository>();
 
         return services;
     }

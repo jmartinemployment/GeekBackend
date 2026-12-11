@@ -28,7 +28,8 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         created_at AS CreatedAt,
         demo AS Demo,
         demo_filled_at AS DemoFilledAt,
-        operator_since AS OperatorSince
+        operator_since AS OperatorSince,
+        ai_consent_accepted_at AS AiConsentAcceptedAt
         """;
 
     public async Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default)
@@ -163,6 +164,22 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
             : Result<Workspace>.Success(row.ToModel());
     }
 
+    public async Task<Result<Workspace>> AcceptAiConsentAsync(Guid workspaceId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<Workspace>("A workspace is required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<WorkspaceRow>(new CommandDefinition($"""
+            UPDATE geek_workspaces.workspaces
+               SET ai_consent_accepted_at = COALESCE(ai_consent_accepted_at, now())
+             WHERE id = @workspaceId
+            RETURNING {Columns};
+            """, new { workspaceId }, cancellationToken: ct));
+        if (row is null) return NotFound<Workspace>("No workspace has that id.");
+        logger.LogInformation("Workspace {WorkspaceId} recorded AI triage and reply drafting consent.", workspaceId);
+        return Result<Workspace>.Success(row.ToModel());
+    }
+
     internal sealed class WorkspaceRow
     {
         public Guid Id { get; init; }
@@ -173,7 +190,8 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         public bool Demo { get; init; }
         public DateTime? DemoFilledAt { get; init; }
         public DateTime? OperatorSince { get; init; }
+        public DateTime? AiConsentAcceptedAt { get; init; }
 
-        public Workspace ToModel() => new(Id, OwnerUserId, Name, StorageQuotaBytes, Utc(CreatedAt), Demo, Utc(DemoFilledAt), Utc(OperatorSince));
+        public Workspace ToModel() => new(Id, OwnerUserId, Name, StorageQuotaBytes, Utc(CreatedAt), Demo, Utc(DemoFilledAt), Utc(OperatorSince), Utc(AiConsentAcceptedAt));
     }
 }

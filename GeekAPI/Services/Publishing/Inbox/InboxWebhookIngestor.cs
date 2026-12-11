@@ -34,7 +34,8 @@ public sealed class InboxWebhookIngestor(
     IInboxSlaScheduler slaScheduler,
     IPublishingNotifier notifier,
     TimeProvider clock,
-    ILogger<InboxWebhookIngestor> logger) : IInboxWebhookIngestor
+    ILogger<InboxWebhookIngestor> logger,
+    InboxTriageWake? triageWake = null) : IInboxWebhookIngestor
 {
     public const string LinkedInSignatureHeader = "X-LI-Signature";
 
@@ -145,7 +146,7 @@ public sealed class InboxWebhookIngestor(
                             if (upserted.IsSuccess)
                             {
                                 stored++;
-                                await NotifyAndArmSlaAsync(upserted.Value!.Thread, ct).ConfigureAwait(false);
+                                await NotifyAndArmSlaAsync(upserted.Value!.Thread, !isOwn && upserted.Value.MessageInserted, ct).ConfigureAwait(false);
                             }
                         }
                     }
@@ -181,7 +182,7 @@ public sealed class InboxWebhookIngestor(
                             if (upserted.IsSuccess)
                             {
                                 stored++;
-                                await NotifyAndArmSlaAsync(upserted.Value!.Thread, ct).ConfigureAwait(false);
+                                await NotifyAndArmSlaAsync(upserted.Value!.Thread, !isOwn && upserted.Value.MessageInserted, ct).ConfigureAwait(false);
                             }
                         }
                     }
@@ -312,7 +313,7 @@ public sealed class InboxWebhookIngestor(
                     if (upserted.IsSuccess)
                     {
                         stored++;
-                        await NotifyAndArmSlaAsync(upserted.Value!.Thread, ct).ConfigureAwait(false);
+                        await NotifyAndArmSlaAsync(upserted.Value!.Thread, !isOwn && upserted.Value.MessageInserted, ct).ConfigureAwait(false);
                     }
                     else
                     {
@@ -325,11 +326,13 @@ public sealed class InboxWebhookIngestor(
         }
     }
 
-    private async Task NotifyAndArmSlaAsync(InboxThread thread, CancellationToken ct)
+    private async Task NotifyAndArmSlaAsync(InboxThread thread, bool wakeTriage, CancellationToken ct)
     {
         if (InboxThreadStatuses.IsActiveForSla(thread.Status) && thread.SlaDueAt is { } dueAt && thread.SlaBreachedAt is null)
             slaScheduler.WatchThread(thread.Id, dueAt);
         await notifier.InboxThreadUpdatedAsync(thread.WorkspaceId, thread.Id, thread.Status, ct).ConfigureAwait(false);
+        if (wakeTriage)
+            triageWake?.Enqueue(thread.WorkspaceId, thread.Id);
     }
 
     private static string? Str(JsonElement el, string name) =>

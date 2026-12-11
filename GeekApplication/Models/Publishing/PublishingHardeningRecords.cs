@@ -27,7 +27,9 @@ public sealed record PublishingPurgeResult(
     int ConnectChoicesDeleted,
     int LinkedInMetricsDeleted,
     int InboxTextsPurged = 0,
-    int InboxAuthorsPurged = 0);
+    int InboxAuthorsPurged = 0,
+    int InboxDraftsDeleted = 0,
+    int InboxTriageDeleted = 0);
 
 /// <summary>Retention windows enforced by the Publishing maintenance purge.</summary>
 public static class PublishingRetentionWindows

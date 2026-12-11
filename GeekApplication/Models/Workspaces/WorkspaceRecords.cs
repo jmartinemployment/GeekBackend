@@ -13,7 +13,7 @@ namespace GeekApplication.Models.Workspaces;
 /// </summary>
 public sealed record Workspace(
     Guid Id, Guid OwnerUserId, string Name, long StorageQuotaBytes, DateTimeOffset CreatedAt, bool Demo, DateTimeOffset? DemoFilledAt = null,
-    DateTimeOffset? OperatorSince = null);
+    DateTimeOffset? OperatorSince = null, DateTimeOffset? AiConsentAcceptedAt = null);
 
 /// <summary>Sets or clears a workspace's operator mark (<see cref="Workspace.OperatorSince"/>).</summary>
 public sealed record SetOperatorCommand(bool Operator);

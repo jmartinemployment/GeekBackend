@@ -204,12 +204,24 @@ public sealed class PublishingMaintenanceRepository(IDbConnectionFactory db) : I
                 cancellationToken: ct));
         }
 
+        var inboxDraftsDeleted = await conn.ExecuteAsync(new CommandDefinition("""
+            DELETE FROM geek_publishing.inbox_reply_drafts
+             WHERE expires_at <= @asOf;
+            """, new { asOf }, tx, cancellationToken: ct));
+
+        var inboxTriageDeleted = await conn.ExecuteAsync(new CommandDefinition("""
+            DELETE FROM geek_publishing.inbox_triage
+             WHERE expires_at <= @asOf;
+            """, new { asOf }, tx, cancellationToken: ct));
+
         await tx.CommitAsync(ct);
         return Result<PublishingPurgeResult>.Success(new PublishingPurgeResult(
             stepFailuresDeleted,
             connectChoicesDeleted,
             linkedInMetricsDeleted,
             purgedTextThreads.Count,
-            purgedAuthorThreads.Count));
+            purgedAuthorThreads.Count,
+            inboxDraftsDeleted,
+            inboxTriageDeleted));
     }
 }

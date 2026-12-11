@@ -26,6 +26,9 @@ public interface IPublishingNotifier
 
     /// <summary>A social inbox thread breached its SLA deadline.</summary>
     Task InboxSlaBreachedAsync(Guid workspaceId, Guid threadId, DateTimeOffset breachedAt, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>An inbox thread's AI triage verdict or grounded reply drafts were updated.</summary>
+    Task InboxTriageUpdatedAsync(Guid workspaceId, Guid threadId, string status, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>
@@ -42,6 +45,7 @@ public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<P
     public const string InboxThreadUpdated = "InboxThreadUpdated";
     public const string InboxLockChanged = "InboxLockChanged";
     public const string InboxSlaBreached = "InboxSlaBreached";
+    public const string InboxTriageUpdated = "InboxTriageUpdated";
 
     public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct) =>
         SendAsync(workspaceId, PostUpdated, new { postId, status }, ct);
@@ -63,6 +67,9 @@ public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<P
 
     public Task InboxSlaBreachedAsync(Guid workspaceId, Guid threadId, DateTimeOffset breachedAt, CancellationToken ct) =>
         SendAsync(workspaceId, InboxSlaBreached, new { threadId, breachedAt }, ct);
+
+    public Task InboxTriageUpdatedAsync(Guid workspaceId, Guid threadId, string status, CancellationToken ct) =>
+        SendAsync(workspaceId, InboxTriageUpdated, new { threadId, status }, ct);
 
     private async Task SendAsync(Guid workspaceId, string method, object message, CancellationToken ct)
     {

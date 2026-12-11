@@ -27,6 +27,9 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
     public Task<Result<Workspace>> MarkDemoFilledAsync(Guid workspaceId, CancellationToken ct = default) =>
         SendAsync<Workspace>(null, HttpMethod.Post, $"repo/workspaces/{workspaceId}/demo-filled", null, ct);
 
+    public Task<Result<Workspace>> AcceptAiConsentAsync(Guid workspaceId, CancellationToken ct = default) =>
+        SendAsync<Workspace>(null, HttpMethod.Post, $"repo/workspaces/{workspaceId}/ai-consent", null, ct);
+
     public Task<Result<Workspace>> SetOperatorAsync(Guid workspaceId, bool isOperator, CancellationToken ct = default) =>
         SendAsync<Workspace>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/operator", new SetOperatorCommand(isOperator), ct);
 
