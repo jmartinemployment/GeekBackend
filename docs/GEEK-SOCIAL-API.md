@@ -480,11 +480,8 @@ Every route reads only what the signed-in person owns; another person's project 
 - `PUT api/social/content/projects/{id}/brief` with `{ "version", "changes" }` saves the Brief through Content Creator's own
   save; a save over a newer one is refused. The keyword is not changed from here.
 - `GET api/social/content/articles` lists the blog and use case pages in the person's own finished crawls.
-- `POST api/social/content/articles/short-posts` with `{ "runId", "pageId", "count" }` proposes short posts from one article,
-  as `sources/{id}/short-posts` does from a stored source.
-- `GET` and `PUT api/social/content/profile` read and save the six business-profile fields; `GET` and `POST
-  api/social/content/ctas` list and add calls to action. (Settled 2026-12-01: the profile, the stored sources and the short
-  posts are to be removed; they are still live.)
+- `POST api/social/content/articles/short-posts` is retired (`410 Gone`, `legacy_social_content_retired`).
+- `GET` and `PUT api/social/content/profile`, `GET` and `POST api/social/content/ctas`, and `GET`/`POST api/social/content/sources` (including `sources/{id}/short-posts`) are retired (`410 Gone`, `legacy_social_content_retired`). Use `/api/workspace/brand` and `/api/content-creator/runs` in Geek-Social-v2 instead.
 
 ## Audit
 

@@ -8,36 +8,36 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace GeekAPI.Controllers.Social;
 
-/// <summary>Sources added by hand, with their text. The business's own articles come from its crawl instead: <see cref="ContentArticlesController"/>.</summary>
+/// <summary>
+/// Legacy GeekSocial v1 manual content source and short-post routes, retired (410 Gone) in favor of
+/// workspace Brand Brain (/api/workspace/brand) and Geek-Social-v2 repurposing runs (/api/content-creator/runs).
+/// Shared internal helpers (<see cref="TenantAsync"/>, <see cref="Answer{T}"/>) remain for active v1 controllers.
+/// </summary>
 [ApiController]
 [Route("api/social/content/sources")]
 [Authorize(Policy = GeekSocialAuthConstants.ManagePolicy)]
-public sealed class ContentSourcesController(IContentSourceStore sources, ISocialStore social, ShortPostService shortPosts) : ControllerBase
+public sealed class ContentSourcesController : ControllerBase
 {
-    [HttpPost]
-    public async Task<IActionResult> Create([FromBody] CreateContentSourceCommand command, CancellationToken ct)
-    {
-        var (tenantId, refusal) = await TenantAsync(this, social, ct);
-        if (refusal is not null) return refusal;
-        return Answer(this, await sources.CreateAsync(tenantId, command, ct));
-    }
+    public const string RetiredCode = "legacy_social_content_retired";
+    public const string RetiredMessage =
+        "Legacy GeekSocial content endpoint was retired. Use Brand Brain (/api/workspace/brand) and Geek-Social-v2 repurposing runs (/api/content-creator/runs) instead.";
 
-    /// <summary>Proposes short posts from one source. Nothing is stored or sent; a person takes a proposal into the post form.</summary>
+    [HttpPost]
+    public IActionResult Create([FromBody] CreateContentSourceCommand? _ = null) => Gone(this);
+
     [HttpPost("{id:guid}/short-posts")]
-    public async Task<IActionResult> ShortPosts(Guid id, [FromBody] ShortPostRequest? request, CancellationToken ct)
-    {
-        var (tenantId, refusal) = await TenantAsync(this, social, ct);
-        if (refusal is not null) return refusal;
-        return Answer(this, await shortPosts.GenerateAsync(tenantId, id, request?.Count ?? ShortPostLimits.DefaultCount, ct));
-    }
+    public IActionResult ShortPosts(Guid id, [FromBody] ShortPostRequest? _ = null) => Gone(this);
 
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] int limit = 50, CancellationToken ct = default)
-    {
-        var (tenantId, refusal) = await TenantAsync(this, social, ct);
-        if (refusal is not null) return refusal;
-        return Answer(this, await sources.ListAsync(tenantId, limit, ct));
-    }
+    public IActionResult List([FromQuery] int limit = 50) => Gone(this);
+
+    internal static ObjectResult Gone(ControllerBase controller) =>
+        controller.StatusCode(StatusCodes.Status410Gone, new
+        {
+            success = false,
+            error = RetiredMessage,
+            code = RetiredCode,
+        });
 
     internal static async Task<(Guid tenantId, IActionResult? refusal)> TenantAsync(ControllerBase controller, ISocialStore social, CancellationToken ct)
     {

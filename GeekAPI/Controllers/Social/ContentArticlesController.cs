@@ -8,11 +8,11 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace GeekAPI.Controllers.Social;
 
-/// <summary>The articles on the business's own site, from its own crawl, and short posts proposed from one. Nothing is stored or sent.</summary>
+/// <summary>The articles on the business's own site, from its own crawl. Legacy short-posts generation is retired (410 Gone).</summary>
 [ApiController]
 [Route("api/social/content/articles")]
 [Authorize(Policy = GeekSocialAuthConstants.ManagePolicy)]
-public sealed class ContentArticlesController(OwnSiteArticles articles, ISocialStore social, ShortPostService shortPosts) : ControllerBase
+public sealed class ContentArticlesController(OwnSiteArticles articles, ISocialStore social) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct)
@@ -23,14 +23,7 @@ public sealed class ContentArticlesController(OwnSiteArticles articles, ISocialS
     }
 
     [HttpPost("short-posts")]
-    public async Task<IActionResult> ShortPosts([FromBody] ArticleShortPostRequest request, CancellationToken ct)
-    {
-        var (tenantId, refusal) = await ContentSourcesController.TenantAsync(this, social, ct);
-        if (refusal is not null) return refusal;
-        if (OwnerId() is not { } owner) return Forbid();
-        return ContentSourcesController.Answer(this, await shortPosts.GenerateAsync(
-            tenantId, stop => articles.ReadAsync(tenantId, owner, request.RunId, request.PageId, stop), request.Count, ct));
-    }
+    public IActionResult ShortPosts([FromBody] ArticleShortPostRequest? _ = null) => ContentSourcesController.Gone(this);
 
     /// <summary>The signed-in person, who owns the tenant and their own crawls.</summary>
     private Guid? OwnerId() =>

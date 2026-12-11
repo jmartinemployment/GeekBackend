@@ -59,10 +59,7 @@ own current pages were read for those (sources by letter below this section). Wh
   developed website."; "Your Privacy Policy and Terms of Service links must be visible on the website URL without
   having to open a menu to view them" [TR].
 - Meta, LinkedIn, Pinterest, X: no homepage rule found. Meta's crawler rule (below) covers the Site URL.
-- Today `https://geek-social.geekatyourspot.com/` answers a signed-out visitor with 307 to `/api/auth/login`, and
-  geekatyourspot.com has no page that describes GeekSocial (geekatyourspot `32d62961`). Checked 2026-11-19. Neither
-  can be entered as the website for Google or TikTok. Which address becomes the homepage is a decision (geek-social
-  `HANDOFF.md`).
+- **Status update (2026-12-11, Sprint 5):** `https://geek-social.geekatyourspot.com/` now renders a static HTTP 200 public homepage (never 307-redirecting to `/api/auth/login`) describing Geek-Social by Geek @ Your Spot LLC, listing supported platforms (LinkedIn, Facebook Pages, Instagram Professional, YouTube), and linking `/privacy` and `/terms` on the same domain. `app/robots.ts` explicitly allows `/`, `/privacy`, and `/terms` for `*`, `Googlebot`, `facebookexternalhit`, and `meta-externalagent`, while keeping all app routes, `/api/*`, `/review/*`, and `/signed-out` protected and `noindex, nofollow`. Full copy-pasteable verification and submission packets for Google OAuth, YouTube Audit/Quota, Meta App Review, and LinkedIn Standard Tier are in `docs/SPRINT-5-LIVE-VERIFICATION.md`.
 
 **Terms of service.** Meta: "This field is required to switch your app to Live mode." [MB]. TikTok: required, and
 verified (below). YouTube: "must display a link to YouTube's Terms of Service" and state in the app's own terms that
@@ -130,10 +127,7 @@ Sources (read 2026-11-19; only [TR] shows a date, "Last updated August 4, 2026")
 [LR] https://learn.microsoft.com/en-us/linkedin/marketing/community-management-app-review ·
 [XP] https://docs.x.com/developer-terms/policy
 
-**For the draft privacy policy:** its deletion section, `https://geek-social.geekatyourspot.com/privacy#delete` once
-published (section 6 of the draft on geek-social's `legal-pages` branch), can serve as Meta's data deletion
-instructions URL (`meta:207` accepts an instructions URL in place of a callback). Its promise that a comment's
-drafts are deleted with it is not yet true in code (geek-social `HANDOFF.md`, "Legal pages").
+**Public privacy & terms pages (2026-12-11, Sprint 5):** Published at `https://geek-social.geekatyourspot.com/privacy` (including `#delete` Meta data deletion instructions + live callback/status endpoint references, Google API Services User Data Policy + Limited Use disclosure, Google Privacy Policy, Google Security Settings revocation link, YouTube Terms of Service link, 30-day rolling engagement purge, LinkedIn 48h/24h purge, zero cross-tenant aggregation, and zero AI model training) and `https://geek-social.geekatyourspot.com/terms` (binding users to YouTube Terms of Service). Meta Data Deletion & Deauthorize callbacks clean both `geek_social` and `geek_publishing` rows (migration `0137`). See `docs/SPRINT-5-LIVE-VERIFICATION.md` for live proof steps and `GET /api/publishing/readiness`.
 
 ## At a glance
 
