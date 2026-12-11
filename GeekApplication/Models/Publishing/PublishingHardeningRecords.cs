@@ -21,8 +21,13 @@ public sealed record RemovedPublishingAccounts(int AccountsRemoved, IReadOnlyLis
 /// <summary>Command to run Publishing's retention purge as of <see cref="AsOf"/>.</summary>
 public sealed record PublishingPurgeCommand(DateTimeOffset AsOf);
 
-/// <summary>Counts of rows removed by one Publishing retention purge pass.</summary>
-public sealed record PublishingPurgeResult(int StepFailuresDeleted, int ConnectChoicesDeleted, int LinkedInMetricsDeleted);
+/// <summary>Counts of rows removed or scrubbed by one Publishing retention purge pass.</summary>
+public sealed record PublishingPurgeResult(
+    int StepFailuresDeleted,
+    int ConnectChoicesDeleted,
+    int LinkedInMetricsDeleted,
+    int InboxTextsPurged = 0,
+    int InboxAuthorsPurged = 0);
 
 /// <summary>Retention windows enforced by the Publishing maintenance purge.</summary>
 public static class PublishingRetentionWindows

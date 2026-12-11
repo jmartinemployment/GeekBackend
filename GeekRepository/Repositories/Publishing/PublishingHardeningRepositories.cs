@@ -166,10 +166,50 @@ public sealed class PublishingMaintenanceRepository(IDbConnectionFactory db) : I
                AND fetched_at <= @linkedInMetricsCutoff;
             """, new { linkedInMetricsCutoff }, tx, cancellationToken: ct));
 
+        var purgedTextThreads = (await conn.QueryAsync<(Guid WorkspaceId, Guid ThreadId)>(new CommandDefinition("""
+            UPDATE geek_publishing.inbox_messages
+               SET body_text = NULL
+             WHERE body_text IS NOT NULL
+               AND text_expires_at <= @asOf
+            RETURNING workspace_id, thread_id;
+            """, new { asOf }, tx, cancellationToken: ct))).ToList();
+
+        var purgedAuthorThreads = (await conn.QueryAsync<(Guid WorkspaceId, Guid ThreadId)>(new CommandDefinition("""
+            UPDATE geek_publishing.inbox_messages
+               SET author_display_name = NULL,
+                   author_headline = NULL
+             WHERE (author_display_name IS NOT NULL OR author_headline IS NOT NULL)
+               AND author_expires_at <= @asOf
+            RETURNING workspace_id, thread_id;
+            """, new { asOf }, tx, cancellationToken: ct))).ToList();
+
+        var affectedThreads = purgedTextThreads
+            .Concat(purgedAuthorThreads)
+            .Distinct()
+            .ToList();
+        foreach (var (wsId, tId) in affectedThreads)
+        {
+            await conn.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO geek_publishing.inbox_audit_events (workspace_id, thread_id, actor_user_id, action, detail_json)
+                VALUES (@wsId, @tId, NULL, @retentionAction, @detail::jsonb);
+                """,
+                new
+                {
+                    wsId,
+                    tId,
+                    retentionAction = InboxAuditActions.RetentionPurged,
+                    detail = "{\"reason\":\"platform_retention_window_expired\"}",
+                },
+                tx,
+                cancellationToken: ct));
+        }
+
         await tx.CommitAsync(ct);
         return Result<PublishingPurgeResult>.Success(new PublishingPurgeResult(
             stepFailuresDeleted,
             connectChoicesDeleted,
-            linkedInMetricsDeleted));
+            linkedInMetricsDeleted,
+            purgedTextThreads.Count,
+            purgedAuthorThreads.Count));
     }
 }

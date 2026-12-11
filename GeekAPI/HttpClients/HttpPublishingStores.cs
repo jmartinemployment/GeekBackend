@@ -11,7 +11,7 @@ namespace GeekAPI.HttpClients;
 public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishingStores> logger)
     : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore,
       IDataProtectionKeyStore, IPublishingStepFailureStore, IPublishingMaintenanceStore,
-      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore, IAnalyticsStore
+      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore, IAnalyticsStore, IInboxStore
 {
     // ----- Posts -----
 
@@ -184,4 +184,63 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
 
     Task<Result<LineageAnalyticsReport>> IAnalyticsStore.GetLineageAsync(Guid workspaceId, int? days, CancellationToken ct) =>
         SendAsync<LineageAnalyticsReport>(workspaceId, HttpMethod.Get, days.HasValue ? $"repo/publishing/analytics/lineage?days={Num(days.Value)}" : "repo/publishing/analytics/lineage", null, ct);
+
+    // ----- Unified Social Inbox -----
+
+    async Task<Result<IReadOnlyList<WebhookAccountTarget>>> IInboxStore.FindWebhookAccountsAsync(string platform, string platformAccountId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<WebhookAccountTarget>>(
+            null, HttpMethod.Get,
+            $"repo/publishing/inbox/webhook-accounts?platform={Uri.EscapeDataString(platform)}&platformAccountId={Uri.EscapeDataString(platformAccountId)}",
+            null, ct).ConfigureAwait(false));
+
+    Task<Result<UpsertInboxMessageResult>> IInboxStore.UpsertMessageAsync(Guid workspaceId, UpsertInboxMessageCommand command, CancellationToken ct) =>
+        SendAsync<UpsertInboxMessageResult>(workspaceId, HttpMethod.Post, "repo/publishing/inbox/messages", command, ct);
+
+    async Task<Result<IReadOnlyList<InboxThread>>> IInboxStore.ListThreadsAsync(
+        Guid workspaceId, string? status, string? platform, Guid? assignedToUserId, bool slaBreachedOnly, int limit, CancellationToken ct)
+    {
+        var qs = new List<string> { $"limit={Num(limit)}" };
+        if (!string.IsNullOrWhiteSpace(status)) qs.Add($"status={Uri.EscapeDataString(status)}");
+        if (!string.IsNullOrWhiteSpace(platform)) qs.Add($"platform={Uri.EscapeDataString(platform)}");
+        if (assignedToUserId is { } assignee) qs.Add($"assignedToUserId={assignee:D}");
+        if (slaBreachedOnly) qs.Add("slaBreachedOnly=true");
+        return AsReadOnly(await SendAsync<List<InboxThread>>(
+            workspaceId, HttpMethod.Get, $"repo/publishing/inbox/threads?{string.Join("&", qs)}", null, ct).ConfigureAwait(false));
+    }
+
+    Task<Result<InboxThreadDetail>> IInboxStore.GetThreadDetailAsync(Guid workspaceId, Guid threadId, CancellationToken ct) =>
+        SendAsync<InboxThreadDetail>(workspaceId, HttpMethod.Get, $"repo/publishing/inbox/threads/{threadId}", null, ct);
+
+    Task<Result<InboxThread>> IInboxStore.AssignThreadAsync(Guid workspaceId, Guid threadId, AssignInboxThreadCommand command, CancellationToken ct) =>
+        SendAsync<InboxThread>(workspaceId, HttpMethod.Put, $"repo/publishing/inbox/threads/{threadId}/assign", command, ct);
+
+    Task<Result<InboxThread>> IInboxStore.UpdateThreadStatusAsync(Guid workspaceId, Guid threadId, UpdateInboxThreadStatusCommand command, CancellationToken ct) =>
+        SendAsync<InboxThread>(workspaceId, HttpMethod.Put, $"repo/publishing/inbox/threads/{threadId}/status", command, ct);
+
+    Task<Result<InboxThread>> IInboxStore.AcquireLockAsync(Guid workspaceId, Guid threadId, AcquireInboxLockCommand command, CancellationToken ct) =>
+        SendAsync<InboxThread>(workspaceId, HttpMethod.Post, $"repo/publishing/inbox/threads/{threadId}/lock", command, ct);
+
+    Task<Result<InboxThread>> IInboxStore.ReleaseLockAsync(Guid workspaceId, Guid threadId, ReleaseInboxLockCommand command, CancellationToken ct) =>
+        SendAsync<InboxThread>(workspaceId, HttpMethod.Post, $"repo/publishing/inbox/threads/{threadId}/unlock", command, ct);
+
+    Task<Result<InboxThreadDetail>> IInboxStore.RecordOutboundReplyAsync(Guid workspaceId, Guid threadId, RecordOutboundReplyCommand command, CancellationToken ct) =>
+        SendAsync<InboxThreadDetail>(workspaceId, HttpMethod.Post, $"repo/publishing/inbox/threads/{threadId}/reply", command, ct);
+
+    async Task<Result<IReadOnlyList<InboxSlaCandidate>>> IInboxStore.ListPendingSlaAsync(CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<InboxSlaCandidate>>(null, HttpMethod.Get, "repo/publishing/inbox/sla/pending", null, ct).ConfigureAwait(false));
+
+    Task<Result<InboxThread>> IInboxStore.MarkSlaBreachedAsync(Guid threadId, MarkInboxSlaBreachedCommand command, CancellationToken ct) =>
+        SendAsync<InboxThread>(null, HttpMethod.Post, $"repo/publishing/inbox/sla/{threadId}/breach", command, ct);
+
+    async Task<Result<IReadOnlyList<InboxSavedReply>>> IInboxStore.ListSavedRepliesAsync(Guid workspaceId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<InboxSavedReply>>(workspaceId, HttpMethod.Get, "repo/publishing/inbox/saved-replies", null, ct).ConfigureAwait(false));
+
+    Task<Result<InboxSavedReply>> IInboxStore.CreateSavedReplyAsync(Guid workspaceId, SaveInboxSavedReplyCommand command, CancellationToken ct) =>
+        SendAsync<InboxSavedReply>(workspaceId, HttpMethod.Post, "repo/publishing/inbox/saved-replies", command, ct);
+
+    Task<Result<InboxSavedReply>> IInboxStore.UpdateSavedReplyAsync(Guid workspaceId, Guid replyId, SaveInboxSavedReplyCommand command, CancellationToken ct) =>
+        SendAsync<InboxSavedReply>(workspaceId, HttpMethod.Put, $"repo/publishing/inbox/saved-replies/{replyId}", command, ct);
+
+    Task<Result<bool>> IInboxStore.DeleteSavedReplyAsync(Guid workspaceId, Guid replyId, CancellationToken ct) =>
+        SendAsync<bool>(workspaceId, HttpMethod.Delete, $"repo/publishing/inbox/saved-replies/{replyId}", null, ct);
 }

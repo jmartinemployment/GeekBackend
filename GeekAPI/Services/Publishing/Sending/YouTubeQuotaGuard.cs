@@ -85,7 +85,16 @@ public sealed class YouTubeQuotaGuard(
     /// the shared Pacific Time daily quota ledger without consuming upload slots. Fails closed with
     /// <see cref="PublishingFailureCodes.PlatformDailyQuotaReached"/> when exhausted.
     /// </summary>
-    public async Task<Result<YouTubeQuotaReservation>> ReserveMetricReadAsync(Guid workspaceId, int units = 1, CancellationToken ct = default)
+    public Task<Result<YouTubeQuotaReservation>> ReserveMetricReadAsync(Guid workspaceId, int units = 1, CancellationToken ct = default) =>
+        ReserveUnitsAsync(workspaceId, units, "metric read", ct);
+
+    /// <summary>
+    /// Atomically reserves API units (for example 1 unit for <c>videos.list</c>/<c>commentThreads.list</c>
+    /// or 50 units for <c>comments.insert</c>) against the shared Pacific Time daily quota ledger without
+    /// consuming upload slots. Fails closed with <see cref="PublishingFailureCodes.PlatformDailyQuotaReached"/>.
+    /// </summary>
+    public async Task<Result<YouTubeQuotaReservation>> ReserveUnitsAsync(
+        Guid workspaceId, int units, string operationName = "API call", CancellationToken ct = default)
     {
         var cfg = options.Value;
         var day = QuotaDayFor((clock ?? TimeProvider.System).GetUtcNow());
@@ -104,7 +113,7 @@ public sealed class YouTubeQuotaGuard(
         if (!reserved.IsSuccess)
         {
             return Result<YouTubeQuotaReservation>.Failure(
-                $"YouTube daily quota ledger could not be checked, so metric read was refused (fail-closed): {reserved.Error}",
+                $"YouTube daily quota ledger could not be checked, so {operationName} was refused (fail-closed): {reserved.Error}",
                 PublishingFailureCodes.PlatformDailyQuotaReached);
         }
 

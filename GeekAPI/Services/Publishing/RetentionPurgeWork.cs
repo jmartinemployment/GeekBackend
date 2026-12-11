@@ -82,7 +82,7 @@ public sealed class RetentionPurgeWork(
             else
             {
                 var r = pubPurge.Value!;
-                pubSummary = $"failures={r.StepFailuresDeleted},choices={r.ConnectChoicesDeleted},linkedin_metrics={r.LinkedInMetricsDeleted}";
+                pubSummary = $"failures={r.StepFailuresDeleted},choices={r.ConnectChoicesDeleted},linkedin_metrics={r.LinkedInMetricsDeleted},inbox_texts={r.InboxTextsPurged},inbox_authors={r.InboxAuthorsPurged}";
             }
 
             var summary = $"social({socialSummary}) publishing({pubSummary})";

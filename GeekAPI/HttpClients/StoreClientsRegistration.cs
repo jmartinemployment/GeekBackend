@@ -52,6 +52,7 @@ public static class StoreClientsRegistration
         services.AddScoped<IClientReviewLinkStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<IYouTubeQuotaStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<IAnalyticsStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<IInboxStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         return services;
     }
 }

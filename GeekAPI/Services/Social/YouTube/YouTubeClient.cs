@@ -79,6 +79,17 @@ public sealed partial class YouTubeClient
         return await ReadAsync(request, ct).ConfigureAwait(false);
     }
 
+    /// <summary>POST JSON to <c>/youtube/v3/{pathAndQuery}</c> (for example <c>comments?part=snippet</c>) with <paramref name="accessToken"/>. One attempt.</summary>
+    public async Task<Result<JsonElement>> PostJsonAsync(string pathAndQuery, string jsonBody, SocialToken accessToken, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"youtube/v3/{pathAndQuery.TrimStart('/')}")
+        {
+            Content = new StringContent(jsonBody, System.Text.Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Reveal());
+        return await ReadAsync(request, ct).ConfigureAwait(false);
+    }
+
     /// <summary>The path every upload address Google answers with must be on, at https://www.googleapis.com.</summary>
     public const string UploadPath = "/upload/youtube/v3/videos";
 

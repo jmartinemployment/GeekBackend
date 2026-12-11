@@ -19,6 +19,8 @@ public class ApiKeyMiddleware
         // GeekSocial's webhook endpoint. Meta cannot send our API key, so the delivery's own
         // X-Hub-Signature-256 is what authenticates it (SocialWebhooksController / MetaEngagementReader).
         "/api/social/webhooks/meta",
+        // LinkedIn Standard-tier webhook challenge and delivery: authenticated by X-LI-Signature HMAC.
+        "/api/publishing/webhooks/linkedin",
         // Meta's deauthorize and data-deletion callbacks and the status page it shows a person. Each POST carries a
         // signed_request that MetaSignedRequest checks against the app secret; the status page answers only a code
         // GeekSocial issued and shows no one's id, tenant or name.

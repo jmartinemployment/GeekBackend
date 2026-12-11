@@ -17,6 +17,15 @@ public interface IPublishingNotifier
 
     /// <summary>A connected social account's status changed (for example, marked <c>needs_reconnect</c>).</summary>
     Task AccountUpdatedAsync(Guid workspaceId, Guid accountId, string status, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>A social inbox thread received a new message, assignment, status change, or reply.</summary>
+    Task InboxThreadUpdatedAsync(Guid workspaceId, Guid threadId, string status, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>A social inbox thread's collision lock was acquired, renewed, or released.</summary>
+    Task InboxLockChangedAsync(Guid workspaceId, Guid threadId, Guid? lockedByUserId, DateTimeOffset? lockedUntil, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>A social inbox thread breached its SLA deadline.</summary>
+    Task InboxSlaBreachedAsync(Guid workspaceId, Guid threadId, DateTimeOffset breachedAt, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>
@@ -30,6 +39,9 @@ public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<P
     public const string PostRemoved = "PostRemoved";
     public const string MetricsUpdated = "MetricsUpdated";
     public const string AccountUpdated = "AccountUpdated";
+    public const string InboxThreadUpdated = "InboxThreadUpdated";
+    public const string InboxLockChanged = "InboxLockChanged";
+    public const string InboxSlaBreached = "InboxSlaBreached";
 
     public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct) =>
         SendAsync(workspaceId, PostUpdated, new { postId, status }, ct);
@@ -42,6 +54,15 @@ public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<P
 
     public Task AccountUpdatedAsync(Guid workspaceId, Guid accountId, string status, CancellationToken ct) =>
         SendAsync(workspaceId, AccountUpdated, new { accountId, status }, ct);
+
+    public Task InboxThreadUpdatedAsync(Guid workspaceId, Guid threadId, string status, CancellationToken ct) =>
+        SendAsync(workspaceId, InboxThreadUpdated, new { threadId, status }, ct);
+
+    public Task InboxLockChangedAsync(Guid workspaceId, Guid threadId, Guid? lockedByUserId, DateTimeOffset? lockedUntil, CancellationToken ct) =>
+        SendAsync(workspaceId, InboxLockChanged, new { threadId, lockedByUserId, lockedUntil }, ct);
+
+    public Task InboxSlaBreachedAsync(Guid workspaceId, Guid threadId, DateTimeOffset breachedAt, CancellationToken ct) =>
+        SendAsync(workspaceId, InboxSlaBreached, new { threadId, breachedAt }, ct);
 
     private async Task SendAsync(Guid workspaceId, string method, object message, CancellationToken ct)
     {

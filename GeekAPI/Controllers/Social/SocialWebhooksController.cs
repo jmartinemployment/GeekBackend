@@ -1,3 +1,5 @@
+using System.Text.Json;
+using GeekAPI.Services.Publishing.Inbox;
 using GeekAPI.Services.Social.Orchestration;
 using GeekApplication.Interfaces.Social;
 using GeekApplication.Models.Social;
@@ -70,8 +72,21 @@ public sealed class SocialWebhooksController : ControllerBase
             headers[header.Key] = header.Value.ToString();
 
         var parsed = reader.ParseWebhook(new SocialWebhookRequest { RawBody = body, Headers = headers });
+        var inboxIngestor = _services.GetService<IInboxWebhookIngestor>();
         if (!parsed.IsSuccess)
         {
+            // Instagram webhooks arrive on the same Meta endpoint with object="instagram". Verify X-Hub-Signature-256
+            // and route into geek_publishing inbox when the unified inbox ingestor is registered.
+            if (parsed.ErrorCode == SocialFailureCodes.NotSupported && inboxIngestor is not null && IsInstagramObject(body))
+            {
+                var sig = inboxIngestor.VerifyMetaSignature(body, headers);
+                if (!sig.IsSuccess) return Failure(sig.Error!, sig.ErrorCode);
+
+                var igIngested = await inboxIngestor.IngestMetaWebhookAsync(body, ct).ConfigureAwait(false);
+                if (!igIngested.IsSuccess) return Failure(igIngested.Error!, igIngested.ErrorCode);
+                return Ok(new { received = igIngested.Value, stored = igIngested.Value, repeated = 0 });
+            }
+
             // A bad signature is a stranger or a wrong secret; the rest are ours to fix.
             if (parsed.ErrorCode == SocialFailureCodes.InvalidSignature)
                 _logger.LogWarning("Meta delivery refused: {Code}.", parsed.ErrorCode);
@@ -104,7 +119,67 @@ public sealed class SocialWebhooksController : ControllerBase
             }
         }
 
+        // Also mirror verified Meta Page comment deliveries into geek_publishing unified inbox (additive; never breaks v1).
+        if (inboxIngestor is not null)
+        {
+            var mirrored = await inboxIngestor.IngestMetaWebhookAsync(body, ct).ConfigureAwait(false);
+            if (!mirrored.IsSuccess)
+                _logger.LogWarning("Could not mirror verified Meta delivery into geek_publishing inbox: {Error}", mirrored.Error);
+        }
+
         return Ok(new { received = stored + repeated, stored, repeated });
+    }
+
+    /// <summary>LinkedIn Standard-tier webhook challenge response (in-memory HMAC-SHA256 hex, answers within 3s).</summary>
+    [HttpGet("/api/publishing/webhooks/linkedin")]
+    public IActionResult LinkedInChallenge([FromQuery(Name = "challengeCode")] string? challengeCode)
+    {
+        var ingestor = _services.GetService<IInboxWebhookIngestor>();
+        if (ingestor is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "No LinkedIn webhook handler is registered.", code = SocialFailureCodes.NotConfigured });
+
+        var answer = ingestor.AnswerLinkedInChallenge(challengeCode);
+        if (!answer.IsSuccess) return Failure(answer.Error!, answer.ErrorCode);
+        return Ok(new { challengeCode = answer.Value!.ChallengeCode, challengeResponse = answer.Value.ChallengeResponse });
+    }
+
+    /// <summary>LinkedIn Standard-tier organization webhook delivery: verifies X-LI-Signature HMAC before routing to inbox.</summary>
+    [HttpPost("/api/publishing/webhooks/linkedin")]
+    public async Task<IActionResult> LinkedInDelivery(CancellationToken ct)
+    {
+        var ingestor = _services.GetService<IInboxWebhookIngestor>();
+        if (ingestor is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "No LinkedIn webhook handler is registered.", code = SocialFailureCodes.NotConfigured });
+
+        var body = await ReadBodyAsync(ct).ConfigureAwait(false);
+        if (body is null)
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "The delivery is larger than this endpoint accepts.", code = SocialFailureCodes.InvalidRequest });
+
+        var signature = Request.Headers.TryGetValue(InboxWebhookIngestor.LinkedInSignatureHeader, out var values)
+            ? values.ToString()
+            : null;
+        var verified = ingestor.VerifyLinkedInSignature(body, signature);
+        if (!verified.IsSuccess) return Failure(verified.Error!, verified.ErrorCode);
+
+        var ingested = await ingestor.IngestLinkedInWebhookAsync(body, ct).ConfigureAwait(false);
+        if (!ingested.IsSuccess) return Failure(ingested.Error!, ingested.ErrorCode);
+        return Ok(new { received = ingested.Value, stored = ingested.Value });
+    }
+
+    private static bool IsInstagramObject(byte[] body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("object", out var obj)
+                && obj.ValueKind == JsonValueKind.String
+                && string.Equals(obj.GetString(), "instagram", StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private ISocialEngagementReader? ReaderFor(string platform) =>

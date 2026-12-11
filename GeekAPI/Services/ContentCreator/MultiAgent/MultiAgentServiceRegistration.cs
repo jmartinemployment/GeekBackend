@@ -1,6 +1,7 @@
 using GeekAPI.HttpClients;
 using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Publishing.Accounts;
+using GeekAPI.Services.Publishing.Inbox;
 using GeekAPI.Services.Publishing.Metrics;
 using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
@@ -68,6 +69,14 @@ public static class MultiAgentServiceRegistration
         services.AddSingleton<MetricSyncWork>();
         services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<MetricSyncWork>());
         services.AddSingleton<IMetricSyncScheduler>(sp => sp.GetRequiredService<MetricSyncWork>());
+        services.AddScoped<InboxPlatformFailureHandler>();
+        services.AddScoped<IPlatformInboxClient, MetaInboxClient>();
+        services.AddScoped<IPlatformInboxClient, LinkedInInboxClient>();
+        services.AddScoped<IPlatformInboxClient, YouTubeInboxClient>();
+        services.AddScoped<IInboxWebhookIngestor, InboxWebhookIngestor>();
+        services.AddSingleton<InboxSlaWork>();
+        services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<InboxSlaWork>());
+        services.AddSingleton<IInboxSlaScheduler>(sp => sp.GetRequiredService<InboxSlaWork>());
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();
