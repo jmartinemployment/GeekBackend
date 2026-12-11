@@ -82,6 +82,13 @@ public static class MultiAgentServiceRegistration
         services.AddSingleton<InboxTriageWake>();
         services.AddHostedService<InboxTriageWorker>();
         services.AddScoped<GeekAPI.Services.Workspaces.BrandStylometricProfiler>();
+        services.AddScoped<GeekAPI.Services.Publishing.Listening.ICrawlDiffReader, GeekAPI.Services.Publishing.Listening.HttpCrawlDiffReader>();
+        services.AddScoped<GeekAPI.Services.Publishing.Listening.TrendAnalystAgent>();
+        services.AddScoped<GeekAPI.Controllers.Publishing.IIdeaRunPromoter, GeekAPI.Controllers.Publishing.RepurposeIdeaRunPromoter>();
+        services.AddSingleton<GeekAPI.Services.Publishing.Listening.ListeningDigestWake>();
+        services.AddHostedService<GeekAPI.Services.Publishing.Listening.ListeningDigestWorker>();
+        services.AddSingleton<GeekAPI.Services.Publishing.Listening.ListeningDigestWork>();
+        services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<GeekAPI.Services.Publishing.Listening.ListeningDigestWork>());
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();

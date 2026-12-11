@@ -29,6 +29,9 @@ public interface IPublishingNotifier
 
     /// <summary>An inbox thread's AI triage verdict or grounded reply drafts were updated.</summary>
     Task InboxTriageUpdatedAsync(Guid workspaceId, Guid threadId, string status, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>The workspace's Trend & Social Listening content ideas queue or digests updated.</summary>
+    Task IdeasUpdatedAsync(Guid workspaceId, Guid? digestId, int ideasCount, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>
@@ -46,6 +49,7 @@ public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<P
     public const string InboxLockChanged = "InboxLockChanged";
     public const string InboxSlaBreached = "InboxSlaBreached";
     public const string InboxTriageUpdated = "InboxTriageUpdated";
+    public const string IdeasUpdated = "IdeasUpdated";
 
     public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct) =>
         SendAsync(workspaceId, PostUpdated, new { postId, status }, ct);
@@ -70,6 +74,9 @@ public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<P
 
     public Task InboxTriageUpdatedAsync(Guid workspaceId, Guid threadId, string status, CancellationToken ct) =>
         SendAsync(workspaceId, InboxTriageUpdated, new { threadId, status }, ct);
+
+    public Task IdeasUpdatedAsync(Guid workspaceId, Guid? digestId, int ideasCount, CancellationToken ct) =>
+        SendAsync(workspaceId, IdeasUpdated, new { digestId, ideasCount }, ct);
 
     private async Task SendAsync(Guid workspaceId, string method, object message, CancellationToken ct)
     {

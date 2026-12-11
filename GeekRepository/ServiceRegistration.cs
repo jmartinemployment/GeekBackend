@@ -172,6 +172,7 @@ public static class ServiceRegistration
         services.AddScoped<IAnalyticsStore, AnalyticsRepository>();
         services.AddScoped<IInboxStore, InboxRepository>();
         services.AddScoped<IInboxTriageStore, InboxTriageRepository>();
+        services.AddScoped<IListeningIdeasStore, ListeningIdeasRepository>();
 
         return services;
     }

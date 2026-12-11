@@ -3,7 +3,11 @@ using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.GeekCrawler;
+using GeekAPI.Services.Publishing.Listening;
+using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.GeekCrawler;
+using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using Microsoft.AspNetCore.Mvc;
 
 namespace GeekAPI.Controllers.GeekCrawler;
@@ -58,6 +62,8 @@ public class GeekCrawlerIngestController : ControllerBase
     private readonly GeekCrawlerRunOwnerCache _ownerCache;
     private readonly IGeekCrawlerRunDeadlines _deadlines;
     private readonly ILogger<GeekCrawlerIngestController> _logger;
+    private readonly ListeningDigestWake? _listeningWake;
+    private readonly IServiceScopeFactory? _scopeFactory;
 
     public GeekCrawlerIngestController(
         ICurrentUserContext user,
@@ -66,7 +72,9 @@ public class GeekCrawlerIngestController : ControllerBase
         IGeekCrawlerRagClient rag,
         GeekCrawlerRunOwnerCache ownerCache,
         IGeekCrawlerRunDeadlines deadlines,
-        ILogger<GeekCrawlerIngestController> logger)
+        ILogger<GeekCrawlerIngestController> logger,
+        ListeningDigestWake? listeningWake = null,
+        IServiceScopeFactory? scopeFactory = null)
     {
         _user = user;
         _repo = repo;
@@ -75,6 +83,8 @@ public class GeekCrawlerIngestController : ControllerBase
         _ownerCache = ownerCache;
         _deadlines = deadlines;
         _logger = logger;
+        _listeningWake = listeningWake;
+        _scopeFactory = scopeFactory;
     }
 
     /// <summary>Create a crawl run owned by the authenticated user; mark status <c>external</c>.</summary>
@@ -577,6 +587,35 @@ public class GeekCrawlerIngestController : ControllerBase
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _logger.LogWarning(ex, "Failed to push CrawlDiffComputed over SignalR for run {RunId}.", run.Id);
+                }
+
+                // Event-driven wake for Trend & Social Listening Analyst on material competitor crawl diffs (zero polling).
+                if (string.Equals(computedDiff.CrawlType, CrawlTypes.Competitors, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(computedDiff.SeedUrl)
+                    && _listeningWake is not null
+                    && _scopeFactory is not null)
+                {
+                    var seedUrl = computedDiff.SeedUrl;
+                    var wake = _listeningWake;
+                    var scopes = _scopeFactory;
+                    var log = _logger;
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            using var scope = scopes.CreateScope();
+                            var monitorStore = scope.ServiceProvider.GetService<IBrandMonitorStore>();
+                            if (monitorStore is null) return;
+                            var matches = await monitorStore.FindActiveBySeedUrlAsync(seedUrl, BrandMonitorKinds.Competitor, CancellationToken.None).ConfigureAwait(false);
+                            if (!matches.IsSuccess) return;
+                            foreach (var workspaceId in matches.Value!.Select(m => m.WorkspaceId).Distinct())
+                                wake.Enqueue(workspaceId, ListeningTriggerKinds.CrawlDiff);
+                        }
+                        catch (Exception ex)
+                        {
+                            log.LogWarning(ex, "Could not wake ListeningDigestWake after competitor crawl diff for {SeedUrl}.", seedUrl);
+                        }
+                    }, CancellationToken.None);
                 }
             }
             if (supersededAwaitingPurge is not null)

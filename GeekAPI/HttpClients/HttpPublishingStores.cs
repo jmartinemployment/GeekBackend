@@ -11,7 +11,7 @@ namespace GeekAPI.HttpClients;
 public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishingStores> logger)
     : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore,
       IDataProtectionKeyStore, IPublishingStepFailureStore, IPublishingMaintenanceStore,
-      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore, IAnalyticsStore, IInboxStore, IInboxTriageStore
+      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore, IAnalyticsStore, IInboxStore, IInboxTriageStore, IListeningIdeasStore
 {
     // ----- Posts -----
 
@@ -251,4 +251,51 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
 
     Task<Result<InboxTriageView>> IInboxTriageStore.GetLatestForThreadAsync(Guid workspaceId, Guid threadId, CancellationToken ct) =>
         SendAsync<InboxTriageView>(workspaceId, HttpMethod.Get, $"repo/publishing/inbox/triage/threads/{threadId}", null, ct);
+
+    // ----- Listening Digests & Content Ideas (migration 0145) -----
+
+    Task<Result<SaveListeningDigestResult>> IListeningIdeasStore.SaveDigestWithIdeasAsync(
+        Guid workspaceId, SaveListeningDigestCommand command, CancellationToken ct) =>
+        SendAsync<SaveListeningDigestResult>(workspaceId, HttpMethod.Post, $"repo/workspaces/{workspaceId}/publishing/ideas/digests", command, ct);
+
+    async Task<Result<IReadOnlyList<ContentIdea>>> IListeningIdeasStore.ListIdeasAsync(
+        Guid workspaceId, string? status, int limit, CancellationToken ct)
+    {
+        var query = string.IsNullOrWhiteSpace(status)
+            ? $"?limit={Num(limit)}"
+            : $"?status={Uri.EscapeDataString(status)}&limit={Num(limit)}";
+        return AsReadOnly(await SendAsync<List<ContentIdea>>(
+            workspaceId, HttpMethod.Get, $"repo/workspaces/{workspaceId}/publishing/ideas{query}", null, ct).ConfigureAwait(false));
+    }
+
+    Task<Result<ContentIdea>> IListeningIdeasStore.GetIdeaAsync(Guid workspaceId, Guid ideaId, CancellationToken ct) =>
+        SendAsync<ContentIdea>(workspaceId, HttpMethod.Get, $"repo/workspaces/{workspaceId}/publishing/ideas/{ideaId}", null, ct);
+
+    async Task<Result<IReadOnlyList<ListeningDigest>>> IListeningIdeasStore.ListDigestsAsync(
+        Guid workspaceId, int limit, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<ListeningDigest>>(
+            workspaceId, HttpMethod.Get, $"repo/workspaces/{workspaceId}/publishing/ideas/digests?limit={Num(limit)}", null, ct).ConfigureAwait(false));
+
+    Task<Result<ContentIdea>> IListeningIdeasStore.UpdateIdeaStatusAsync(
+        Guid workspaceId, Guid ideaId, UpdateContentIdeaStatusCommand command, CancellationToken ct) =>
+        SendAsync<ContentIdea>(workspaceId, HttpMethod.Put, $"repo/workspaces/{workspaceId}/publishing/ideas/{ideaId}/status", command, ct);
+
+    Task<Result<ContentIdea>> IListeningIdeasStore.MarkIdeaPromotedAsync(
+        Guid workspaceId, Guid ideaId, PromoteContentIdeaCommand command, CancellationToken ct) =>
+        SendAsync<ContentIdea>(workspaceId, HttpMethod.Post, $"repo/workspaces/{workspaceId}/publishing/ideas/{ideaId}/promote", command, ct);
+
+    async Task<Result<IReadOnlyList<InboxIntentAggregate>>> IListeningIdeasStore.GetRecentInboxIntentAggregatesAsync(
+        Guid workspaceId, int days, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<InboxIntentAggregate>>(
+            workspaceId, HttpMethod.Get, $"repo/workspaces/{workspaceId}/publishing/ideas/signals/inbox-aggregates?days={Num(days)}", null, ct).ConfigureAwait(false));
+
+    Task<Result<RecentWorkspaceCopyCorpus>> IListeningIdeasStore.GetRecentDeduplicationCorpusAsync(
+        Guid workspaceId, int days, CancellationToken ct) =>
+        SendAsync<RecentWorkspaceCopyCorpus>(
+            workspaceId, HttpMethod.Get, $"repo/workspaces/{workspaceId}/publishing/ideas/signals/dedup-corpus?days={Num(days)}", null, ct);
+
+    async Task<Result<IReadOnlyList<ScheduledListeningWorkspace>>> IListeningIdeasStore.ListWorkspacesForScheduledDigestAsync(
+        CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<ScheduledListeningWorkspace>>(
+            null, HttpMethod.Get, "repo/publishing/ideas/scheduled-workspaces", null, ct).ConfigureAwait(false));
 }
