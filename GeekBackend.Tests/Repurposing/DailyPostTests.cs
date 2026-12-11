@@ -205,7 +205,11 @@ public sealed class DailyPostTests
     [Fact]
     public void The_checks_hold_the_vocabularies_the_code_uses()
     {
-        Assert.Equal(DraftReviewStates.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_agent_run_drafts_review_state")));
+        // 0138 widened review_state to include in_review and changes_requested; 0127's are all among them.
+        var script0138 = Regex.Replace(File.ReadAllText(Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0138_workspace_rbac_and_approvals.sql"))), @"--[^\n]*", string.Empty);
+        Assert.Equal(DraftReviewStates.All.Order(StringComparer.Ordinal), Quoted(CheckOf(script0138, "ck_agent_run_drafts_review_state")));
+        Assert.Subset(DraftReviewStates.All.ToHashSet(), Quoted(CheckOf(Script, "ck_agent_run_drafts_review_state")).ToHashSet());
         Assert.Equal(DailyPostKinds.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_agent_run_drafts_post_kind")));
         Assert.Equal(DailyPostPlanStates.All.Order(StringComparer.Ordinal), Quoted(CheckOf(Script, "ck_daily_post_plans_last_state")));
         // 0131 widened the methods to the campaign drafts; 0127's are all among them.

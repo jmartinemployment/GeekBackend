@@ -15,7 +15,10 @@ namespace GeekAPI.Controllers.Workspaces;
 [ApiController]
 [Route("api/workspace/brand")]
 [Authorize(Policy = MultiAgentAuthConstants.ManagePolicy)]
-public sealed class WorkspaceBrandController(IWorkspaceStore workspaces, IBrandBrainStore brand) : ControllerBase
+public sealed class WorkspaceBrandController(
+    IWorkspaceStore workspaces,
+    IBrandBrainStore brand,
+    IWorkspaceMemberStore? members = null) : ControllerBase
 {
     public sealed record WorkspaceBrandSummary(
         BrandProfile? BaseProfile,
@@ -27,7 +30,7 @@ public sealed class WorkspaceBrandController(IWorkspaceStore workspaces, IBrandB
     [HttpGet]
     public async Task<IActionResult> GetSummary(CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewBrandBrain, ct);
         if (refusal is not null) return refusal;
 
         var profile = await brand.GetBaseProfileAsync(workspace!.Id, ct);
@@ -49,7 +52,7 @@ public sealed class WorkspaceBrandController(IWorkspaceStore workspaces, IBrandB
         if (BrandBrainLimits.ProfileProblem(request) is { } problem)
             return Failure(this, problem, StoreFailureCodes.InvalidRequest);
 
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
 
         return Answer(this, await brand.UpsertBaseProfileAsync(workspace!.Id, request!, ct));
@@ -58,7 +61,7 @@ public sealed class WorkspaceBrandController(IWorkspaceStore workspaces, IBrandB
     [HttpGet("rules")]
     public async Task<IActionResult> ListRules([FromQuery] bool activeOnly = true, CancellationToken ct = default)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewBrandBrain, ct);
         if (refusal is not null) return refusal;
 
         return Answer(this, await brand.ListPolicyRulesAsync(workspace!.Id, null, activeOnly, ct));
@@ -70,7 +73,7 @@ public sealed class WorkspaceBrandController(IWorkspaceStore workspaces, IBrandB
         if (BrandBrainLimits.PolicyRuleProblem(request) is { } problem)
             return Failure(this, problem, StoreFailureCodes.InvalidRequest);
 
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
 
         return Answer(this, await brand.CreatePolicyRuleAsync(workspace!.Id, request!, ct));
@@ -82,7 +85,7 @@ public sealed class WorkspaceBrandController(IWorkspaceStore workspaces, IBrandB
         if (ruleId == Guid.Empty)
             return Failure(this, "A rule id is required.", StoreFailureCodes.InvalidRequest);
 
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
 
         return Answer(this, await brand.DeletePolicyRuleAsync(workspace!.Id, ruleId, ct));
@@ -94,7 +97,7 @@ public sealed class WorkspaceBrandController(IWorkspaceStore workspaces, IBrandB
         if (status is not null && !BrandFactStatuses.All.Contains(status))
             return Failure(this, $"Fact status must be one of: {string.Join(", ", BrandFactStatuses.All)}.", StoreFailureCodes.InvalidRequest);
 
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewBrandBrain, ct);
         if (refusal is not null) return refusal;
 
         return Answer(this, await brand.ListFactsAsync(workspace!.Id, null, status, ct));
@@ -106,7 +109,7 @@ public sealed class WorkspaceBrandController(IWorkspaceStore workspaces, IBrandB
         if (BrandBrainLimits.FactProblem(request) is { } problem)
             return Failure(this, problem, StoreFailureCodes.InvalidRequest);
 
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ProposeBrandFacts, ct);
         if (refusal is not null) return refusal;
 
         return Answer(this, await brand.CreateFactAsync(workspace!.Id, request!, ct));
@@ -118,10 +121,10 @@ public sealed class WorkspaceBrandController(IWorkspaceStore workspaces, IBrandB
         if (factId == Guid.Empty)
             return Failure(this, "A fact id is required.", StoreFailureCodes.InvalidRequest);
 
-        var (workspace, owner, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, actorUserId, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ApproveBrandFacts, ct);
         if (refusal is not null) return refusal;
 
-        var command = new UpdateBrandFactStatusCommand(request?.Status ?? "", owner);
+        var command = new UpdateBrandFactStatusCommand(request?.Status ?? "", actorUserId);
         if (BrandBrainLimits.FactStatusProblem(command) is { } problem)
             return Failure(this, problem, StoreFailureCodes.InvalidRequest);
 

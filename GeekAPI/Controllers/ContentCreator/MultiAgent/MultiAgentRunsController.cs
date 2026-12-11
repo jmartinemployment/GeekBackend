@@ -2,9 +2,12 @@ using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Social;
 using GeekAPI.HttpClients;
+using GeekAPI.Services.ContentCreator.Guardrail;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
+using GeekAPI.Services.Publishing;
+using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Workflow.Services;
 using GeekAPI.Services.Workflow.Services.Export;
@@ -42,7 +45,11 @@ public sealed class MultiAgentRunsController(
     DrawnMedia drawnMedia,
     IAgentRunNotifier notifier,
     IMediaStaging staging,
-    GeekAPI.Services.ContentCreator.DailyPosts.ApprovedDrafts approvedDrafts) : ControllerBase
+    GeekAPI.Services.ContentCreator.DailyPosts.ApprovedDrafts approvedDrafts,
+    IWorkspaceMemberStore? members = null,
+    DraftCopyValidator? validator = null,
+    IPublishSchedule? publishSchedule = null,
+    IPublishingNotifier? postNotifier = null) : ControllerBase
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
@@ -58,15 +65,15 @@ public sealed class MultiAgentRunsController(
     [HttpPost("agent-runs")]
     public async Task<IActionResult> StartRun([FromBody] StartRepurposeRequest? request, CancellationToken ct)
     {
-        var (workspace, owner, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, actorId, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.StartRuns, ct);
         if (refusal is not null) return refusal;
-        return Answer(this, await starter.StartAsync(workspace!.Id, owner, workspace.Demo, request, ct));
+        return Answer(this, await starter.StartAsync(workspace!.Id, actorId, workspace.Demo, request, ct));
     }
 
     [HttpGet("agent-runs")]
     public async Task<IActionResult> ListRuns([FromQuery] int? limit, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await runs.ListAsync(workspace!.Id, limit ?? StoreLimits.DefaultListLimit, ct));
     }
@@ -74,7 +81,7 @@ public sealed class MultiAgentRunsController(
     [HttpGet("agent-runs/{runId:guid}")]
     public async Task<IActionResult> GetRun(Guid runId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await runs.GetAsync(workspace!.Id, runId, ct));
     }
@@ -83,7 +90,7 @@ public sealed class MultiAgentRunsController(
     [HttpGet("agent-runs/{runId:guid}/steps")]
     public async Task<IActionResult> Steps(Guid runId, [FromQuery] long? after, [FromQuery] int? limit, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await steps.ListAsync(workspace!.Id, runId, after, limit ?? StoreLimits.MaxListLimit, ct));
     }
@@ -100,7 +107,7 @@ public sealed class MultiAgentRunsController(
     [HttpGet("agent-runs/{runId:guid}/article")]
     public async Task<IActionResult> Article(Guid runId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         var run = await runs.GetAsync(workspace!.Id, runId, ct);
         if (!run.IsSuccess) return Failure(this, run.Error, run.ErrorCode);
@@ -124,7 +131,7 @@ public sealed class MultiAgentRunsController(
     [HttpGet("drafts")]
     public async Task<IActionResult> ListDrafts([FromQuery] int? limit, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         var listed = await drafts.ListAsync(workspace!.Id, limit ?? StoreLimits.DefaultListLimit, ct);
         if (listed.IsSuccess) await approvedDrafts.WakeConnectedAsync(workspace.Id, listed.Value!, ct);
@@ -134,22 +141,20 @@ public sealed class MultiAgentRunsController(
     [HttpGet("drafts/{draftId:guid}")]
     public async Task<IActionResult> GetDraft(Guid draftId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await drafts.GetAsync(workspace!.Id, draftId, ct));
     }
 
     /// <summary>
-    /// Edits a draft. A post already scheduled from it keeps the copy it was scheduled with. A graphic's words, and an ad's, are not
-    /// edited: its files are drawn from them. Its link is code's and no edit carries one. When a carousel's slides change (or it has
-    /// no PDF yet), a new PDF is drawn from them and staged before the edit is written (<see cref="CarouselPdfs"/>), and the edit names it;
-    /// a PDF that cannot be drawn or put on the media server refuses the edit with the reason, and nothing is changed. After the edit,
-    /// the new PDF is announced and the staging rule runs for the one it replaced.
+    /// Edits a draft. Re-runs UnifiedCopyGuardrail and enforces deterministic edit-invalidates-approval: editing an approved draft
+    /// stores validation_report and hash, reverts review_state to waiting, appends an approval_events audit row, and deletes any linked
+    /// un-sent scheduled posts.
     /// </summary>
     [HttpPatch("drafts/{draftId:guid}")]
     public async Task<IActionResult> UpdateDraft(Guid draftId, [FromBody] DraftEdit? edit, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, actorId, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.EditDrafts, ct);
         if (refusal is not null) return refusal;
         if (edit is null) return Failure(this, "A draft is required.", StoreFailureCodes.InvalidRequest);
         var workspaceId = workspace!.Id;
@@ -189,8 +194,59 @@ public sealed class MultiAgentRunsController(
             }
         }
 
+        var copyValidator = validator ?? new DraftCopyValidator();
+        var validated = await copyValidator.ValidateAsync(
+            workspaceId,
+            draft.Platform,
+            title,
+            edit.BodyText,
+            draft.Callout,
+            drawn ?? draft.MediaId,
+            edit.CarouselSlides ?? draft.CarouselSlides,
+            draft.LinkUrl,
+            ct);
+        if (!validated.IsSuccess)
+        {
+            if (drawn is { } failedPdf) await carouselPdfs.AbandonAsync(workspaceId, failedPdf, CancellationToken.None);
+            return Failure(this, validated.Error, validated.ErrorCode);
+        }
+
+        var report = validated.Value!;
+        command = command with
+        {
+            ValidationReport = DraftCopyValidator.ToJson(report),
+            ValidationContentHash = report.ContentHash,
+            ActorUserId = actorId,
+            ActorLabel = ActorDisplayName(User, actorId),
+        };
+
         Result<AgentRunDraft> updated;
+        IReadOnlyList<Guid> removedPostIds = [];
         try
+        {
+            var audited = await drafts.UpdateWithAuditAsync(workspaceId, draftId, command, ct);
+            if (audited is not null)
+            {
+                updated = audited.IsSuccess
+                    ? Result<AgentRunDraft>.Success(audited.Value!.Draft)
+                    : Result<AgentRunDraft>.Failure(audited.Error, audited.ErrorCode);
+                if (audited.IsSuccess)
+                {
+                    removedPostIds = audited.Value!.RemovedPostIds is { Count: > 0 } many
+                        ? many
+                        : audited.Value.RemovedPostId is { } single ? [single] : [];
+                }
+            }
+            else
+            {
+                updated = await drafts.UpdateAsync(workspaceId, draftId, command, ct);
+            }
+        }
+        catch (NotImplementedException)
+        {
+            updated = await drafts.UpdateAsync(workspaceId, draftId, command, ct);
+        }
+        catch (NotSupportedException)
         {
             updated = await drafts.UpdateAsync(workspaceId, draftId, command, ct);
         }
@@ -204,6 +260,13 @@ public sealed class MultiAgentRunsController(
         {
             if (drawn is { } unnamed) await carouselPdfs.AbandonAsync(workspaceId, unnamed, CancellationToken.None);
             return Answer(this, updated);
+        }
+
+        foreach (var removedPostId in removedPostIds)
+        {
+            publishSchedule?.Forget(removedPostId);
+            if (postNotifier is not null)
+                await postNotifier.PostRemovedAsync(workspaceId, removedPostId, CancellationToken.None);
         }
 
         await notifier.DraftUpdatedAsync(workspaceId, draftId, ct);
@@ -223,7 +286,7 @@ public sealed class MultiAgentRunsController(
     [HttpDelete("drafts/{draftId:guid}")]
     public async Task<IActionResult> DeleteDraft(Guid draftId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.DeleteDrafts, ct);
         if (refusal is not null) return refusal;
         var deleted = await drafts.DeleteAsync(workspace!.Id, draftId, ct);
         if (deleted.IsSuccess)
@@ -243,7 +306,7 @@ public sealed class MultiAgentRunsController(
     [HttpGet("drafts/{draftId:guid}/carousel.pdf")]
     public async Task<IActionResult> CarouselPdf(Guid draftId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         var draft = await drafts.GetAsync(workspace!.Id, draftId, ct);
         if (!draft.IsSuccess) return Failure(this, draft.Error, draft.ErrorCode);
@@ -264,7 +327,7 @@ public sealed class MultiAgentRunsController(
     [HttpGet("drafts/{draftId:guid}/graphic.jpg")]
     public async Task<IActionResult> GraphicJpeg(Guid draftId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         var draft = await drafts.GetAsync(workspace!.Id, draftId, ct);
         if (!draft.IsSuccess) return Failure(this, draft.Error, draft.ErrorCode);
@@ -281,7 +344,7 @@ public sealed class MultiAgentRunsController(
     [HttpGet("ctas")]
     public async Task<IActionResult> ListCtas([FromQuery] bool activeOnly, [FromQuery] int? limit, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await ctas.ListAsync(workspace!.Id, activeOnly, limit ?? StoreLimits.MaxListLimit, ct));
     }
@@ -289,7 +352,7 @@ public sealed class MultiAgentRunsController(
     [HttpGet("ctas/{ctaId:guid}")]
     public async Task<IActionResult> GetCta(Guid ctaId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await ctas.GetAsync(workspace!.Id, ctaId, ct));
     }
@@ -297,7 +360,7 @@ public sealed class MultiAgentRunsController(
     [HttpPost("ctas")]
     public async Task<IActionResult> CreateCta([FromBody] SaveCtaCommand? command, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
         return command is null ? Failure(this, "A CTA is required.", StoreFailureCodes.InvalidRequest) : Answer(this, await ctas.CreateAsync(workspace!.Id, command, ct));
     }
@@ -305,7 +368,7 @@ public sealed class MultiAgentRunsController(
     [HttpPut("ctas/{ctaId:guid}")]
     public async Task<IActionResult> UpdateCta(Guid ctaId, [FromBody] SaveCtaCommand? command, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
         return command is null ? Failure(this, "A CTA is required.", StoreFailureCodes.InvalidRequest) : Answer(this, await ctas.UpdateAsync(workspace!.Id, ctaId, command, ct));
     }
@@ -313,7 +376,7 @@ public sealed class MultiAgentRunsController(
     [HttpDelete("ctas/{ctaId:guid}")]
     public async Task<IActionResult> DeleteCta(Guid ctaId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await ctas.DeleteAsync(workspace!.Id, ctaId, ct));
     }

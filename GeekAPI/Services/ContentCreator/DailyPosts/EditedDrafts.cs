@@ -1,7 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using GeekAPI.Services.ContentCreator.Guardrail;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.Publishing;
+using GeekAPI.Services.Publishing.Sending;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Workspaces;
@@ -55,12 +57,22 @@ public sealed partial class EditedDrafts(
     IDraftGraphics graphics,
     IPublishingNotifier postNotifier,
     IAgentRunNotifier notifier,
-    ILogger<EditedDrafts> logger)
+    ILogger<EditedDrafts> logger,
+    DraftCopyValidator? validator = null,
+    IPublishSchedule? schedule = null)
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
     /// <summary>Edits the draft and answers it as it then stands, or why nothing was changed.</summary>
-    public async Task<Result<AgentRunDraft>> EditAsync(Guid workspaceId, Guid draftId, DraftEditRequest? request, CancellationToken ct)
+    public Task<Result<AgentRunDraft>> EditAsync(Guid workspaceId, Guid draftId, DraftEditRequest? request, CancellationToken ct) =>
+        EditAsync(workspaceId, draftId, request, null, null, ct);
+
+    /// <summary>
+    /// Edits the draft, re-running UnifiedCopyGuardrail and enforcing the deterministic edit-invalidates-approval invariant:
+    /// editing an approved draft reverts it to waiting, records approval_events, and cancels any linked un-sent scheduled post.
+    /// </summary>
+    public async Task<Result<AgentRunDraft>> EditAsync(
+        Guid workspaceId, Guid draftId, DraftEditRequest? request, Guid? actorUserId, string? actorLabel, CancellationToken ct)
     {
         if (RequestProblem(request) is { } asked) return Refused(asked, StoreFailureCodes.InvalidRequest);
         var read = await drafts.GetAsync(workspaceId, draftId, ct).ConfigureAwait(false);
@@ -91,7 +103,35 @@ public sealed partial class EditedDrafts(
             drawn = made.Value!;
         }
 
-        var command = new EditDraftCommand(draft.UpdatedAt, words.Caption, words.Headline, edit.Callout, drawn?.MediaId, drawn?.Graphic);
+        var copyValidator = validator ?? new DraftCopyValidator();
+        var validated = await copyValidator.ValidateAsync(
+            workspaceId,
+            draft.Platform,
+            words.Headline,
+            words.Caption,
+            edit.Callout ?? draft.Callout,
+            drawn?.MediaId ?? draft.MediaId,
+            draft.CarouselSlides,
+            draft.LinkUrl,
+            ct).ConfigureAwait(false);
+        if (!validated.IsSuccess)
+        {
+            if (drawn is not null) await graphics.AbandonAsync(workspaceId, drawn.MediaId).ConfigureAwait(false);
+            return Refused(validated.Error, validated.ErrorCode);
+        }
+
+        var report = validated.Value!;
+        var command = new EditDraftCommand(
+            draft.UpdatedAt,
+            words.Caption,
+            words.Headline,
+            edit.Callout,
+            drawn?.MediaId,
+            drawn?.Graphic,
+            DraftCopyValidator.ToJson(report),
+            report.ContentHash,
+            actorUserId,
+            actorLabel);
         var saved = await daily.EditAsync(workspaceId, draftId, command, ct).ConfigureAwait(false);
         if (!saved.IsSuccess)
         {
@@ -100,10 +140,19 @@ public sealed partial class EditedDrafts(
             return Refused(saved.Error, saved.ErrorCode);
         }
 
-        if (saved.Value!.EditedPost is { } post)
+        var removedIds = saved.Value!.RemovedPostIds is { Count: > 0 } many
+            ? many
+            : saved.Value.RemovedPostId is { } single ? [single] : Array.Empty<Guid>();
+        foreach (var removedPostId in removedIds)
+        {
+            schedule?.Forget(removedPostId);
+            await postNotifier.PostRemovedAsync(workspaceId, removedPostId, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (saved.Value.EditedPost is { } post)
             await postNotifier.PostUpdatedAsync(workspaceId, post.Id, post.Status, CancellationToken.None).ConfigureAwait(false);
         await notifier.DraftUpdatedAsync(workspaceId, draftId, CancellationToken.None).ConfigureAwait(false);
-        LogEdited(draftId, draft.Platform, words.Caption != draft.BodyText, words.Headline != draft.Title, drawn?.MediaId, saved.Value.EditedPost?.Id);
+        LogEdited(draftId, draft.Platform, words.Caption != draft.BodyText, words.Headline != draft.Title, drawn?.MediaId, saved.Value.EditedPost?.Id ?? saved.Value.RemovedPostId);
         return Result<AgentRunDraft>.Success(saved.Value.Draft);
     }
 

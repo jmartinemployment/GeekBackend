@@ -42,7 +42,7 @@ public class ApiKeyMiddleware
     public async Task InvokeAsync(HttpContext context)
     {
         var normalizedPath = NormalizePath(context.Request.Path.Value);
-        if (PublicPaths.Contains(normalizedPath) || IsPublicBlogRead(context) || IsPublicCatering(normalizedPath))
+        if (PublicPaths.Contains(normalizedPath) || IsPublicBlogRead(context) || IsPublicCatering(normalizedPath) || IsPublicPublishingReview(normalizedPath))
         {
             await _next(context);
             return;
@@ -253,6 +253,10 @@ public class ApiKeyMiddleware
 
     private static bool IsPublicCatering(string path) =>
         path.StartsWith("/api/catering/public/", StringComparison.OrdinalIgnoreCase);
+
+    // Public external client review magic links: strictly validated by SHA-256 token hash in PublicClientReviewController.
+    private static bool IsPublicPublishingReview(string path) =>
+        path.StartsWith("/api/publishing/review/", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsPublicBlogRead(HttpContext context)
     {

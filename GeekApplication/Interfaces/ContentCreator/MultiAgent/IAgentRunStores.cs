@@ -81,11 +81,21 @@ public interface IAgentRunDraftStore
     Task<Result<AgentRunDraft>> GetAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default);
 
     /// <summary>
-    /// Edits the draft. A post already scheduled from it keeps the copy it was scheduled with. An edit carrying a new PDF (a carousel's,
-    /// drawn by GeekAPI from the edited slides and recorded not yet stored) names it and marks it stored in one transaction; a PDF not
-    /// waiting so is a conflict with nothing written.
+    /// Edits the draft. Editing content on an approved draft atomically stores validation_report/hash, reverts review_state to waiting,
+    /// appends an approval_events audit row, and deletes any linked un-sent scheduled posts.
     /// </summary>
     Task<Result<AgentRunDraft>> UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Edits the draft and returns both the updated draft and any un-sent scheduled post ids removed by edit-invalidates-approval.
+    /// </summary>
+    async Task<Result<EditedDraft>> UpdateWithAuditAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default)
+    {
+        var updated = await UpdateAsync(workspaceId, draftId, command, ct).ConfigureAwait(false);
+        return updated.IsSuccess
+            ? Result<EditedDraft>.Success(new EditedDraft(updated.Value!, null))
+            : Result<EditedDraft>.Failure(updated.Error ?? "Draft edit failed.", updated.ErrorCode ?? "store_unavailable");
+    }
 
     /// <summary>
     /// Deletes the draft and answers it as it was; a conflict while one of its posts is scheduled or being sent. Its other posts keep

@@ -36,7 +36,8 @@ public sealed class DailyPostsController(
     DailyPostQueue queue,
     ApprovedDrafts approvedDrafts,
     MovedDrafts movedDrafts,
-    EditedDrafts editedDrafts) : ControllerBase
+    EditedDrafts editedDrafts,
+    IWorkspaceMemberStore? members = null) : ControllerBase
 {
     /// <summary>The time a draft is moved to: an instant with its offset on a whole minute, such as 2026-12-11T17:30:00Z.</summary>
     public sealed record RescheduleRequest(DateTimeOffset? PlannedAt);
@@ -51,6 +52,8 @@ public sealed class DailyPostsController(
     {
         var (workspace, refusal) = await OperatorAsync(ct);
         if (refusal is not null) return refusal;
+        var (_, _, _, permRefusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ApproveOrRequestChanges, ct);
+        if (permRefusal is not null) return permRefusal;
         var approved = await daily.ApproveAsync(workspace!.Id, draftId, ct);
         if (!approved.IsSuccess) return Answer(this, approved);
         await notifier.DraftUpdatedAsync(workspace.Id, draftId, ct);
@@ -69,6 +72,8 @@ public sealed class DailyPostsController(
     {
         var (workspace, refusal) = await OperatorAsync(ct);
         if (refusal is not null) return refusal;
+        var (_, _, _, permRefusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ApproveOrRequestChanges, ct);
+        if (permRefusal is not null) return permRefusal;
         if (CampaignLimits.Problem(command) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
         var approved = await daily.ApproveRangeAsync(workspace!.Id, command!, ct);
         if (!approved.IsSuccess) return Answer(this, approved);
@@ -177,11 +182,14 @@ public sealed class DailyPostsController(
         return Accepted(new { planId, day = date, kind = DailyPostKinds.On(date) });
     }
 
-    private async Task<(Workspace? Workspace, IActionResult? Refusal)> OperatorAsync(CancellationToken ct)
+    private Task<(Workspace? Workspace, IActionResult? Refusal)> OperatorAsync(CancellationToken ct) =>
+        OperatorWithPermissionAsync(WorkspacePermission.ViewRunsAndDrafts, ct);
+
+    private async Task<(Workspace? Workspace, IActionResult? Refusal)> OperatorWithPermissionAsync(WorkspacePermission permission, CancellationToken ct)
     {
-        var (workspace, owner, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, userId, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, permission, ct);
         if (refusal is not null) return (null, refusal);
-        return rag.Allows(owner)
+        return rag.Allows(userId) || rag.Allows(workspace!.OwnerUserId)
             ? (workspace, null)
             : (null, Failure(this, "The daily posts are the operator's alone.", StoreFailureCodes.Forbidden));
     }

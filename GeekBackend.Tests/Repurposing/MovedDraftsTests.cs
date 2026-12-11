@@ -122,7 +122,7 @@ public sealed class MovedDraftsTests
             return Result<RescheduledDraft>.Success(new RescheduledDraft(Drafts[draftId], moved, removed));
         }
 
-        /// <summary>GeekRepository's EditAsync, in memory, in its order and through its rules.</summary>
+        /// <summary>GeekRepository's EditAsync, in memory, enforcing Sprint 3 edit-invalidates-approval atomicity.</summary>
         private Result<EditedDraft> Edit(Guid workspaceId, Guid draftId, EditDraftCommand command)
         {
             StoreEdits++;
@@ -135,24 +135,47 @@ public sealed class MovedDraftsTests
             if ((command.Callout is not null) != (draft.Method == AgentRunDraftMethods.CampaignPost))
                 return Fail<EditedDraft>("A campaign draft is edited with its callout, and only a campaign draft has one.", StoreFailureCodes.InvalidRequest);
 
-            Post? edited = null;
+            var invalidatesApproval = draft.ReviewState is DraftReviewStates.Approved or DraftReviewStates.InReview;
+            var removedIds = new List<Guid>();
             if (draft.PostId is { } postId && Posts.FirstOrDefault(p => p.Id == postId && p.DraftId == draftId) is { } post)
             {
                 if (EditLimits.PostRefusal(post) is { } cannot) return Fail<EditedDraft>(cannot, StoreFailureCodes.Conflict);
-                if (post.Status == PostStatuses.Scheduled)
+            }
+
+            if (invalidatesApproval)
+            {
+                var linked = Posts.Where(p => p.DraftId == draftId && p.WorkspaceId == workspaceId).ToList();
+                foreach (var p in linked)
                 {
-                    edited = post with { Title = command.Title!.Trim(), BodyText = command.BodyText, MediaId = command.MediaId ?? post.MediaId, UpdatedAt = Clock.GetUtcNow() };
-                    Posts[Posts.IndexOf(post)] = edited;
+                    if (EditLimits.PostRefusal(p) is { } cannot) return Fail<EditedDraft>(cannot, StoreFailureCodes.Conflict);
+                }
+
+                foreach (var p in linked.Where(p => p.Status == PostStatuses.Scheduled && p.PreparedAt is null).ToList())
+                {
+                    Posts.Remove(p);
+                    removedIds.Add(p.Id);
                 }
             }
 
             if (command.MediaId is { } stored) GraphicsStored.Add(stored);
             Drafts[draftId] = draft with
             {
-                Title = command.Title!.Trim(), BodyText = command.BodyText, Callout = command.Callout?.Trim() ?? draft.Callout,
-                MediaId = command.MediaId ?? draft.MediaId, Graphic = command.Graphic ?? draft.Graphic, UpdatedAt = Clock.GetUtcNow().AddTicks(10),
+                Title = command.Title!.Trim(),
+                BodyText = command.BodyText,
+                Callout = command.Callout?.Trim() ?? draft.Callout,
+                MediaId = command.MediaId ?? draft.MediaId,
+                Graphic = command.Graphic ?? draft.Graphic,
+                ValidationReport = command.ValidationReport ?? draft.ValidationReport,
+                ValidationContentHash = command.ValidationContentHash ?? draft.ValidationContentHash,
+                ReviewState = invalidatesApproval ? DraftReviewStates.Waiting : draft.ReviewState,
+                ReviewedAt = invalidatesApproval ? null : draft.ReviewedAt,
+                PublishState = invalidatesApproval ? null : draft.PublishState,
+                PublishAt = invalidatesApproval ? null : draft.PublishAt,
+                PostId = invalidatesApproval ? null : draft.PostId,
+                PublishNote = invalidatesApproval ? null : draft.PublishNote,
+                UpdatedAt = Clock.GetUtcNow().AddTicks(10),
             };
-            return Result<EditedDraft>.Success(new EditedDraft(Drafts[draftId], edited));
+            return Result<EditedDraft>.Success(new EditedDraft(Drafts[draftId], null, removedIds.Count > 0 ? removedIds[0] : null, removedIds));
         }
 
         /// <summary>The media server and the renderer, for an edit: a new file each time, or the failure set in <see cref="DrawFails"/>.</summary>
@@ -272,7 +295,7 @@ public sealed class MovedDraftsTests
             var draftPosts = new DraftPosts(posts, schedule, postNotifier, new AccountAds(accounts, null!, null!, null!));
             var approvals = new ApprovedDrafts(new Publish(this), accounts, plans, posts, draftPosts, notifier, scheduler, Clock, NullLogger<ApprovedDrafts>.Instance);
             var moves = new MovedDrafts(drafts, daily, plans, posts, accounts, schedule, postNotifier, notifier, approvals, Clock, NullLogger<MovedDrafts>.Instance);
-            Edits = new EditedDrafts(drafts, daily, new Graphics(this), postNotifier, notifier, NullLogger<EditedDrafts>.Instance);
+            Edits = new EditedDrafts(drafts, daily, new Graphics(this), postNotifier, notifier, NullLogger<EditedDrafts>.Instance, null, schedule);
             return (moves, approvals);
         }
 
@@ -941,7 +964,7 @@ public sealed class MovedDraftsTests
     }
 
     [Fact]
-    public async Task An_edit_of_a_scheduled_draft_changes_its_post_words_and_graphic_in_the_same_write_and_it_stays_scheduled()
+    public async Task An_edit_of_a_scheduled_draft_invalidates_approval_cancels_the_scheduled_post_and_revalidates_copy()
     {
         var world = new World();
         world.Connect(SocialAccountPlatforms.Facebook);
@@ -957,15 +980,15 @@ public sealed class MovedDraftsTests
 
         Assert.True(edited.IsSuccess, edited.Error);
         var after = edited.Value!;
-        var changed = Assert.Single(world.Posts);
-        // The same post, still scheduled for the same time through the same account, now carrying the edited words and the new graphic.
-        Assert.Equal((post.Id, PostStatuses.Scheduled, post.ScheduledFor, post.AccountId), (changed.Id, changed.Status, changed.ScheduledFor, changed.AccountId));
-        Assert.Equal((after.BodyText, "Payroll Panic", after.MediaId), (changed.BodyText, changed.Title, changed.MediaId));
-        Assert.NotEqual(post.MediaId, changed.MediaId);
-        // Still approved and scheduled: Jeff approved the slot, and the edit is his own.
-        Assert.Equal((DraftReviewStates.Approved, DraftPublishStates.Scheduled, post.Id, scheduled.PublishAt, scheduled.PlannedAt),
-            (after.ReviewState, after.PublishState, after.PostId, after.PublishAt, after.PlannedAt));
-        Assert.Contains(post.Id, world.PostsAnnounced);
+        // Edit-Invalidates-Approval invariant: un-sent scheduled post is cancelled/deleted atomically so unapproved text never publishes.
+        Assert.Empty(world.Posts);
+        Assert.Contains(post.Id, world.PostsRemoved);
+        Assert.Contains(post.Id, world.PostsForgotten);
+        Assert.Equal((DraftReviewStates.Waiting, (string?)null, (Guid?)null, scheduled.PlannedAt),
+            (after.ReviewState, after.PublishState, after.PostId, after.PlannedAt));
+        Assert.NotNull(after.ValidationContentHash);
+        Assert.NotNull(after.ValidationReport);
+        Assert.NotEqual(post.MediaId, after.MediaId);
     }
 
     [Theory]
@@ -1051,7 +1074,7 @@ public sealed class MovedDraftsTests
     }
 
     [Fact]
-    public async Task An_edit_of_a_missed_draft_changes_its_words_and_leaves_it_missed_where_it_is()
+    public async Task An_edit_of_a_missed_draft_changes_its_words_and_invalidates_its_prior_approval()
     {
         var world = Past(out var slot);
         var draft = world.GoodCampaign(PostPlatforms.Facebook, slot, review: DraftReviewStates.Approved) with
@@ -1064,7 +1087,7 @@ public sealed class MovedDraftsTests
 
         Assert.True(edited.IsSuccess, edited.Error);
         Assert.Equal("Payroll Panic", edited.Value!.Title);
-        Assert.Equal((DraftReviewStates.Approved, DraftPublishStates.Missed, slot), (edited.Value.ReviewState, edited.Value.PublishState, edited.Value.PlannedAt!.Value));
+        Assert.Equal((DraftReviewStates.Waiting, (string?)null, slot), (edited.Value.ReviewState, edited.Value.PublishState, edited.Value.PlannedAt!.Value));
         Assert.Empty(world.Posts);
     }
 
@@ -1355,7 +1378,7 @@ public sealed class MovedDraftsTests
     }
 
     [Fact]
-    public void The_repository_edits_the_draft_and_its_post_in_one_transaction_with_both_locked()
+    public void The_repository_edits_the_draft_and_invalidates_approval_in_one_transaction_with_both_locked()
     {
         var edit = RepositoryEdit();
         Assert.NotEmpty(edit);
@@ -1364,19 +1387,23 @@ public sealed class MovedDraftsTests
         Assert.Contains("EditLimits.DraftRefusal(draft)", edit, StringComparison.Ordinal);
         Assert.Contains("EditLimits.PostRefusal(post.ToModel())", edit, StringComparison.Ordinal);
         Assert.Contains("FROM geek_publishing.posts WHERE id = @postId AND workspace_id = @workspaceId FOR UPDATE;", edit, StringComparison.Ordinal);
-        // The post takes the words and file by a compare-and-set on its state, before the draft is written and the one commit.
-        var post = edit.IndexOf("UPDATE geek_publishing.posts", StringComparison.Ordinal);
+        // Edit-Invalidates-Approval: un-sent scheduled posts are deleted, then draft is updated with waiting + validation_report, then approval_events logged, then new graphic stored, then one commit.
+        var delete = edit.IndexOf("DELETE FROM geek_publishing.posts", StringComparison.Ordinal);
         var draft = edit.IndexOf("UPDATE content_creator.agent_run_drafts", StringComparison.Ordinal);
+        var audit = edit.IndexOf("INSERT INTO geek_publishing.approval_events", StringComparison.Ordinal);
         var stored = edit.IndexOf("MarkDrawnFileStoredAsync", StringComparison.Ordinal);
         var commit = edit.IndexOf("await tx.CommitAsync(ct);", StringComparison.Ordinal);
-        Assert.True(post > 0 && draft > post && stored > draft && commit > stored, "The post, then the draft, then the new graphic stored, then one commit.");
-        Assert.Contains("AND status = 'scheduled'", edit[post..draft], StringComparison.Ordinal);
-        Assert.Contains("AND prepared_at IS NULL", edit[post..draft], StringComparison.Ordinal);
+        Assert.True(delete > 0 && draft > delete && audit > draft && stored > audit && commit > stored,
+            "Scheduled post cancelled, draft updated, approval_events appended, new graphic stored, then one commit.");
+        Assert.Contains("AND status = 'scheduled'", edit[delete..draft], StringComparison.Ordinal);
+        Assert.Contains("AND prepared_at IS NULL", edit[delete..draft], StringComparison.Ordinal);
         Assert.Single(Regex.Matches(edit, @"CommitAsync"));
-        // Words and graphic only: the draft's time, day, review and publishing are not in the write.
         var set = Regex.Match(edit[draft..], @"SET(.*?)WHERE", RegexOptions.Singleline).Groups[1].Value;
-        foreach (var kept in new[] { "planned_at", "planned_for", "review_state", "reviewed_at", "publish_state", "publish_at", "post_id", "written_for" })
+        foreach (var kept in new[] { "planned_at", "planned_for", "written_for" })
             Assert.DoesNotContain(kept, set, StringComparison.Ordinal);
+        Assert.Contains("validation_report", set, StringComparison.Ordinal);
+        Assert.Contains("validation_content_hash", set, StringComparison.Ordinal);
+        Assert.Contains("review_state = CASE WHEN @invalidatesApproval THEN", set, StringComparison.Ordinal);
     }
 
     [Fact]

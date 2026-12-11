@@ -328,10 +328,26 @@ public static class RescheduleLimits
 /// neither. <see cref="ExpectedUpdatedAt"/> is the draft's <c>updated_at</c> as GeekAPI read it: a draft changed since is not written over.
 /// </summary>
 public sealed record EditDraftCommand(
-    DateTimeOffset ExpectedUpdatedAt, string BodyText, string? Title, string? Callout, Guid? MediaId = null, JsonElement? Graphic = null);
+    DateTimeOffset ExpectedUpdatedAt,
+    string BodyText,
+    string? Title,
+    string? Callout,
+    Guid? MediaId = null,
+    JsonElement? Graphic = null,
+    JsonElement? ValidationReport = null,
+    string? ValidationContentHash = null,
+    Guid? ActorUserId = null,
+    string? ActorLabel = null);
 
-/// <summary>A draft as an edit left it, and its scheduled post when the edit was copied into it (null when it has none still to send).</summary>
-public sealed record EditedDraft(AgentRunDraft Draft, Post? EditedPost);
+/// <summary>
+/// A draft as an edit left it, any scheduled post updated in place (null when approval was invalidated or none existed),
+/// and any un-sent scheduled post ids cancelled/deleted atomically when editing an approved draft invalidated approval.
+/// </summary>
+public sealed record EditedDraft(
+    AgentRunDraft Draft,
+    Post? EditedPost,
+    Guid? RemovedPostId = null,
+    IReadOnlyList<Guid>? RemovedPostIds = null);
 
 /// <summary>The rules an edit in the Planner is held to, in GeekAPI and in GeekRepository alike.</summary>
 public static class EditLimits

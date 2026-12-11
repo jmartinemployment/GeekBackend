@@ -203,6 +203,13 @@ public sealed class AgentRunDraftsStoreController(IAgentRunDraftStore drafts, ID
         return command is null ? Missing(this, "An edit") : ToAction(this, await drafts.UpdateAsync(workspaceId, draftId, command, ct));
     }
 
+    [HttpPatch("{draftId:guid}/audited")]
+    public async Task<IActionResult> UpdateAudited(Guid draftId, [FromBody] UpdateDraftCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "An edit") : ToAction(this, await drafts.UpdateWithAuditAsync(workspaceId, draftId, command, ct));
+    }
+
     [HttpDelete("{draftId:guid}")]
     public async Task<IActionResult> Delete(Guid draftId, CancellationToken ct)
     {

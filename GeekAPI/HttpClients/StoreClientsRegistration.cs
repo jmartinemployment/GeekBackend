@@ -18,6 +18,7 @@ public static class StoreClientsRegistration
         services.AddScoped<IWorkspaceStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IOperatorWorkspaces>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IWorkspaceLogoStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
+        services.AddScoped<IWorkspaceMemberStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IBrandBrainStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IAccountRuleStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IMediaReferenceStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
@@ -47,6 +48,8 @@ public static class StoreClientsRegistration
         services.AddScoped<IDataProtectionKeyStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<IPublishingStepFailureStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<IPublishingMaintenanceStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<IDraftApprovalStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<IClientReviewLinkStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         return services;
     }
 }

@@ -9,7 +9,7 @@ namespace GeekAPI.HttpClients;
 /// Media Library's location and the record of each staged file.
 /// </summary>
 public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceStores> logger)
-    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IBrandBrainStore, IAccountRuleStore, IMediaReferenceStore,
+    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IWorkspaceMemberStore, IBrandBrainStore, IAccountRuleStore, IMediaReferenceStore,
       IMediaLibraryStore, IStagedMediaStore
 {
     public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
@@ -38,6 +38,20 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
 
     public Task<Result<WorkspaceLogo>> ChooseLogoAsync(Guid workspaceId, string colour, ChooseWorkspaceLogoCommand command, CancellationToken ct = default) =>
         SendAsync<WorkspaceLogo>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/logos/{Uri.EscapeDataString(colour)}", command, ct);
+
+    // ----- Workspace Members -----
+
+    public Task<Result<WorkspaceMembership>> GetMembershipForUserAsync(Guid userId, CancellationToken ct = default) =>
+        SendAsync<WorkspaceMembership>(null, HttpMethod.Get, $"repo/workspaces/by-member/{userId}", null, ct);
+
+    public async Task<Result<IReadOnlyList<WorkspaceMember>>> ListMembersAsync(Guid workspaceId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<WorkspaceMember>>(null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/members", null, ct).ConfigureAwait(false));
+
+    public Task<Result<WorkspaceMember>> UpsertMemberAsync(Guid workspaceId, UpsertWorkspaceMemberCommand command, CancellationToken ct = default) =>
+        SendAsync<WorkspaceMember>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/members", command, ct);
+
+    public Task<Result<bool>> RemoveMemberAsync(Guid workspaceId, Guid userId, CancellationToken ct = default) =>
+        SendAsync<bool>(null, HttpMethod.Delete, $"repo/workspaces/{workspaceId}/members/{userId}", null, ct);
 
     // ----- Brand Brain -----
 

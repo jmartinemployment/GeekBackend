@@ -24,7 +24,7 @@ namespace GeekAPI.Controllers.Workspaces;
 [Route("api/workspace")]
 [Authorize(Policy = MultiAgentAuthConstants.ManagePolicy)]
 public sealed class WorkspaceController(
-    IWorkspaceStore workspaces, IOperatorWorkspaces operators, IMediaLibraryStore libraries, IDemoData demoData)
+    IWorkspaceStore workspaces, IOperatorWorkspaces operators, IMediaLibraryStore libraries, IDemoData demoData, IWorkspaceMemberStore? members = null)
     : ControllerBase
 {
     public sealed record CreateWorkspaceRequest(string? Name);
@@ -47,31 +47,50 @@ public sealed class WorkspaceController(
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken ct)
     {
-        if (OwnerId(User) is not { } owner) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
+        if (OwnerId(User) is not { } userId) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
         if (DemoSignIn.Of(User) is not { } demo) return Failure(this, DemoSignIn.NoEmail, StoreFailureCodes.Forbidden);
-        var workspace = await workspaces.GetByOwnerAsync(owner, ct);
-        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+
+        Result<Workspace> workspace;
+        string role = WorkspaceRoles.Owner;
+        if (members is not null)
+        {
+            var membership = await members.GetMembershipForUserAsync(userId, ct);
+            if (!membership.IsSuccess) return Failure(this, membership.Error, membership.ErrorCode);
+            role = membership.Value!.Member.Role;
+            if (!WorkspaceRbac.Allows(role, WorkspacePermission.ViewWorkspace))
+                return Failure(this, WorkspaceRbac.RefusalFor(role, WorkspacePermission.ViewWorkspace), StoreFailureCodes.Forbidden);
+            workspace = Result<Workspace>.Success(membership.Value.Workspace);
+        }
+        else
+        {
+            workspace = await workspaces.GetByOwnerAsync(userId, ct);
+            if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        }
+
         if (demo && !workspace.Value!.Demo)
         {
             workspace = await workspaces.MarkDemoAsync(workspace.Value.Id, ct);
             if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
         }
-        workspace = await MarkOperatorAsync(workspace.Value!, ct);
-        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        if (workspace.Value!.OwnerUserId == userId)
+        {
+            workspace = await MarkOperatorAsync(workspace.Value!, ct);
+            if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        }
         if (workspace.Value!.Demo && workspace.Value.DemoFilledAt is null)
         {
             workspace = await demoData.FillAsync(workspace.Value, ct);
             if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
         }
 
-        return Ok(Answer(workspace.Value!));
+        return Ok(Answer(workspace.Value!, role));
     }
 
     /// <summary>Where the workspace's Media Library is; 404 not_found when no location is set.</summary>
     [HttpGet("library")]
     public async Task<IActionResult> Library(CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewWorkspace, ct);
         if (refusal is not null) return refusal;
         var library = await libraries.GetAsync(workspace!.Id, ct);
         return library.IsSuccess ? Ok(ViewOf(library.Value!)) : Failure(this, library.Error, library.ErrorCode);
@@ -89,7 +108,7 @@ public sealed class WorkspaceController(
         if ((MediaLibraryLimits.LocationProblem(request.Location) ?? MediaLibraryLimits.VolumeIdProblem(request.VolumeId)) is { } problem)
             return Failure(this, problem, StoreFailureCodes.InvalidRequest);
 
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewWorkspace, ct);
         if (refusal is not null) return refusal;
         var library = await libraries.SetAsync(workspace!.Id, new SetMediaLibraryCommand(request.Location, request.VolumeId), ct);
         return library.IsSuccess ? Ok(ViewOf(library.Value!)) : Failure(this, library.Error, library.ErrorCode);
@@ -104,7 +123,7 @@ public sealed class WorkspaceController(
     public async Task<IActionResult> SetLogosFolder([FromBody] LogosFolderRequest? request, CancellationToken ct)
     {
         if (MediaLibraryLimits.FolderProblem(request?.Folder) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewWorkspace, ct);
         if (refusal is not null) return refusal;
         var library = await libraries.SetLogosFolderAsync(workspace!.Id, new SetLogosFolderCommand(request!.Folder), ct);
         return library.IsSuccess ? Ok(ViewOf(library.Value!)) : Failure(this, library.Error, library.ErrorCode);
@@ -117,7 +136,7 @@ public sealed class WorkspaceController(
     [HttpGet("account-rules")]
     public async Task<IActionResult> AccountRules([FromServices] IAccountRuleStore rules, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewWorkspace, ct);
         if (refusal is not null) return refusal;
         var listed = await rules.ListRulesAsync(workspace!.Id, ct);
         return listed.IsSuccess ? Ok(listed.Value) : Failure(this, listed.Error, listed.ErrorCode);
@@ -130,7 +149,7 @@ public sealed class WorkspaceController(
     {
         if (GeekApplication.Models.Publishing.AccountRuleLimits.Problem(accountKind, request) is { } problem)
             return Failure(this, problem, StoreFailureCodes.InvalidRequest);
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ManageAccounts, ct);
         if (refusal is not null) return refusal;
         var kept = await rules.SetRuleAsync(workspace!.Id, accountKind, request!, ct);
         return kept.IsSuccess ? Ok(kept.Value) : Failure(this, kept.Error, kept.ErrorCode);
@@ -140,7 +159,7 @@ public sealed class WorkspaceController(
     [HttpGet("logos")]
     public async Task<IActionResult> Logos([FromServices] IWorkspaceLogoStore logos, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewWorkspace, ct);
         if (refusal is not null) return refusal;
         var listed = await logos.ListLogosAsync(workspace!.Id, ct);
         return listed.IsSuccess ? Ok(listed.Value) : Failure(this, listed.Error, listed.ErrorCode);
@@ -157,7 +176,7 @@ public sealed class WorkspaceController(
         string colour, [FromBody] ChooseWorkspaceLogoCommand? request, [FromServices] IWorkspaceLogoStore logos, [FromServices] DrawnMedia files, CancellationToken ct)
     {
         if (WorkspaceLogoLimits.Problem(colour, request) is { } problem) return Failure(this, problem, StoreFailureCodes.InvalidRequest);
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
 
         var chosen = await WorkspaceLogoChoice.ChooseAsync(workspace!.Id, colour, request, logos, files, ct);
@@ -168,7 +187,7 @@ public sealed class WorkspaceController(
     [HttpGet("logos/{colour}/file")]
     public async Task<IActionResult> LogoFile(string colour, [FromServices] IWorkspaceLogoStore logos, [FromServices] DrawnMedia files, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewWorkspace, ct);
         if (refusal is not null) return refusal;
         var listed = await logos.ListLogosAsync(workspace!.Id, ct);
         if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
@@ -207,14 +226,15 @@ public sealed class WorkspaceController(
 
         var created = await workspaces.CreateAsync(new CreateWorkspaceCommand(owner, request?.Name ?? "", demo), ct);
         if (created.IsSuccess) created = await MarkOperatorAsync(created.Value!, ct);
-        return created.IsSuccess ? Ok(Answer(created.Value!)) : Failure(this, created.Error, created.ErrorCode);
+        return created.IsSuccess ? Ok(Answer(created.Value!, WorkspaceRoles.Owner)) : Failure(this, created.Error, created.ErrorCode);
     }
 
     /// <summary>
-    /// The workspace, and whether it may start project runs: an operator's may (GeekOAuth's operator role, read from this token), and so
+    /// The workspace, the member's role, and whether it may start project runs: an operator's may (GeekOAuth's operator role, read from this token), and so
     /// may the demo account's.
     /// </summary>
-    private object Answer(Workspace workspace) => new { workspace, ragAccess = RepurposingRagAccess.HoldsOperatorRole(User) || workspace.Demo };
+    private object Answer(Workspace workspace, string role = WorkspaceRoles.Owner) =>
+        new { workspace, role, ragAccess = RepurposingRagAccess.HoldsOperatorRole(User) || workspace.Demo };
 
     /// <summary>
     /// Records on the workspace whether its person holds GeekOAuth's operator role, as this token says, when the record differs: the

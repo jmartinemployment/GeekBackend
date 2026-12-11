@@ -40,7 +40,8 @@ public sealed class PublishingAccountsController(
     PublishingPlatformSettings settings,
     IPublishSchedule publishing,
     IPublishingNotifier posts,
-    IMediaStaging staging) : ControllerBase
+    IMediaStaging staging,
+    IWorkspaceMemberStore? members = null) : ControllerBase
 {
     /// <summary>Whether a platform can be connected now, and why not when it cannot.</summary>
     public sealed record PlatformView(string Platform, bool Configured, string? Problem);
@@ -67,7 +68,7 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> List(CancellationToken ct)
     {
         if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
-        var (workspace, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await WorkspaceAsync(WorkspacePermission.ViewWorkspace, ct);
         if (refusal is not null) return refusal;
 
         var listed = await accounts.ListAsync(workspace!.Id, ct);
@@ -136,7 +137,7 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> Choice(Guid choiceId, CancellationToken ct)
     {
         if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
-        var (workspace, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await WorkspaceAsync(WorkspacePermission.ManageAccounts, ct);
         if (refusal is not null) return refusal;
 
         return Answer(await connect.ChoiceAsync(workspace!.Id, choiceId, ct));
@@ -162,7 +163,7 @@ public sealed class PublishingAccountsController(
     [HttpPost("{platform}/demo")]
     public async Task<IActionResult> ConnectDemo(string platform, [FromBody] DemoRequest? request, CancellationToken ct)
     {
-        var (workspace, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await WorkspaceAsync(WorkspacePermission.ManageAccounts, ct);
         if (refusal is not null) return refusal;
 
         return Answer(await connect.ConnectDemoAsync(workspace!, platform, request?.DisplayName, ct));
@@ -177,7 +178,7 @@ public sealed class PublishingAccountsController(
     public async Task<IActionResult> Disconnect(Guid accountId, CancellationToken ct)
     {
         if (!settings.Configured) return Failure(PublishingPlatformSettings.Unconfigured, StoreFailureCodes.NotConfigured);
-        var (workspace, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await WorkspaceAsync(WorkspacePermission.ManageAccounts, ct);
         if (refusal is not null) return refusal;
         var workspaceId = workspace!.Id;
 
@@ -211,22 +212,16 @@ public sealed class PublishingAccountsController(
         _ => StoreAnswers.StatusFor(code),
     };
 
-    private async Task<(Workspace? Workspace, IActionResult? Refusal)> WorkspaceAsync(CancellationToken ct)
+    private async Task<(Workspace? Workspace, IActionResult? Refusal)> WorkspaceAsync(WorkspacePermission permission, CancellationToken ct)
     {
-        if (!Guid.TryParse(User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier), out var owner) || owner == Guid.Empty)
-            return (null, Failure("The token's subject is not a user id.", StoreFailureCodes.Forbidden));
-
-        var workspace = await workspaces.GetByOwnerAsync(owner, ct);
-        if (workspace.IsSuccess) return (workspace.Value!, null);
-        return workspace.ErrorCode == StoreFailureCodes.NotFound
-            ? (null, Failure("Create your Geek-Social-v2 workspace first.", StoreFailureCodes.Forbidden))
-            : (null, Failure(workspace.Error, workspace.ErrorCode));
+        var (workspace, _, _, refusal) = await StoreAnswers.WorkspaceMemberOfAsync(this, workspaces, members, permission, ct);
+        return (workspace, refusal);
     }
 
     /// <summary>The person's workspace for a real connect: any but the demo account's, which is refused with 403.</summary>
     private async Task<(Workspace? Workspace, IActionResult? Refusal)> RealWorkspaceAsync(CancellationToken ct)
     {
-        var (workspace, refusal) = await WorkspaceAsync(ct);
+        var (workspace, refusal) = await WorkspaceAsync(WorkspacePermission.ManageAccounts, ct);
         if (refusal is not null) return (null, refusal);
         return workspace!.Demo ? (null, Failure(DemoTakesDemoOnly, StoreFailureCodes.Forbidden)) : (workspace, null);
     }

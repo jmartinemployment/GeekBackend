@@ -33,6 +33,23 @@ internal static class StoreAnswers
     public static Guid? OwnerId(ClaimsPrincipal user) =>
         Guid.TryParse(user.FindFirstValue("sub") ?? user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && id != Guid.Empty ? id : null;
 
+    /// <summary>Human-readable actor label from JWT claims, never empty.</summary>
+    public static string ActorDisplayName(ClaimsPrincipal user, Guid userId)
+    {
+        var label = user.FindFirstValue("name")
+            ?? user.FindFirstValue("preferred_username")
+            ?? user.FindFirstValue("email")
+            ?? user.FindFirstValue(ClaimTypes.Email)
+            ?? user.FindFirstValue(ClaimTypes.Name);
+        if (!string.IsNullOrWhiteSpace(label))
+        {
+            var trimmed = label.Trim();
+            return trimmed.Length > 160 ? trimmed[..160] : trimmed;
+        }
+
+        return $"User {userId.ToString("D")[..8]}";
+    }
+
     /// <summary>
     /// The workspace the signed-in person owns, or the refusal to answer with: 403 when the token's subject is not a user id, 403 with
     /// the sign-up named when the person has no workspace yet, and the store's own failure otherwise.
@@ -47,5 +64,48 @@ internal static class StoreAnswers
         return workspace.ErrorCode == StoreFailureCodes.NotFound
             ? (null, owner, Failure(controller, "Create your workspace first.", StoreFailureCodes.Forbidden))
             : (null, owner, Failure(controller, workspace.Error, workspace.ErrorCode));
+    }
+
+    /// <summary>
+    /// Resolves the signed-in user's workspace and membership role (multi-member RBAC) and verifies <paramref name="permission"/>.
+    /// Falls back to owner lookup only when <paramref name="members"/> is omitted by legacy unit tests.
+    /// </summary>
+    public static async Task<(Workspace? Workspace, WorkspaceMember? Member, Guid UserId, IActionResult? Refusal)> WorkspaceMemberOfAsync(
+        ControllerBase controller,
+        IWorkspaceStore workspaces,
+        IWorkspaceMemberStore? members,
+        WorkspacePermission permission,
+        CancellationToken ct)
+    {
+        if (OwnerId(controller.User) is not { } userId)
+            return (null, null, Guid.Empty, Failure(controller, "The token's subject is not a user id.", StoreFailureCodes.Forbidden));
+
+        if (members is not null)
+        {
+            var membership = await members.GetMembershipForUserAsync(userId, ct);
+            if (!membership.IsSuccess)
+            {
+                return membership.ErrorCode == StoreFailureCodes.NotFound
+                    ? (null, null, userId, Failure(controller, "Create your workspace first.", StoreFailureCodes.Forbidden))
+                    : (null, null, userId, Failure(controller, membership.Error, membership.ErrorCode));
+            }
+
+            var member = membership.Value!.Member;
+            if (!WorkspaceRbac.Allows(member.Role, permission))
+                return (null, member, userId, Failure(controller, WorkspaceRbac.RefusalFor(member.Role, permission), StoreFailureCodes.Forbidden));
+
+            return (membership.Value.Workspace, member, userId, null);
+        }
+
+        var owned = await workspaces.GetByOwnerAsync(userId, ct);
+        if (!owned.IsSuccess)
+        {
+            return owned.ErrorCode == StoreFailureCodes.NotFound
+                ? (null, null, userId, Failure(controller, "Create your workspace first.", StoreFailureCodes.Forbidden))
+                : (null, null, userId, Failure(controller, owned.Error, owned.ErrorCode));
+        }
+
+        var syntheticOwner = new WorkspaceMember(Guid.Empty, owned.Value!.Id, userId, WorkspaceRoles.Owner, userId, owned.Value.CreatedAt);
+        return (owned.Value, syntheticOwner, userId, null);
     }
 }

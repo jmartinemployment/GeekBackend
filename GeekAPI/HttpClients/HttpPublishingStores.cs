@@ -10,7 +10,8 @@ namespace GeekAPI.HttpClients;
 /// </summary>
 public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishingStores> logger)
     : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore,
-      IDataProtectionKeyStore, IPublishingStepFailureStore, IPublishingMaintenanceStore
+      IDataProtectionKeyStore, IPublishingStepFailureStore, IPublishingMaintenanceStore,
+      IDraftApprovalStore, IClientReviewLinkStore
 {
     // ----- Posts -----
 
@@ -103,6 +104,37 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
 
     Task<Result<PublishingPurgeResult>> IPublishingMaintenanceStore.PurgeExpiredAsync(PublishingPurgeCommand command, CancellationToken ct) =>
         SendAsync<PublishingPurgeResult>(null, HttpMethod.Post, "repo/publishing/maintenance/purge", command, ct);
+
+    // ----- Approvals, comments and external review links -----
+
+    Task<Result<GeekApplication.Models.ContentCreator.MultiAgent.AgentRunDraft>> IDraftApprovalStore.TransitionReviewAsync(
+        Guid workspaceId, Guid draftId, TransitionDraftReviewCommand command, CancellationToken ct) =>
+        SendAsync<GeekApplication.Models.ContentCreator.MultiAgent.AgentRunDraft>(
+            workspaceId, HttpMethod.Post, $"repo/publishing/drafts/{draftId}/transition", command, ct);
+
+    async Task<Result<IReadOnlyList<ApprovalEvent>>> IDraftApprovalStore.ListApprovalEventsAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<ApprovalEvent>>(workspaceId, HttpMethod.Get, $"repo/publishing/drafts/{draftId}/approval-events", null, ct).ConfigureAwait(false));
+
+    async Task<Result<IReadOnlyList<DraftComment>>> IDraftApprovalStore.ListCommentsAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<DraftComment>>(workspaceId, HttpMethod.Get, $"repo/publishing/drafts/{draftId}/comments", null, ct).ConfigureAwait(false));
+
+    Task<Result<DraftComment>> IDraftApprovalStore.AddCommentAsync(Guid workspaceId, Guid draftId, CreateDraftCommentCommand command, CancellationToken ct) =>
+        SendAsync<DraftComment>(workspaceId, HttpMethod.Post, $"repo/publishing/drafts/{draftId}/comments", command, ct);
+
+    Task<Result<DraftComment>> IDraftApprovalStore.ResolveCommentAsync(Guid workspaceId, Guid draftId, Guid commentId, ResolveDraftCommentCommand command, CancellationToken ct) =>
+        SendAsync<DraftComment>(workspaceId, HttpMethod.Put, $"repo/publishing/drafts/{draftId}/comments/{commentId}/resolve", command, ct);
+
+    Task<Result<ClientReviewLink>> IClientReviewLinkStore.CreateAsync(Guid workspaceId, CreateClientReviewLinkCommand command, CancellationToken ct) =>
+        SendAsync<ClientReviewLink>(workspaceId, HttpMethod.Post, "repo/publishing/review-links", command, ct);
+
+    async Task<Result<IReadOnlyList<ClientReviewLink>>> IClientReviewLinkStore.ListAsync(Guid workspaceId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<ClientReviewLink>>(workspaceId, HttpMethod.Get, "repo/publishing/review-links", null, ct).ConfigureAwait(false));
+
+    Task<Result<ClientReviewLink>> IClientReviewLinkStore.RevokeAsync(Guid workspaceId, Guid linkId, CancellationToken ct) =>
+        SendAsync<ClientReviewLink>(workspaceId, HttpMethod.Post, $"repo/publishing/review-links/{linkId}/revoke", null, ct);
+
+    Task<Result<ClientReviewLinkLookup>> IClientReviewLinkStore.GetByTokenHashAsync(string tokenHash, CancellationToken ct) =>
+        SendAsync<ClientReviewLinkLookup>(null, HttpMethod.Get, $"repo/publishing/review-links/by-token-hash/{Uri.EscapeDataString(tokenHash)}", null, ct);
 
     // ----- A sign-in's offer, held while the person chooses -----
 

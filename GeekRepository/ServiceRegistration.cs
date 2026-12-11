@@ -140,6 +140,7 @@ public static class ServiceRegistration
         services.AddScoped<IWorkspaceStore>(sp => sp.GetRequiredService<GeekWorkspaceRepository>());
         services.AddScoped<IOperatorWorkspaces>(sp => sp.GetRequiredService<GeekWorkspaceRepository>());
         services.AddScoped<IWorkspaceLogoStore, WorkspaceLogoRepository>();
+        services.AddScoped<IWorkspaceMemberStore, WorkspaceMemberRepository>();
         services.AddScoped<IBrandBrainStore, BrandBrainRepository>();
         services.AddScoped<IAccountRuleStore, AccountRuleRepository>();
         services.AddScoped<IMediaReferenceStore, MediaReferenceRepository>();
@@ -163,6 +164,9 @@ public static class ServiceRegistration
         services.AddScoped<IDataProtectionKeyStore, DataProtectionKeyRepository>();
         services.AddScoped<IPublishingStepFailureStore, PublishingStepFailureRepository>();
         services.AddScoped<IPublishingMaintenanceStore, PublishingMaintenanceRepository>();
+        services.AddScoped<DraftApprovalRepository>();
+        services.AddScoped<IDraftApprovalStore>(sp => sp.GetRequiredService<DraftApprovalRepository>());
+        services.AddScoped<IClientReviewLinkStore>(sp => sp.GetRequiredService<DraftApprovalRepository>());
 
         return services;
     }

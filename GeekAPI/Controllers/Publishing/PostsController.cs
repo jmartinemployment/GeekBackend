@@ -31,7 +31,8 @@ public sealed class PostsController(
     IPublishingNotifier notifier,
     IMediaStaging staging,
     IPostRelease release,
-    DraftPosts draftPosts) : ControllerBase
+    DraftPosts draftPosts,
+    IWorkspaceMemberStore? members = null) : ControllerBase
 {
     /// <summary>A released post as the send left it: its status, the network's id when it was published, and why when it was not.</summary>
     public sealed record ReleaseAnswer(string Status, string? PlatformPostId, string? Error, string? FailureKind = null);
@@ -50,7 +51,7 @@ public sealed class PostsController(
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] string? status, [FromQuery] int? limit, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await posts.ListAsync(workspace!.Id, status, limit ?? StoreLimits.DefaultListLimit, ct));
     }
@@ -58,7 +59,7 @@ public sealed class PostsController(
     [HttpGet("{postId:guid}")]
     public async Task<IActionResult> Get(Guid postId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await posts.GetAsync(workspace!.Id, postId, ct));
     }
@@ -73,7 +74,7 @@ public sealed class PostsController(
     [HttpPost]
     public async Task<IActionResult> Schedule([FromBody] SchedulePostRequest? request, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ScheduleApprovedDrafts, ct);
         if (refusal is not null) return refusal;
         if (request is not { DraftId: { } draftId, AccountId: { } accountId, ScheduledFor: { } scheduledFor } || draftId == Guid.Empty || accountId == Guid.Empty)
             return Failure(this, "A draft, an account and a time are required.", StoreFailureCodes.InvalidRequest);
@@ -109,7 +110,7 @@ public sealed class PostsController(
     [HttpDelete("{postId:guid}")]
     public async Task<IActionResult> Delete(Guid postId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ScheduleApprovedDrafts, ct);
         if (refusal is not null) return refusal;
         var deleted = await posts.DeleteAsync(workspace!.Id, postId, ct);
         if (deleted.IsSuccess)
@@ -134,7 +135,7 @@ public sealed class PostsController(
     [HttpPost("{postId:guid}/release")]
     public async Task<IActionResult> Release(Guid postId, CancellationToken ct)
     {
-        var (workspace, _, refusal) = await WorkspaceOfAsync(this, workspaces, ct);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ReleasePosts, ct);
         if (refusal is not null) return refusal;
         var read = await posts.GetAsync(workspace!.Id, postId, ct);
         if (!read.IsSuccess) return Failure(this, read.Error, read.ErrorCode);

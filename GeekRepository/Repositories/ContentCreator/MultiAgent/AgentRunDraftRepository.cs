@@ -51,7 +51,9 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         publish_at AS PublishAt,
         post_id AS PostId,
         publish_note AS PublishNote,
-        written_for AS WrittenFor
+        written_for AS WrittenFor,
+        validation_report::text AS ValidationReport,
+        validation_content_hash AS ValidationContentHash
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -81,71 +83,168 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
 
     public async Task<Result<AgentRunDraft>> UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default)
     {
-        if (workspaceId == Guid.Empty || draftId == Guid.Empty) return Invalid<AgentRunDraft>("A workspace and a draft are required.");
-        if (command is null) return Invalid<AgentRunDraft>("An edit is required.");
-        if (Blank(command.BodyText)) return Invalid<AgentRunDraft>("A draft's text is required.");
-        if (command.BodyText.Contains('\0')) return Invalid<AgentRunDraft>("A draft's text cannot hold a NUL character.");
-        if (TitleProblem(command.Title) is { } titleProblem) return Invalid<AgentRunDraft>(titleProblem);
+        var updated = await UpdateWithAuditAsync(workspaceId, draftId, command, ct).ConfigureAwait(false);
+        return updated.IsSuccess
+            ? Result<AgentRunDraft>.Success(updated.Value!.Draft)
+            : Result<AgentRunDraft>.Failure(updated.Error, updated.ErrorCode);
+    }
+
+    public async Task<Result<EditedDraft>> UpdateWithAuditAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || draftId == Guid.Empty) return Invalid<EditedDraft>("A workspace and a draft are required.");
+        if (command is null) return Invalid<EditedDraft>("An edit is required.");
+        if (Blank(command.BodyText)) return Invalid<EditedDraft>("A draft's text is required.");
+        if (command.BodyText.Contains('\0')) return Invalid<EditedDraft>("A draft's text cannot hold a NUL character.");
+        if (TitleProblem(command.Title) is { } titleProblem) return Invalid<EditedDraft>(titleProblem);
         if (command.CarouselSlides is { } slides && IsJson(slides) && !IsJsonArray(slides))
-            return Invalid<AgentRunDraft>("A carousel's slides are a JSON array.");
+            return Invalid<EditedDraft>("A carousel's slides are a JSON array.");
         if (command.Hashtags is { } tags && IsJson(tags) && PostHashtags.Problem(tags) is { } tagProblem)
-            return Invalid<AgentRunDraft>(tagProblem);
-        if (command.PdfMediaId == Guid.Empty) return Invalid<AgentRunDraft>("A PDF's id cannot be empty.");
+            return Invalid<EditedDraft>(tagProblem);
+        if (command.PdfMediaId == Guid.Empty) return Invalid<EditedDraft>("A PDF's id cannot be empty.");
         if (command.PdfMediaId is not null && !(command.CarouselSlides is { } drawnFrom && IsJsonArray(drawnFrom)))
-            return Invalid<AgentRunDraft>("A carousel's PDF is drawn from its slides, so it comes with them.");
+            return Invalid<EditedDraft>("A carousel's PDF is drawn from its slides, so it comes with them.");
 
         try
         {
             await using var conn = await OpenAsync(db, ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
-            var row = await conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition($"""
+
+            var current = await ReadAsync(conn, tx, workspaceId, draftId, lockRow: true, ct);
+            if (current is null)
+            {
+                await tx.RollbackAsync(ct);
+                return NotFound<EditedDraft>("No draft has that id.");
+            }
+
+            var normalizedTitle = Blank(command.Title) ? null : command.Title!.Trim();
+            var slidesText = JsonText(command.CarouselSlides);
+            var hashtagsText = JsonText(command.Hashtags);
+            if (slidesText is not null && current.PostType != PostTypes.CarouselPdf)
+            {
+                await tx.RollbackAsync(ct);
+                return Invalid<EditedDraft>("Only a carousel has slides.");
+            }
+            if (hashtagsText is not null && !(current.PostType == PostTypes.AuthorityPost && current.Platform == PostPlatforms.LinkedIn))
+            {
+                await tx.RollbackAsync(ct);
+                return Invalid<EditedDraft>("Only a LinkedIn post has hashtags.");
+            }
+            if (current.PostType == PostTypes.Graphic && (current.Title != normalizedTitle || current.BodyText != command.BodyText))
+            {
+                await tx.RollbackAsync(ct);
+                return Invalid<EditedDraft>(PostTypes.GraphicWordsAreDrawn);
+            }
+
+            var contentChanged = current.Title != normalizedTitle
+                || current.BodyText != command.BodyText
+                || (slidesText is not null && current.CarouselSlides != slidesText)
+                || (command.PdfMediaId is not null && current.MediaId != command.PdfMediaId);
+            var invalidatesApproval = contentChanged && current.ReviewState is DraftReviewStates.Approved or DraftReviewStates.InReview;
+
+            var removedPostIds = new List<Guid>();
+            if (invalidatesApproval)
+            {
+                var linkedPosts = (await conn.QueryAsync<PostRepository.PostRow>(new CommandDefinition(
+                    $"SELECT {PostRepository.Columns} FROM geek_publishing.posts WHERE draft_id = @draftId AND workspace_id = @workspaceId FOR UPDATE;",
+                    new { workspaceId, draftId }, tx, cancellationToken: ct))).ToList();
+                foreach (var linked in linkedPosts)
+                {
+                    if (linked.Status == PostStatuses.Publishing
+                        || (linked.Status == PostStatuses.Scheduled && linked.PreparedAt is not null))
+                    {
+                        await tx.RollbackAsync(ct);
+                        return Conflict<EditedDraft>(EditLimits.PostRefusal(linked.ToModel()) ?? "A scheduled post for this draft is already prepared or being sent.");
+                    }
+                }
+
+                var deleted = await conn.QueryAsync<Guid>(new CommandDefinition("""
+                    DELETE FROM geek_publishing.posts
+                     WHERE draft_id = @draftId
+                       AND workspace_id = @workspaceId
+                       AND status = 'scheduled'
+                       AND prepared_at IS NULL
+                    RETURNING id;
+                    """, new { workspaceId, draftId }, tx, cancellationToken: ct));
+                removedPostIds.AddRange(deleted);
+            }
+
+            var row = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
                 UPDATE content_creator.agent_run_drafts
                    SET title = @Title,
                        body_text = @BodyText,
                        carousel_slides = COALESCE(@CarouselSlides::jsonb, carousel_slides),
                        hashtags = COALESCE(@Hashtags::jsonb, hashtags),
-                       media_id = COALESCE(@PdfMediaId::uuid, media_id)
+                       media_id = COALESCE(@PdfMediaId::uuid, media_id),
+                       validation_report = COALESCE(@ValidationReport::jsonb, validation_report),
+                       validation_content_hash = COALESCE(@ValidationContentHash, validation_content_hash),
+                       review_state = CASE WHEN @invalidatesApproval THEN '{DraftReviewStates.Waiting}' ELSE review_state END,
+                       reviewed_at = CASE WHEN @invalidatesApproval THEN NULL ELSE reviewed_at END,
+                       publish_state = CASE WHEN @invalidatesApproval THEN NULL ELSE publish_state END,
+                       publish_at = CASE WHEN @invalidatesApproval THEN NULL ELSE publish_at END,
+                       post_id = CASE WHEN @invalidatesApproval THEN NULL ELSE post_id END,
+                       publish_note = CASE WHEN @invalidatesApproval THEN NULL ELSE publish_note END,
+                       updated_at = now()
                  WHERE id = @draftId
                    AND workspace_id = @workspaceId
-                   AND (@CarouselSlides::jsonb IS NULL OR post_type = 'carousel_pdf')
-                   AND (@Hashtags::jsonb IS NULL OR (post_type = 'authority_post' AND platform = 'linkedin'))
-                   AND (post_type <> 'graphic' OR (title IS NOT DISTINCT FROM @Title AND body_text = @BodyText))
                 RETURNING {Columns};
                 """,
                 new
                 {
                     workspaceId,
                     draftId,
-                    Title = Blank(command.Title) ? null : command.Title!.Trim(),
+                    Title = normalizedTitle,
                     command.BodyText,
-                    CarouselSlides = JsonText(command.CarouselSlides),
-                    Hashtags = JsonText(command.Hashtags),
+                    CarouselSlides = slidesText,
+                    Hashtags = hashtagsText,
                     command.PdfMediaId,
+                    ValidationReport = JsonText(command.ValidationReport),
+                    ValidationContentHash = string.IsNullOrWhiteSpace(command.ValidationContentHash) ? null : command.ValidationContentHash.Trim(),
+                    invalidatesApproval,
                 },
                 tx, cancellationToken: ct));
-            if (row is null)
+
+            if (invalidatesApproval)
             {
-                await tx.RollbackAsync(ct);
-                var current = await ReadAsync(conn, null, workspaceId, draftId, lockRow: false, ct);
-                if (current is null) return NotFound<AgentRunDraft>("No draft has that id.");
-                if (current.PostType == PostTypes.Graphic) return Invalid<AgentRunDraft>(PostTypes.GraphicWordsAreDrawn);
-                return Invalid<AgentRunDraft>(command.CarouselSlides is { } sent && IsJson(sent) ? "Only a carousel has slides." : "Only a LinkedIn post has hashtags.");
+                await conn.ExecuteAsync(new CommandDefinition("""
+                    INSERT INTO geek_publishing.approval_events
+                        (workspace_id, draft_id, from_state, to_state, actor_type, actor_user_id, actor_label, validation_content_hash, comment)
+                    VALUES
+                        (@workspaceId, @draftId, @FromState, @ToState, @ActorType, @ActorUserId, @ActorLabel, @ValidationContentHash, @Comment);
+                    """,
+                    new
+                    {
+                        workspaceId,
+                        draftId,
+                        FromState = current.ReviewState,
+                        ToState = DraftReviewStates.Waiting,
+                        ActorType = command.ActorUserId is not null ? ApprovalActorTypes.Member : ApprovalActorTypes.SystemGuardrail,
+                        command.ActorUserId,
+                        ActorLabel = string.IsNullOrWhiteSpace(command.ActorLabel) ? "Edit invalidation" : command.ActorLabel.Trim(),
+                        ValidationContentHash = row.ValidationContentHash,
+                        Comment = removedPostIds.Count > 0
+                            ? "Draft edited after approval; approval invalidated and scheduled posts cancelled."
+                            : "Draft edited after approval; approval invalidated.",
+                    }, tx, cancellationToken: ct));
             }
 
             // The PDF GeekAPI drew from the edited slides is marked stored in the write that has the draft name it (media-library.md, 1b).
             if (command.PdfMediaId is { } pdf && !await MarkDrawnFileStoredAsync(conn, tx, workspaceId, pdf, MediaFileKinds.Pdf, row.RunId, ct))
             {
                 await tx.RollbackAsync(ct);
-                return Conflict<AgentRunDraft>("The carousel's PDF is not one drawn for this draft and waiting for it. Nothing was written.");
+                return Conflict<EditedDraft>("The carousel's PDF is not one drawn for this draft and waiting for it. Nothing was written.");
             }
 
             await tx.CommitAsync(ct);
-            return Result<AgentRunDraft>.Success(row.ToModel());
+            return Result<EditedDraft>.Success(new EditedDraft(
+                row.ToModel(),
+                null,
+                removedPostIds.Count > 0 ? removedPostIds[0] : null,
+                removedPostIds));
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
         {
             logger.LogWarning("A draft edit was refused by a check: constraint {Constraint}.", ex.ConstraintName);
-            return Invalid<AgentRunDraft>("The edit was refused by the database.");
+            return Invalid<EditedDraft>("The edit was refused by the database.");
         }
     }
 
@@ -502,12 +601,12 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             return Result<AgentRunDraft>.Success(row.ToModel());
         }
 
-        if (row.ReviewState != DraftReviewStates.Waiting)
+        if (row.ReviewState is not (DraftReviewStates.Waiting or DraftReviewStates.InReview))
         {
             await tx.RollbackAsync(ct);
             return Conflict<AgentRunDraft>(row.ReviewState == DraftReviewStates.Rewriting
                 ? "This draft is being rewritten. Approve it once it is waiting again."
-                : "This draft was stopped by its checks. Write it again before approving it.");
+                : "This draft must be waiting or in review before approving it.");
         }
 
         var approved = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
@@ -519,6 +618,22 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                AND workspace_id = @workspaceId
             RETURNING {Columns};
             """, new { workspaceId, draftId }, tx, cancellationToken: ct));
+        await conn.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO geek_publishing.approval_events
+                (workspace_id, draft_id, from_state, to_state, actor_type, actor_user_id, actor_label, validation_content_hash, comment)
+            VALUES
+                (@workspaceId, @draftId, @FromState, @ToState, @ActorType, NULL, @ActorLabel, @ValidationContentHash, NULL);
+            """,
+            new
+            {
+                workspaceId,
+                draftId,
+                FromState = row.ReviewState,
+                ToState = DraftReviewStates.Approved,
+                ActorType = ApprovalActorTypes.Member,
+                ActorLabel = "Workspace approval",
+                ValidationContentHash = approved.ValidationContentHash,
+            }, tx, cancellationToken: ct));
         await tx.CommitAsync(ct);
         return Result<AgentRunDraft>.Success(approved.ToModel());
     }
@@ -712,36 +827,39 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             if ((command.Callout is not null) != (draft.Method == AgentRunDraftMethods.CampaignPost))
                 return Invalid<EditedDraft>("A campaign draft is edited with its callout, and only a campaign draft has one.");
 
-            PostRepository.PostRow? edited = null;
+            var invalidatesApproval = draft.ReviewState is DraftReviewStates.Approved or DraftReviewStates.InReview;
+            var removedPostIds = new List<Guid>();
             if (draft.PostId is { } postId)
             {
                 var post = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition(
                     $"SELECT {PostRepository.Columns} FROM geek_publishing.posts WHERE id = @postId AND workspace_id = @workspaceId FOR UPDATE;",
                     new { workspaceId, postId }, tx, cancellationToken: ct));
-                // A post that is gone leaves the draft alone to change; one that ended without being sent is left as it is.
                 if (post is not null && post.DraftId == draftId)
                 {
                     if (EditLimits.PostRefusal(post.ToModel()) is { } cannot) return Conflict<EditedDraft>(cannot);
-                    if (post.Status == PostStatuses.Scheduled)
-                    {
-                        // Compare-and-set on the post's state: the sender reads a post's words and file when it takes it, so a post still
-                        // scheduled here goes out with the new ones; one taken a moment ago is not changed, and nothing is.
-                        edited = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition($"""
-                            UPDATE geek_publishing.posts
-                               SET title = @Title,
-                                   body_text = @BodyText,
-                                   media_id = COALESCE(@MediaId::uuid, media_id),
-                                   updated_at = now()
-                             WHERE id = @postId
-                               AND workspace_id = @workspaceId
-                               AND status = 'scheduled'
-                               AND prepared_at IS NULL
-                            RETURNING {PostRepository.Columns};
-                            """, new { workspaceId, postId, Title = command.Title!.Trim(), command.BodyText, command.MediaId }, tx, cancellationToken: ct));
-                        if (edited is null)
-                            return Conflict<EditedDraft>("Its post changed while the draft was being edited, so nothing was changed. Try again.");
-                    }
                 }
+            }
+
+            if (invalidatesApproval)
+            {
+                var linkedPosts = (await conn.QueryAsync<PostRepository.PostRow>(new CommandDefinition(
+                    $"SELECT {PostRepository.Columns} FROM geek_publishing.posts WHERE draft_id = @draftId AND workspace_id = @workspaceId FOR UPDATE;",
+                    new { workspaceId, draftId }, tx, cancellationToken: ct))).ToList();
+                foreach (var linked in linkedPosts)
+                {
+                    if (EditLimits.PostRefusal(linked.ToModel()) is { } cannot) return Conflict<EditedDraft>(cannot);
+                }
+
+                // Deterministic Edit-Invalidates-Approval: cancel/delete any un-sent scheduled post atomically so unapproved text can never publish.
+                var deleted = await conn.QueryAsync<Guid>(new CommandDefinition("""
+                    DELETE FROM geek_publishing.posts
+                     WHERE draft_id = @draftId
+                       AND workspace_id = @workspaceId
+                       AND status = 'scheduled'
+                       AND prepared_at IS NULL
+                    RETURNING id;
+                    """, new { workspaceId, draftId }, tx, cancellationToken: ct));
+                removedPostIds.AddRange(deleted);
             }
 
             var after = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
@@ -751,6 +869,14 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                        callout = COALESCE(@Callout, callout),
                        media_id = COALESCE(@MediaId::uuid, media_id),
                        graphic = COALESCE(@Graphic::jsonb, graphic),
+                       validation_report = COALESCE(@ValidationReport::jsonb, validation_report),
+                       validation_content_hash = COALESCE(@ValidationContentHash, validation_content_hash),
+                       review_state = CASE WHEN @invalidatesApproval THEN '{DraftReviewStates.Waiting}' ELSE review_state END,
+                       reviewed_at = CASE WHEN @invalidatesApproval THEN NULL ELSE reviewed_at END,
+                       publish_state = CASE WHEN @invalidatesApproval THEN NULL ELSE publish_state END,
+                       publish_at = CASE WHEN @invalidatesApproval THEN NULL ELSE publish_at END,
+                       post_id = CASE WHEN @invalidatesApproval THEN NULL ELSE post_id END,
+                       publish_note = CASE WHEN @invalidatesApproval THEN NULL ELSE publish_note END,
                        updated_at = now()
                  WHERE id = @draftId
                    AND workspace_id = @workspaceId
@@ -765,14 +891,45 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                     Callout = command.Callout?.Trim(),
                     command.MediaId,
                     Graphic = JsonText(command.Graphic),
+                    ValidationReport = JsonText(command.ValidationReport),
+                    ValidationContentHash = string.IsNullOrWhiteSpace(command.ValidationContentHash) ? null : command.ValidationContentHash.Trim(),
+                    invalidatesApproval,
                 }, tx, cancellationToken: ct));
+
+            if (invalidatesApproval)
+            {
+                await conn.ExecuteAsync(new CommandDefinition("""
+                    INSERT INTO geek_publishing.approval_events
+                        (workspace_id, draft_id, from_state, to_state, actor_type, actor_user_id, actor_label, validation_content_hash, comment)
+                    VALUES
+                        (@workspaceId, @draftId, @FromState, @ToState, @ActorType, @ActorUserId, @ActorLabel, @ValidationContentHash, @Comment);
+                    """,
+                    new
+                    {
+                        workspaceId,
+                        draftId,
+                        FromState = draft.ReviewState,
+                        ToState = DraftReviewStates.Waiting,
+                        ActorType = command.ActorUserId is not null ? ApprovalActorTypes.Member : ApprovalActorTypes.SystemGuardrail,
+                        command.ActorUserId,
+                        ActorLabel = string.IsNullOrWhiteSpace(command.ActorLabel) ? "Edit invalidation" : command.ActorLabel.Trim(),
+                        ValidationContentHash = after.ValidationContentHash,
+                        Comment = removedPostIds.Count > 0
+                            ? "Draft edited after approval; approval invalidated and scheduled post cancelled."
+                            : "Draft edited after approval; approval invalidated.",
+                    }, tx, cancellationToken: ct));
+            }
 
             // A graphic drawn again was recorded for no run, not yet stored; it is marked stored only here, by the write that names it.
             if (command.MediaId is { } mediaId && !await MarkDrawnFileStoredAsync(conn, tx, workspaceId, mediaId, MediaFileKinds.Image, null, ct))
                 return Conflict<EditedDraft>("The new graphic is not one drawn for this draft and waiting for it. Nothing was changed.");
 
             await tx.CommitAsync(ct);
-            return Result<EditedDraft>.Success(new EditedDraft(after.ToModel(), edited?.ToModel()));
+            return Result<EditedDraft>.Success(new EditedDraft(
+                after.ToModel(),
+                null,
+                removedPostIds.Count > 0 ? removedPostIds[0] : null,
+                removedPostIds));
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
         {
@@ -934,11 +1091,13 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public string? PublishNote { get; init; }
         /// <summary>A date column, which Npgsql reads as a DateOnly.</summary>
         public DateOnly? WrittenFor { get; init; }
+        public string? ValidationReport { get; init; }
+        public string? ValidationContentHash { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
             Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId, ReviewState, Utc(ReviewedAt),
             PlannedFor, PostKind, Campaign, Variant, Callout, Tool, UseCase, Utc(PlannedAt), PublishState, Utc(PublishAt), PostId, PublishNote,
-            WrittenFor);
+            WrittenFor, ParseJson(ValidationReport), ValidationContentHash);
     }
 }

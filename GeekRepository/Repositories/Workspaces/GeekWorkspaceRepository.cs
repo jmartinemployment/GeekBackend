@@ -65,12 +65,20 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         try
         {
             await using var conn = await OpenAsync(db, ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
             var row = await conn.QuerySingleAsync<WorkspaceRow>(new CommandDefinition($"""
                 INSERT INTO geek_workspaces.workspaces (owner_user_id, name, demo)
                 VALUES (@OwnerUserId, @Name, @Demo)
                 RETURNING {Columns};
                 """,
-                new { command.OwnerUserId, Name = name, command.Demo }, cancellationToken: ct));
+                new { command.OwnerUserId, Name = name, command.Demo }, tx, cancellationToken: ct));
+            await conn.ExecuteAsync(new CommandDefinition($"""
+                INSERT INTO geek_workspaces.workspace_members (workspace_id, user_id, role, invited_by_user_id)
+                VALUES (@WorkspaceId, @OwnerUserId, '{WorkspaceRoles.Owner}', @OwnerUserId)
+                ON CONFLICT (workspace_id, user_id) DO NOTHING;
+                """,
+                new { WorkspaceId = row.Id, row.OwnerUserId }, tx, cancellationToken: ct));
+            await tx.CommitAsync(ct);
             // Ids only: a new workspace starts with no accounts, runs or drafts, so the log says when and for whom one was made.
             logger.LogInformation("Workspace {WorkspaceId} was made for GeekOAuth user {OwnerUserId} (demo {Demo}).", row.Id, row.OwnerUserId, row.Demo);
             return Result<Workspace>.Success(row.ToModel());

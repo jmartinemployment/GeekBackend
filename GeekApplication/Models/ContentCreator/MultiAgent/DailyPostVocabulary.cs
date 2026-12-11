@@ -88,11 +88,13 @@ public static class CampaignVariants
 public static class DraftReviewStates
 {
     public const string Waiting = "waiting";
+    public const string InReview = "in_review";
+    public const string ChangesRequested = "changes_requested";
     public const string Rewriting = "rewriting";
     public const string Approved = "approved";
     public const string Stopped = "stopped";
 
-    public static readonly IReadOnlyList<string> All = [Waiting, Rewriting, Approved, Stopped];
+    public static readonly IReadOnlyList<string> All = [Waiting, InReview, ChangesRequested, Rewriting, Approved, Stopped];
 }
 
 /// <summary>
