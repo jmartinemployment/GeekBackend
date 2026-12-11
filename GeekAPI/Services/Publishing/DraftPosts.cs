@@ -1,8 +1,11 @@
+using GeekAPI.Services.ContentCreator.Guardrail;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Sending;
 using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 
 namespace GeekAPI.Services.Publishing;
@@ -10,11 +13,17 @@ namespace GeekAPI.Services.Publishing;
 /// <summary>
 /// The one way a draft becomes a post: the Planner's Schedule (<c>PostsController</c>), and an approved daily or campaign draft's own
 /// scheduling (Jeff, 9 Dec 2026: approving is the only step). The post holds a copy of the draft, so a later edit never changes a post
-/// already scheduled; an Ad is drawn for the account it goes to; the post's timers are armed on this instance and the change is
-/// announced. Every other rule is GeekRepository's, checked with the draft and the account locked (one post under way per draft and
-/// account, among them).
+/// already scheduled; an Ad is drawn for the account it goes to; pre-flight checks, deterministic UTM params, and the pre-publish
+/// content hash are stamped on the post row; the post's timers are armed on this instance and the change is announced. Every other rule
+/// is GeekRepository's, checked with the draft and the account locked (one post under way per draft and account, among them).
 /// </summary>
-public sealed class DraftPosts(IPostStore posts, IPublishSchedule publishing, IPublishingNotifier notifier, AccountAds accountAds)
+public sealed class DraftPosts(
+    IPostStore posts,
+    IPublishSchedule publishing,
+    IPublishingNotifier notifier,
+    AccountAds accountAds,
+    IBrandBrainStore? brandBrain = null,
+    TimeProvider? clock = null)
 {
     /// <summary>Why the draft can never be scheduled as it is (copied out, not a kind that is published, no publisher yet), or null.</summary>
     public string? Refusal(AgentRunDraft draft)
@@ -27,8 +36,38 @@ public sealed class DraftPosts(IPostStore posts, IPublishSchedule publishing, IP
 
     /// <summary>Schedules the draft through the account at <paramref name="scheduledFor"/>, and answers the post or why not.</summary>
     public async Task<Result<Post>> ScheduleAsync(
-        Guid workspaceId, AgentRunDraft draft, Guid accountId, DateTimeOffset scheduledFor, YouTubeSettings? youTube, CancellationToken ct)
+        Guid workspaceId,
+        AgentRunDraft draft,
+        Guid accountId,
+        DateTimeOffset scheduledFor,
+        YouTubeSettings? youTube,
+        CancellationToken ct,
+        string? firstCommentText = null,
+        UtmParams? utmParams = null,
+        MediaAssetFacts? assetFacts = null)
     {
+        var trimmedFirstComment = string.IsNullOrWhiteSpace(firstCommentText) ? null : firstCommentText.Trim();
+        if (trimmedFirstComment is not null)
+        {
+            if (!FirstCommentStatuses.SupportedForPlatform(draft.Platform))
+                return Result<Post>.Failure("First comments are supported on LinkedIn and Facebook posts only.", StoreFailureCodes.InvalidRequest);
+
+            var policy = await LoadPolicyAsync(workspaceId, ct).ConfigureAwait(false);
+            if (!policy.IsSuccess)
+                return Result<Post>.Failure(policy.Error!, policy.ErrorCode!);
+
+            var commentReport = UnifiedCopyGuardrail.Evaluate(
+                new CopyGuardrailInput(draft.Platform, "bodyText", trimmedFirstComment, EnforcePiiChecks: true),
+                policy.Value);
+            if (!commentReport.Passed)
+            {
+                var reasons = string.Join(" ", commentReport.Violations
+                    .Where(v => string.Equals(v.Severity, BrandPolicySeverities.Blocker, StringComparison.Ordinal))
+                    .Select(v => v.Message));
+                return Result<Post>.Failure($"First comment failed copy guardrail: {reasons}", StoreFailureCodes.InvalidRequest);
+            }
+        }
+
         // An Ad is drawn for the account it goes to, from its kind's rule, before the post's write (Step 2a, Phase E); one drafted before
         // Ads kept what they are made of goes with the file it was drawn with.
         var mediaId = draft.MediaId;
@@ -40,9 +79,38 @@ public sealed class DraftPosts(IPostStore posts, IPublishSchedule publishing, IP
             mediaId = drawnAd.Value;
         }
 
+        // Deterministic channel media & metadata pre-flight gate prior to scheduling.
+        var nowUtc = (clock ?? TimeProvider.System).GetUtcNow();
+        var preflight = MediaPreflightInspector.Evaluate(
+            new MediaPreflightInput(
+                draft.Platform,
+                draft.PostType,
+                draft.Title,
+                draft.BodyText,
+                mediaId,
+                draft.CarouselSlides,
+                scheduledFor,
+                youTube,
+                assetFacts,
+                trimmedFirstComment,
+                RequireMediaId: false),
+            nowUtc);
+        if (!preflight.Passed)
+        {
+            if (drawnForAccount && mediaId is { } abandonedId)
+                await accountAds.AbandonAsync(workspaceId, abandonedId).ConfigureAwait(false);
+            var reason = string.Join(" ", preflight.Violations.Select(v => v.Message));
+            return Result<Post>.Failure(reason, StoreFailureCodes.InvalidRequest);
+        }
+
+        var contentHash = UnifiedCopyGuardrail.ComputeContentHash(draft.Platform, "bodyText", draft.BodyText);
+        var normalizedUtm = UtmLinkBuilder.NormalizeForStorage(draft.LinkUrl, utmParams, draft.Platform, draft.Id);
+        var preflightJson = MediaPreflightInspector.ToJson(preflight);
+
         var created = await posts.CreateAsync(workspaceId, new NewPostCommand(
             draft.Id, draft.Platform, draft.PostType, draft.Title, draft.BodyText, mediaId, draft.CarouselSlides, draft.Hashtags,
-            accountId, scheduledFor, youTube, draft.LinkUrl, drawnForAccount), ct).ConfigureAwait(false);
+            accountId, scheduledFor, youTube, draft.LinkUrl, drawnForAccount,
+            trimmedFirstComment, normalizedUtm, contentHash, preflightJson), ct).ConfigureAwait(false);
         if (!created.IsSuccess && drawnForAccount) await accountAds.AbandonAsync(workspaceId, mediaId!.Value).ConfigureAwait(false);
         if (created.IsSuccess)
         {
@@ -51,5 +119,24 @@ public sealed class DraftPosts(IPostStore posts, IPublishSchedule publishing, IP
         }
 
         return created;
+    }
+
+    private async Task<Result<WorkspaceBrandPolicy>> LoadPolicyAsync(Guid workspaceId, CancellationToken ct)
+    {
+        if (brandBrain is null) return Result<WorkspaceBrandPolicy>.Success(WorkspaceBrandPolicy.Empty);
+
+        var profile = await brandBrain.GetBaseProfileAsync(workspaceId, ct).ConfigureAwait(false);
+        if (!profile.IsSuccess && profile.ErrorCode != StoreFailureCodes.NotFound)
+            return Result<WorkspaceBrandPolicy>.Failure(
+                $"Brand Brain could not be read, so copy validation failed closed: {profile.Error}",
+                profile.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
+
+        var rules = await brandBrain.ListPolicyRulesAsync(workspaceId, profile.IsSuccess ? profile.Value!.Id : null, activeOnly: true, ct).ConfigureAwait(false);
+        if (!rules.IsSuccess)
+            return Result<WorkspaceBrandPolicy>.Failure(
+                $"Brand policy rules could not be read, so copy validation failed closed: {rules.Error}",
+                rules.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
+
+        return Result<WorkspaceBrandPolicy>.Success(WorkspaceBrandPolicy.FromBrandBrain(profile.IsSuccess ? profile.Value : null, rules.Value));
     }
 }

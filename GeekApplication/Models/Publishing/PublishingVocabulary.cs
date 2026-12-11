@@ -164,6 +164,7 @@ public static class PostTypes
     /// <summary>A text post: its words, with its link and (on LinkedIn only) its tags kept apart from them.</summary>
     public const string AuthorityPost = "authority_post";
     public const string CarouselPdf = "carousel_pdf";
+    public const string CarouselImages = "carousel_images";
     public const string ShortVideo = "short_video";
     /// <summary>A talking-head script to record; the recording is uploaded and starts a video run.</summary>
     public const string ShortScript = "short_script";
@@ -174,13 +175,16 @@ public static class PostTypes
     /// </summary>
     public const string Graphic = "graphic";
 
-    public static readonly IReadOnlyList<string> All = [Article, AuthorityPost, CarouselPdf, ShortVideo, ShortScript, Graphic];
+    public static readonly IReadOnlyList<string> All = [Article, AuthorityPost, CarouselPdf, CarouselImages, ShortVideo, ShortScript, Graphic];
 
     /// <summary>
     /// The kinds that are sent to a network, the only kinds a post is. An article and a video script stay drafts, as does a graphic on
     /// an ad place (<see cref="PostPlatforms.Posted"/>).
     /// </summary>
-    public static readonly IReadOnlyList<string> Publishable = [AuthorityPost, CarouselPdf, ShortVideo, Graphic];
+    public static readonly IReadOnlyList<string> Publishable = [AuthorityPost, CarouselPdf, CarouselImages, ShortVideo, Graphic];
+
+    /// <summary>Whether <paramref name="postType"/> is a slide deck carousel (LinkedIn PDF or Instagram multi-image).</summary>
+    public static bool IsCarousel(string postType) => postType is CarouselPdf or CarouselImages;
 
     /// <summary>How far ahead a Reel is scheduled at least: Meta is asked to fetch and prepare it this long before its time.</summary>
     public static readonly TimeSpan ReelLead = TimeSpan.FromMinutes(30);
@@ -201,6 +205,7 @@ public static class PostTypes
     public static bool Fits(string postType, string platform) => postType switch
     {
         Article or CarouselPdf => platform == PostPlatforms.LinkedIn,
+        CarouselImages => platform == PostPlatforms.Instagram,
         AuthorityPost => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook,
         ShortScript => platform == PostPlatforms.YouTube,
         ShortVideo => platform is PostPlatforms.YouTube or PostPlatforms.Facebook or PostPlatforms.Instagram,
@@ -307,4 +312,28 @@ public static class PostFailureKinds
 
     /// <summary>Whether a failure of <paramref name="kind"/> may be sent again as it is: its cause has passed.</summary>
     public static bool IsTryAgain(string? kind) => kind is not null && TryAgain.Contains(kind);
+}
+
+/// <summary>Status of an optional chained first comment (<c>geek_publishing.posts.first_comment_status</c>).</summary>
+public static class FirstCommentStatuses
+{
+    public const string Pending = "pending";
+    public const string Published = "published";
+    public const string Failed = "failed";
+
+    public static readonly IReadOnlyList<string> All = [Pending, Published, Failed];
+
+    /// <summary>Whether <paramref name="platform"/> supports chained first comments.</summary>
+    public static bool SupportedForPlatform(string platform) =>
+        platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook;
+}
+
+/// <summary>Structured error codes returned by publishing preflight, quota, and guardrail gates.</summary>
+public static class PublishingFailureCodes
+{
+    public const string QuotaExceeded = "QUOTA_EXCEEDED";
+    public const string PlatformDailyQuotaReached = "PLATFORM_DAILY_QUOTA_REACHED";
+    public const string ContentHashMismatch = "CONTENT_HASH_MISMATCH";
+    public const string CopyGuardrailBlocked = "COPY_GUARDRAIL_BLOCKED";
+    public const string MediaPreflightFailed = "MEDIA_PREFLIGHT_FAILED";
 }

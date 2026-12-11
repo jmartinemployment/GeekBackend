@@ -167,6 +167,7 @@ public static class ServiceRegistration
         services.AddScoped<DraftApprovalRepository>();
         services.AddScoped<IDraftApprovalStore>(sp => sp.GetRequiredService<DraftApprovalRepository>());
         services.AddScoped<IClientReviewLinkStore>(sp => sp.GetRequiredService<DraftApprovalRepository>());
+        services.AddScoped<IYouTubeQuotaStore, YouTubeQuotaRepository>();
 
         return services;
     }

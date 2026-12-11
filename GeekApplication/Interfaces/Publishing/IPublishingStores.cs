@@ -113,3 +113,19 @@ public interface ISocialAccountStore
     /// </summary>
     Task<Result<RemovedPublishingAccounts>> RemoveByPlatformUserAsync(RemovePublishingAccountsByPlatformUserCommand command, CancellationToken ct = default);
 }
+
+/// <summary>
+/// Shared daily YouTube API quota ledger (<c>geek_publishing.youtube_quota_ledger</c>), keyed by Pacific Time
+/// day and workspace so one Cloud project never burns through its shared daily cap mid-upload.
+/// </summary>
+public interface IYouTubeQuotaStore
+{
+    /// <summary>
+    /// Atomically checks project-wide and per-workspace daily caps and increments usage when under limit.
+    /// Returns <see cref="YouTubeQuotaReservation.Reserved"/> = false when any cap would be exceeded.
+    /// </summary>
+    Task<Result<YouTubeQuotaReservation>> ReserveAsync(ReserveYouTubeQuotaCommand command, CancellationToken ct = default);
+
+    /// <summary>Reads current usage for <paramref name="quotaDay"/> (project total and one workspace).</summary>
+    Task<Result<YouTubeQuotaUsage>> GetUsageAsync(DateOnly quotaDay, Guid workspaceId, CancellationToken ct = default);
+}

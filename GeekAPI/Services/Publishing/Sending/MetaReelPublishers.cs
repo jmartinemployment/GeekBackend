@@ -307,9 +307,10 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
                 : PublishFailures.NotSent($"Facebook refused to publish the Reel. {finished.Error}");
         }
 
-        return Reels.Succeeded(finished.Value)
-            ? PublishOutcome.Done(videoId)
-            : PublishFailures.MaybeSent(Network, "Facebook answered the publish without saying it succeeded.");
+        if (!Reels.Succeeded(finished.Value))
+            return PublishFailures.MaybeSent(Network, "Facebook answered the publish without saying it succeeded.");
+
+        return await FirstCommentChainer.ChainFacebookAsync(scope.ServiceProvider, session, post.Post, videoId, ct).ConfigureAwait(false);
     }
 
     /// <summary>Starts the Reel's upload and has Meta fetch the clip from the media server: the video's id, or why not.</summary>

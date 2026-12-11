@@ -45,7 +45,13 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         youtube_made_for_kids AS YouTubeMadeForKids,
         youtube_altered_content AS YouTubeAlteredContent,
         link_url AS LinkUrl,
-        failure_kind AS FailureKind
+        failure_kind AS FailureKind,
+        first_comment_text AS FirstCommentText,
+        first_comment_platform_id AS FirstCommentPlatformId,
+        first_comment_status AS FirstCommentStatus,
+        utm_params_json::text AS UtmParamsJson,
+        validation_content_hash AS ValidationContentHash,
+        media_preflight_json::text AS MediaPreflightJson
         """;
 
     public async Task<Result<IReadOnlyList<Post>>> ListAsync(Guid workspaceId, string? status, int limit, CancellationToken ct = default)
@@ -162,12 +168,18 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
             var reel = PostTypes.IsReel(command.PostType, command.Platform);
             var lead = reel ? PostTypes.ReelLead : TimeSpan.Zero;
 
+            var firstComment = Blank(command.FirstCommentText) ? null : command.FirstCommentText!.Trim();
+            var firstCommentStatus = firstComment is null ? null : FirstCommentStatuses.Pending;
+            var validationHash = Blank(command.ValidationContentHash) ? null : command.ValidationContentHash!.Trim();
+
             var row = await conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition($"""
                 INSERT INTO geek_publishing.posts (
                     workspace_id, draft_id, platform, post_type, title, body_text, media_id, carousel_slides, hashtags, account_id, status,
-                    scheduled_for, youtube_privacy, youtube_made_for_kids, youtube_altered_content, link_url)
+                    scheduled_for, youtube_privacy, youtube_made_for_kids, youtube_altered_content, link_url,
+                    first_comment_text, first_comment_status, utm_params_json, validation_content_hash, media_preflight_json)
                 SELECT @workspaceId, @DraftId, @Platform, @PostType, @Title, @BodyText, @MediaId, @CarouselSlides::jsonb, @Hashtags::jsonb,
-                       @AccountId, 'scheduled', @ScheduledFor, @YouTubePrivacy, @YouTubeMadeForKids, @YouTubeAlteredContent, @LinkUrl
+                       @AccountId, 'scheduled', @ScheduledFor, @YouTubePrivacy, @YouTubeMadeForKids, @YouTubeAlteredContent, @LinkUrl,
+                       @FirstCommentText, @FirstCommentStatus, @UtmParamsJson::jsonb, @ValidationContentHash, @MediaPreflightJson::jsonb
                  WHERE @ScheduledFor > now() + @lead
                 RETURNING {Columns};
                 """,
@@ -189,6 +201,11 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
                     YouTubeMadeForKids = youTubeShort ? command.YouTube!.MadeForKids : (bool?)null,
                     YouTubeAlteredContent = youTubeShort ? command.YouTube!.AlteredContent : (bool?)null,
                     command.LinkUrl,
+                    FirstCommentText = firstComment,
+                    FirstCommentStatus = firstCommentStatus,
+                    UtmParamsJson = JsonText(command.UtmParamsJson),
+                    ValidationContentHash = validationHash,
+                    MediaPreflightJson = JsonText(command.MediaPreflightJson),
                 },
                 tx, cancellationToken: ct));
             if (row is null)
@@ -259,7 +276,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         if (Blank(post.BodyText)) return "A post's text is required.";
         if (post.BodyText.Contains('\0')) return "A post's text cannot hold a NUL character.";
         if (AgentRunDraftRepository.TitleProblem(post.Title) is { } titleProblem) return titleProblem;
-        var isCarousel = post.PostType == PostTypes.CarouselPdf;
+        var isCarousel = PostTypes.IsCarousel(post.PostType);
         if (isCarousel != IsJsonArray(post.CarouselSlides))
             return isCarousel ? "A carousel's slides are a JSON array." : "Only a carousel has slides.";
         if (post.Hashtags is { } tags && IsJson(tags))
@@ -271,9 +288,24 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         if (post.PostType == PostTypes.ShortVideo && post.MediaId is null) return "A Short names its file on the media server.";
         if (post.PostType == PostTypes.Graphic && post.MediaId is null) return "A graphic names its file on the media server.";
         if (PostLinks.Problem(post.LinkUrl) is { } linkProblem) return linkProblem;
-        // A carousel is sent as the PDF its draft names; nothing draws one at send time. A draft from before PDFs were staged gets one when
-        // its slides are next edited.
-        if (isCarousel && post.MediaId is null) return "A carousel names its PDF on the media server. Edit its slides to draw one, then schedule it.";
+        // A LinkedIn PDF carousel is sent as the PDF its draft names; nothing draws one at send time.
+        // An Instagram multi-image carousel renders 2..10 JPEGs from its slides.
+        if (post.PostType == PostTypes.CarouselPdf && post.MediaId is null) return "A carousel names its PDF on the media server. Edit its slides to draw one, then schedule it.";
+        if (!Blank(post.FirstCommentText))
+        {
+            if (!FirstCommentStatuses.SupportedForPlatform(post.Platform))
+                return "First comments are supported on LinkedIn and Facebook posts only.";
+            if (post.FirstCommentText!.Contains('\0'))
+                return "A first comment cannot hold a NUL character.";
+            if (post.FirstCommentText.Trim().Length > 3000)
+                return "A first comment is at most 3000 characters.";
+        }
+        if (post.UtmParamsJson is { } utm && IsJson(utm) && utm.ValueKind != System.Text.Json.JsonValueKind.Object)
+            return "UTM parameters must be a JSON object.";
+        if (post.MediaPreflightJson is { } preflight && IsJson(preflight) && preflight.ValueKind != System.Text.Json.JsonValueKind.Object)
+            return "Media preflight report must be a JSON object.";
+        if (!Blank(post.ValidationContentHash) && post.ValidationContentHash!.Trim().Length > 128)
+            return "Validation content hash is at most 128 characters.";
         return null;
     }
 
@@ -306,11 +338,18 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         public bool? YouTubeAlteredContent { get; init; }
         public string? LinkUrl { get; init; }
         public string? FailureKind { get; init; }
+        public string? FirstCommentText { get; init; }
+        public string? FirstCommentPlatformId { get; init; }
+        public string? FirstCommentStatus { get; init; }
+        public string? UtmParamsJson { get; init; }
+        public string? ValidationContentHash { get; init; }
+        public string? MediaPreflightJson { get; init; }
 
         public Post ToModel() => new(
             Id, WorkspaceId, DraftId, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags), Status,
             Utc(ScheduledFor), Utc(PublishedAt), ErrorMessage, Utc(CreatedAt), Utc(UpdatedAt), AccountId, PlatformMediaId, Utc(PreparedAt),
-            PlatformPostId, ClaimId, Utc(ClaimedUntil), YouTubePrivacy, YouTubeMadeForKids, YouTubeAlteredContent, LinkUrl, FailureKind);
+            PlatformPostId, ClaimId, Utc(ClaimedUntil), YouTubePrivacy, YouTubeMadeForKids, YouTubeAlteredContent, LinkUrl, FailureKind,
+            FirstCommentText, FirstCommentPlatformId, FirstCommentStatus, ParseJson(UtmParamsJson), ValidationContentHash, ParseJson(MediaPreflightJson));
     }
 
     private sealed class FailedSend

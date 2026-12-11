@@ -119,7 +119,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             var normalizedTitle = Blank(command.Title) ? null : command.Title!.Trim();
             var slidesText = JsonText(command.CarouselSlides);
             var hashtagsText = JsonText(command.Hashtags);
-            if (slidesText is not null && current.PostType != PostTypes.CarouselPdf)
+            if (slidesText is not null && !PostTypes.IsCarousel(current.PostType))
             {
                 await tx.RollbackAsync(ct);
                 return Invalid<EditedDraft>("Only a carousel has slides.");
@@ -1032,7 +1032,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         if (Blank(draft.BodyText)) return "A draft's text is required.";
         if (draft.BodyText.Contains('\0')) return "A draft's text cannot hold a NUL character.";
         if (TitleProblem(draft.Title) is { } titleProblem) return titleProblem;
-        var isCarousel = draft.PostType == PostTypes.CarouselPdf;
+        var isCarousel = PostTypes.IsCarousel(draft.PostType);
         if (isCarousel != IsJsonArray(draft.CarouselSlides))
             return isCarousel ? "A carousel's slides are a JSON array." : "Only a carousel has slides.";
         if (draft.Hashtags is { } tags && IsJson(tags))

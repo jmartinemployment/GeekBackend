@@ -32,6 +32,7 @@ public sealed class RepurposingPublishersRegistrationTests
         services.AddHttpClient<YouTubeClient>(client => client.BaseAddress = new Uri("https://www.googleapis.com/"));
         services.AddScoped<ISocialAccountStore>(_ => new AccountStore(TimeProvider.System));
         services.AddScoped<IConnectChoiceStore>(_ => new ChoiceStore(TimeProvider.System));
+        services.AddScoped<IYouTubeQuotaStore>(_ => new StubYouTubeQuotaStore());
         PublishingAccountsRegistration.AddPublishingAccounts(services, Env(Everything()));
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(PublisherTestKit.Media());
@@ -63,6 +64,7 @@ public sealed class RepurposingPublishersRegistrationTests
                 (SocialAccountPlatforms.Facebook, PostTypes.Graphic),
                 (SocialAccountPlatforms.Facebook, PostTypes.ShortVideo),
                 (SocialAccountPlatforms.GoogleBusiness, PostTypes.Graphic),
+                (SocialAccountPlatforms.Instagram, PostTypes.CarouselImages),
                 (SocialAccountPlatforms.Instagram, PostTypes.Graphic),
                 (SocialAccountPlatforms.Instagram, PostTypes.ShortVideo),
                 (SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost),
@@ -103,5 +105,14 @@ public sealed class RepurposingPublishersRegistrationTests
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<LinkedInDocumentUploader>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<VpsMediaPushClient>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<IVpsMediaClient>());
+    }
+
+    private sealed class StubYouTubeQuotaStore : IYouTubeQuotaStore
+    {
+        public Task<GeekApplication.Results.Result<YouTubeQuotaReservation>> ReserveAsync(ReserveYouTubeQuotaCommand command, CancellationToken ct = default) =>
+            Task.FromResult(GeekApplication.Results.Result<YouTubeQuotaReservation>.Success(new YouTubeQuotaReservation(true, command.QuotaDay, 1, command.UnitsRequested, 1, command.UnitsRequested)));
+
+        public Task<GeekApplication.Results.Result<YouTubeQuotaUsage>> GetUsageAsync(DateOnly quotaDay, Guid workspaceId, CancellationToken ct = default) =>
+            Task.FromResult(GeekApplication.Results.Result<YouTubeQuotaUsage>.Success(new YouTubeQuotaUsage(quotaDay, 0, 0, 0, 0)));
     }
 }

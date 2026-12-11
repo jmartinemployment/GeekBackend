@@ -305,6 +305,31 @@ public static class GccLinkedInDocumentPdfRenderer
     public static byte[] Render(GccLinkedInDocument.SavedDeck deck, CompanyProfileOptions company) =>
         Render(deck, company, Fit(deck, company));
 
+    /// <summary>
+    /// The deck as 1080x1350 (4:5) JPEG images, one per slide, for Instagram multi-image carousels.
+    /// </summary>
+    public static IReadOnlyList<byte[]> RenderJpegSlides(GccLinkedInDocument.SavedDeck deck, CompanyProfileOptions company)
+    {
+        var fits = Fit(deck, company);
+        var slides = SlidesOf(deck);
+        return Document
+            .Create(document =>
+            {
+                foreach (var slide in slides)
+                {
+                    var fit = fits[slide.Number - 1];
+                    Page(document, slide, slides.Count, new Step(fit.TitleSize, fit.TextSize), company, scaleToFit: fit.UnderLegibleSize);
+                }
+            })
+            .GenerateImages(new ImageGenerationSettings
+            {
+                ImageFormat = ImageFormat.Jpeg,
+                RasterDpi = 72,
+                ImageCompressionQuality = ImageCompressionQuality.High,
+            })
+            .ToList();
+    }
+
     /// <summary>The deck as a PDF, set as <paramref name="fits"/> says, for a caller that has already fitted it.</summary>
     public static byte[] Render(
         GccLinkedInDocument.SavedDeck deck, CompanyProfileOptions company, IReadOnlyList<SlideFit> fits)

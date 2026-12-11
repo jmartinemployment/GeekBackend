@@ -70,12 +70,16 @@ public sealed class FacebookTextPostPublisher(IServiceScopeFactory scopes) : IPo
         var session = opened.Value!;
 
         var form = new List<KeyValuePair<string, string>> { new("message", post.Post.BodyText.Trim()) };
-        if (!string.IsNullOrWhiteSpace(post.Post.LinkUrl)) form.Add(new("link", post.Post.LinkUrl.Trim()));
+        var link = UtmLinkBuilder.Build(post.Post.LinkUrl, post.Post.UtmParamsJson, post.Post.Platform, post.Post.DraftId);
+        if (!string.IsNullOrWhiteSpace(link)) form.Add(new("link", link));
         var answer = await session.Graph.PostWriteAsync($"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/feed", session.Token, form, ct)
             .ConfigureAwait(false);
         if (!answer.IsSuccess)
             await session.MarkIfAuthRefusedAsync(answer.ErrorCode, answer.Error, ct).ConfigureAwait(false);
-        return MetaPosts.Outcome(answer, "post", value => Reels.StringOf(value, "id"));
+        var outcome = MetaPosts.Outcome(answer, "post", value => Reels.StringOf(value, "id"));
+        return outcome.Published && outcome.PlatformPostId is { } postId
+            ? await FirstCommentChainer.ChainFacebookAsync(scope.ServiceProvider, session, post.Post, postId, ct).ConfigureAwait(false)
+            : outcome;
     }
 }
 
@@ -107,9 +111,10 @@ public sealed class FacebookGraphicPublisher(IServiceScopeFactory scopes, Repurp
         if (!opened.IsSuccess) return PublishFailures.NotSent(opened.Error!);
         var session = opened.Value!;
 
-        var caption = string.IsNullOrWhiteSpace(post.Post.LinkUrl)
+        var link = UtmLinkBuilder.Build(post.Post.LinkUrl, post.Post.UtmParamsJson, post.Post.Platform, post.Post.DraftId);
+        var caption = string.IsNullOrWhiteSpace(link)
             ? post.Post.BodyText.Trim()
-            : $"{post.Post.BodyText.Trim()}\n\n{post.Post.LinkUrl.Trim()}";
+            : $"{post.Post.BodyText.Trim()}\n\n{link}";
         var answer = await session.Graph.PostWriteAsync($"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/photos", session.Token,
         [
             new KeyValuePair<string, string>("url", address.Value!.AbsoluteUri),
@@ -117,7 +122,10 @@ public sealed class FacebookGraphicPublisher(IServiceScopeFactory scopes, Repurp
         ], ct).ConfigureAwait(false);
         if (!answer.IsSuccess)
             await session.MarkIfAuthRefusedAsync(answer.ErrorCode, answer.Error, ct).ConfigureAwait(false);
-        return MetaPosts.Outcome(answer, "graphic", value => Reels.StringOf(value, "post_id"));
+        var outcome = MetaPosts.Outcome(answer, "graphic", value => Reels.StringOf(value, "post_id"));
+        return outcome.Published && outcome.PlatformPostId is { } postId
+            ? await FirstCommentChainer.ChainFacebookAsync(scope.ServiceProvider, session, post.Post, postId, ct).ConfigureAwait(false)
+            : outcome;
     }
 }
 
@@ -230,5 +238,33 @@ internal static class InstagramAllowance
         return used >= total
             ? $"This Instagram account has published {used.ToString(CultureInfo.InvariantCulture)} of the {total.ToString(CultureInfo.InvariantCulture)} posts Instagram allows in 24 hours."
             : null;
+    }
+
+    public static async Task<(bool QuotaExceeded, string? Error)> CheckDetailedAsync(Reels.Session session, string accountPath, CancellationToken ct)
+    {
+        var limit = await session.Graph.GetAsync($"{accountPath}/content_publishing_limit", session.Token,
+            [new KeyValuePair<string, string>("fields", "quota_usage,config")], ct).ConfigureAwait(false);
+        if (!limit.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(limit.ErrorCode, limit.Error, ct).ConfigureAwait(false);
+            return (false, $"Instagram did not say how many posts the account may still publish. {limit.Error}");
+        }
+
+        if (!limit.Value.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
+            return (false, "Instagram answered the publishing limit without a data list.");
+
+        var entry = data[0];
+        if (!(entry.ValueKind == JsonValueKind.Object
+              && entry.TryGetProperty("quota_usage", out var usageValue) && usageValue.ValueKind == JsonValueKind.Number && usageValue.TryGetInt64(out var used)
+              && entry.TryGetProperty("config", out var config) && config.ValueKind == JsonValueKind.Object
+              && config.TryGetProperty("quota_total", out var totalValue) && totalValue.ValueKind == JsonValueKind.Number && totalValue.TryGetInt64(out var total)))
+            return (false, "Instagram answered the publishing limit without its usage and total.");
+
+        if (used >= total)
+        {
+            return (true, $"{PublishingFailureCodes.QuotaExceeded}: This Instagram account has published {used.ToString(CultureInfo.InvariantCulture)} of the {total.ToString(CultureInfo.InvariantCulture)} posts Instagram allows in 24 hours.");
+        }
+
+        return (false, null);
     }
 }

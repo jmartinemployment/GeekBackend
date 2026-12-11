@@ -37,7 +37,13 @@ public sealed record Post(
     bool? YouTubeMadeForKids = null,
     bool? YouTubeAlteredContent = null,
     string? LinkUrl = null,
-    string? FailureKind = null);
+    string? FailureKind = null,
+    string? FirstCommentText = null,
+    string? FirstCommentPlatformId = null,
+    string? FirstCommentStatus = null,
+    JsonElement? UtmParamsJson = null,
+    string? ValidationContentHash = null,
+    JsonElement? MediaPreflightJson = null);
 
 /// <summary>
 /// A new scheduled post, as Publishing writes it: the draft's content (its link with it) copied as it stood when it was read, the account
@@ -60,7 +66,11 @@ public sealed record NewPostCommand(
     DateTimeOffset ScheduledFor,
     YouTubeSettings? YouTube = null,
     string? LinkUrl = null,
-    bool DrawnForAccount = false);
+    bool DrawnForAccount = false,
+    string? FirstCommentText = null,
+    JsonElement? UtmParamsJson = null,
+    string? ValidationContentHash = null,
+    JsonElement? MediaPreflightJson = null);
 
 /// <summary>
 /// A YouTube Short's three answers, which are the person's own declarations and never defaulted: who can see it
@@ -105,7 +115,14 @@ public sealed record PreparePostCommand(DateTimeOffset ScheduledFor, string Plat
 /// <see cref="PostFailureKinds"/> kind (<see cref="PostFailureKinds.Other"/> when none is given); or <c>not_sent</c>, a demo post, with
 /// neither. Only the sender holding the post writes it.
 /// </summary>
-public sealed record FinishPostCommand(string ClaimId, string Status, string? PlatformPostId, string? Error, string? FailureKind = null);
+public sealed record FinishPostCommand(
+    string ClaimId,
+    string Status,
+    string? PlatformPostId,
+    string? Error,
+    string? FailureKind = null,
+    string? FirstCommentPlatformId = null,
+    string? FirstCommentStatus = null);
 
 /// <summary>Posts whose sender's hold lapsed are failed with <see cref="Error"/>: they may have been sent, and are never sent again.</summary>
 public sealed record FailStalePostsCommand(string Error);
@@ -205,3 +222,37 @@ public sealed record HeldConnectChoice(Guid Id, Guid WorkspaceId, string Platfor
 
 /// <summary>A sign-in's sealed offer to hold until <see cref="ExpiresAt"/>, at most an hour away.</summary>
 public sealed record HoldConnectChoiceCommand(string Platform, string SealedOffers, DateTimeOffset ExpiresAt);
+
+// ----- Shared YouTube daily quota ledger -----
+
+/// <summary>
+/// Atomic request to reserve YouTube upload and API unit quota on the Pacific Time <see cref="QuotaDay"/>
+/// against project-wide and per-workspace daily caps.
+/// </summary>
+public sealed record ReserveYouTubeQuotaCommand(
+    DateOnly QuotaDay,
+    Guid WorkspaceId,
+    int UploadsRequested,
+    int UnitsRequested,
+    int ProjectMaxUploads,
+    int ProjectMaxUnits,
+    int WorkspaceMaxUploads,
+    int WorkspaceMaxUnits);
+
+/// <summary>Result of a quota reservation attempt against <c>geek_publishing.youtube_quota_ledger</c>.</summary>
+public sealed record YouTubeQuotaReservation(
+    bool Reserved,
+    DateOnly QuotaDay,
+    int ProjectUploadsUsed,
+    int ProjectUnitsUsed,
+    int WorkspaceUploadsUsed,
+    int WorkspaceUnitsUsed,
+    string? Reason = null);
+
+/// <summary>Daily YouTube quota usage snapshot across the shared project and one workspace.</summary>
+public sealed record YouTubeQuotaUsage(
+    DateOnly QuotaDay,
+    int ProjectUploadsUsed,
+    int ProjectUnitsUsed,
+    int WorkspaceUploadsUsed,
+    int WorkspaceUnitsUsed);

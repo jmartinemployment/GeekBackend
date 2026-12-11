@@ -177,9 +177,13 @@ public sealed class LinkedInPostPublisher(IServiceScopeFactory scopes) : IPostPu
         var author = LinkedInPosting.AuthorOf(usable.Value!.Account);
         if (!author.IsSuccess) return PublishFailures.NotSent(author.Error!);
 
-        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, tags.Value!, post.Post.LinkUrl));
-        return await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "post", ct)
+        var link = UtmLinkBuilder.Build(post.Post.LinkUrl, post.Post.UtmParamsJson, post.Post.Platform, post.Post.DraftId);
+        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, tags.Value!, link));
+        var created = await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "post", ct)
             .ConfigureAwait(false);
+        return created.Published && created.PlatformPostId is { } postUrn
+            ? await FirstCommentChainer.ChainLinkedInAsync(scope.ServiceProvider, post.Post, postUrn, author.Value!, usable.Value.AccessToken, ct).ConfigureAwait(false)
+            : created;
     }
 }
 
@@ -220,10 +224,14 @@ public sealed class LinkedInGraphicPublisher(IServiceScopeFactory scopes) : IPos
             .UploadImageAsync(author.Value!, new MediaBytes(jpeg.Value!, RunGraphics.ContentType), usable.Value.AccessToken, ct).ConfigureAwait(false);
         if (!uploaded.IsSuccess) return PublishFailures.NotSent(uploaded.Error!);
 
-        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, [], post.Post.LinkUrl), uploaded.Value!,
+        var link = UtmLinkBuilder.Build(post.Post.LinkUrl, post.Post.UtmParamsJson, post.Post.Platform, post.Post.DraftId);
+        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, [], link), uploaded.Value!,
             altText: string.IsNullOrWhiteSpace(post.Post.Title) ? null : post.Post.Title.Trim());
-        return await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "graphic", ct)
+        var created = await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "graphic", ct)
             .ConfigureAwait(false);
+        return created.Published && created.PlatformPostId is { } postUrn
+            ? await FirstCommentChainer.ChainLinkedInAsync(scope.ServiceProvider, post.Post, postUrn, author.Value!, usable.Value.AccessToken, ct).ConfigureAwait(false)
+            : created;
     }
 }
 
@@ -275,8 +283,11 @@ public sealed class LinkedInCarouselPublisher(IServiceScopeFactory scopes) : IPo
         if (!uploaded.IsSuccess) return PublishFailures.NotSent(uploaded.Error!);
 
         var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, []), uploaded.Value!, title.Title!);
-        return await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "carousel", ct)
+        var created = await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "carousel", ct)
             .ConfigureAwait(false);
+        return created.Published && created.PlatformPostId is { } postUrn
+            ? await FirstCommentChainer.ChainLinkedInAsync(scope.ServiceProvider, post.Post, postUrn, author.Value!, usable.Value.AccessToken, ct).ConfigureAwait(false)
+            : created;
     }
 
     private sealed record DocumentTitle(string? Title, PublishOutcome? Failure);

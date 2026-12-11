@@ -49,3 +49,22 @@ public sealed class PublishingMaintenanceStoreController(IPublishingMaintenanceS
     public async Task<IActionResult> Purge([FromBody] PublishingPurgeCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "A purge request") : ToAction(this, await maintenance.PurgeExpiredAsync(command, ct));
 }
+
+/// <summary>repo/publishing/youtube-quota: shared daily YouTube API quota ledger.</summary>
+[ApiController]
+[Route("repo/publishing/youtube-quota")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class YouTubeQuotaStoreController(IYouTubeQuotaStore quota) : ControllerBase
+{
+    [HttpPost("reserve")]
+    public async Task<IActionResult> Reserve([FromBody] ReserveYouTubeQuotaCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A quota reservation") : ToAction(this, await quota.ReserveAsync(command, ct));
+
+    [HttpGet("{quotaDay}/{workspaceId:guid}")]
+    public async Task<IActionResult> GetUsage(string quotaDay, Guid workspaceId, CancellationToken ct)
+    {
+        if (!DateOnly.TryParseExact(quotaDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day))
+            return BadRequest(new { error = "quotaDay must be formatted yyyy-MM-dd." });
+        return ToAction(this, await quota.GetUsageAsync(day, workspaceId, ct));
+    }
+}

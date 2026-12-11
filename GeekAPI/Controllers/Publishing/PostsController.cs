@@ -45,7 +45,15 @@ public sealed class PostsController(
 
     /// <param name="DraftId">The draft to copy into the post.</param>
     /// <param name="YouTube">Required for a YouTube Short, refused for any other post.</param>
-    public sealed record SchedulePostRequest(Guid? DraftId, Guid? AccountId, DateTimeOffset? ScheduledFor, YouTubeSettingsRequest? YouTube = null);
+    /// <param name="FirstCommentText">Optional chained first comment for LinkedIn or Facebook posts.</param>
+    /// <param name="UtmParams">Optional deterministic UTM overrides for non-Instagram posts with a link URL.</param>
+    public sealed record SchedulePostRequest(
+        Guid? DraftId,
+        Guid? AccountId,
+        DateTimeOffset? ScheduledFor,
+        YouTubeSettingsRequest? YouTube = null,
+        string? FirstCommentText = null,
+        UtmParams? UtmParams = null);
 
     /// <summary>The workspace's posts, latest time first; only those in <paramref name="status"/> when it is given.</summary>
     [HttpGet]
@@ -100,7 +108,10 @@ public sealed class PostsController(
                 StoreFailureCodes.InvalidRequest);
         }
 
-        return Answer(this, await draftPosts.ScheduleAsync(workspace.Id, draft, accountId, scheduledFor, youTube, ct));
+        var scheduled = request.FirstCommentText is null && request.UtmParams is null
+            ? await draftPosts.ScheduleAsync(workspace.Id, draft, accountId, scheduledFor, youTube, ct)
+            : await draftPosts.ScheduleAsync(workspace.Id, draft, accountId, scheduledFor, youTube, ct, request.FirstCommentText, request.UtmParams);
+        return Answer(this, scheduled);
     }
 
     /// <summary>

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Social.YouTube;
+using GeekApplication.Interfaces.Publishing;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
@@ -79,6 +80,33 @@ public sealed partial class YouTubeShortPublisher(IServiceScopeFactory scopes) :
             return PublishFailures.NotSent($"The Short's file on the media server is not a video YouTube can take ({clip.ContentType}, {clip.Bytes} bytes).");
         if (clip.Bytes > LargestShortBytes)
             return PublishFailures.NotSent($"The Short's clip is {clip.Bytes} bytes, more than the {LargestShortBytes} bytes GeekAPI sends as a Short.");
+
+        // Shared daily YouTube API quota ledger check (Pacific Time day boundary) before opening resumable upload.
+        var quotaGuard = services.GetService<YouTubeQuotaGuard>();
+        if (quotaGuard is not null)
+        {
+            var reserved = await quotaGuard.ReserveUploadAsync(post.WorkspaceId, ct).ConfigureAwait(false);
+            if (!reserved.IsSuccess)
+            {
+                var stepFailures = services.GetService<IPublishingStepFailureStore>();
+                if (stepFailures is not null)
+                {
+                    try
+                    {
+                        await stepFailures.RecordAsync(new RecordPublishingStepFailureCommand(
+                            post.WorkspaceId,
+                            "youtube_quota_guard",
+                            PublishingFailureCodes.PlatformDailyQuotaReached,
+                            DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // Never mask quota refusal with telemetry errors.
+                    }
+                }
+                return PublishFailures.Rejected(reserved.Error!);
+            }
+        }
 
         var privacy = post.YouTubePrivacy!;
         var json = JsonSerializer.Serialize(new

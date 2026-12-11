@@ -1,3 +1,4 @@
+using GeekAPI.Services.ContentCreator.Guardrail;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Scheduling;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
@@ -14,9 +15,16 @@ namespace GeekAPI.Services.Publishing.Sending;
 /// What a publisher answers for one post: published with the network's id for it, or failed with why, in words and as a
 /// <see cref="PostFailureKinds"/> kind (<see cref="PostFailureKinds.Other"/> when it names none).
 /// </summary>
-public sealed record PublishOutcome(bool Published, string? PlatformPostId, string? Error, string? FailureKind = null)
+public sealed record PublishOutcome(
+    bool Published,
+    string? PlatformPostId,
+    string? Error,
+    string? FailureKind = null,
+    string? FirstCommentPlatformId = null,
+    string? FirstCommentStatus = null)
 {
-    public static PublishOutcome Done(string? platformPostId) => new(true, platformPostId, null);
+    public static PublishOutcome Done(string? platformPostId, string? firstCommentPlatformId = null, string? firstCommentStatus = null) =>
+        new(true, platformPostId, null, null, firstCommentPlatformId, firstCommentStatus);
 
     public static PublishOutcome Failed(string error, string? failureKind = null) => new(false, null, error, failureKind);
 }
@@ -272,6 +280,8 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
         ILogger logger) : IClaimedItem
     {
         private bool _notSent;
+        private string? _firstCommentPlatformId;
+        private string? _firstCommentStatus;
 
         /// <summary>The post as its finish wrote it; null until the finish is written.</summary>
         public Post? Finished { get; private set; }
@@ -294,9 +304,15 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             if (publisher is null)
                 return ScheduledOutcome.Failed($"GeekAPI has no way to send a {post.PostType} through a {claimed.Account.Platform} account.");
 
+            // Pre-publish content hash & UnifiedCopyGuardrail verification gate (fail-closed before external dispatch).
+            if (await VerifyBeforePublishAsync(post, ct).ConfigureAwait(false) is { } blocked)
+                return blocked;
+
             try
             {
                 var sent = await publisher.PublishAsync(claimed, ct).ConfigureAwait(false);
+                _firstCommentPlatformId = sent.FirstCommentPlatformId;
+                _firstCommentStatus = sent.FirstCommentStatus;
                 return sent.Published ? ScheduledOutcome.Succeeded(sent.PlatformPostId) : ScheduledOutcome.Failed(sent.Error!, sent.FailureKind);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -310,6 +326,97 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             }
         }
 
+        private async Task<ScheduledOutcome?> VerifyBeforePublishAsync(Post post, CancellationToken ct)
+        {
+            var stepFailures = scope.ServiceProvider.GetService<IPublishingStepFailureStore>();
+
+            if (!string.IsNullOrWhiteSpace(post.ValidationContentHash))
+            {
+                var expectedHash = UnifiedCopyGuardrail.ComputeContentHash(post.Platform, "bodyText", post.BodyText);
+                if (!string.Equals(expectedHash, post.ValidationContentHash.Trim(), StringComparison.Ordinal))
+                {
+                    const string reason = "Pre-publish hash verification failed: post content does not match the approved validation hash. Nothing was sent.";
+                    await RecordStepFailureAsync(stepFailures, post, "pre_publish_hash_gate", PublishingFailureCodes.ContentHashMismatch, reason, ct).ConfigureAwait(false);
+                    return ScheduledOutcome.Failed(reason, PostFailureKinds.Rejected);
+                }
+            }
+
+            var policy = WorkspaceBrandPolicy.Empty;
+            var brandStore = scope.ServiceProvider.GetService<IBrandBrainStore>();
+            if (brandStore is not null)
+            {
+                var profile = await brandStore.GetBaseProfileAsync(post.WorkspaceId, ct).ConfigureAwait(false);
+                if (!profile.IsSuccess && profile.ErrorCode != StoreFailureCodes.NotFound)
+                {
+                    var reason = $"Pre-publish Brand Brain check failed closed because Brand Brain could not be read: {profile.Error}";
+                    await RecordStepFailureAsync(stepFailures, post, "pre_publish_guardrail_gate", PublishingFailureCodes.CopyGuardrailBlocked, reason, ct).ConfigureAwait(false);
+                    return ScheduledOutcome.Failed(reason, PostFailureKinds.Rejected);
+                }
+
+                var rules = await brandStore.ListPolicyRulesAsync(post.WorkspaceId, profile.IsSuccess ? profile.Value!.Id : null, activeOnly: true, ct).ConfigureAwait(false);
+                if (!rules.IsSuccess)
+                {
+                    var reason = $"Pre-publish Brand Brain check failed closed because policy rules could not be read: {rules.Error}";
+                    await RecordStepFailureAsync(stepFailures, post, "pre_publish_guardrail_gate", PublishingFailureCodes.CopyGuardrailBlocked, reason, ct).ConfigureAwait(false);
+                    return ScheduledOutcome.Failed(reason, PostFailureKinds.Rejected);
+                }
+
+                policy = WorkspaceBrandPolicy.FromBrandBrain(profile.IsSuccess ? profile.Value : null, rules.Value);
+            }
+
+            var violations = new List<CopyViolation>();
+            var bodyReport = UnifiedCopyGuardrail.Evaluate(
+                new CopyGuardrailInput(post.Platform, "bodyText", post.BodyText, EnforcePiiChecks: true),
+                policy);
+            violations.AddRange(bodyReport.Violations);
+
+            if (!string.IsNullOrWhiteSpace(post.Title))
+            {
+                var titleField = string.Equals(post.Platform, PostPlatforms.YouTube, StringComparison.OrdinalIgnoreCase)
+                    ? "youtubeTitle"
+                    : "title";
+                var titleReport = UnifiedCopyGuardrail.Evaluate(
+                    new CopyGuardrailInput(post.Platform, titleField, post.Title, EnforcePiiChecks: true),
+                    policy);
+                violations.AddRange(titleReport.Violations);
+            }
+
+            var blockers = violations
+                .Where(v => string.Equals(v.Severity, BrandPolicySeverities.Blocker, StringComparison.Ordinal))
+                .ToList();
+            if (blockers.Count > 0)
+            {
+                var reason = $"Pre-publish copy guardrail blocked send: {string.Join(" ", blockers.Select(v => v.Message))}";
+                await RecordStepFailureAsync(stepFailures, post, "pre_publish_guardrail_gate", PublishingFailureCodes.CopyGuardrailBlocked, reason, ct).ConfigureAwait(false);
+                return ScheduledOutcome.Failed(reason, PostFailureKinds.Rejected);
+            }
+
+            return null;
+        }
+
+        private async Task RecordStepFailureAsync(
+            IPublishingStepFailureStore? stepFailures,
+            Post post,
+            string stepName,
+            string errorCode,
+            string errorMessage,
+            CancellationToken ct)
+        {
+            if (stepFailures is null) return;
+            try
+            {
+                await stepFailures.RecordAsync(new RecordPublishingStepFailureCommand(
+                    post.WorkspaceId,
+                    stepName,
+                    errorCode,
+                    DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Could not record step failure {StepName} for post {PostId}.", stepName, post.Id);
+            }
+        }
+
         public async Task FinishAsync(ScheduledOutcome outcome, CancellationToken ct)
         {
             var post = claimed.Post;
@@ -317,7 +424,9 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             var status = notSent ? PostStatuses.NotSent : outcome.Done ? PostStatuses.Published : PostStatuses.Failed;
             var finished = await store.FinishAsync(post.Id, new FinishPostCommand(
                 claimId, status, outcome.Done && !notSent ? outcome.Result : null, outcome.Done ? null : outcome.Error,
-                outcome.Done ? null : KindOf(outcome)), ct).ConfigureAwait(false);
+                outcome.Done ? null : KindOf(outcome),
+                outcome.Done && !notSent ? _firstCommentPlatformId : null,
+                outcome.Done && !notSent ? _firstCommentStatus : null), ct).ConfigureAwait(false);
             if (!finished.IsSuccess)
             {
                 logger.LogCritical(

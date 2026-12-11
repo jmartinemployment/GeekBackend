@@ -18,6 +18,8 @@ public static class PublishingSendingRegistration
     /// </summary>
     internal static IServiceCollection AddPublishingSenders(this IServiceCollection services)
     {
+        services.AddOptions<YouTubeQuotaOptions>();
+        services.AddScoped<YouTubeQuotaGuard>();
         services.AddHttpClient<LinkedInDocumentUploader>(client => client.Timeout = LinkedInDocumentUploader.Timeout).RemoveAllLoggers();
         services.AddSingleton<IPostPublisher, LinkedInPostPublisher>();
         services.AddSingleton<IPostPublisher, LinkedInCarouselPublisher>();
@@ -28,6 +30,7 @@ public static class PublishingSendingRegistration
         services.AddSingleton<IPostPublisher, FacebookTextPostPublisher>();
         services.AddSingleton<IPostPublisher, FacebookGraphicPublisher>();
         services.AddSingleton<IPostPublisher, InstagramGraphicPublisher>();
+        services.AddSingleton<IPostPublisher, InstagramCarouselPublisher>();
         // A daily graphic for Google Business Profile, as a local post through a connected location (9 Dec 2026).
         services.AddSingleton<IPostPublisher, GoogleBusinessGraphicPublisher>();
         services.AddSingleton<PostPublishers>();

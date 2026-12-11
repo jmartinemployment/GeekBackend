@@ -11,7 +11,7 @@ namespace GeekAPI.HttpClients;
 public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishingStores> logger)
     : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore,
       IDataProtectionKeyStore, IPublishingStepFailureStore, IPublishingMaintenanceStore,
-      IDraftApprovalStore, IClientReviewLinkStore
+      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore
 {
     // ----- Posts -----
 
@@ -104,6 +104,14 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
 
     Task<Result<PublishingPurgeResult>> IPublishingMaintenanceStore.PurgeExpiredAsync(PublishingPurgeCommand command, CancellationToken ct) =>
         SendAsync<PublishingPurgeResult>(null, HttpMethod.Post, "repo/publishing/maintenance/purge", command, ct);
+
+    // ----- Shared YouTube daily quota ledger -----
+
+    Task<Result<YouTubeQuotaReservation>> IYouTubeQuotaStore.ReserveAsync(ReserveYouTubeQuotaCommand command, CancellationToken ct) =>
+        SendAsync<YouTubeQuotaReservation>(null, HttpMethod.Post, "repo/publishing/youtube-quota/reserve", command, ct);
+
+    Task<Result<YouTubeQuotaUsage>> IYouTubeQuotaStore.GetUsageAsync(DateOnly quotaDay, Guid workspaceId, CancellationToken ct) =>
+        SendAsync<YouTubeQuotaUsage>(null, HttpMethod.Get, $"repo/publishing/youtube-quota/{quotaDay:yyyy-MM-dd}/{workspaceId}", null, ct);
 
     // ----- Approvals, comments and external review links -----
 

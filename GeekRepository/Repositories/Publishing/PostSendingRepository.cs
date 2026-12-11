@@ -152,6 +152,11 @@ public sealed class PostSendingRepository(IDbConnectionFactory db) : IPostSendin
             return Invalid<Post>("A sent post is published, failed, or not sent (a demo post).");
         }
 
+        if (command.FirstCommentStatus is not null && !FirstCommentStatuses.All.Contains(command.FirstCommentStatus))
+            return Invalid<Post>($"A first comment status is one of {string.Join(", ", FirstCommentStatuses.All)}.");
+        if (command.FirstCommentPlatformId is not null && PlatformIdProblem(command.FirstCommentPlatformId, "The network's id for the first comment") is { } commentIdProblem)
+            return Invalid<Post>(commentIdProblem);
+
         await using var conn = await OpenAsync(db, ct);
         var row = await conn.QuerySingleOrDefaultAsync<PostRepository.PostRow>(new CommandDefinition($"""
             UPDATE geek_publishing.posts
@@ -160,6 +165,8 @@ public sealed class PostSendingRepository(IDbConnectionFactory db) : IPostSendin
                    platform_post_id = @PlatformPostId,
                    error_message = @Error,
                    failure_kind = @FailureKind,
+                   first_comment_platform_id = COALESCE(@FirstCommentPlatformId, first_comment_platform_id),
+                   first_comment_status = COALESCE(@FirstCommentStatus, first_comment_status),
                    claim_id = NULL,
                    claimed_until = NULL
              WHERE id = @postId
@@ -175,6 +182,8 @@ public sealed class PostSendingRepository(IDbConnectionFactory db) : IPostSendin
                 PlatformPostId = command.PlatformPostId?.Trim(),
                 Error = Blank(command.Error) ? null : command.Error!.Trim(),
                 FailureKind = command.Status == PostStatuses.Failed ? command.FailureKind ?? PostFailureKinds.Other : null,
+                FirstCommentPlatformId = command.FirstCommentPlatformId?.Trim(),
+                command.FirstCommentStatus,
             },
             cancellationToken: ct));
         if (row is not null) return Result<Post>.Success(row.ToModel());
