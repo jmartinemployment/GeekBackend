@@ -11,7 +11,7 @@ namespace GeekAPI.HttpClients;
 public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishingStores> logger)
     : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore,
       IDataProtectionKeyStore, IPublishingStepFailureStore, IPublishingMaintenanceStore,
-      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore
+      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore, IAnalyticsStore
 {
     // ----- Posts -----
 
@@ -154,4 +154,34 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
 
     Task<Result<HeldConnectChoice>> IConnectChoiceStore.TakeAsync(Guid workspaceId, Guid choiceId, CancellationToken ct) =>
         SendAsync<HeldConnectChoice>(workspaceId, HttpMethod.Post, $"repo/publishing/connect-choices/{choiceId}/take", null, ct);
+
+    // ----- Analytics snapshots, metric sync checkpoints, and repurposing lineage -----
+
+    async Task<Result<IReadOnlyList<MetricSyncSchedule>>> IAnalyticsStore.EnqueueCheckpointsAsync(
+        Guid workspaceId, EnqueueMetricCheckpointsCommand command, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<MetricSyncSchedule>>(workspaceId, HttpMethod.Post, "repo/publishing/analytics/schedules/enqueue", command, ct).ConfigureAwait(false));
+
+    async Task<Result<IReadOnlyList<MetricSyncSchedule>>> IAnalyticsStore.ListPendingSchedulesAsync(CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<MetricSyncSchedule>>(null, HttpMethod.Get, "repo/publishing/analytics/schedules/pending", null, ct).ConfigureAwait(false));
+
+    Task<Result<int>> IAnalyticsStore.FailStaleSchedulesAsync(FailStaleMetricSyncsCommand command, CancellationToken ct) =>
+        SendAsync<int>(null, HttpMethod.Post, "repo/publishing/analytics/schedules/fail-stale", command, ct);
+
+    Task<Result<MetricSyncTarget>> IAnalyticsStore.ClaimScheduleAsync(Guid scheduleId, ClaimMetricSyncCommand command, CancellationToken ct) =>
+        SendAsync<MetricSyncTarget>(null, HttpMethod.Post, $"repo/publishing/analytics/schedules/{scheduleId}/claim", command, ct);
+
+    Task<Result<MetricSyncSchedule>> IAnalyticsStore.CompleteScheduleAsync(Guid scheduleId, CompleteMetricSyncCommand command, CancellationToken ct) =>
+        SendAsync<MetricSyncSchedule>(null, HttpMethod.Post, $"repo/publishing/analytics/schedules/{scheduleId}/complete", command, ct);
+
+    Task<Result<PostMetricSnapshot>> IAnalyticsStore.RecordSnapshotAsync(Guid workspaceId, RecordPostMetricSnapshotCommand command, CancellationToken ct) =>
+        SendAsync<PostMetricSnapshot>(workspaceId, HttpMethod.Post, "repo/publishing/analytics/snapshots", command, ct);
+
+    Task<Result<AnalyticsOverview>> IAnalyticsStore.GetOverviewAsync(Guid workspaceId, int? days, CancellationToken ct) =>
+        SendAsync<AnalyticsOverview>(workspaceId, HttpMethod.Get, days.HasValue ? $"repo/publishing/analytics/overview?days={Num(days.Value)}" : "repo/publishing/analytics/overview", null, ct);
+
+    Task<Result<FormatAnalyticsReport>> IAnalyticsStore.GetFormatsAsync(Guid workspaceId, int? days, CancellationToken ct) =>
+        SendAsync<FormatAnalyticsReport>(workspaceId, HttpMethod.Get, days.HasValue ? $"repo/publishing/analytics/formats?days={Num(days.Value)}" : "repo/publishing/analytics/formats", null, ct);
+
+    Task<Result<LineageAnalyticsReport>> IAnalyticsStore.GetLineageAsync(Guid workspaceId, int? days, CancellationToken ct) =>
+        SendAsync<LineageAnalyticsReport>(workspaceId, HttpMethod.Get, days.HasValue ? $"repo/publishing/analytics/lineage?days={Num(days.Value)}" : "repo/publishing/analytics/lineage", null, ct);
 }

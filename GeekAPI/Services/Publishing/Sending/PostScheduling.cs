@@ -1,5 +1,6 @@
 using GeekAPI.Services.ContentCreator.Guardrail;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
+using GeekAPI.Services.Publishing.Metrics;
 using GeekAPI.Services.Scheduling;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Publishing;
@@ -440,6 +441,24 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             else if (outcome.Done) logger.LogInformation("Post {PostId} was published as {PlatformPostId}.", post.Id, outcome.Result);
             else logger.LogWarning("Post {PostId} failed: {Error}", post.Id, outcome.Error);
             await notifier.PostUpdatedAsync(post.WorkspaceId, post.Id, finished.Value!.Status, ct).ConfigureAwait(false);
+
+            // Enqueue the 5 single-shot metric checkpoints (t_1h..t_30d) on Scheduler.cs for non-demo published posts (zero polling).
+            if (!notSent && outcome.Done && !string.IsNullOrWhiteSpace(finished.Value.PlatformPostId))
+            {
+                var metricScheduler = scope.ServiceProvider.GetService<IMetricSyncScheduler>();
+                if (metricScheduler is not null)
+                {
+                    try
+                    {
+                        var publishedAt = finished.Value.PublishedAt ?? DateTimeOffset.UtcNow;
+                        await metricScheduler.EnqueueForPublishedPostAsync(post.WorkspaceId, post.Id, publishedAt, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogError(ex, "Could not enqueue single-shot metric sync checkpoints for published post {PostId}.", post.Id);
+                    }
+                }
+            }
 
             // A published or not sent post no longer needs its file: the staging rule clears it once it is in the library and nothing else
             // needs it.

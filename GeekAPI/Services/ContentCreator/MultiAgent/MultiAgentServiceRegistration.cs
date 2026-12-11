@@ -1,6 +1,7 @@
 using GeekAPI.HttpClients;
 using GeekAPI.Services.Publishing;
 using GeekAPI.Services.Publishing.Accounts;
+using GeekAPI.Services.Publishing.Metrics;
 using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.ContentCreator.MultiAgent.Agents;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
@@ -60,6 +61,13 @@ public static class MultiAgentServiceRegistration
         PublishingSendingRegistration.AddPublishingSenders(services);
         services.AddSingleton<RetentionPurgeWork>();
         services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<RetentionPurgeWork>());
+        services.AddScoped<IPlatformMetricReader, LinkedInMetricReader>();
+        services.AddScoped<IPlatformMetricReader, MetaMetricReader>();
+        services.AddScoped<IPlatformMetricReader, YouTubeMetricReader>();
+        services.AddScoped<MetricSyncService>();
+        services.AddSingleton<MetricSyncWork>();
+        services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<MetricSyncWork>());
+        services.AddSingleton<IMetricSyncScheduler>(sp => sp.GetRequiredService<MetricSyncWork>());
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();

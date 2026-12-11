@@ -858,6 +858,7 @@ public class RepurposeWorkflowStarterTests
     [InlineData(typeof(GeekAPI.Controllers.Publishing.PublishingAccountsController))]
     [InlineData(typeof(GeekAPI.Controllers.Publishing.PostsController))]
     [InlineData(typeof(GeekAPI.Controllers.Publishing.PublishingReadinessController))]
+    [InlineData(typeof(GeekAPI.Controllers.Publishing.PublishingAnalyticsController))]
     public void Publishings_routes_and_hub_need_the_geek_social_v2_scope(Type type)
     {
         var policy = Assert.Single(type.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true).Cast<AuthorizeAttribute>()).Policy;

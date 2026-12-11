@@ -11,6 +11,12 @@ public interface IPublishingNotifier
 
     /// <summary>A post was deleted.</summary>
     Task PostRemovedAsync(Guid workspaceId, Guid postId, CancellationToken ct);
+
+    /// <summary>A post's normalized metric snapshot was recorded.</summary>
+    Task MetricsUpdatedAsync(Guid workspaceId, Guid postId, string checkpoint, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>A connected social account's status changed (for example, marked <c>needs_reconnect</c>).</summary>
+    Task AccountUpdatedAsync(Guid workspaceId, Guid accountId, string status, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>
@@ -22,12 +28,20 @@ public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<P
 {
     public const string PostUpdated = "PostUpdated";
     public const string PostRemoved = "PostRemoved";
+    public const string MetricsUpdated = "MetricsUpdated";
+    public const string AccountUpdated = "AccountUpdated";
 
     public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct) =>
         SendAsync(workspaceId, PostUpdated, new { postId, status }, ct);
 
     public Task PostRemovedAsync(Guid workspaceId, Guid postId, CancellationToken ct) =>
         SendAsync(workspaceId, PostRemoved, new { postId }, ct);
+
+    public Task MetricsUpdatedAsync(Guid workspaceId, Guid postId, string checkpoint, CancellationToken ct) =>
+        SendAsync(workspaceId, MetricsUpdated, new { postId, checkpoint }, ct);
+
+    public Task AccountUpdatedAsync(Guid workspaceId, Guid accountId, string status, CancellationToken ct) =>
+        SendAsync(workspaceId, AccountUpdated, new { accountId, status }, ct);
 
     private async Task SendAsync(Guid workspaceId, string method, object message, CancellationToken ct)
     {

@@ -80,6 +80,44 @@ public sealed class YouTubeQuotaGuard(
         return reserved;
     }
 
+    /// <summary>
+    /// Atomically reserves API read units (default 1 unit for <c>videos.list?part=statistics</c>) against
+    /// the shared Pacific Time daily quota ledger without consuming upload slots. Fails closed with
+    /// <see cref="PublishingFailureCodes.PlatformDailyQuotaReached"/> when exhausted.
+    /// </summary>
+    public async Task<Result<YouTubeQuotaReservation>> ReserveMetricReadAsync(Guid workspaceId, int units = 1, CancellationToken ct = default)
+    {
+        var cfg = options.Value;
+        var day = QuotaDayFor((clock ?? TimeProvider.System).GetUtcNow());
+
+        var command = new ReserveYouTubeQuotaCommand(
+            QuotaDay: day,
+            WorkspaceId: workspaceId,
+            UploadsRequested: 0,
+            UnitsRequested: Math.Max(1, units),
+            ProjectMaxUploads: Math.Max(1, cfg.ProjectMaxUploadsPerDay),
+            ProjectMaxUnits: Math.Max(1, cfg.ProjectMaxUnitsPerDay),
+            WorkspaceMaxUploads: Math.Max(1, Math.Min(cfg.WorkspaceMaxUploadsPerDay, cfg.ProjectMaxUploadsPerDay)),
+            WorkspaceMaxUnits: Math.Max(1, Math.Min(cfg.WorkspaceMaxUnitsPerDay, cfg.ProjectMaxUnitsPerDay)));
+
+        var reserved = await store.ReserveAsync(command, ct).ConfigureAwait(false);
+        if (!reserved.IsSuccess)
+        {
+            return Result<YouTubeQuotaReservation>.Failure(
+                $"YouTube daily quota ledger could not be checked, so metric read was refused (fail-closed): {reserved.Error}",
+                PublishingFailureCodes.PlatformDailyQuotaReached);
+        }
+
+        if (!reserved.Value!.Reserved)
+        {
+            return Result<YouTubeQuotaReservation>.Failure(
+                $"{PublishingFailureCodes.PlatformDailyQuotaReached}: {reserved.Value.Reason ?? "Shared YouTube daily quota has been reached."}",
+                PublishingFailureCodes.PlatformDailyQuotaReached);
+        }
+
+        return reserved;
+    }
+
     private static TimeZoneInfo ResolvePacificTimeZone()
     {
         try
