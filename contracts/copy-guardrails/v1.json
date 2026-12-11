@@ -1,0 +1,181 @@
+{
+  "version": 1,
+  "schemaVersion": "copy-guardrail.v1",
+  "description": "Shared deterministic copy guardrail contract pinned across GeekBackend (UnifiedCopyGuardrail / DailyPostCopyRules) and geek-social-v2 (lib/draft-edit.ts).",
+  "bannedDashCodePoints": [
+    8208,
+    8209,
+    8210,
+    8211,
+    8212,
+    8213,
+    11834,
+    11835,
+    65112,
+    65123,
+    65293,
+    8722
+  ],
+  "captionLimits": {
+    "instagram": 2200,
+    "google_business": 1500,
+    "linkedin": 3000,
+    "facebook": 3000
+  },
+  "fieldLimits": {
+    "headline": {
+      "characters": 60,
+      "words": 8
+    },
+    "callout": {
+      "characters": 28,
+      "words": 4
+    }
+  },
+  "operatorBrand": "Geek @ Your Spot",
+  "cases": [
+    {
+      "id": "clean-facebook-caption",
+      "field": "bodyText",
+      "platform": "facebook",
+      "text": "Most small businesses lose leads after five. Geek @ Your Spot answers them.",
+      "expectedCodes": []
+    },
+    {
+      "id": "compound-hyphen-allowed",
+      "field": "headline",
+      "platform": "linkedin",
+      "text": "Follow-up done right",
+      "expectedCodes": []
+    },
+    {
+      "id": "empty-caption-allowed",
+      "field": "bodyText",
+      "platform": "facebook",
+      "text": "",
+      "expectedCodes": []
+    },
+    {
+      "id": "em-dash-refused",
+      "field": "bodyText",
+      "platform": "facebook",
+      "text": "Leads \u2014 gone. Geek @ Your Spot.",
+      "expectedCodes": [
+        "DASH_CHARACTER"
+      ]
+    },
+    {
+      "id": "en-dash-refused",
+      "field": "headline",
+      "platform": "linkedin",
+      "text": "Nine \u2013 five",
+      "expectedCodes": [
+        "DASH_CHARACTER"
+      ]
+    },
+    {
+      "id": "spaced-hyphen-as-dash",
+      "field": "headline",
+      "platform": "facebook",
+      "text": "Payroll - done",
+      "expectedCodes": [
+        "HYPHEN_AS_DASH"
+      ]
+    },
+    {
+      "id": "double-hyphen-as-dash",
+      "field": "headline",
+      "platform": "linkedin",
+      "text": "Payroll--done",
+      "expectedCodes": [
+        "HYPHEN_AS_DASH"
+      ]
+    },
+    {
+      "id": "operator-smb-banned",
+      "field": "headline",
+      "platform": "facebook",
+      "text": "Built for SMBs",
+      "expectedCodes": [
+        "BANNED_REGEX"
+      ]
+    },
+    {
+      "id": "operator-brand-misspelling-and-missing-brand",
+      "field": "bodyText",
+      "platform": "facebook",
+      "text": "Ask Geek at Your Spot. Visit geekatyourspot.com today.",
+      "expectedCodes": [
+        "CANONICAL_SPELLING",
+        "MISSING_BRAND_NAME"
+      ]
+    },
+    {
+      "id": "operator-brand-lowercase-misspelling",
+      "field": "callout",
+      "platform": "linkedin",
+      "text": "geek @ your spot",
+      "expectedCodes": [
+        "CANONICAL_SPELLING"
+      ]
+    },
+    {
+      "id": "callout-word-limit",
+      "field": "callout",
+      "platform": "facebook",
+      "text": "GET YOUR WEEKENDS BACK NOW",
+      "expectedCodes": [
+        "FIELD_WORD_LIMIT"
+      ]
+    },
+    {
+      "id": "callout-char-limit",
+      "field": "callout",
+      "platform": "facebook",
+      "text": "PAYROLLTAXESDONERIGHTEVERYTIME",
+      "expectedCodes": [
+        "PLATFORM_CHAR_LIMIT"
+      ]
+    },
+    {
+      "id": "headline-word-limit",
+      "field": "headline",
+      "platform": "instagram",
+      "text": "One two three four five six seven eight nine",
+      "expectedCodes": [
+        "FIELD_WORD_LIMIT"
+      ]
+    },
+    {
+      "id": "headline-char-limit",
+      "field": "headline",
+      "platform": "instagram",
+      "text": "Superlongunbrokenheadlinewordthatclearlyexceedssixtycharactersnow",
+      "expectedCodes": [
+        "PLATFORM_CHAR_LIMIT"
+      ]
+    },
+    {
+      "id": "instagram-caption-limit-exceeded",
+      "field": "bodyText",
+      "platform": "instagram",
+      "text": "Geek @ Your Spot ",
+      "repeatChar": "a",
+      "repeatCount": 2200,
+      "expectedCodes": [
+        "PLATFORM_CHAR_LIMIT"
+      ]
+    },
+    {
+      "id": "google-business-caption-limit-exceeded",
+      "field": "bodyText",
+      "platform": "google_business",
+      "text": "Geek @ Your Spot ",
+      "repeatChar": "a",
+      "repeatCount": 1500,
+      "expectedCodes": [
+        "PLATFORM_CHAR_LIMIT"
+      ]
+    }
+  ]
+}

@@ -9,8 +9,8 @@ namespace GeekAPI.HttpClients;
 /// Media Library's location and the record of each staged file.
 /// </summary>
 public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceStores> logger)
-    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IAccountRuleStore, IMediaReferenceStore, IMediaLibraryStore,
-      IStagedMediaStore
+    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IBrandBrainStore, IAccountRuleStore, IMediaReferenceStore,
+      IMediaLibraryStore, IStagedMediaStore
 {
     public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
         SendAsync<Workspace>(null, HttpMethod.Get, $"repo/workspaces/by-owner/{ownerUserId}", null, ct);
@@ -38,6 +38,51 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
 
     public Task<Result<WorkspaceLogo>> ChooseLogoAsync(Guid workspaceId, string colour, ChooseWorkspaceLogoCommand command, CancellationToken ct = default) =>
         SendAsync<WorkspaceLogo>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/logos/{Uri.EscapeDataString(colour)}", command, ct);
+
+    // ----- Brand Brain -----
+
+    public async Task<Result<IReadOnlyList<BrandProfile>>> ListProfilesAsync(Guid workspaceId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<BrandProfile>>(null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/brand/profiles", null, ct).ConfigureAwait(false));
+
+    public Task<Result<BrandProfile>> GetBaseProfileAsync(Guid workspaceId, CancellationToken ct = default) =>
+        SendAsync<BrandProfile>(null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/brand/profile", null, ct);
+
+    public Task<Result<BrandProfile>> UpsertBaseProfileAsync(Guid workspaceId, UpsertBrandProfileCommand command, CancellationToken ct = default) =>
+        SendAsync<BrandProfile>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/brand/profile", command, ct);
+
+    public async Task<Result<IReadOnlyList<BrandPolicyRule>>> ListPolicyRulesAsync(
+        Guid workspaceId, Guid? brandProfileId = null, bool activeOnly = true, CancellationToken ct = default)
+    {
+        var query = $"?activeOnly={(activeOnly ? "true" : "false")}"
+            + (brandProfileId is { } profileId ? $"&brandProfileId={profileId}" : "");
+        return AsReadOnly(await SendAsync<List<BrandPolicyRule>>(
+            null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/brand/rules{query}", null, ct).ConfigureAwait(false));
+    }
+
+    public Task<Result<BrandPolicyRule>> CreatePolicyRuleAsync(
+        Guid workspaceId, CreateBrandPolicyRuleCommand command, CancellationToken ct = default) =>
+        SendAsync<BrandPolicyRule>(null, HttpMethod.Post, $"repo/workspaces/{workspaceId}/brand/rules", command, ct);
+
+    public Task<Result<bool>> DeletePolicyRuleAsync(Guid workspaceId, Guid ruleId, CancellationToken ct = default) =>
+        SendAsync<bool>(null, HttpMethod.Delete, $"repo/workspaces/{workspaceId}/brand/rules/{ruleId}", null, ct);
+
+    public async Task<Result<IReadOnlyList<BrandFact>>> ListFactsAsync(
+        Guid workspaceId, Guid? brandProfileId = null, string? status = null, CancellationToken ct = default)
+    {
+        var parameters = new List<string>();
+        if (brandProfileId is { } profileId) parameters.Add($"brandProfileId={profileId}");
+        if (!string.IsNullOrWhiteSpace(status)) parameters.Add($"status={Uri.EscapeDataString(status)}");
+        var query = parameters.Count > 0 ? "?" + string.Join("&", parameters) : "";
+        return AsReadOnly(await SendAsync<List<BrandFact>>(
+            null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/brand/facts{query}", null, ct).ConfigureAwait(false));
+    }
+
+    public Task<Result<BrandFact>> CreateFactAsync(Guid workspaceId, CreateBrandFactCommand command, CancellationToken ct = default) =>
+        SendAsync<BrandFact>(null, HttpMethod.Post, $"repo/workspaces/{workspaceId}/brand/facts", command, ct);
+
+    public Task<Result<BrandFact>> UpdateFactStatusAsync(
+        Guid workspaceId, Guid factId, UpdateBrandFactStatusCommand command, CancellationToken ct = default) =>
+        SendAsync<BrandFact>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/brand/facts/{factId}/status", command, ct);
 
     public async Task<Result<IReadOnlyList<GeekApplication.Models.Publishing.AccountRule>>> ListRulesAsync(Guid workspaceId, CancellationToken ct = default) =>
         AsReadOnly(await SendAsync<List<GeekApplication.Models.Publishing.AccountRule>>(null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/account-rules", null, ct)
