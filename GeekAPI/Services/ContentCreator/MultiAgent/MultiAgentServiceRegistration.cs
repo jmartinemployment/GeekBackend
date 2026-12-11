@@ -89,6 +89,10 @@ public static class MultiAgentServiceRegistration
         services.AddHostedService<GeekAPI.Services.Publishing.Listening.ListeningDigestWorker>();
         services.AddSingleton<GeekAPI.Services.Publishing.Listening.ListeningDigestWork>();
         services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<GeekAPI.Services.Publishing.Listening.ListeningDigestWork>());
+        services.AddScoped<GeekAPI.Services.Publishing.Strategy.PerformanceStrategistAgent>();
+        services.AddScoped<GeekAPI.Services.Publishing.Queues.SmartQueueService>();
+        services.AddSingleton<GeekAPI.Services.Publishing.Queues.EvergreenRecycleWork>();
+        services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<GeekAPI.Services.Publishing.Queues.EvergreenRecycleWork>());
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();

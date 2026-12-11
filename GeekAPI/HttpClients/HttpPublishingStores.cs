@@ -11,7 +11,8 @@ namespace GeekAPI.HttpClients;
 public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishingStores> logger)
     : HttpStoreClient(http, logger), IPostStore, IPostSendingStore, ISocialAccountStore, IConnectChoiceStore,
       IDataProtectionKeyStore, IPublishingStepFailureStore, IPublishingMaintenanceStore,
-      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore, IAnalyticsStore, IInboxStore, IInboxTriageStore, IListeningIdeasStore
+      IDraftApprovalStore, IClientReviewLinkStore, IYouTubeQuotaStore, IAnalyticsStore, IInboxStore, IInboxTriageStore,
+      IListeningIdeasStore, IStrategyReportStore, ISmartQueueStore
 {
     // ----- Posts -----
 
@@ -298,4 +299,83 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
         CancellationToken ct) =>
         AsReadOnly(await SendAsync<List<ScheduledListeningWorkspace>>(
             null, HttpMethod.Get, "repo/publishing/ideas/scheduled-workspaces", null, ct).ConfigureAwait(false));
+
+    // ----- Strategy Reports (migration 0146) -----
+
+    async Task<Result<IReadOnlyList<PublishedPostPerformanceRow>>> IStrategyReportStore.ListPublishedPerformanceAsync(
+        Guid workspaceId, int? days, CancellationToken ct)
+    {
+        var query = days is { } d ? $"?days={Num(d)}" : "";
+        return AsReadOnly(await SendAsync<List<PublishedPostPerformanceRow>>(
+            workspaceId, HttpMethod.Get, $"repo/publishing/strategy/{workspaceId}/performance{query}", null, ct).ConfigureAwait(false));
+    }
+
+    Task<Result<StrategyReport>> IStrategyReportStore.SaveAsync(
+        Guid workspaceId, SaveStrategyReportCommand command, CancellationToken ct) =>
+        SendAsync<StrategyReport>(workspaceId, HttpMethod.Post, $"repo/publishing/strategy/{workspaceId}/reports", command, ct);
+
+    Task<Result<StrategyReport>> IStrategyReportStore.GetLatestAsync(Guid workspaceId, CancellationToken ct) =>
+        SendAsync<StrategyReport>(workspaceId, HttpMethod.Get, $"repo/publishing/strategy/{workspaceId}/reports/latest", null, ct);
+
+    async Task<Result<IReadOnlyList<StrategyReport>>> IStrategyReportStore.ListAsync(
+        Guid workspaceId, int limit, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<StrategyReport>>(
+            workspaceId, HttpMethod.Get, $"repo/publishing/strategy/{workspaceId}/reports?limit={Num(limit)}", null, ct).ConfigureAwait(false));
+
+    // ----- Smart Queues & Evergreen Recycling (migration 0146) -----
+
+    async Task<Result<IReadOnlyList<SmartQueueDetail>>> ISmartQueueStore.ListAsync(Guid workspaceId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<SmartQueueDetail>>(
+            workspaceId, HttpMethod.Get, $"repo/publishing/queues/{workspaceId}", null, ct).ConfigureAwait(false));
+
+    Task<Result<SmartQueueDetail>> ISmartQueueStore.GetAsync(Guid workspaceId, Guid queueId, CancellationToken ct) =>
+        SendAsync<SmartQueueDetail>(workspaceId, HttpMethod.Get, $"repo/publishing/queues/{workspaceId}/{queueId}", null, ct);
+
+    Task<Result<SmartQueueDetail>> ISmartQueueStore.CreateAsync(
+        Guid workspaceId, CreateSmartQueueCommand command, CancellationToken ct) =>
+        SendAsync<SmartQueueDetail>(workspaceId, HttpMethod.Post, $"repo/publishing/queues/{workspaceId}", command, ct);
+
+    Task<Result<SmartQueueDetail>> ISmartQueueStore.UpdateAsync(
+        Guid workspaceId, Guid queueId, UpdateSmartQueueCommand command, CancellationToken ct) =>
+        SendAsync<SmartQueueDetail>(workspaceId, HttpMethod.Put, $"repo/publishing/queues/{workspaceId}/{queueId}", command, ct);
+
+    Task<Result<SmartQueue>> ISmartQueueStore.SetPausedAsync(
+        Guid workspaceId, Guid queueId, SetSmartQueuePausedCommand command, CancellationToken ct) =>
+        SendAsync<SmartQueue>(workspaceId, HttpMethod.Put, $"repo/publishing/queues/{workspaceId}/{queueId}/pause", command, ct);
+
+    Task<Result<bool>> ISmartQueueStore.DeleteAsync(Guid workspaceId, Guid queueId, CancellationToken ct) =>
+        SendAsync<bool>(workspaceId, HttpMethod.Delete, $"repo/publishing/queues/{workspaceId}/{queueId}", null, ct);
+
+    async Task<Result<IReadOnlyList<SmartQueueSlot>>> ISmartQueueStore.ReplaceSlotsAsync(
+        Guid workspaceId, Guid queueId, ReplaceSmartQueueSlotsCommand command, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<SmartQueueSlot>>(
+            workspaceId, HttpMethod.Put, $"repo/publishing/queues/{workspaceId}/{queueId}/slots", command, ct).ConfigureAwait(false));
+
+    Task<Result<SmartQueueItem>> ISmartQueueStore.EnqueueItemAsync(
+        Guid workspaceId, Guid queueId, EnqueueSmartQueueItemCommand command, CancellationToken ct) =>
+        SendAsync<SmartQueueItem>(workspaceId, HttpMethod.Post, $"repo/publishing/queues/{workspaceId}/{queueId}/items", command, ct);
+
+    Task<Result<bool>> ISmartQueueStore.RemoveItemAsync(Guid workspaceId, Guid queueId, Guid itemId, CancellationToken ct) =>
+        SendAsync<bool>(workspaceId, HttpMethod.Delete, $"repo/publishing/queues/{workspaceId}/{queueId}/items/{itemId}", null, ct);
+
+    Task<Result<SmartQueueItem>> ISmartQueueStore.MarkItemScheduledAsync(
+        Guid workspaceId, Guid queueId, Guid itemId, MarkSmartQueueItemScheduledCommand command, CancellationToken ct) =>
+        SendAsync<SmartQueueItem>(
+            workspaceId, HttpMethod.Post, $"repo/publishing/queues/{workspaceId}/{queueId}/items/{itemId}/scheduled", command, ct);
+
+    Task<Result<RecycledDraftResult>> ISmartQueueStore.RecycleItemToWaitingDraftAsync(
+        Guid workspaceId, RecycleSmartQueueItemCommand command, CancellationToken ct) =>
+        SendAsync<RecycledDraftResult>(workspaceId, HttpMethod.Post, $"repo/publishing/queues/{workspaceId}/recycle", command, ct);
+
+    async Task<Result<IReadOnlyList<DueEvergreenRecycle>>> ISmartQueueStore.ListPendingEvergreenRecyclesAsync(CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<DueEvergreenRecycle>>(
+            null, HttpMethod.Get, "repo/publishing/queues/evergreen/pending", null, ct).ConfigureAwait(false));
+
+    async Task<Result<IReadOnlyList<DateTimeOffset>>> ISmartQueueStore.ListOccupiedAccountTimesAsync(
+        Guid workspaceId, Guid accountId, DateTimeOffset fromUtc, CancellationToken ct)
+    {
+        var iso = Uri.EscapeDataString(fromUtc.ToUniversalTime().ToString("O"));
+        return AsReadOnly(await SendAsync<List<DateTimeOffset>>(
+            workspaceId, HttpMethod.Get, $"repo/publishing/queues/{workspaceId}/accounts/{accountId}/occupied?fromUtc={iso}", null, ct).ConfigureAwait(false));
+    }
 }

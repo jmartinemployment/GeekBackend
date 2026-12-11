@@ -56,6 +56,8 @@ public static class StoreClientsRegistration
         services.AddScoped<IInboxStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<IInboxTriageStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<IListeningIdeasStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<IStrategyReportStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<ISmartQueueStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         return services;
     }
 }

@@ -32,6 +32,12 @@ public interface IPublishingNotifier
 
     /// <summary>The workspace's Trend & Social Listening content ideas queue or digests updated.</summary>
     Task IdeasUpdatedAsync(Guid workspaceId, Guid? digestId, int ideasCount, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>A Performance Strategist report was generated for the workspace.</summary>
+    Task StrategyReportUpdatedAsync(Guid workspaceId, Guid reportId, string status, CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>A Smart Queue, its slots, its items, or an evergreen recycle updated.</summary>
+    Task SmartQueueUpdatedAsync(Guid workspaceId, Guid queueId, string action, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>
@@ -50,6 +56,8 @@ public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<P
     public const string InboxSlaBreached = "InboxSlaBreached";
     public const string InboxTriageUpdated = "InboxTriageUpdated";
     public const string IdeasUpdated = "IdeasUpdated";
+    public const string StrategyReportUpdated = "StrategyReportUpdated";
+    public const string SmartQueueUpdated = "SmartQueueUpdated";
 
     public Task PostUpdatedAsync(Guid workspaceId, Guid postId, string status, CancellationToken ct) =>
         SendAsync(workspaceId, PostUpdated, new { postId, status }, ct);
@@ -77,6 +85,12 @@ public sealed class PublishingNotifier(IHubContext<PublishingHub> hub, ILogger<P
 
     public Task IdeasUpdatedAsync(Guid workspaceId, Guid? digestId, int ideasCount, CancellationToken ct) =>
         SendAsync(workspaceId, IdeasUpdated, new { digestId, ideasCount }, ct);
+
+    public Task StrategyReportUpdatedAsync(Guid workspaceId, Guid reportId, string status, CancellationToken ct) =>
+        SendAsync(workspaceId, StrategyReportUpdated, new { reportId, status }, ct);
+
+    public Task SmartQueueUpdatedAsync(Guid workspaceId, Guid queueId, string action, CancellationToken ct) =>
+        SendAsync(workspaceId, SmartQueueUpdated, new { queueId, action }, ct);
 
     private async Task SendAsync(Guid workspaceId, string method, object message, CancellationToken ct)
     {
