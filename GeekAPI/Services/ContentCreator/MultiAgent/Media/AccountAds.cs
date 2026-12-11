@@ -21,9 +21,15 @@ public sealed class AccountAds(ISocialAccountStore accounts, IAccountRuleStore r
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
-    /// <summary>Whether a draft is an Ad drawn for each account it is posted to: one that keeps its picture and what it is made of.</summary>
+    /// <summary>
+    /// Whether a draft is an Ad drawn for each account it is posted to: one that keeps its picture and what it is made of.
+    /// Google Business Profile takes the daily graphic as already drawn (see <c>AccountRuleLimits.RuledKinds</c>).
+    /// </summary>
     public static bool DrawnPerAccount(AgentRunDraft draft) =>
-        draft.PostType == PostTypes.Graphic && draft.PictureMediaId is not null && draft.Graphic is not null;
+        draft.PostType == PostTypes.Graphic
+        && draft.Platform != PostPlatforms.GoogleBusiness
+        && draft.PictureMediaId is not null
+        && draft.Graphic is not null;
 
     /// <summary>
     /// Draws the draft's Ad for the account and stages it; answers the file's id. Refused, with nothing drawn, for an account that is not

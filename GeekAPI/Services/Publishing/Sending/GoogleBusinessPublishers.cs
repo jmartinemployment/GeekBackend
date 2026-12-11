@@ -17,11 +17,8 @@ namespace GeekAPI.Services.Publishing.Sending;
 /// retried. The fetch address goes to Google in the body only, and is never logged or put into a failure.
 /// </summary>
 /// <remarks>
-/// Not yet reached, and not proven against Google: <c>google_business</c> is still a copied-out place (<see cref="PostPlatforms.CopiedOut"/>),
-/// so the schedule route and GeekRepository refuse a post for it before any publisher is asked. GeekSocial's Google Cloud project needs
-/// Google's approval for Business Profile API access first, and the v4 API that makes local posts can be enabled only after it. Once
-/// both are done and a location is connected, the place is moved to <see cref="PostPlatforms.Posted"/> (with the posts table's two
-/// checks) and this publisher sends it.
+/// Enabled in <see cref="PostPlatforms.Posted"/> (migration 0147) so approved or scheduled Google Business Profile
+/// graphic drafts publish directly as STANDARD local posts through the workspace's connected Business Profile location.
 /// </remarks>
 public sealed partial class GoogleBusinessGraphicPublisher(IServiceScopeFactory scopes, RepurposingMediaSettings media, MediaUploadTokenSigner signer) : IPostPublisher
 {

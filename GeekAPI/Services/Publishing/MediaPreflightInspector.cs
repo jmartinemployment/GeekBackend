@@ -59,6 +59,9 @@ public static partial class MediaPreflightInspector
     public const long LinkedInMaxPdfBytes = 100L * 1024 * 1024;
     public const int LinkedInMaxPdfPages = 300;
 
+    public const long GoogleBusinessMaxImageBytes = 10L * 1024 * 1024;
+    public const int GoogleBusinessMaxSummaryCharacters = 1500;
+
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
     public static MediaPreflightReport Evaluate(MediaPreflightInput input, DateTimeOffset? nowUtc = null)
@@ -80,6 +83,9 @@ public static partial class MediaPreflightInspector
                 break;
             case PostPlatforms.YouTube:
                 EvaluateYouTube(input, checks, violations);
+                break;
+            case PostPlatforms.GoogleBusiness:
+                EvaluateGoogleBusiness(input, checks, violations);
                 break;
             default:
                 checks.Add("platform_supported");
@@ -365,6 +371,49 @@ public static partial class MediaPreflightInspector
         else if (YouTubeShortRules.AnswersProblem(input.YouTube.Privacy, input.YouTube.MadeForKids, input.YouTube.AlteredContent) is { } ansProblem)
         {
             violations.Add(new MediaPreflightViolation("YT_SETTINGS_INVALID", ansProblem));
+        }
+    }
+
+    private static void EvaluateGoogleBusiness(
+        MediaPreflightInput input,
+        List<string> checks,
+        List<MediaPreflightViolation> violations)
+    {
+        checks.Add("google_business_graphic_specs");
+        if (input.PostType != PostTypes.Graphic)
+        {
+            violations.Add(new MediaPreflightViolation(
+                "GBP_POST_TYPE_INVALID",
+                $"Google Business Profile publishes graphic posts only; got {input.PostType}."));
+            return;
+        }
+
+        if (input.RequireMediaId && input.MediaId is null)
+            violations.Add(new MediaPreflightViolation("GBP_MEDIA_REQUIRED", "A Google Business Profile graphic requires an image file on the media server."));
+
+        if (!string.IsNullOrEmpty(input.BodyText) && input.BodyText.Length > GoogleBusinessMaxSummaryCharacters)
+        {
+            violations.Add(new MediaPreflightViolation(
+                "GBP_SUMMARY_TOO_LONG",
+                $"Google Business Profile post summary must be at most {GoogleBusinessMaxSummaryCharacters} characters; got {input.BodyText.Length}."));
+        }
+
+        if (input.Asset is { } asset)
+        {
+            var allowed = string.Equals(asset.ContentType, "image/jpeg", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(asset.ContentType, "image/png", StringComparison.OrdinalIgnoreCase);
+            if (!allowed)
+            {
+                violations.Add(new MediaPreflightViolation(
+                    "GBP_IMAGE_FORMAT",
+                    $"Google Business Profile graphics must be JPEG or PNG; got {asset.ContentType ?? "unknown"}."));
+            }
+            if (asset.ByteLength is > GoogleBusinessMaxImageBytes)
+            {
+                violations.Add(new MediaPreflightViolation(
+                    "GBP_IMAGE_TOO_LARGE",
+                    $"Google Business Profile images must be at most {GoogleBusinessMaxImageBytes:N0} bytes (10 MB); got {asset.ByteLength.Value:N0} bytes."));
+            }
         }
     }
 

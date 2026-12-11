@@ -258,12 +258,50 @@ public sealed class GoogleBusinessTests
     }
 
     [Fact]
-    public void Its_drafts_stay_copied_out_until_Google_approves_the_API_and_the_place_is_moved_to_posted()
+    public void Its_drafts_are_posted_directly_and_pass_media_preflight_without_account_rules()
     {
         Assert.Contains(SocialAccountPlatforms.GoogleBusiness, SocialAccountPlatforms.All);
         Assert.Equal(PostPlatforms.GoogleBusiness, SocialAccountPlatforms.Network(SocialAccountPlatforms.GoogleBusiness));
-        Assert.DoesNotContain(PostPlatforms.GoogleBusiness, PostPlatforms.Posted);
-        Assert.NotNull(PostPlatforms.CopiedOut(PostPlatforms.GoogleBusiness));
+        Assert.Contains(PostPlatforms.GoogleBusiness, PostPlatforms.Posted);
+        Assert.Null(PostPlatforms.CopiedOut(PostPlatforms.GoogleBusiness));
+
+        var gbpDraft = new GeekApplication.Models.ContentCreator.MultiAgent.AgentRunDraft(
+            Guid.NewGuid(), Guid.NewGuid(), null,
+            GeekApplication.Models.ContentCreator.MultiAgent.AgentRunDraftMethods.DailyPost,
+            PostPlatforms.GoogleBusiness, PostTypes.Graphic, "Close in 4 days", "Local update.",
+            Guid.NewGuid(), null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
+            PictureMediaId: Guid.NewGuid(),
+            Graphic: System.Text.Json.JsonDocument.Parse("{}").RootElement);
+        Assert.False(GeekAPI.Services.ContentCreator.MultiAgent.Media.AccountAds.DrawnPerAccount(gbpDraft));
+
+        var ok = GeekAPI.Services.Publishing.MediaPreflightInspector.Evaluate(
+            new GeekAPI.Services.Publishing.MediaPreflightInput(
+                PostPlatforms.GoogleBusiness,
+                PostTypes.Graphic,
+                "Close in 4 days",
+                "Local update.",
+                Guid.NewGuid(),
+                null,
+                DateTimeOffset.UtcNow.AddHours(2),
+                Asset: new GeekAPI.Services.Publishing.MediaAssetFacts("image/jpeg", 512_000, 1200, 900)));
+        Assert.True(ok.Passed);
+        Assert.Empty(ok.Violations);
+
+        var bad = GeekAPI.Services.Publishing.MediaPreflightInspector.Evaluate(
+            new GeekAPI.Services.Publishing.MediaPreflightInput(
+                PostPlatforms.GoogleBusiness,
+                PostTypes.Graphic,
+                "Too long",
+                new string('a', 1501),
+                null,
+                null,
+                DateTimeOffset.UtcNow.AddHours(2),
+                Asset: new GeekAPI.Services.Publishing.MediaAssetFacts("image/gif", 11L * 1024 * 1024, 1200, 900)));
+        Assert.False(bad.Passed);
+        Assert.Contains(bad.Violations, v => v.Code == "GBP_MEDIA_REQUIRED");
+        Assert.Contains(bad.Violations, v => v.Code == "GBP_SUMMARY_TOO_LONG");
+        Assert.Contains(bad.Violations, v => v.Code == "GBP_IMAGE_FORMAT");
+        Assert.Contains(bad.Violations, v => v.Code == "GBP_IMAGE_TOO_LARGE");
     }
 
     // ----- The local post -----

@@ -249,7 +249,7 @@ public sealed class MovedDraftsTests
             var plans = ApprovedDraftsTests.Stub<IDailyPostPlanStore>.Of(Calls(
                 ("ListAsync", _ => Task.FromResult(Result<IReadOnlyList<DailyPostPlan>>.Success(Plans.ToList())))));
             var schedule = ApprovedDraftsTests.Stub<IPublishSchedule>.Of(Calls(
-                ("Sends", args => (string)args[0]! != PostPlatforms.GoogleBusiness),
+                ("Sends", _ => true),
                 ("Watch", args =>
                 {
                     PostsWatched.Add((SenderPost)args[0]!);

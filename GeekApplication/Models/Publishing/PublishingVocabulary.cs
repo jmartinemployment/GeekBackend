@@ -75,10 +75,8 @@ public static class PostPlatforms
     public const string GoogleAds = "google_ads";
 
     /// <summary>
-    /// A Google Business Profile post. Only the daily posts are written for it, each a graphic. Its drafts are copied out, never
-    /// scheduled, until Google approves Business Profile API access for GeekSocial's Google Cloud project. A location can be connected
-    /// already (<see cref="SocialAccountPlatforms.GoogleBusiness"/>, 9 Dec 2026), and a graphic is sent through it as a local post once
-    /// this place is in <see cref="Posted"/> and no longer copied out (FIX_NOTES.md, Geek-Social-v2, 9 Dec 2026).
+    /// A Google Business Profile local post (graphic). Published directly through a connected Business Profile location
+    /// (<see cref="SocialAccountPlatforms.GoogleBusiness"/>) once Google Business Profile API access is approved.
     /// </summary>
     public const string GoogleBusiness = "google_business";
 
@@ -86,7 +84,7 @@ public static class PostPlatforms
     public static readonly IReadOnlyList<string> All = [LinkedIn, YouTube, Facebook, Instagram, MetaAds, GoogleAds, GoogleBusiness];
 
     /// <summary>The networks a post goes to: every place but the two ad places.</summary>
-    public static readonly IReadOnlyList<string> Posted = [LinkedIn, YouTube, Facebook, Instagram];
+    public static readonly IReadOnlyList<string> Posted = [LinkedIn, YouTube, Facebook, Instagram, GoogleBusiness];
 
     /// <summary>The ad places, whose drafts are copied out and never scheduled.</summary>
     public static readonly IReadOnlyList<string> Ads = [MetaAds, GoogleAds];
@@ -96,7 +94,6 @@ public static class PostPlatforms
     {
         MetaAds => "An ad for Meta is not posted: copy its words and its files into Meta Ads Manager.",
         GoogleAds => "An ad for Google is not posted: copy its words and its files into Google Ads.",
-        GoogleBusiness => "A Google Business Profile post is not posted from here yet: copy its words and its picture into Google Business Profile.",
         _ => null,
     };
 }

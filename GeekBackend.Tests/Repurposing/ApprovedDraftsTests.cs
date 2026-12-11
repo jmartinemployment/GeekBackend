@@ -115,7 +115,7 @@ public sealed class ApprovedDraftsTests
             });
             var schedule = Stub<IPublishSchedule>.Of(new()
             {
-                ["Sends"] = args => (string)args[0]! != PostPlatforms.GoogleBusiness,
+                ["Sends"] = _ => true,
                 ["Watch"] = _ => null,
             });
             var publishingNotifier = Stub<IPublishingNotifier>.Of(new() { ["PostUpdatedAsync"] = _ => Task.CompletedTask });
@@ -302,14 +302,16 @@ public sealed class ApprovedDraftsTests
     }
 
     [Fact]
-    public async Task Google_business_waits_for_its_approval_and_two_accounts_are_refused()
+    public async Task Google_business_schedules_when_connected_and_two_accounts_are_refused()
     {
         var world = new World();
-        world.Connect(SocialAccountPlatforms.GoogleBusiness);
-        var google = world.Approved(PostPlatforms.GoogleBusiness, CampaignVariants.PlannedAt(new DateOnly(2026, 12, 15), CampaignVariants.A, NewYork));
-        var waiting = (await world.Service().ScheduleAsync(Workspace, [google], default))[0];
-        Assert.Equal(DraftPublishStates.WaitingAccount, waiting.PublishState);
-        Assert.Contains("Google Business Profile", waiting.PublishNote, StringComparison.Ordinal);
+        var location = world.Connect(SocialAccountPlatforms.GoogleBusiness);
+        var slot = CampaignVariants.PlannedAt(new DateOnly(2026, 12, 15), CampaignVariants.A, NewYork);
+        var google = world.Approved(PostPlatforms.GoogleBusiness, slot);
+        var scheduled = (await world.Service().ScheduleAsync(Workspace, [google], default))[0];
+        Assert.Equal(DraftPublishStates.Scheduled, scheduled.PublishState);
+        var post = Assert.Single(world.Posts);
+        Assert.Equal((google.Id, location.Id, PostPlatforms.GoogleBusiness, slot), (post.DraftId!.Value, post.AccountId!.Value, post.Platform, post.ScheduledFor));
 
         world.Connect(SocialAccountPlatforms.Facebook);
         world.Connect(SocialAccountPlatforms.Facebook);
@@ -317,7 +319,7 @@ public sealed class ApprovedDraftsTests
         var refused = (await world.Service().ScheduleAsync(Workspace, [two], default))[0];
         Assert.Equal(DraftPublishStates.Refused, refused.PublishState);
         Assert.Contains("2 Facebook Page accounts are connected", refused.PublishNote, StringComparison.Ordinal);
-        Assert.Empty(world.Posts);
+        Assert.Single(world.Posts);
     }
 
     [Fact]

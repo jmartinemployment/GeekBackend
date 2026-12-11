@@ -226,8 +226,8 @@ public sealed class DailyPostTests
         Assert.Equal(DailyPostPlaces.All.Order(StringComparer.Ordinal), Quoted(Regex.Match(daily, @"platform IN \(([^)]*)\)").Groups[1].Value));
         Assert.True(PostTypes.Fits(PostTypes.Graphic, PostPlatforms.GoogleBusiness));
         Assert.False(PostTypes.Fits(PostTypes.AuthorityPost, PostPlatforms.Instagram));
-        Assert.DoesNotContain(PostPlatforms.GoogleBusiness, PostPlatforms.Posted);
-        Assert.NotNull(PostPlatforms.CopiedOut(PostPlatforms.GoogleBusiness));
+        Assert.Contains(PostPlatforms.GoogleBusiness, PostPlatforms.Posted);
+        Assert.Null(PostPlatforms.CopiedOut(PostPlatforms.GoogleBusiness));
     }
 
     [Fact]
