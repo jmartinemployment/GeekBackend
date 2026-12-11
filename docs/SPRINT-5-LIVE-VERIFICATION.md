@@ -43,7 +43,7 @@ Call with a workspace owner/admin GeekOAuth access token carrying `geek-social-v
 
 ```bash
 curl -sS -H "Authorization: Bearer <GEEK_OAUTH_ACCESS_TOKEN>" \
-  https://geek-api.geekatyourspot.com/api/publishing/readiness | jq .
+  https://api.geekatyourspot.com/api/publishing/readiness | jq .
 ```
 
 Verify every flag before starting live channel proofs:
@@ -126,12 +126,12 @@ Record in 1080p, English narration or clear on-screen captions, no jump cuts dur
 
 ### 3.1 App Dashboard Settings Checklist
 - [ ] **Business Verification:** Complete Geek @ Your Spot LLC verification in Meta Business Portfolio.
-- [ ] **App Domains:** `geek-social.geekatyourspot.com`, `geek-api.geekatyourspot.com`.
+- [ ] **App Domains:** `geek-social.geekatyourspot.com`, `api.geekatyourspot.com`.
 - [ ] **Site URL:** `https://geek-social.geekatyourspot.com/`.
 - [ ] **Privacy Policy URL:** `https://geek-social.geekatyourspot.com/privacy`.
 - [ ] **Terms of Service URL:** `https://geek-social.geekatyourspot.com/terms` (required to switch to Live Mode).
-- [ ] **Data Deletion Request URL:** `https://geek-api.geekatyourspot.com/api/social/webhooks/meta/data-deletion` (fallback instructions anchor: `https://geek-social.geekatyourspot.com/privacy#delete`).
-- [ ] **Deauthorize Callback URL:** `https://geek-api.geekatyourspot.com/api/social/webhooks/meta/deauthorize`.
+- [ ] **Data Deletion Request URL:** `https://api.geekatyourspot.com/api/social/webhooks/meta/data-deletion` (fallback instructions anchor: `https://geek-social.geekatyourspot.com/privacy#delete`).
+- [ ] **Deauthorize Callback URL:** `https://api.geekatyourspot.com/api/social/webhooks/meta/deauthorize`.
 - [ ] **Valid OAuth Redirect URI:** `https://geek-social.geekatyourspot.com/connect/meta/callback`.
 - [ ] **Facebook Login for Business Configuration:** Verify `PUBLISHING_META_LOGIN_CONFIG_ID` is a user-access-token configuration granting only the permissions actually requested and used (requesting any unused permission fails App Review!).
 - [ ] **App Icon (1024x1024), Business Email, Category:** Set in App Basic Settings.
@@ -148,7 +148,7 @@ Record in 1080p, English narration or clear on-screen captions, no jump cuts dur
   1. Connect a test Page + linked Instagram Professional account.
   2. Trigger "Remove App" / Data Deletion from Facebook Settings -> Business Integrations (or Meta App Dashboard test tool).
   3. Confirm `POST /api/social/webhooks/meta/data-deletion` verifies `X-Hub-Signature` / `signed_request` HMAC-SHA256, matches `user_id` against `social_accounts.platform_user_id` (settling the `debug_token` vs callback `user_id` parity check!), deletes both `geek_social` AND `geek_publishing` rows (`accounts_removed > 0`, NOT `nothing_found`), and returns `{ url, confirmation_code }`.
-  4. Open `GET https://geek-api.geekatyourspot.com/api/social/webhooks/meta/data-deletion-status?code=<confirmation_code>` and verify `status: "completed"` with `accounts_removed >= 1`.
+  4. Open `GET https://api.geekatyourspot.com/api/social/webhooks/meta/data-deletion-status?code=<confirmation_code>` and verify `status: "completed"` with `accounts_removed >= 1`.
 - [ ] **Open Checks M1-M5 & I6:**
   - **M1:** Confirm replying as the Page works on live Graph API v27.0 (Milestone 3 engagement prep).
   - **M2:** Confirm which exact permission (`pages_read_engagement` vs `pages_read_user_content`) reads Page comments.
