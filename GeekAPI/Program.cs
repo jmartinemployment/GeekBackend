@@ -317,7 +317,11 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         JwtHubQueryToken.AcceptAccessTokenFromQuery(options);
     })
     // Geek-Receptionist's owner tokens: its own issuer and key, never the default scheme, read only on a route that names it.
-    .AddReceptionistBearer();
+    .AddReceptionistBearer()
+    // External Geek-Crawler-v2 worker service key auth for /hubs/geek-crawler-realtime WakeCrawlSchedule.
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, GeekAPI.Auth.CrawlerApiKeyAuthHandler>(
+        GeekAPI.Auth.CrawlerApiKeyAuthHandler.SchemeName,
+        _ => { });
 
 builder.Services.AddAuthorizationBuilder()
     // Content Creator's project, client and billing rows. GeekOAuth is shared across Geek

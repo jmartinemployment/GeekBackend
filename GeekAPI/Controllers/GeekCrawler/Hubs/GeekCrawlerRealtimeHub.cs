@@ -1,6 +1,8 @@
 using System.Security.Claims;
+using GeekAPI.Auth;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.GeekCrawler;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
@@ -8,11 +10,14 @@ namespace GeekAPI.Controllers.GeekCrawler.Hubs;
 
 /// <summary>
 /// Realtime channel for Geek-Crawler runs at <c>/hubs/geek-crawler-realtime</c>.
-/// <see cref="JoinGeekCrawlerRun"/> verifies ownership and sends the latest DB snapshot on connect.
+/// Supports authenticated user sessions (JWT Bearer) for run progress and <c>CrawlDiffComputed</c>,
+/// and authenticated external Geek-Crawler-v2 workers (<c>X-API-Key</c>) for <c>WakeCrawlSchedule</c>.
 /// </summary>
-[Authorize]
+[Authorize(AuthenticationSchemes = $"{JwtBearerDefaults.AuthenticationScheme},{CrawlerApiKeyAuthHandler.SchemeName}")]
 public sealed class GeekCrawlerRealtimeHub : Hub
 {
+    public const string ScheduleWakeGroup = "geek-crawler:schedule-wake";
+
     private readonly HttpGeekCrawlerRepository _repo;
     private readonly ILogger<GeekCrawlerRealtimeHub> _logger;
 
@@ -50,4 +55,23 @@ public sealed class GeekCrawlerRealtimeHub : Hub
 
     public Task LeaveGeekCrawlerRun(Guid runId) =>
         Groups.RemoveFromGroupAsync(Context.ConnectionId, RunGroup(runId));
+
+    /// <summary>
+    /// Joins the server-pushed schedule wake channel (<c>WakeCrawlSchedule</c>).
+    /// Restricted strictly to external Geek-Crawler-v2 processes authenticated with <c>GEEK_BACKEND_API_KEY</c>.
+    /// </summary>
+    public async Task JoinScheduleWake()
+    {
+        var caller = Context.User?.FindFirst(CrawlerApiKeyAuthHandler.CallerClaimType)?.Value;
+        if (!string.Equals(caller, CrawlerApiKeyAuthHandler.CrawlerServiceCaller, StringComparison.Ordinal))
+        {
+            _logger.LogWarning("Non-crawler caller denied JoinScheduleWake on connection {ConnectionId}.", Context.ConnectionId);
+            throw new HubException("Forbidden");
+        }
+
+        await Groups.AddToGroupAsync(Context.ConnectionId, ScheduleWakeGroup, Context.ConnectionAborted);
+    }
+
+    public Task LeaveScheduleWake() =>
+        Groups.RemoveFromGroupAsync(Context.ConnectionId, ScheduleWakeGroup, Context.ConnectionAborted);
 }

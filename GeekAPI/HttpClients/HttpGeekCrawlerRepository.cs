@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using GeekApplication.Models.GeekCrawler;
 
 namespace GeekAPI.HttpClients;
 
@@ -311,6 +312,27 @@ public sealed class HttpGeekCrawlerRepository : IGeekCrawlerResumeRepository, IG
         if (res.StatusCode == System.Net.HttpStatusCode.NotFound)
             return;
         res.EnsureSuccessStatusCode();
+    }
+
+    // ----- Cross-Run Block-Hash Diffs (MongoDB crawl_run_diffs) -----
+
+    public Task<CrawlRunDiff> ComputeRunDiffAsync(Guid? previousRunId, Guid currentRunId, CancellationToken ct = default) =>
+        PostAsync<CrawlRunDiff>("repo/geek-crawler/diffs/compute", new { previousRunId, currentRunId }, ct);
+
+    public Task<CrawlRunDiff?> GetRunDiffAsync(Guid runId, CancellationToken ct = default) =>
+        GetAsync<CrawlRunDiff>($"repo/geek-crawler/diffs/by-run/{runId}", ct);
+
+    public Task<IReadOnlyList<CrawlRunDiff>> ListDiffsForUserAsync(
+        string ownerUserId,
+        string? crawlType = null,
+        int limit = 50,
+        CancellationToken ct = default)
+    {
+        var path = new StringBuilder(
+            $"repo/geek-crawler/diffs/for-user?ownerUserId={Uri.EscapeDataString(ownerUserId)}&limit={limit}");
+        if (!string.IsNullOrWhiteSpace(crawlType))
+            path.Append($"&crawlType={Uri.EscapeDataString(crawlType)}");
+        return GetListAsync<CrawlRunDiff>(path.ToString(), ct);
     }
 
     private async Task<T?> GetAsync<T>(string path, CancellationToken ct) where T : class

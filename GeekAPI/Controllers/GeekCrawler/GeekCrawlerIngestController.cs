@@ -434,6 +434,21 @@ public class GeekCrawlerIngestController : ControllerBase
                     CrawlReportJson: reportJson),
                 ct).ConfigureAwait(false);
 
+            // Compute and persist cross-run block-hash diff in MongoDB (crawl_run_diffs) BEFORE
+            // retiring the superseded run so both runs' typed blocks are still readable.
+            CrawlRunDiff? computedDiff = null;
+            if (committing)
+            {
+                try
+                {
+                    computedDiff = await _repo.ComputeRunDiffAsync(outgoing?.Id, run.Id, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Cross-run diff computation failed for completed run {RunId}; continuing commit.", run.Id);
+                }
+            }
+
             // Retire the superseded run only after the new one is published, and only if it still
             // is not the published one. Failing here costs disk, never correctness: two complete runs
             // in a slot resolve to the newer by CreatedAtUtc, which is the one just committed.
@@ -553,6 +568,17 @@ public class GeekCrawlerIngestController : ControllerBase
 
             var snapshot = GeekCrawlerService.ToSnapshot(run);
             await _notifier.PushAsync(snapshot, run.Id, run.OwnerUserId, ct).ConfigureAwait(false);
+            if (computedDiff is { HasMaterialChanges: true })
+            {
+                try
+                {
+                    await _notifier.PushDiffComputedAsync(computedDiff, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Failed to push CrawlDiffComputed over SignalR for run {RunId}.", run.Id);
+                }
+            }
             if (supersededAwaitingPurge is not null)
             {
                 // 200, because this run published and saying otherwise is the defect being fixed.

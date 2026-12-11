@@ -9,7 +9,7 @@ namespace GeekAPI.HttpClients;
 /// Media Library's location and the record of each staged file.
 /// </summary>
 public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceStores> logger)
-    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IWorkspaceMemberStore, IBrandBrainStore, IAccountRuleStore, IMediaReferenceStore,
+    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IWorkspaceMemberStore, IBrandBrainStore, IBrandMonitorStore, IAccountRuleStore, IMediaReferenceStore,
       IMediaLibraryStore, IStagedMediaStore
 {
     public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
@@ -158,4 +158,29 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
 
     async Task<Result<IReadOnlyList<StagedMedia>>> IStagedMediaStore.ListSavedOnStagingAsync(CancellationToken ct) =>
         AsReadOnly(await SendAsync<List<StagedMedia>>(null, HttpMethod.Get, "repo/media/worker/saved-on-staging", null, ct).ConfigureAwait(false));
+
+    // ----- Brand & Competitor Domain Monitors (migration 0144) -----
+
+    async Task<Result<IReadOnlyList<BrandMonitor>>> IBrandMonitorStore.ListAsync(Guid workspaceId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<BrandMonitor>>(workspaceId, HttpMethod.Get, $"repo/workspaces/{workspaceId}/brand/monitors", null, ct).ConfigureAwait(false));
+
+    Task<Result<BrandMonitor>> IBrandMonitorStore.GetAsync(Guid workspaceId, Guid monitorId, CancellationToken ct) =>
+        SendAsync<BrandMonitor>(workspaceId, HttpMethod.Get, $"repo/workspaces/{workspaceId}/brand/monitors/{monitorId}", null, ct);
+
+    Task<Result<BrandMonitor>> IBrandMonitorStore.CreateAsync(Guid workspaceId, CreateBrandMonitorCommand command, CancellationToken ct) =>
+        SendAsync<BrandMonitor>(workspaceId, HttpMethod.Post, $"repo/workspaces/{workspaceId}/brand/monitors", command, ct);
+
+    Task<Result<bool>> IBrandMonitorStore.DeleteAsync(Guid workspaceId, Guid monitorId, CancellationToken ct) =>
+        SendAsync<bool>(workspaceId, HttpMethod.Delete, $"repo/workspaces/{workspaceId}/brand/monitors/{monitorId}", null, ct);
+
+    Task<Result<BrandMonitor>> IBrandMonitorStore.MarkCrawledAsync(Guid workspaceId, Guid monitorId, MarkBrandMonitorCrawledCommand command, CancellationToken ct) =>
+        SendAsync<BrandMonitor>(workspaceId, HttpMethod.Post, $"repo/workspaces/{workspaceId}/brand/monitors/{monitorId}/crawled", command, ct);
+
+    async Task<Result<IReadOnlyList<BrandMonitor>>> IBrandMonitorStore.FindActiveBySeedUrlAsync(string seedUrl, string kind, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<BrandMonitor>>(
+            null,
+            HttpMethod.Get,
+            $"repo/brand-monitors/by-seed?seedUrl={Uri.EscapeDataString(seedUrl)}&kind={Uri.EscapeDataString(kind)}",
+            null,
+            ct).ConfigureAwait(false));
 }

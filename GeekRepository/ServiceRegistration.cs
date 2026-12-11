@@ -142,6 +142,7 @@ public static class ServiceRegistration
         services.AddScoped<IWorkspaceLogoStore, WorkspaceLogoRepository>();
         services.AddScoped<IWorkspaceMemberStore, WorkspaceMemberRepository>();
         services.AddScoped<IBrandBrainStore, BrandBrainRepository>();
+        services.AddScoped<IBrandMonitorStore, BrandMonitorRepository>();
         services.AddScoped<IAccountRuleStore, AccountRuleRepository>();
         services.AddScoped<IMediaReferenceStore, MediaReferenceRepository>();
         // The Media Library's location and the record of each staged file. Geek-Social-v2/plans/media-library.md, 1a.

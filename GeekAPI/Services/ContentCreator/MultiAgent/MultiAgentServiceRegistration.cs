@@ -81,6 +81,7 @@ public static class MultiAgentServiceRegistration
         services.AddScoped<InboxTriageService>();
         services.AddSingleton<InboxTriageWake>();
         services.AddHostedService<InboxTriageWorker>();
+        services.AddScoped<GeekAPI.Services.Workspaces.BrandStylometricProfiler>();
         services.AddScoped<RepurposeVpsHandoff>();
         services.AddScoped<RepurposeWorkflowProcessor>();
         services.AddHostedService<RepurposeOrchestratorWorker>();

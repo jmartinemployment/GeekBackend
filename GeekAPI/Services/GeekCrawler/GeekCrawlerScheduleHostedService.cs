@@ -38,11 +38,13 @@ public sealed class GeekCrawlerScheduleHostedService(
 }
 
 /// <summary>
-/// Starts one schedule's crawl through GeekAPI's start path, the same path a person's crawl takes. Its outcome is the timer's: a schedule
-/// with no seeds, or one this process can never run, is disabled and not started again.
+/// Event-driven schedule wake starter: pushes a <see cref="WakeCrawlScheduleEvent"/> over
+/// <c>/hubs/geek-crawler-realtime</c> for each admitted seed URL so an external Geek-Crawler-v2 worker
+/// starts the crawl with zero polling. A schedule with no usable seeds is disabled.
 /// </summary>
 public sealed class GeekCrawlerScheduleStarter(
     IServiceScopeFactory scopes,
+    TimeProvider clock,
     ILogger<GeekCrawlerScheduleStarter> logger) : IGeekCrawlerScheduleStarter
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -54,12 +56,13 @@ public sealed class GeekCrawlerScheduleStarter(
     {
         using var scope = scopes.CreateScope();
         var repo = scope.ServiceProvider.GetRequiredService<HttpGeekCrawlerRepository>();
-        var crawler = scope.ServiceProvider.GetRequiredService<GeekCrawlerService>();
+        var notifier = scope.ServiceProvider.GetRequiredService<GeekCrawlerProgressNotifier>();
 
         var seeds = JsonSerializer.Deserialize<List<string>>(schedule.SeedUrlsJson, JsonOpts) ?? [];
-        if (seeds.Count == 0)
+        var admission = GeekCrawlerSeedNormalizer.AdmitSeeds(seeds);
+        if (admission.Accepted.Count == 0)
         {
-            logger.LogWarning("Schedule {ScheduleId} has no seeds; disabling.", schedule.Id);
+            logger.LogWarning("Schedule {ScheduleId} has no admitted seeds; disabling.", schedule.Id);
             await repo.PatchScheduleAsync(
                 schedule.Id,
                 new PatchGeekCrawlerScheduleCommand(Enabled: false),
@@ -67,43 +70,23 @@ public sealed class GeekCrawlerScheduleStarter(
             return ScheduleStart.Disabled;
         }
 
-        try
+        var now = clock.GetUtcNow();
+        foreach (var seedUrl in admission.Accepted)
         {
-            var normalized = GeekCrawlerSeedNormalizer.NormalizeSeeds(seeds);
-            var run = await crawler.StartCrawlAsync(
-                schedule.OwnerUserId,
-                schedule.CrawlType,
-                normalized,
-                ct).ConfigureAwait(false);
-
-            await repo.PatchScheduleAsync(
-                schedule.Id,
-                new PatchGeekCrawlerScheduleCommand(LastRunId: run.Id),
-                ct).ConfigureAwait(false);
-
-            logger.LogInformation(
-                "Started scheduled Geek-Crawler run {RunId} for schedule {ScheduleId}.",
-                run.Id,
-                schedule.Id);
-            return ScheduleStart.Started;
+            var wake = new WakeCrawlScheduleEvent(
+                ScheduleId: schedule.Id,
+                OwnerUserId: schedule.OwnerUserId,
+                CrawlType: schedule.CrawlType,
+                SeedUrl: seedUrl,
+                MaxPages: null,
+                TriggeredAtUtc: now);
+            await notifier.PushScheduleWakeAsync(wake, ct).ConfigureAwait(false);
         }
-        catch (InProcessCrawlUnavailableException ex)
-        {
-            // A schedule that can never run must stop asking. GeekAPI no longer crawls, so this
-            // refusal is permanent and identical for every schedule -- leaving it enabled means
-            // one Error per interval forever with nothing anyone can do from here. Disabling it
-            // matches what the no-seeds case above already does, and it is logged at Error with
-            // the two working shapes named so the owner can move the schedule to the external
-            // crawler.
-            logger.LogError(
-                "Schedule {ScheduleId} disabled: {Reason}",
-                schedule.Id,
-                ex.Message);
-            await repo.PatchScheduleAsync(
-                schedule.Id,
-                new PatchGeekCrawlerScheduleCommand(Enabled: false),
-                ct).ConfigureAwait(false);
-            return ScheduleStart.Disabled;
-        }
+
+        logger.LogInformation(
+            "Pushed WakeCrawlSchedule over /hubs/geek-crawler-realtime for schedule {ScheduleId} ({SeedCount} seed(s)).",
+            schedule.Id,
+            admission.Accepted.Count);
+        return ScheduleStart.Started;
     }
 }

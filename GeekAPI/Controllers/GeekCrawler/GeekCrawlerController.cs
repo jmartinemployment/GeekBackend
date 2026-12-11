@@ -1,3 +1,4 @@
+using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.GeekCrawler;
@@ -16,6 +17,8 @@ public class GeekCrawlerController : ControllerBase
     private readonly GeekCrawlerService _crawler;
     private readonly IGeekCrawlerRagClient _rag;
     private readonly IGeekCrawlerSchedules _schedules;
+    private readonly GeekCrawlerProgressNotifier? _notifier;
+    private readonly TimeProvider _clock;
 
     public GeekCrawlerController(
         ICurrentUserContext user,
@@ -23,7 +26,9 @@ public class GeekCrawlerController : ControllerBase
         GeekCrawlerService crawler,
         IGeekCrawlerRagClient rag,
         GeekCrawlerSeedReachability reachability,
-        IGeekCrawlerSchedules schedules)
+        IGeekCrawlerSchedules schedules,
+        GeekCrawlerProgressNotifier? notifier = null,
+        TimeProvider? clock = null)
     {
         _user = user;
         _repo = repo;
@@ -31,6 +36,8 @@ public class GeekCrawlerController : ControllerBase
         _rag = rag;
         _reachability = reachability;
         _schedules = schedules;
+        _notifier = notifier;
+        _clock = clock ?? TimeProvider.System;
     }
 
     [HttpGet("health")]
@@ -445,6 +452,70 @@ public class GeekCrawlerController : ControllerBase
         await _repo.DeleteScheduleAsync(scheduleId, ct).ConfigureAwait(false);
         _schedules.Forget(scheduleId);
         return NoContent();
+    }
+
+    [HttpGet("crawls/{runId:guid}/diff")]
+    public async Task<IActionResult> GetRunDiff(Guid runId, CancellationToken ct)
+    {
+        if (!_user.IsAuthenticated) return Unauthorized();
+        if (!await OwnsRunAsync(runId, ct).ConfigureAwait(false)) return NotFound();
+
+        var diff = await _repo.GetRunDiffAsync(runId, ct).ConfigureAwait(false);
+        return diff is null ? NotFound() : Ok(diff);
+    }
+
+    [HttpGet("diffs")]
+    public async Task<IActionResult> ListDiffs(
+        [FromQuery] string? crawlType = null,
+        [FromQuery] int limit = 50,
+        CancellationToken ct = default)
+    {
+        if (!_user.IsAuthenticated) return Unauthorized();
+        if (!string.IsNullOrWhiteSpace(crawlType) && !CrawlTypes.IsValid(crawlType))
+            return BadRequest(CrawlTypes.ValidListMessage);
+
+        limit = Math.Clamp(limit, 1, 200);
+        var diffs = await _repo.ListDiffsForUserAsync(_user.UserId.ToString("D"), crawlType?.Trim(), limit, ct).ConfigureAwait(false);
+        return Ok(diffs);
+    }
+
+    [HttpPost("schedules/{scheduleId:guid}/wake")]
+    public async Task<IActionResult> WakeSchedule(Guid scheduleId, CancellationToken ct)
+    {
+        if (!_user.IsAuthenticated) return Unauthorized();
+        var schedule = await _repo.GetScheduleAsync(scheduleId, ct).ConfigureAwait(false);
+        if (schedule is null || !string.Equals(schedule.OwnerUserId, _user.UserId.ToString("D"), StringComparison.Ordinal))
+            return NotFound();
+
+        var seeds = JsonSerializer.Deserialize<List<string>>(schedule.SeedUrlsJson) ?? [];
+        var admission = GeekCrawlerSeedNormalizer.AdmitSeeds(seeds);
+        if (admission.Accepted.Count == 0)
+            return BadRequest(new { error = "Schedule has no admitted seed URLs.", rejected = admission.Rejected });
+
+        if (_notifier is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "Realtime crawler wake notifier is not available." });
+
+        var now = _clock.GetUtcNow();
+        foreach (var seedUrl in admission.Accepted)
+        {
+            var wake = new WakeCrawlScheduleEvent(
+                ScheduleId: schedule.Id,
+                OwnerUserId: schedule.OwnerUserId,
+                CrawlType: schedule.CrawlType,
+                SeedUrl: seedUrl,
+                MaxPages: null,
+                TriggeredAtUtc: now);
+            await _notifier.PushScheduleWakeAsync(wake, ct).ConfigureAwait(false);
+        }
+
+        return Ok(new
+        {
+            ok = true,
+            scheduleId = schedule.Id,
+            crawlType = schedule.CrawlType,
+            wokenSeeds = admission.Accepted,
+            triggeredAtUtc = now,
+        });
     }
 
     /// <summary>Arms a schedule's timer for its next run, or stops it when the schedule is disabled.</summary>

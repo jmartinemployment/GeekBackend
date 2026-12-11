@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using GeekApplication.Models.GeekCrawler;
 using GeekRepository.Data.Entities.GeekCrawler;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
@@ -154,6 +155,14 @@ public interface IMongoGeekCrawlerService
 
     /// <summary>Creates Mongo indexes required for RunId filters and CrawledAtUtc sorts (idempotent).</summary>
     Task EnsureIndexesAsync(CancellationToken ct = default);
+
+    // DIFFS (Mongo crawl_run_diffs collection only — never PostgreSQL)
+    Task<CrawlRunDiff> ComputeAndSaveDiffAsync(Guid? previousRunId, Guid currentRunId, CancellationToken ct = default) =>
+        throw new NotSupportedException();
+    Task<CrawlRunDiff?> GetDiffByRunIdAsync(Guid runId, CancellationToken ct = default) =>
+        throw new NotSupportedException();
+    Task<List<CrawlRunDiff>> ListDiffsForUserAsync(string ownerUserId, string? crawlType = null, int limit = 50, CancellationToken ct = default) =>
+        throw new NotSupportedException();
 }
 
 public sealed class MongoGeekCrawlerService : IMongoGeekCrawlerService
@@ -256,6 +265,24 @@ public sealed class MongoGeekCrawlerService : IMongoGeekCrawlerService
             cm.MapMember(x => x.LastStartedUtc).SetSerializer(nullableDate);
             cm.MapMember(x => x.LastRunId).SetSerializer(nullableGuid);
             cm.MapMember(x => x.CreatedAtUtc).SetSerializer(date);
+        });
+
+        BsonClassMap.RegisterClassMap<GeekCrawlerChangedPageDiff>(cm =>
+        {
+            cm.AutoMap();
+            cm.SetIgnoreExtraElements(true);
+            cm.MapMember(x => x.PageId).SetSerializer(guid);
+        });
+
+        BsonClassMap.RegisterClassMap<GeekCrawlerRunDiff>(cm =>
+        {
+            cm.AutoMap();
+            cm.SetIgnoreExtraElements(true);
+            cm.UnmapMember(x => x.Id);
+            cm.MapMember(x => x.Id).SetElementName("Id").SetSerializer(guid);
+            cm.MapMember(x => x.PreviousRunId).SetSerializer(nullableGuid);
+            cm.MapMember(x => x.CurrentRunId).SetSerializer(guid);
+            cm.MapMember(x => x.ComputedAtUtc).SetSerializer(date);
         });
     }
 
@@ -366,7 +393,23 @@ public sealed class MongoGeekCrawlerService : IMongoGeekCrawlerService
             ],
             cancellationToken: ct).ConfigureAwait(false);
 
-        _logger.LogInformation("Geek-Crawler Mongo indexes ensured on crawl_pages and crawl_links.");
+        var diffs = _db.GetCollection<GeekCrawlerRunDiff>("crawl_run_diffs");
+        await diffs.Indexes.CreateManyAsync(
+            [
+                new CreateIndexModel<GeekCrawlerRunDiff>(
+                    Builders<GeekCrawlerRunDiff>.IndexKeys
+                        .Ascending(d => d.OwnerUserId)
+                        .Ascending(d => d.CrawlType)
+                        .Descending(d => d.ComputedAtUtc),
+                    new CreateIndexOptions { Name = "ix_crawl_run_diffs_owner_type_computed", Background = true }),
+                new CreateIndexModel<GeekCrawlerRunDiff>(
+                    Builders<GeekCrawlerRunDiff>.IndexKeys
+                        .Ascending(d => d.CurrentRunId),
+                    new CreateIndexOptions { Name = "ix_crawl_run_diffs_current_run_unique", Unique = true, Background = true }),
+            ],
+            cancellationToken: ct).ConfigureAwait(false);
+
+        _logger.LogInformation("Geek-Crawler Mongo indexes ensured on crawl_pages, crawl_links, and crawl_run_diffs.");
     }
 
     public async Task<List<GeekCrawlerPage>> ListPagesByRunAsync(Guid runId, int limit, int offset, CancellationToken ct = default)
@@ -1334,6 +1377,132 @@ public sealed class MongoGeekCrawlerService : IMongoGeekCrawlerService
         {
             _logger.LogError(ex, "Failed to claim due schedule {ScheduleId}", id);
             throw;
+        }
+    }
+
+    public async Task<CrawlRunDiff> ComputeAndSaveDiffAsync(Guid? previousRunId, Guid currentRunId, CancellationToken ct = default)
+    {
+        if (currentRunId == Guid.Empty) throw new ArgumentException("currentRunId is required", nameof(currentRunId));
+
+        var currentRun = await GetRunByIdAsync(currentRunId, ct).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"Crawl run {currentRunId:D} was not found.");
+
+        var previousPages = previousRunId is { } prevId && prevId != Guid.Empty
+            ? await LoadAllPageBlockSnapshotsAsync(prevId, ct).ConfigureAwait(false)
+            : [];
+
+        var currentPages = await LoadAllPageBlockSnapshotsAsync(currentRunId, ct).ConfigureAwait(false);
+
+        var seedUrl = ExtractFirstSeedUrl(currentRun.SeedUrlsJson);
+        var diff = CrawlRunDiffEngine.Compute(
+            previousRunId: previousRunId is { } pid && pid != Guid.Empty ? pid : null,
+            currentRunId: currentRunId,
+            ownerUserId: currentRun.OwnerUserId,
+            crawlType: currentRun.CrawlType,
+            seedKey: currentRun.SeedKey ?? string.Empty,
+            seedUrl: seedUrl,
+            previousPages: previousPages,
+            currentPages: currentPages,
+            computedAtUtc: DateTimeOffset.UtcNow);
+
+        var doc = GeekCrawlerRunDiff.FromModel(diff);
+        var collection = _db.GetCollection<GeekCrawlerRunDiff>("crawl_run_diffs");
+        var filter = Builders<GeekCrawlerRunDiff>.Filter.Eq(d => d.CurrentRunId, currentRunId);
+        await collection.ReplaceOneAsync(filter, doc, new ReplaceOptions { IsUpsert = true }, ct).ConfigureAwait(false);
+        return diff;
+    }
+
+    public async Task<CrawlRunDiff?> GetDiffByRunIdAsync(Guid runId, CancellationToken ct = default)
+    {
+        if (runId == Guid.Empty) throw new ArgumentException("runId is required", nameof(runId));
+        var collection = _db.GetCollection<GeekCrawlerRunDiff>("crawl_run_diffs");
+        var doc = await collection.Find(d => d.CurrentRunId == runId).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        return doc?.ToModel();
+    }
+
+    public async Task<List<CrawlRunDiff>> ListDiffsForUserAsync(
+        string ownerUserId,
+        string? crawlType = null,
+        int limit = 50,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(ownerUserId)) throw new ArgumentException("ownerUserId is required", nameof(ownerUserId));
+        limit = Math.Clamp(limit, 1, 200);
+
+        var collection = _db.GetCollection<GeekCrawlerRunDiff>("crawl_run_diffs");
+        var fb = Builders<GeekCrawlerRunDiff>.Filter;
+        var filter = fb.Eq(d => d.OwnerUserId, ownerUserId.Trim());
+        if (!string.IsNullOrWhiteSpace(crawlType))
+            filter &= fb.Eq(d => d.CrawlType, crawlType.Trim());
+
+        var rows = await collection
+            .Find(filter)
+            .Sort(Builders<GeekCrawlerRunDiff>.Sort.Descending(d => d.ComputedAtUtc))
+            .Limit(limit)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        return rows.Select(r => r.ToModel()).ToList();
+    }
+
+    private async Task<List<CrawlPageBlocksSnapshot>> LoadAllPageBlockSnapshotsAsync(Guid runId, CancellationToken ct)
+    {
+        var snapshots = new List<CrawlPageBlocksSnapshot>();
+        const int pageSize = 500;
+        var offset = 0;
+        while (true)
+        {
+            var batch = await ListPageBlocksByRunAsync(runId, pageSize, offset, ct).ConfigureAwait(false);
+            foreach (var page in batch)
+                snapshots.Add(new CrawlPageBlocksSnapshot(page.Id, page.Url, page.FinalUrl, ReadTypedBlocks(page.Blocks)));
+
+            if (batch.Count < pageSize)
+                break;
+            offset += batch.Count;
+        }
+
+        return snapshots;
+    }
+
+    public static IReadOnlyList<TypedCrawlBlock> ReadTypedBlocks(BsonArray? bsonBlocks)
+    {
+        if (bsonBlocks is null || bsonBlocks.Count == 0) return [];
+        var list = new List<TypedCrawlBlock>(bsonBlocks.Count);
+        foreach (var item in bsonBlocks)
+        {
+            if (item is not BsonDocument doc) continue;
+            var kind = doc.TryGetValue("kind", out var kVal) && kVal.IsString ? kVal.AsString : string.Empty;
+            if (string.IsNullOrWhiteSpace(kind)) continue;
+
+            var text = doc.TryGetValue("text", out var tVal) && tVal.IsString ? tVal.AsString : null;
+            int? level = doc.TryGetValue("level", out var lVal) && lVal.IsNumeric ? lVal.ToInt32() : null;
+            List<string>? cells = null;
+            if (doc.TryGetValue("cells", out var cVal) && cVal.IsBsonArray)
+            {
+                cells = [];
+                foreach (var cell in cVal.AsBsonArray)
+                {
+                    if (cell.IsString) cells.Add(cell.AsString);
+                }
+            }
+
+            list.Add(new TypedCrawlBlock(kind, text, cells, level));
+        }
+
+        return list;
+    }
+
+    private static string ExtractFirstSeedUrl(string? seedUrlsJson)
+    {
+        if (string.IsNullOrWhiteSpace(seedUrlsJson)) return string.Empty;
+        try
+        {
+            var seeds = JsonSerializer.Deserialize<List<string>>(seedUrlsJson);
+            return seeds?.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? string.Empty;
+        }
+        catch (JsonException)
+        {
+            return string.Empty;
         }
     }
 }

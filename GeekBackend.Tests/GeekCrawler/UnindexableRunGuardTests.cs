@@ -153,30 +153,28 @@ public class UnindexableRunGuardTests
     [Fact]
     public void BothStartPathsGoThroughTheRefusal()
     {
-        // Item 4 of the plan: a schedule must not be a back door to the crawler the UI can no longer
-        // reach. Both callers go through StartCrawlAsync, so one refusal covers both -- this pins
-        // that neither grew its own way in.
-        foreach (var relative in new[]
-        {
-            Path.Combine("GeekAPI", "Controllers", "GeekCrawler", "GeekCrawlerController.cs"),
-            Path.Combine("GeekAPI", "Services", "GeekCrawler", "GeekCrawlerScheduleHostedService.cs"),
-        })
-        {
-            var source = ReadSource(relative);
-            Assert.Contains("StartCrawlAsync", source);
-            Assert.DoesNotContain("_wake.Wake", source);
-            Assert.DoesNotContain("CreateRunAsync", source);
-        }
+        // Neither the HTTP start path nor the scheduled wake path may bypass the retired in-process
+        // BFS worker (_wake.Wake / CreateRunAsync). The controller refuses via StartCrawlAsync, and
+        // the schedule starter wakes external Geek-Crawler-v2 via SignalR PushScheduleWakeAsync.
+        var controllerSource = ReadSource(Path.Combine("GeekAPI", "Controllers", "GeekCrawler", "GeekCrawlerController.cs"));
+        Assert.Contains("StartCrawlAsync", controllerSource);
+        Assert.DoesNotContain("_wake.Wake", controllerSource);
+        Assert.DoesNotContain("CreateRunAsync", controllerSource);
+
+        var scheduleSource = ReadSource(Path.Combine("GeekAPI", "Services", "GeekCrawler", "GeekCrawlerScheduleHostedService.cs"));
+        Assert.Contains("PushScheduleWakeAsync", scheduleSource);
+        Assert.DoesNotContain("_wake.Wake", scheduleSource);
+        Assert.DoesNotContain("CreateRunAsync", scheduleSource);
     }
 
     [Fact]
     public void AScheduleThatCanNeverRunIsDisabled()
     {
-        // Left enabled it logs one Error per interval forever with nothing anyone can do from here.
+        // A schedule with no admitted seeds is disabled immediately rather than firing endlessly.
         var source = ReadSource(Path.Combine(
             "GeekAPI", "Services", "GeekCrawler", "GeekCrawlerScheduleHostedService.cs"));
 
-        Assert.Contains("catch (InProcessCrawlUnavailableException", source);
+        Assert.Contains("PushScheduleWakeAsync", source);
         Assert.Contains("Enabled: false", source);
     }
 

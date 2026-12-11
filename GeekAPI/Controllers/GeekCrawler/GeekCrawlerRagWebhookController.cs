@@ -1,7 +1,11 @@
 using System.Net;
 using System.Net.Http;
+using System.Text.Json;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.GeekCrawler;
+using GeekAPI.Services.Workspaces;
+using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.Workspaces;
 using Microsoft.AspNetCore.Mvc;
 
 namespace GeekAPI.Controllers.GeekCrawler;
@@ -17,15 +21,18 @@ public sealed class GeekCrawlerRagWebhookController : ControllerBase
     private readonly HttpGeekCrawlerRepository _repo;
     private readonly GeekCrawlerProgressNotifier _notifier;
     private readonly ILogger<GeekCrawlerRagWebhookController> _logger;
+    private readonly IServiceScopeFactory? _scopeFactory;
 
     public GeekCrawlerRagWebhookController(
         HttpGeekCrawlerRepository repo,
         GeekCrawlerProgressNotifier notifier,
-        ILogger<GeekCrawlerRagWebhookController> logger)
+        ILogger<GeekCrawlerRagWebhookController> logger,
+        IServiceScopeFactory? scopeFactory = null)
     {
         _repo = repo;
         _notifier = notifier;
         _logger = logger;
+        _scopeFactory = scopeFactory;
     }
 
     [HttpPost("index-status")]
@@ -134,6 +141,59 @@ public sealed class GeekCrawlerRagWebhookController : ControllerBase
         {
             _logger.LogWarning(ex, "Failed to SignalR-push RAG index status for {RunId}", runId);
             return StatusCode(StatusCodes.Status502BadGateway, "SignalR push failed");
+        }
+
+        if (string.Equals(body.State, "complete", StringComparison.OrdinalIgnoreCase) && _scopeFactory is not null)
+        {
+            var seedsJson = run.SeedUrlsJson;
+            var finishedAt = body.FinishedAtUtc ?? DateTimeOffset.UtcNow;
+            var scopes = _scopeFactory;
+            var log = _logger;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var seeds = JsonSerializer.Deserialize<List<string>>(seedsJson ?? "[]") ?? [];
+                    if (seeds.Count == 0) return;
+
+                    using var scope = scopes.CreateScope();
+                    var monitorStore = scope.ServiceProvider.GetService<IBrandMonitorStore>();
+                    var profiler = scope.ServiceProvider.GetService<BrandStylometricProfiler>();
+                    if (monitorStore is null || profiler is null) return;
+
+                    var refreshedWorkspaces = new HashSet<Guid>();
+                    foreach (var seed in seeds)
+                    {
+                        if (string.IsNullOrWhiteSpace(seed)) continue;
+                        var matches = await monitorStore.FindActiveBySeedUrlAsync(seed, BrandMonitorKinds.BrandSite, CancellationToken.None).ConfigureAwait(false);
+                        if (!matches.IsSuccess) continue;
+
+                        foreach (var monitor in matches.Value!)
+                        {
+                            await monitorStore.MarkCrawledAsync(
+                                monitor.WorkspaceId,
+                                monitor.Id,
+                                new MarkBrandMonitorCrawledCommand(runId, finishedAt),
+                                CancellationToken.None).ConfigureAwait(false);
+
+                            if (refreshedWorkspaces.Add(monitor.WorkspaceId))
+                            {
+                                var refreshed = await profiler.RefreshWorkspaceStylometricsAsync(monitor.WorkspaceId, runId, CancellationToken.None).ConfigureAwait(false);
+                                if (!refreshed.IsSuccess)
+                                {
+                                    log.LogWarning(
+                                        "Auto-refresh stylometrics for workspace {WorkspaceId} from crawl {RunId} failed: {Error}",
+                                        monitor.WorkspaceId, runId, refreshed.Error);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    log.LogWarning(ex, "Brand monitor auto-stylometrics refresh failed after RAG complete for run {RunId}.", runId);
+                }
+            }, CancellationToken.None);
         }
 
         return Accepted(payload);

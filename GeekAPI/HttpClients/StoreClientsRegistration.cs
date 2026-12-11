@@ -20,6 +20,7 @@ public static class StoreClientsRegistration
         services.AddScoped<IWorkspaceLogoStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IWorkspaceMemberStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IBrandBrainStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
+        services.AddScoped<IBrandMonitorStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IAccountRuleStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IMediaReferenceStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IMediaLibraryStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
