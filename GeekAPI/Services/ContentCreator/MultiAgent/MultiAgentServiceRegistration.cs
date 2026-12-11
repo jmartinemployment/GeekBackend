@@ -85,6 +85,7 @@ public static class MultiAgentServiceRegistration
         // makes from the Robot. The image provider is read once here, so a value that is not one of the Image Generator's stops the start.
         services.AddScoped<DrawnMedia>();
         services.AddScoped<CarouselPdfs>();
+        services.AddScoped<UnifiedCarouselRenderer>();
         services.AddSingleton(RepurposingImageSettings.From(readEnvironment));
         services.AddScoped<RunGraphics>();
         // An Ad drawn for the account it is posted to, from its account kind's rule, when it is scheduled (Step 2a, Phase E).

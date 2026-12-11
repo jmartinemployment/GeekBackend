@@ -1,11 +1,13 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using GeekApplication.Models.ContentCreator.MultiAgent;
 
 namespace GeekApplication.Models.Workspaces;
 
 /// <summary>
-/// Workspace-scoped Brand Brain profile: identity, CTA defaults, deterministic stylometrics, and qualitative voice JSON.
-/// A workspace has at most one <see cref="BrandProfileKinds.BrandBase"/> profile and optional persona overrides.
+/// Workspace-scoped Brand Brain profile: identity, CTA defaults, deterministic stylometrics, qualitative voice JSON,
+/// and WCAG-validated Brand Design Tokens. A workspace has at most one <see cref="BrandProfileKinds.BrandBase"/> profile
+/// and optional persona overrides.
 /// </summary>
 public sealed record BrandProfile(
     Guid Id,
@@ -23,7 +25,8 @@ public sealed record BrandProfile(
     DateTimeOffset? BrandSiteCrawledAt,
     int Version,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    JsonElement? BrandDesignTokensJson = null);
 
 /// <summary>Creates or updates the workspace's base Brand Profile (kind = brand_base).</summary>
 public sealed record UpsertBrandProfileCommand(
@@ -35,7 +38,8 @@ public sealed record UpsertBrandProfileCommand(
     JsonElement? StylometricsJson = null,
     JsonElement? VoiceJson = null,
     Guid? BrandSiteCrawlRunId = null,
-    DateTimeOffset? BrandSiteCrawledAt = null);
+    DateTimeOffset? BrandSiteCrawledAt = null,
+    JsonElement? BrandDesignTokensJson = null);
 
 /// <summary>One deterministic brand policy or lexicon rule enforced by UnifiedCopyGuardrail.</summary>
 public sealed record BrandPolicyRule(
@@ -196,6 +200,19 @@ public static class BrandBrainLimits
             return "Stylometrics JSON must be a JSON object.";
         if (command.VoiceJson is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.Object) })
             return "Voice JSON must be a JSON object.";
+        if (command.BrandDesignTokensJson is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } designJson)
+        {
+            if (designJson.ValueKind != JsonValueKind.Object)
+                return "Brand design tokens JSON must be a JSON object.";
+            if (designJson.EnumerateObject().MoveNext())
+            {
+                if (!BrandDesignTokens.TryParse(designJson, out var tokens, out var parseError))
+                    return parseError;
+                var violations = WcagContrast.ValidateDesignTokens(tokens);
+                if (violations.Count > 0)
+                    return string.Join(" ", violations.Select(v => v.Message));
+            }
+        }
         return null;
     }
 

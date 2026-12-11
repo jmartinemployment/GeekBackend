@@ -27,6 +27,7 @@ public sealed class BrandBrainRepository(IDbConnectionFactory db, ILogger<BrandB
         primary_cta_url AS PrimaryCtaUrl,
         stylometrics_json::text AS StylometricsJson,
         voice_json::text AS VoiceJson,
+        brand_design_tokens_json::text AS BrandDesignTokensJson,
         brand_site_crawl_run_id AS BrandSiteCrawlRunId,
         brand_site_crawled_at AS BrandSiteCrawledAt,
         version AS Version,
@@ -98,6 +99,8 @@ public sealed class BrandBrainRepository(IDbConnectionFactory db, ILogger<BrandB
 
         var stylometrics = JsonText(command.StylometricsJson) ?? "{}";
         var voice = JsonText(command.VoiceJson) ?? "{}";
+        var designTokens = JsonText(command.BrandDesignTokensJson);
+        var designTokensForInsert = designTokens ?? "{}";
 
         try
         {
@@ -113,6 +116,7 @@ public sealed class BrandBrainRepository(IDbConnectionFactory db, ILogger<BrandB
                     primary_cta_url,
                     stylometrics_json,
                     voice_json,
+                    brand_design_tokens_json,
                     brand_site_crawl_run_id,
                     brand_site_crawled_at
                 )
@@ -126,6 +130,7 @@ public sealed class BrandBrainRepository(IDbConnectionFactory db, ILogger<BrandB
                     @PrimaryCtaUrl,
                     @Stylometrics::jsonb,
                     @Voice::jsonb,
+                    @DesignTokensForInsert::jsonb,
                     @BrandSiteCrawlRunId,
                     @BrandSiteCrawledAt
                 )
@@ -137,6 +142,7 @@ public sealed class BrandBrainRepository(IDbConnectionFactory db, ILogger<BrandB
                        primary_cta_url = EXCLUDED.primary_cta_url,
                        stylometrics_json = EXCLUDED.stylometrics_json,
                        voice_json = EXCLUDED.voice_json,
+                       brand_design_tokens_json = COALESCE(@DesignTokens::jsonb, geek_workspaces.brand_profiles.brand_design_tokens_json),
                        brand_site_crawl_run_id = COALESCE(EXCLUDED.brand_site_crawl_run_id, geek_workspaces.brand_profiles.brand_site_crawl_run_id),
                        brand_site_crawled_at = COALESCE(EXCLUDED.brand_site_crawled_at, geek_workspaces.brand_profiles.brand_site_crawled_at),
                        version = geek_workspaces.brand_profiles.version + 1,
@@ -153,6 +159,8 @@ public sealed class BrandBrainRepository(IDbConnectionFactory db, ILogger<BrandB
                     PrimaryCtaUrl = TrimOrNull(command.PrimaryCtaUrl),
                     Stylometrics = stylometrics,
                     Voice = voice,
+                    DesignTokens = designTokens,
+                    DesignTokensForInsert = designTokensForInsert,
                     command.BrandSiteCrawlRunId,
                     command.BrandSiteCrawledAt,
                 }, cancellationToken: ct));
@@ -368,6 +376,7 @@ public sealed class BrandBrainRepository(IDbConnectionFactory db, ILogger<BrandB
         public string? PrimaryCtaUrl { get; init; }
         public string StylometricsJson { get; init; } = "{}";
         public string VoiceJson { get; init; } = "{}";
+        public string BrandDesignTokensJson { get; init; } = "{}";
         public Guid? BrandSiteCrawlRunId { get; init; }
         public DateTime? BrandSiteCrawledAt { get; init; }
         public int Version { get; init; }
@@ -390,7 +399,8 @@ public sealed class BrandBrainRepository(IDbConnectionFactory db, ILogger<BrandB
             Utc(BrandSiteCrawledAt),
             Version,
             Utc(CreatedAt),
-            Utc(UpdatedAt));
+            Utc(UpdatedAt),
+            ParseRequiredJson(BrandDesignTokensJson));
     }
 
     internal sealed class RuleRow

@@ -356,8 +356,40 @@ public sealed partial class ChannelQaJudge(ICarouselFitter fitter)
             violations.Add(new(Agent, "slide_count", $"{where} has {carousel.Slides.Count} slides; it takes {RepurposingOutputLimits.MinSlides} to {RepurposingOutputLimits.MaxSlides}.", null, piece));
         foreach (var number in fitter.SlidesUnderLegibleSize(carousel))
             violations.Add(new(Agent, "slide_too_full", $"{where}: slide {number} only fits one page under 28 pt.", number >= 1 && number <= carousel.Slides.Count ? carousel.Slides[number - 1].Heading : null, piece));
-        JudgeWords(input, Agent, string.Join(Environment.NewLine, new[] { carousel.Title }.Concat(carousel.Slides.SelectMany(s => new[] { s.Heading, s.Body }))), evidence, violations,
-            piece, null, where);
+
+        // When carousel_agent emits structured CarouselBlueprint fields (layoutType / altText), enforce deterministic slot caps.
+        if (carousel.Slides.Any(s => s.LayoutType is not null || s.AltText is not null))
+        {
+            var blueprintSlides = carousel.Slides.Select(s => new CarouselBlueprintSlide(
+                LayoutType: s.LayoutType ?? string.Empty,
+                Headline: s.Heading,
+                Body: s.Body,
+                Bullets: s.Bullets ?? (s.LayoutType == CarouselLayoutTypes.BulletList
+                    ? s.Body.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    : null),
+                StatValue: s.StatValue,
+                StatLabel: s.StatLabel,
+                QuoteText: s.LayoutType == CarouselLayoutTypes.Quote ? s.Body : null,
+                QuoteAttribution: s.QuoteAttribution,
+                CtaLabel: s.CtaLabel,
+                AltText: s.AltText ?? string.Empty)).ToList();
+
+            var blueprint = new CarouselBlueprint(carousel.Title, CarouselAspectRatios.FourByFive, blueprintSlides);
+            foreach (var v in CarouselBlueprintLimits.Validate(blueprint, PostPlatforms.LinkedIn))
+            {
+                violations.Add(new(Agent, v.Code.ToLowerInvariant(), $"{where}: {v.Message}", v.SlideIndex is { } idx && idx < carousel.Slides.Count ? carousel.Slides[idx].Heading : null, piece));
+            }
+        }
+
+        var allText = new List<string> { carousel.Title };
+        foreach (var s in carousel.Slides)
+        {
+            allText.Add(s.Heading);
+            allText.Add(s.Body);
+            if (!string.IsNullOrWhiteSpace(s.AltText)) allText.Add(s.AltText);
+        }
+
+        JudgeWords(input, Agent, string.Join(Environment.NewLine, allText), evidence, violations, piece, null, where);
     }
 
     private static void JudgeScript(JudgeInput input, int piece, ScriptOutput script, string evidence, List<JudgeViolation> violations)

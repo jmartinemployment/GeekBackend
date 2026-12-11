@@ -53,7 +53,9 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         publish_note AS PublishNote,
         written_for AS WrittenFor,
         validation_report::text AS ValidationReport,
-        validation_content_hash AS ValidationContentHash
+        validation_content_hash AS ValidationContentHash,
+        carousel_spec_json::text AS CarouselSpecJson,
+        render_preflight_json::text AS RenderPreflightJson
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -119,7 +121,9 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             var normalizedTitle = Blank(command.Title) ? null : command.Title!.Trim();
             var slidesText = JsonText(command.CarouselSlides);
             var hashtagsText = JsonText(command.Hashtags);
-            if (slidesText is not null && !PostTypes.IsCarousel(current.PostType))
+            var carouselSpecText = JsonText(command.CarouselSpecJson);
+            var renderPreflightText = JsonText(command.RenderPreflightJson);
+            if ((slidesText is not null || carouselSpecText is not null) && !PostTypes.IsCarousel(current.PostType))
             {
                 await tx.RollbackAsync(ct);
                 return Invalid<EditedDraft>("Only a carousel has slides.");
@@ -138,6 +142,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             var contentChanged = current.Title != normalizedTitle
                 || current.BodyText != command.BodyText
                 || (slidesText is not null && current.CarouselSlides != slidesText)
+                || (carouselSpecText is not null && current.CarouselSpecJson != carouselSpecText)
                 || (command.PdfMediaId is not null && current.MediaId != command.PdfMediaId);
             var invalidatesApproval = contentChanged && current.ReviewState is DraftReviewStates.Approved or DraftReviewStates.InReview;
 
@@ -177,6 +182,8 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                        media_id = COALESCE(@PdfMediaId::uuid, media_id),
                        validation_report = COALESCE(@ValidationReport::jsonb, validation_report),
                        validation_content_hash = COALESCE(@ValidationContentHash, validation_content_hash),
+                       carousel_spec_json = COALESCE(@CarouselSpecJson::jsonb, carousel_spec_json),
+                       render_preflight_json = COALESCE(@RenderPreflightJson::jsonb, render_preflight_json),
                        review_state = CASE WHEN @invalidatesApproval THEN '{DraftReviewStates.Waiting}' ELSE review_state END,
                        reviewed_at = CASE WHEN @invalidatesApproval THEN NULL ELSE reviewed_at END,
                        publish_state = CASE WHEN @invalidatesApproval THEN NULL ELSE publish_state END,
@@ -199,6 +206,8 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                     command.PdfMediaId,
                     ValidationReport = JsonText(command.ValidationReport),
                     ValidationContentHash = string.IsNullOrWhiteSpace(command.ValidationContentHash) ? null : command.ValidationContentHash.Trim(),
+                    CarouselSpecJson = carouselSpecText,
+                    RenderPreflightJson = renderPreflightText,
                     invalidatesApproval,
                 },
                 tx, cancellationToken: ct));
@@ -227,8 +236,9 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                     }, tx, cancellationToken: ct));
             }
 
-            // The PDF GeekAPI drew from the edited slides is marked stored in the write that has the draft name it (media-library.md, 1b).
-            if (command.PdfMediaId is { } pdf && !await MarkDrawnFileStoredAsync(conn, tx, workspaceId, pdf, MediaFileKinds.Pdf, row.RunId, ct))
+            // The drawn carousel media (PDF for LinkedIn or cover JPEG for Instagram) is marked stored in the write that names it.
+            var drawnKind = current.PostType == PostTypes.CarouselImages ? MediaFileKinds.Image : MediaFileKinds.Pdf;
+            if (command.PdfMediaId is { } pdf && !await MarkDrawnFileStoredAsync(conn, tx, workspaceId, pdf, drawnKind, row.RunId, ct))
             {
                 await tx.RollbackAsync(ct);
                 return Conflict<EditedDraft>("The carousel's PDF is not one drawn for this draft and waiting for it. Nothing was written.");
@@ -1093,11 +1103,13 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public DateOnly? WrittenFor { get; init; }
         public string? ValidationReport { get; init; }
         public string? ValidationContentHash { get; init; }
+        public string? CarouselSpecJson { get; init; }
+        public string? RenderPreflightJson { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
             Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId, ReviewState, Utc(ReviewedAt),
             PlannedFor, PostKind, Campaign, Variant, Callout, Tool, UseCase, Utc(PlannedAt), PublishState, Utc(PublishAt), PostId, PublishNote,
-            WrittenFor, ParseJson(ValidationReport), ValidationContentHash);
+            WrittenFor, ParseJson(ValidationReport), ValidationContentHash, ParseJson(CarouselSpecJson), ParseJson(RenderPreflightJson));
     }
 }

@@ -101,7 +101,16 @@ public sealed record GraphicOutput(
 /// <summary>The graphics a run makes, in order.</summary>
 public sealed record GraphicsOutput(IReadOnlyList<GraphicOutput> Graphics);
 
-public sealed record CarouselSlide(string Heading, string Body);
+public sealed record CarouselSlide(
+    string Heading,
+    string Body,
+    string? LayoutType = null,
+    string? AltText = null,
+    IReadOnlyList<string>? Bullets = null,
+    string? StatValue = null,
+    string? StatLabel = null,
+    string? QuoteAttribution = null,
+    string? CtaLabel = null);
 
 public sealed record CarouselOutput(string Title, IReadOnlyList<CarouselSlide> Slides);
 
@@ -201,9 +210,20 @@ public static class RepurposingSchemas
         ("text", Str(maxLength: RepurposingOutputLimits.MaxPostCharacters)),
         ("hashtags", Arr(new JsonObject { ["type"] = "string", ["pattern"] = "^[A-Za-z][A-Za-z0-9]{1,39}$" }, GeekApplication.Models.Publishing.PostHashtags.MinCount, GeekApplication.Models.Publishing.PostHashtags.MaxCount)));
 
-    private static JsonObject OneCarousel() => Obj(
-        ("title", Str(maxLength: 120)),
-        ("slides", Arr(Obj(("heading", Str(maxLength: 90)), ("body", Str(maxLength: 400))), RepurposingOutputLimits.MinSlides, RepurposingOutputLimits.MaxSlides)));
+    private static JsonObject OneCarousel()
+    {
+        var layoutTypes = new JsonArray();
+        foreach (var layout in CarouselLayoutTypes.All) layoutTypes.Add(layout);
+
+        return Obj(
+            ("title", Str(maxLength: 120)),
+            ("slides", Arr(Obj(
+                ("layoutType", new JsonObject { ["type"] = "string", ["enum"] = layoutTypes }),
+                ("heading", Str(maxLength: CarouselBlueprintLimits.CoverHeadlineMaxChars)),
+                ("body", Str(maxLength: 400)),
+                ("altText", Str(minLength: 1, maxLength: CarouselBlueprintLimits.AltTextMaxChars))),
+                RepurposingOutputLimits.MinSlides, RepurposingOutputLimits.MaxSlides)));
+    }
 
     private static JsonObject OneScript() => Obj(
         ("hook", Str(maxLength: 200)),

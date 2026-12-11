@@ -49,7 +49,8 @@ public sealed class MultiAgentRunsController(
     IWorkspaceMemberStore? members = null,
     DraftCopyValidator? validator = null,
     IPublishSchedule? publishSchedule = null,
-    IPublishingNotifier? postNotifier = null) : ControllerBase
+    IPublishingNotifier? postNotifier = null,
+    UnifiedCarouselRenderer? carouselRenderer = null) : ControllerBase
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
@@ -58,6 +59,19 @@ public sealed class MultiAgentRunsController(
     /// from the request; GeekAPI draws it from the slides.
     /// </summary>
     public sealed record DraftEdit(string? Title, string BodyText, JsonElement? CarouselSlides, JsonElement? Hashtags = null);
+
+    /// <summary>Structured carousel edit request updating caption, slide blueprint, and triggering deterministic re-render.</summary>
+    public sealed record CarouselEditRequest(
+        string? Title,
+        string BodyText,
+        CarouselBlueprint? Blueprint,
+        JsonElement? Hashtags = null);
+
+    /// <summary>Result of a validated, deterministically rendered carousel edit.</summary>
+    public sealed record CarouselEditView(
+        AgentRunDraft Draft,
+        CarouselRenderPreflightReport Preflight,
+        IReadOnlyList<Guid> SlideMediaIds);
 
     // ----- Runs -----
 
@@ -277,6 +291,176 @@ public sealed class MultiAgentRunsController(
         }
 
         return Answer(this, updated);
+    }
+
+    /// <summary>
+    /// Updates a carousel draft's structured <see cref="CarouselBlueprint"/>, re-runs UnifiedCopyGuardrail,
+    /// CarouselBlueprintLimits, and UnifiedCarouselRenderer (staging refreshed PDF or Instagram JPEG slides),
+    /// invalidates prior approval per the edit-invalidates-approval invariant, and pushes SignalR DraftUpdated.
+    /// </summary>
+    [HttpPost("drafts/{draftId:guid}/carousel/edit")]
+    public async Task<IActionResult> EditCarousel(Guid draftId, [FromBody] CarouselEditRequest? request, CancellationToken ct)
+    {
+        var (workspace, _, actorId, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.EditDrafts, ct);
+        if (refusal is not null) return refusal;
+        if (request is null || request.Blueprint is null)
+            return Failure(this, "A carousel blueprint is required.", StoreFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(request.BodyText))
+            return Failure(this, "A carousel caption is required.", StoreFailureCodes.InvalidRequest);
+
+        var workspaceId = workspace!.Id;
+        var current = await drafts.GetAsync(workspaceId, draftId, ct);
+        if (!current.IsSuccess) return Failure(this, current.Error, current.ErrorCode);
+        var draft = current.Value!;
+        if (!PostTypes.IsCarousel(draft.PostType))
+            return Failure(this, "Only carousel drafts can be edited through this route.", StoreFailureCodes.InvalidRequest);
+
+        var title = string.IsNullOrWhiteSpace(request.Title)
+            ? (string.IsNullOrWhiteSpace(request.Blueprint.Title) ? null : request.Blueprint.Title.Trim())
+            : request.Title.Trim();
+        var blueprint = request.Blueprint with { Title = title ?? request.Blueprint.Title };
+        var legacySlides = blueprint.ToLegacySlidesJsonElement();
+
+        var copyValidator = validator ?? new DraftCopyValidator();
+        var validated = await copyValidator.ValidateAsync(
+            workspaceId,
+            draft.Platform,
+            title,
+            request.BodyText,
+            draft.Callout,
+            draft.MediaId,
+            legacySlides,
+            draft.LinkUrl,
+            ct);
+        if (!validated.IsSuccess)
+            return Failure(this, validated.Error, validated.ErrorCode);
+
+        var copyReport = validated.Value!;
+        if (!copyReport.Passed)
+        {
+            var reason = string.Join(" ", copyReport.Violations.Where(v => v.Severity == BrandPolicySeverities.Blocker).Select(v => v.Message));
+            return BadRequest(new
+            {
+                error = string.IsNullOrWhiteSpace(reason) ? "Carousel copy failed guardrail validation." : reason,
+                code = StoreFailureCodes.InvalidRequest,
+                violations = copyReport.Violations,
+            });
+        }
+
+        var renderer = carouselRenderer ?? new UnifiedCarouselRenderer(drawnMedia);
+        var rendered = await renderer.RenderAndStageAsync(workspaceId, draft.RunId, draft.Platform, draft.PostType, blueprint, ct);
+        if (!rendered.IsSuccess)
+            return Failure(this, rendered.Error, rendered.ErrorCode);
+
+        var staged = rendered.Value!;
+        var replaced = draft.MediaId;
+        var command = new UpdateDraftCommand(
+            Title: title,
+            BodyText: request.BodyText,
+            CarouselSlides: legacySlides,
+            Hashtags: request.Hashtags,
+            PdfMediaId: staged.PrimaryMediaId,
+            ValidationReport: DraftCopyValidator.ToJson(copyReport),
+            ValidationContentHash: copyReport.ContentHash,
+            ActorUserId: actorId,
+            ActorLabel: ActorDisplayName(User, actorId),
+            CarouselSpecJson: blueprint.ToSpecJsonElement(),
+            RenderPreflightJson: UnifiedCarouselRenderer.ToPreflightJson(staged.Preflight));
+
+        Result<AgentRunDraft> updated;
+        IReadOnlyList<Guid> removedPostIds = [];
+        try
+        {
+            var audited = await drafts.UpdateWithAuditAsync(workspaceId, draftId, command, ct);
+            if (audited is not null)
+            {
+                updated = audited.IsSuccess
+                    ? Result<AgentRunDraft>.Success(audited.Value!.Draft)
+                    : Result<AgentRunDraft>.Failure(audited.Error, audited.ErrorCode);
+                if (audited.IsSuccess)
+                {
+                    removedPostIds = audited.Value!.RemovedPostIds is { Count: > 0 } many
+                        ? many
+                        : audited.Value.RemovedPostId is { } single ? [single] : [];
+                }
+            }
+            else
+            {
+                updated = await drafts.UpdateAsync(workspaceId, draftId, command, ct);
+            }
+        }
+        catch (NotImplementedException)
+        {
+            updated = await drafts.UpdateAsync(workspaceId, draftId, command, ct);
+        }
+        catch (NotSupportedException)
+        {
+            updated = await drafts.UpdateAsync(workspaceId, draftId, command, ct);
+        }
+        catch (Exception)
+        {
+            await renderer.AbandonStagedAsync(workspaceId, staged, CancellationToken.None);
+            throw;
+        }
+
+        if (!updated.IsSuccess)
+        {
+            await renderer.AbandonStagedAsync(workspaceId, staged, CancellationToken.None);
+            return Answer(this, updated);
+        }
+
+        foreach (var removedPostId in removedPostIds)
+        {
+            publishSchedule?.Forget(removedPostId);
+            if (postNotifier is not null)
+                await postNotifier.PostRemovedAsync(workspaceId, removedPostId, CancellationToken.None);
+        }
+
+        await notifier.DraftUpdatedAsync(workspaceId, draftId, ct);
+        var madeKind = draft.PostType == PostTypes.CarouselImages ? MediaFileKinds.Image : MediaFileKinds.Pdf;
+        await notifier.MediaMadeAsync(workspaceId, staged.PrimaryMediaId, madeKind, MediaOrigins.Ai, ct);
+        if (replaced is { } oldMedia && oldMedia != staged.PrimaryMediaId)
+            await staging.ClearIfDoneAsync(workspaceId, oldMedia, ct);
+
+        return Ok(new CarouselEditView(updated.Value!, staged.Preflight, staged.SlideMediaIds));
+    }
+
+    /// <summary>
+    /// Returns one rendered JPEG slide image for a <c>carousel_images</c> draft from its preflight staged slide IDs.
+    /// </summary>
+    [HttpGet("drafts/{draftId:guid}/carousel/slides/{slideIndex:int}")]
+    public async Task<IActionResult> CarouselSlideImage(Guid draftId, int slideIndex, CancellationToken ct)
+    {
+        if (slideIndex < 0)
+            return Failure(this, "Slide index must be zero or greater.", StoreFailureCodes.InvalidRequest);
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        var draft = await drafts.GetAsync(workspace!.Id, draftId, ct);
+        if (!draft.IsSuccess) return Failure(this, draft.Error, draft.ErrorCode);
+        if (!PostTypes.IsCarousel(draft.Value!.PostType))
+            return Failure(this, "That draft is not a carousel.", StoreFailureCodes.InvalidRequest);
+
+        Guid? slideMediaId = null;
+        if (draft.Value.RenderPreflightJson is { ValueKind: JsonValueKind.Object } preflight
+            && preflight.TryGetProperty("stagedSlideMediaIds", out var ids)
+            && ids.ValueKind == JsonValueKind.Array
+            && slideIndex < ids.GetArrayLength()
+            && ids[slideIndex].TryGetGuid(out var stagedId))
+        {
+            slideMediaId = stagedId;
+        }
+        else if (slideIndex == 0 && draft.Value.PostType == PostTypes.CarouselImages && draft.Value.MediaId is { } coverId)
+        {
+            slideMediaId = coverId;
+        }
+
+        if (slideMediaId is null)
+            return Failure(this, $"Carousel slide {slideIndex + 1} has not been rendered yet.", StoreFailureCodes.NotFound);
+
+        var jpeg = await drawnMedia.ReadAsync(workspace.Id, slideMediaId.Value, MediaFileKinds.Image, ct);
+        if (!jpeg.IsSuccess) return Failure(this, $"Carousel slide could not be read from the media server: {jpeg.Error}", jpeg.ErrorCode);
+        return File(jpeg.Value!, UnifiedCarouselRenderer.JpegContentType, $"carousel-{draftId:N}-slide-{slideIndex + 1}.jpg");
     }
 
     /// <summary>

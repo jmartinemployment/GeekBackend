@@ -1,0 +1,219 @@
+{
+  "version": 1,
+  "schemaVersion": "carousel-layout.v1",
+  "description": "Shared deterministic carousel slide layout, WCAG AA contrast, and render preflight contract pinned across GeekBackend (CarouselBlueprintLimits / UnifiedCarouselRenderer) and geek-social-v2 (lib/carousel-layout.ts).",
+  "layoutTypes": [
+    "cover",
+    "stat_callout",
+    "comparison",
+    "bullet_list",
+    "quote",
+    "cta"
+  ],
+  "aspectRatios": [
+    "4:5",
+    "1:1"
+  ],
+  "logoPlacements": [
+    "top_left",
+    "top_right",
+    "bottom_left",
+    "bottom_right"
+  ],
+  "slideCounts": {
+    "instagram": {
+      "min": 2,
+      "max": 10
+    },
+    "linkedin": {
+      "min": 3,
+      "max": 15
+    }
+  },
+  "wcagContrast": {
+    "bodyMinRatio": 4.5,
+    "headlineMinRatio": 3.0
+  },
+  "defaultDesignTokens": {
+    "primaryHex": "#0B162A",
+    "secondaryHex": "#1E293B",
+    "accentHex": "#C83803",
+    "backgroundHex": "#FFFFFF",
+    "textHex": "#0B162A",
+    "safeMarginPx": 88,
+    "defaultCarouselAspectRatio": "4:5",
+    "logoPlacement": "bottom_left"
+  },
+  "slotLimits": {
+    "altTextMaxChars": 250,
+    "cover": {
+      "headlineMaxChars": 55,
+      "subtitleMaxChars": 140
+    },
+    "stat_callout": {
+      "statValueMaxChars": 16,
+      "statLabelMaxChars": 60,
+      "bodyMaxChars": 140
+    },
+    "comparison": {
+      "headlineMaxChars": 55,
+      "leftLabelMaxChars": 30,
+      "rightLabelMaxChars": 30,
+      "maxRows": 4,
+      "rowItemMaxChars": 65
+    },
+    "bullet_list": {
+      "headlineMaxChars": 55,
+      "maxBullets": 4,
+      "bulletMaxChars": 80
+    },
+    "quote": {
+      "quoteMaxChars": 180,
+      "attributionMaxChars": 80,
+      "requireAttribution": true
+    },
+    "cta": {
+      "headlineMaxChars": 55,
+      "bodyMaxChars": 140,
+      "ctaLabelMaxChars": 45
+    }
+  },
+  "renderLimits": {
+    "minFontPt": 28,
+    "linkedinMaxPdfBytes": 104857600,
+    "linkedinMaxPages": 300,
+    "instagramMaxSlideBytes": 8388608,
+    "safeMarginMinPx": 48,
+    "safeMarginMaxPx": 160
+  },
+  "contrastCases": [
+    {
+      "id": "navy-on-white-passes-aa",
+      "foreground": "#0B162A",
+      "background": "#FFFFFF",
+      "minExpectedRatio": 17.5,
+      "passesBodyAA": true,
+      "passesHeadlineAA": true
+    },
+    {
+      "id": "white-on-orange-passes-aa",
+      "foreground": "#FFFFFF",
+      "background": "#C83803",
+      "minExpectedRatio": 5.0,
+      "passesBodyAA": true,
+      "passesHeadlineAA": true
+    },
+    {
+      "id": "mid-gray-on-white-fails-body",
+      "foreground": "#8A94A6",
+      "background": "#FFFFFF",
+      "minExpectedRatio": 2.9,
+      "passesBodyAA": false,
+      "passesHeadlineAA": true
+    },
+    {
+      "id": "pale-yellow-on-white-fails-both",
+      "foreground": "#FDE68A",
+      "background": "#FFFFFF",
+      "minExpectedRatio": 1.2,
+      "passesBodyAA": false,
+      "passesHeadlineAA": false
+    }
+  ],
+  "slideCases": [
+    {
+      "id": "valid-cover-slide",
+      "slide": {
+        "layoutType": "cover",
+        "headline": "Stop chasing unpaid invoices every Friday",
+        "body": "Three workflow checks that cut billing delays in half.",
+        "altText": "Cover slide titled Stop chasing unpaid invoices every Friday."
+      },
+      "expectedCodes": []
+    },
+    {
+      "id": "cover-headline-too-long",
+      "slide": {
+        "layoutType": "cover",
+        "headline": "This cover headline is deliberately much longer than fifty five characters",
+        "body": "Short subtitle.",
+        "altText": "Cover slide with an oversized headline."
+      },
+      "expectedCodes": [
+        "HEADLINE_TOO_LONG"
+      ]
+    },
+    {
+      "id": "stat-callout-limits-exceeded",
+      "slide": {
+        "layoutType": "stat_callout",
+        "headline": "Time saved",
+        "statValue": "12345678901234567",
+        "statLabel": "A stat label that exceeds sixty characters in total length right here",
+        "body": "Verified in team logs.",
+        "altText": "Stat slide showing time saved."
+      },
+      "expectedCodes": [
+        "STAT_VALUE_TOO_LONG",
+        "STAT_LABEL_TOO_LONG"
+      ]
+    },
+    {
+      "id": "bullet-list-too-many-and-too-long",
+      "slide": {
+        "layoutType": "bullet_list",
+        "headline": "Four steps max",
+        "bullets": [
+          "Short bullet one",
+          "Short bullet two",
+          "Short bullet three",
+          "Short bullet four",
+          "Fifth bullet pushes over max four and is also deliberately longer than eighty characters to fail both rules"
+        ],
+        "altText": "Bullet list slide with five bullets."
+      },
+      "expectedCodes": [
+        "BULLET_COUNT_EXCEEDED",
+        "BULLET_TOO_LONG"
+      ]
+    },
+    {
+      "id": "quote-missing-attribution-and-too-long",
+      "slide": {
+        "layoutType": "quote",
+        "headline": "Customer note",
+        "quoteText": "This customer quote is intentionally stretched past one hundred and eighty characters so the deterministic validator flags the quote length violation alongside the missing citation attribution field right away.",
+        "quoteAttribution": "",
+        "altText": "Quote slide missing attribution."
+      },
+      "expectedCodes": [
+        "QUOTE_TOO_LONG",
+        "QUOTE_ATTRIBUTION_REQUIRED"
+      ]
+    },
+    {
+      "id": "cta-missing-alt-text",
+      "slide": {
+        "layoutType": "cta",
+        "headline": "Get Your Free AI Assessment",
+        "body": "Visit geekatyourspot.com to review your workflow.",
+        "ctaLabel": "Book now",
+        "altText": ""
+      },
+      "expectedCodes": [
+        "ALT_TEXT_REQUIRED"
+      ]
+    },
+    {
+      "id": "invalid-layout-type",
+      "slide": {
+        "layoutType": "meme_grid",
+        "headline": "Not supported",
+        "altText": "Unsupported slide type."
+      },
+      "expectedCodes": [
+        "INVALID_LAYOUT_TYPE"
+      ]
+    }
+  ]
+}

@@ -237,11 +237,12 @@ public static class RepurposeSpecialists
 
     public static AgentSpec CarouselSpec(BriefTools brief, ChannelTools channel, int count, bool ragOwnerWorkspace, int rounds = WritingRounds) => new(
         Carousel,
-        $"You write {count} LinkedIn {(count == 1 ? "carousel" : "carousels")} from the long-form piece below and its brief, in carousels, in "
-        + $"order. Each is a title and {RepurposingOutputLimits.MinSlides} to {RepurposingOutputLimits.MaxSlides} slides, each a short heading and "
-        + "a body of one to three short sentences, and carries a different point of the piece from every other. The first slide is the cover: "
-        + "the promise of the deck. Each later slide carries one step or one point, in order. Lay each carousel's slides out with fit_slides; a "
-        + "slide it lists as too full must be cut until none is.\n\n" + TextRules(ragOwnerWorkspace),
+        $"You write {count} structured {(count == 1 ? "carousel" : "carousels")} from the long-form piece below and its brief, in carousels, in "
+        + $"order. Each is a title and {RepurposingOutputLimits.MinSlides} to {RepurposingOutputLimits.MaxSlides} slides carrying a distinct point. "
+        + $"Every slide MUST set layoutType (one of: {string.Join(", ", CarouselLayoutTypes.All)}), a concise heading (at most {CarouselBlueprintLimits.CoverHeadlineMaxChars} characters), "
+        + "a tight body of one to three short sentences, and a non-empty accessible altText (at most 250 characters). "
+        + "Use layoutType 'cover' on slide 1, 'cta' on the final slide, and choose 'stat_callout', 'comparison', 'bullet_list', or 'quote' on interior slides. "
+        + "Lay each carousel's slides out with fit_slides; a slide it lists as too full must be cut until none is.\n\n" + TextRules(ragOwnerWorkspace),
         Plugins(KernelPluginFactory.CreateFromObject(brief, BriefTools.PluginName), Only(KernelPluginFactory.CreateFromObject(channel, ChannelTools.PluginName), "fit_slides")),
         "The carousels.",
         RepurposingSchemas.Carousels(count),

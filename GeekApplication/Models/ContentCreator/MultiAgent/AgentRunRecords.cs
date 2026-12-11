@@ -250,7 +250,9 @@ public sealed record AgentRunDraft(
     string? PublishNote = null,
     DateOnly? WrittenFor = null,
     JsonElement? ValidationReport = null,
-    string? ValidationContentHash = null);
+    string? ValidationContentHash = null,
+    JsonElement? CarouselSpecJson = null,
+    JsonElement? RenderPreflightJson = null);
 
 /// <summary>
 /// A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.
@@ -269,7 +271,9 @@ public sealed record UpdateDraftCommand(
     JsonElement? ValidationReport = null,
     string? ValidationContentHash = null,
     Guid? ActorUserId = null,
-    string? ActorLabel = null);
+    string? ActorLabel = null,
+    JsonElement? CarouselSpecJson = null,
+    JsonElement? RenderPreflightJson = null);
 
 // ----- CTA library -----
 
