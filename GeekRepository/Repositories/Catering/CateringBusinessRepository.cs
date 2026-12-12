@@ -154,6 +154,19 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
         row.AccountGoOrgName = link?.OrgName.Trim();
         row.AccountGoConnectedAt = link is null ? null : DateTime.SpecifyKind(link.ConnectedAt, DateTimeKind.Utc);
         row.AccountGoConnectedBy = link?.ConnectedBy.Trim();
+        // A tax belongs to one workspace: a new connection starts with none chosen.
+        row.AccountGoDefaultTaxId = string.IsNullOrWhiteSpace(link?.DefaultTaxId) ? null : link.DefaultTaxId.Trim();
+        await db.SaveChangesAsync(ct);
+        return Result<CateringBusiness>.Success(ToModel(row));
+    }
+
+    public async Task<Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default)
+    {
+        var row = await db.Businesses.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null) return Result<CateringBusiness>.Failure("That business does not exist.", CateringFailureCodes.NotFound);
+        if (row.AccountGoCompanyId is null)
+            return Result<CateringBusiness>.Failure("Connect this business to Geek-Accounting first.", CateringFailureCodes.InvalidRequest);
+        row.AccountGoDefaultTaxId = string.IsNullOrWhiteSpace(taxId) ? null : taxId.Trim();
         await db.SaveChangesAsync(ct);
         return Result<CateringBusiness>.Success(ToModel(row));
     }
@@ -161,6 +174,7 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
     private static CateringBusiness ToModel(CateringBusinessRow row) =>
         new(row.Id, row.Name, row.Slug, row.LogoKey, row.ReplyToEmail, row.Brand, row.CreatedAt, row.FileRetentionDays, row.ProposalTerms,
             row.AccountGoCompanyId is { } company
-                ? new CateringAccountingLink(company, row.AccountGoOrgSlug!, row.AccountGoOrgName!, row.AccountGoConnectedAt!.Value, row.AccountGoConnectedBy!)
+                ? new CateringAccountingLink(company, row.AccountGoOrgSlug!, row.AccountGoOrgName!, row.AccountGoConnectedAt!.Value, row.AccountGoConnectedBy!,
+                    row.AccountGoDefaultTaxId)
                 : null);
 }

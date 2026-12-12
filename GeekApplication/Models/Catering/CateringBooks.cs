@@ -72,7 +72,7 @@ public static class CateringBooksInvoices
             taxId = string.IsNullOrWhiteSpace(accountGoTaxId) ? null : accountGoTaxId.Trim();
             if (taxId is null)
                 return Result<AccountGoInvoiceDraft>.Failure(
-                    "This job is taxed, and GeekAPI has no Geek-Accounting tax to put on its lines (GEEK_ACCOUNTING_TAX_ID).",
+                    "This job is taxed. Choose this business's Geek-Accounting tax in Settings › Geek-Accounting before sending the invoice.",
                     CateringFailureCodes.InvalidRequest);
         }
 

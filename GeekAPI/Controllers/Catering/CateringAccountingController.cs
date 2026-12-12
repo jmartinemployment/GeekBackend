@@ -19,10 +19,14 @@ namespace GeekAPI.Controllers.Catering;
 public sealed class CateringAccountingController(
     ICateringBusinessStore businesses,
     HttpAccountGoConnections connections,
+    IAccountGoBooks books,
     CateringBusinessContext active,
     TimeProvider clock) : ControllerBase
 {
-    public sealed record AccountingStatus(bool Configured, bool Connected, string? CompanyId, string? OrgSlug, string? OrgName, DateTime? ConnectedAt);
+    public sealed record AccountingStatus(
+        bool Configured, bool Connected, string? CompanyId, string? OrgSlug, string? OrgName, DateTime? ConnectedAt, string? DefaultTaxId);
+
+    public sealed record TaxBody(string? TaxId);
 
     public sealed record ConnectBody(string? ReturnUrl);
 
@@ -34,7 +38,8 @@ public sealed class CateringAccountingController(
         var business = await businesses.GetAsync(active.BusinessId!.Value, ct);
         if (!business.IsSuccess) return Refused(business.Error, business.ErrorCode);
         var link = business.Value!.Accounting;
-        return Ok(new AccountingStatus(connections.IsConfigured, link is not null, link?.CompanyId, link?.OrgSlug, link?.OrgName, link?.ConnectedAt));
+        return Ok(new AccountingStatus(connections.IsConfigured, link is not null, link?.CompanyId, link?.OrgSlug, link?.OrgName, link?.ConnectedAt,
+            link?.DefaultTaxId));
     }
 
     /// <summary>Opens a connect request in Geek-Accounting for this admin and answers the page they approve it on.</summary>
@@ -75,6 +80,30 @@ public sealed class CateringAccountingController(
         var admin = User.FindFirstValue("sub") ?? "";
         var saved = await businesses.SetAccountingLinkAsync(active.BusinessId!.Value,
             new CateringAccountingLink(workspace.CompanyId, workspace.Slug, workspace.Name, clock.GetUtcNow().UtcDateTime, admin), ct);
+        return saved.IsSuccess ? await Get(ct) : Refused(saved.Error, saved.ErrorCode);
+    }
+
+    /// <summary>The connected workspace's taxes, to choose the default a taxed job's lines carry.</summary>
+    [HttpGet("taxes")]
+    public async Task<IActionResult> Taxes(CancellationToken ct)
+    {
+        var taxes = await books.ListTaxesAsync(ct);
+        return taxes.IsSuccess ? Ok(taxes.Value) : Refused(taxes.Error, taxes.ErrorCode);
+    }
+
+    /// <summary>Sets the default tax, which must be an active tax of the connected workspace; null clears it.</summary>
+    [HttpPut("tax")]
+    public async Task<IActionResult> SetTax([FromBody] TaxBody? body, CancellationToken ct)
+    {
+        var taxId = string.IsNullOrWhiteSpace(body?.TaxId) ? null : body.TaxId.Trim();
+        if (taxId is not null)
+        {
+            var taxes = await books.ListTaxesAsync(ct);
+            if (!taxes.IsSuccess) return Refused(taxes.Error, taxes.ErrorCode);
+            if (!taxes.Value!.Any(x => x.Id == taxId && x.IsActive))
+                return BadRequest("That tax is not an active tax of this business's Geek-Accounting workspace.");
+        }
+        var saved = await businesses.SetAccountingTaxAsync(active.BusinessId!.Value, taxId, ct);
         return saved.IsSuccess ? await Get(ct) : Refused(saved.Error, saved.ErrorCode);
     }
 

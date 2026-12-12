@@ -81,7 +81,7 @@ public class CateringBooksTests
 
         Assert.False(built.IsSuccess);
         Assert.Equal(CateringFailureCodes.InvalidRequest, built.ErrorCode);
-        Assert.Contains("GEEK_ACCOUNTING_TAX_ID", built.Error, StringComparison.Ordinal);
+        Assert.Contains("Settings › Geek-Accounting", built.Error, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -240,7 +240,7 @@ public class CateringBooksTests
 
     private static HttpAccountGoBooks Books(FakeAccountGo handler, Guid businessId, CateringAccountingLink? link)
     {
-        var settings = new AccountGoSettings(new Uri("https://books.example/"), new Uri("https://auth.example/connect/token"), "geek-cater", "0123456789abcdef", null);
+        var settings = new AccountGoSettings(new Uri("https://books.example/"), new Uri("https://auth.example/connect/token"), "geek-cater", "0123456789abcdef");
         var tokens = new AccountGoMachineToken(new Factory(handler), settings, TimeProvider.System, NullLogger<AccountGoMachineToken>.Instance);
         var active = new GeekAPI.Auth.CateringBusinessContext { BusinessId = businessId };
         var business = new CateringBusiness(businessId, "Sabor", "sabor", null, null, "{}", DateTime.UtcNow, Accounting: link);
@@ -260,6 +260,7 @@ public class CateringBooksTests
         public Task<GeekApplication.Results.Result<CateringBusiness>> FindByHostAsync(string host, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<CateringBusiness>> SetAccountingLinkAsync(Guid id, CateringAccountingLink? link, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
     }

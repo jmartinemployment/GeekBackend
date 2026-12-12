@@ -12,10 +12,12 @@ public sealed class CateringBooksService(
     ICateringJobStore jobs,
     ICateringLedgerStore ledger,
     IAccountGoBooks books,
+    ICateringBusinessStore businesses,
+    GeekAPI.Auth.ICateringBusinessContext active,
     TimeProvider clock,
     ILogger<CateringBooksService> logger)
 {
-    private const string NotConnected = "Geek-Accounting is not connected to GeekAPI (GEEK_ACCOUNTING_URL and GEEK_ACCOUNTING_KEY).";
+    private const string NotConnected = "Geek-Accounting is not set up on GeekAPI (GEEK_ACCOUNTING_URL and CLIENT_SECRET_GEEKCATER).";
 
     /// <summary>The account's AccountGo customer, created there the first time it is needed.</summary>
     public async Task<Result<CateringAccount>> LinkAccountAsync(Guid accountId, CancellationToken ct = default)
@@ -91,8 +93,12 @@ public sealed class CateringBooksService(
         if (!account.IsSuccess || account.Value?.AccountGoCustomerId is not { } customerId)
             return Result<CateringBooksDocument>.Failure(account.Error ?? "The job's account is not a Geek-Accounting customer.", account.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
 
+        // The business's own workspace tax (0162); never another workspace's. Story 4.2 replaces it with a tax per category.
+        var business = await businesses.GetAsync(active.BusinessId!.Value, ct);
+        if (!business.IsSuccess || business.Value is null)
+            return Result<CateringBooksDocument>.Failure(business.Error ?? "The business could not be read.", business.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
         var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
-        var draft = CateringBooksInvoices.Build(job.Value, money.Value, customerId, books.TaxId, today);
+        var draft = CateringBooksInvoices.Build(job.Value, money.Value, customerId, business.Value.Accounting?.DefaultTaxId, today);
         if (!draft.IsSuccess || draft.Value is null)
             return Result<CateringBooksDocument>.Failure(draft.Error ?? "The invoice could not be built.", draft.ErrorCode ?? CateringFailureCodes.InvalidRequest);
 

@@ -17,7 +17,7 @@ namespace GeekAPI.HttpClients;
 /// It is connected only when GEEK_ACCOUNTING_URL and CLIENT_SECRET_GEEKCATER are both set; with either missing, every route says
 /// Geek-Accounting is not set up rather than stopping GeekAPI. No shared integration key and no hard-wired person remain.
 /// </summary>
-public sealed record AccountGoSettings(Uri? ApiUrl, Uri TokenUrl, string ClientId, string? ClientSecret, string? TaxId)
+public sealed record AccountGoSettings(Uri? ApiUrl, Uri TokenUrl, string ClientId, string? ClientSecret)
 {
     public const string Scope = "accounting.integration";
 
@@ -35,8 +35,7 @@ public sealed record AccountGoSettings(Uri? ApiUrl, Uri TokenUrl, string ClientI
             || (api.Scheme != Uri.UriSchemeHttps && !api.IsLoopback)))
             throw new InvalidOperationException("GEEK_ACCOUNTING_URL must be an https address (http only for localhost).");
         var auth = (Clean(read("AUTH_URL")) ?? "https://auth.geekatyourspot.com").TrimEnd('/');
-        return new AccountGoSettings(api, new Uri($"{auth}/connect/token"), Clean(read("GEEK_CATER_CLIENT_ID")) ?? "geek-cater", secret,
-            Clean(read("GEEK_ACCOUNTING_TAX_ID")));
+        return new AccountGoSettings(api, new Uri($"{auth}/connect/token"), Clean(read("GEEK_CATER_CLIENT_ID")) ?? "geek-cater", secret);
     }
 }
 
@@ -108,7 +107,22 @@ public sealed class HttpAccountGoBooks(
 
     public bool IsConfigured => settings.IsConfigured;
 
-    public string? TaxId => settings.TaxId;
+    public async Task<Result<IReadOnlyList<AccountGoTax>>> ListTaxesAsync(CancellationToken ct = default)
+    {
+        var read = await SendJsonAsync(HttpMethod.Get, "api/Tax", null, ct).ConfigureAwait(false);
+        if (!read.IsSuccess) return Result<IReadOnlyList<AccountGoTax>>.Failure(read.Error!, read.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        if (read.Value is not JsonArray rows)
+            return Result<IReadOnlyList<AccountGoTax>>.Failure("Geek-Accounting answered a tax list that is not a list.", CateringFailureCodes.StoreUnavailable);
+        var taxes = rows.OfType<JsonObject>()
+            .Select(row => row["id"]?.ToString() is { Length: > 0 } id
+                ? new AccountGoTax(id, row["taxCode"]?.GetValue<string?>(), row["taxName"]?.GetValue<string?>() ?? id,
+                    row["rate"] is JsonValue rate && rate.TryGetValue<decimal>(out var r) ? r : 0m,
+                    row["isActive"] is not JsonValue active || !active.TryGetValue<bool>(out var a) || a)
+                : null)
+            .OfType<AccountGoTax>()
+            .ToList();
+        return Result<IReadOnlyList<AccountGoTax>>.Success(taxes);
+    }
 
     public async Task<Result<string>> CreateCustomerAsync(AccountGoCustomerDraft customer, CancellationToken ct = default)
     {
@@ -161,68 +175,77 @@ public sealed class HttpAccountGoBooks(
 
     private async Task<Result<JsonObject>> PostAsync(string path, JsonObject body, CancellationToken ct)
     {
+        var sent = await SendJsonAsync(HttpMethod.Post, path, body, ct).ConfigureAwait(false);
+        if (!sent.IsSuccess) return Result<JsonObject>.Failure(sent.Error!, sent.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        return sent.Value is JsonObject parsed
+            ? Result<JsonObject>.Success(parsed)
+            : Result<JsonObject>.Failure("Geek-Accounting answered a body that is not an object.", CateringFailureCodes.StoreUnavailable);
+    }
+
+    private async Task<Result<JsonNode>> SendJsonAsync(HttpMethod method, string path, JsonObject? body, CancellationToken ct)
+    {
         if (!settings.IsConfigured)
-            return Result<JsonObject>.Failure("Geek-Accounting is not set up on GeekAPI (GEEK_ACCOUNTING_URL).", CateringFailureCodes.StoreUnavailable);
+            return Result<JsonNode>.Failure("Geek-Accounting is not set up on GeekAPI (GEEK_ACCOUNTING_URL).", CateringFailureCodes.StoreUnavailable);
         if (active.BusinessId is not { } businessId)
-            return Result<JsonObject>.Failure("No business is active.", CateringFailureCodes.InvalidRequest);
+            return Result<JsonNode>.Failure("No business is active.", CateringFailureCodes.InvalidRequest);
         var business = await businesses.GetAsync(businessId, ct).ConfigureAwait(false);
         if (!business.IsSuccess)
-            return Result<JsonObject>.Failure(business.Error ?? "The business could not be read.", business.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            return Result<JsonNode>.Failure(business.Error ?? "The business could not be read.", business.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
         if (business.Value!.Accounting is not { } link)
-            return Result<JsonObject>.Failure("Connect this business to Geek-Accounting in Settings first.", CateringFailureCodes.InvalidRequest);
+            return Result<JsonNode>.Failure("Connect this business to Geek-Accounting in Settings first.", CateringFailureCodes.InvalidRequest);
         try
         {
             var token = await tokens.GetAsync(renew: false, ct).ConfigureAwait(false);
-            var (status, text) = await SendAsync(path, body, token, link.OrgSlug, businessId, ct).ConfigureAwait(false);
+            var (status, text) = await SendAsync(method, path, body, token, link.OrgSlug, businessId, ct).ConfigureAwait(false);
             if (status == HttpStatusCode.Unauthorized)
             {
                 token = await tokens.GetAsync(renew: true, ct).ConfigureAwait(false);
-                (status, text) = await SendAsync(path, body, token, link.OrgSlug, businessId, ct).ConfigureAwait(false);
+                (status, text) = await SendAsync(method, path, body, token, link.OrgSlug, businessId, ct).ConfigureAwait(false);
             }
             if (status == HttpStatusCode.Forbidden)
-                return Result<JsonObject>.Failure(
+                return Result<JsonNode>.Failure(
                     $"Geek-Accounting no longer lets this business reach the {link.OrgName} workspace. Connect it again in Settings.",
                     CateringFailureCodes.InvalidRequest);
             if ((int)status is < 200 or > 299)
             {
                 var code = status == HttpStatusCode.BadRequest ? CateringFailureCodes.InvalidRequest : CateringFailureCodes.StoreUnavailable;
                 if (code == CateringFailureCodes.StoreUnavailable)
-                    logger.LogError("Geek-Accounting answered {Status} for POST {Path}.", (int)status, path);
-                return Result<JsonObject>.Failure($"Geek-Accounting refused the request ({(int)status}): {Trim(text)}", code);
+                    logger.LogError("Geek-Accounting answered {Status} for {Method} {Path}.", (int)status, method, path);
+                return Result<JsonNode>.Failure($"Geek-Accounting refused the request ({(int)status}): {Trim(text)}", code);
             }
-            return JsonNode.Parse(text) is JsonObject parsed
-                ? Result<JsonObject>.Success(parsed)
-                : Result<JsonObject>.Failure("Geek-Accounting answered a body that is not an object.", CateringFailureCodes.StoreUnavailable);
+            return JsonNode.Parse(text) is { } parsed
+                ? Result<JsonNode>.Success(parsed)
+                : Result<JsonNode>.Failure("Geek-Accounting answered an empty body.", CateringFailureCodes.StoreUnavailable);
         }
         catch (AccountGoSessionException ex)
         {
-            return Result<JsonObject>.Failure(ex.Message, CateringFailureCodes.StoreUnavailable);
+            return Result<JsonNode>.Failure(ex.Message, CateringFailureCodes.StoreUnavailable);
         }
         catch (HttpRequestException ex)
         {
-            logger.LogError(ex, "Geek-Accounting unreachable for POST {Path}.", path);
-            return Result<JsonObject>.Failure("Geek-Accounting is unreachable.", CateringFailureCodes.StoreUnavailable);
+            logger.LogError(ex, "Geek-Accounting unreachable for {Method} {Path}.", method, path);
+            return Result<JsonNode>.Failure("Geek-Accounting is unreachable.", CateringFailureCodes.StoreUnavailable);
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
-            logger.LogError("Geek-Accounting timed out for POST {Path}.", path);
-            return Result<JsonObject>.Failure("Geek-Accounting timed out.", CateringFailureCodes.StoreUnavailable);
+            logger.LogError("Geek-Accounting timed out for {Method} {Path}.", method, path);
+            return Result<JsonNode>.Failure("Geek-Accounting timed out.", CateringFailureCodes.StoreUnavailable);
         }
         catch (JsonException)
         {
-            return Result<JsonObject>.Failure("Geek-Accounting answered a body that did not parse.", CateringFailureCodes.StoreUnavailable);
+            return Result<JsonNode>.Failure("Geek-Accounting answered a body that did not parse.", CateringFailureCodes.StoreUnavailable);
         }
     }
 
     private async Task<(HttpStatusCode Status, string Text)> SendAsync(
-        string path, JsonObject body, string token, string orgSlug, Guid businessId, CancellationToken ct)
+        HttpMethod method, string path, JsonObject? body, string token, string orgSlug, Guid businessId, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(settings.ApiUrl!, path));
+        using var request = new HttpRequestMessage(method, new Uri(settings.ApiUrl!, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.Add(OrgHeader, orgSlug);
         request.Headers.Add(BusinessHeader, businessId.ToString("D"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Content = new StringContent(body.ToJsonString(JsonOpts), Encoding.UTF8, "application/json");
+        if (body is not null) request.Content = new StringContent(body.ToJsonString(JsonOpts), Encoding.UTF8, "application/json");
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
         return (response.StatusCode, await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
     }

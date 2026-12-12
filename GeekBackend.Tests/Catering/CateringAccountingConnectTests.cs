@@ -30,6 +30,11 @@ public class CateringAccountingConnectTests
             Current = Current with { Accounting = link };
             return Task.FromResult(Result<CateringBusiness>.Success(Current));
         }
+        public Task<Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default)
+        {
+            Current = Current with { Accounting = Current.Accounting! with { DefaultTaxId = taxId } };
+            return Task.FromResult(Result<CateringBusiness>.Success(Current));
+        }
         public Task<Result<ProvisionedCateringBusiness>> ProvisionAsync(ProvisionCateringBusinessCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<CateringBusiness>> FindByHostAsync(string host, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) => throw new NotSupportedException();
@@ -55,6 +60,8 @@ public class CateringAccountingConnectTests
             if (path == "/api/integrations/geek-cater/connect-requests/gcr_1")
                 return Json($$$"""{"requestId":"gcr_1","businessId":"{{{businessId}}}","status":"{{{status}}}","workspace":{"companyId":"ws_9","slug":"sabor-books","name":"Sabor Books"}}""");
             if (path == "/api/integrations/geek-cater/grant" && request.Method == HttpMethod.Delete) return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (path == "/api/Tax" && request.Method == HttpMethod.Get)
+                return Json("""[{"id":"tax_7","taxCode":"FL","taxName":"Florida 7%","rate":7.0,"isActive":true},{"id":"tax_old","taxName":"Old","rate":6.0,"isActive":false}]""");
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
 
@@ -69,12 +76,14 @@ public class CateringAccountingConnectTests
     private static (CateringAccountingController Controller, Store Store, FakeAccounting Accounting) Build(string status, Guid? requestBusiness = null)
     {
         var accounting = new FakeAccounting(status, requestBusiness ?? Business);
-        var settings = new AccountGoSettings(new Uri("https://books.example/"), new Uri("https://auth.example/connect/token"), "geek-cater", "0123456789abcdef", null);
+        var settings = new AccountGoSettings(new Uri("https://books.example/"), new Uri("https://auth.example/connect/token"), "geek-cater", "0123456789abcdef");
         var tokens = new AccountGoMachineToken(new Factory(accounting), settings, TimeProvider.System, NullLogger<AccountGoMachineToken>.Instance);
         var connections = new HttpAccountGoConnections(new HttpClient(accounting), settings, tokens, NullLogger<HttpAccountGoConnections>.Instance);
         var store = new Store();
+        var active = new CateringBusinessContext { BusinessId = Business };
+        var books = new HttpAccountGoBooks(new HttpClient(accounting), settings, tokens, active, store, NullLogger<HttpAccountGoBooks>.Instance);
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "admin-sub")], "test")) };
-        var controller = new CateringAccountingController(store, connections, new CateringBusinessContext { BusinessId = Business }, TimeProvider.System)
+        var controller = new CateringAccountingController(store, connections, books, active, TimeProvider.System)
         {
             ControllerContext = new ControllerContext { HttpContext = http },
         };
@@ -127,5 +136,20 @@ public class CateringAccountingConnectTests
         Assert.IsType<OkObjectResult>(await controller.Disconnect(default));
         Assert.Contains("DELETE /api/integrations/geek-cater/grant", accounting.Calls);
         Assert.Null(store.Current.Accounting);
+    }
+
+    [Fact]
+    public async Task A_default_tax_must_be_an_active_tax_of_the_connected_workspace()
+    {
+        var (controller, store, _) = Build("approved");
+        await controller.Complete(new("gcr_1"), default);
+        Assert.Null(store.Current.Accounting!.DefaultTaxId);
+
+        Assert.IsType<BadRequestObjectResult>(await controller.SetTax(new("tax_old"), default));
+        Assert.IsType<BadRequestObjectResult>(await controller.SetTax(new("tax_elsewhere"), default));
+        Assert.Null(store.Current.Accounting!.DefaultTaxId);
+
+        Assert.IsType<OkObjectResult>(await controller.SetTax(new("tax_7"), default));
+        Assert.Equal("tax_7", store.Current.Accounting!.DefaultTaxId);
     }
 }

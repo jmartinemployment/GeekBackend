@@ -91,6 +91,9 @@ public sealed class CateringBusinessRow
     public DateTime? AccountGoConnectedAt { get; set; }
     public string? AccountGoConnectedBy { get; set; }
 
+    /// <summary>The workspace tax a taxed job's lines carry (0162). Null until an admin chooses one; cleared with the connection.</summary>
+    public string? AccountGoDefaultTaxId { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }
 

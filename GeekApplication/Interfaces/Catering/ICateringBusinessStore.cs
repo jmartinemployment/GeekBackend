@@ -20,6 +20,9 @@ public interface ICateringBusinessStore
     /// <summary>Records the Geek-Accounting workspace the business was granted (P2.1), or clears it with null.</summary>
     Task<Result<CateringBusiness>> SetAccountingLinkAsync(Guid id, CateringAccountingLink? link, CancellationToken ct = default);
 
+    /// <summary>Sets or clears the business's default Geek-Accounting tax. Refused while the business is not connected.</summary>
+    Task<Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default);
+
     Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default);
 
     /// <summary>

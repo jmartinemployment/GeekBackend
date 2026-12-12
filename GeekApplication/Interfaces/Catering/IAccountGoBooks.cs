@@ -12,8 +12,8 @@ public interface IAccountGoBooks
     /// <summary>False when GEEK_ACCOUNTING_URL or CLIENT_SECRET_GEEKCATER is not set. Nothing is sent then.</summary>
     bool IsConfigured { get; }
 
-    /// <summary>The Geek-Accounting tax put on a taxed job's lines (GEEK_ACCOUNTING_TAX_ID), or null.</summary>
-    string? TaxId { get; }
+    /// <summary>The taxes of the active business's workspace, so its admin can choose the default a taxed job's lines carry.</summary>
+    Task<Result<IReadOnlyList<AccountGoTax>>> ListTaxesAsync(CancellationToken ct = default);
 
     /// <summary>Creates the customer and answers its AccountGo id (cus_...).</summary>
     Task<Result<string>> CreateCustomerAsync(AccountGoCustomerDraft customer, CancellationToken ct = default);

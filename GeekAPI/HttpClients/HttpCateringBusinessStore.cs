@@ -37,6 +37,9 @@ public sealed class HttpCateringBusinessStore(HttpClient http, ILogger<HttpCater
             ? Send<CateringBusiness>(HttpMethod.Delete, $"repo/catering/businesses/{id}/accounting-link", null, ct)
             : Send<CateringBusiness>(HttpMethod.Put, $"repo/catering/businesses/{id}/accounting-link", link, ct);
 
+    public Task<Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default) =>
+        Send<CateringBusiness>(HttpMethod.Put, $"repo/catering/businesses/{id}/accounting-tax", new { taxId }, ct);
+
     public Task<Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default) =>
         Send<Guid>(HttpMethod.Delete, $"repo/catering/businesses/{id}", null, ct);
 
