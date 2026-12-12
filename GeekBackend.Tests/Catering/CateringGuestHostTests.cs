@@ -58,13 +58,26 @@ public class CateringGuestHostTests
     private static readonly CateringLocation NorthOfB = new(Guid.NewGuid(), "North", null, null, 1);
     private static readonly CateringLocation SouthOfB = new(Guid.NewGuid(), "South", null, null, 1);
 
+    /// <summary>A business that has not connected Geek-Accounting: its storefront says ordering is not open (P2.3).</summary>
+    private static GeekAPI.Services.Catering.CateringCustomers Closed(CateringBusinessContext active) =>
+        new(new NoBooks(), null!, active, null!, null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<GeekAPI.Services.Catering.CateringCustomers>.Instance);
+
+    private sealed class NoBooks : GeekApplication.Interfaces.Catering.IAccountGoBooks
+    {
+        public bool IsConfigured => false;
+        public Task<GeekApplication.Results.Result<IReadOnlyList<AccountGoTax>>> ListTaxesAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<SeedBooksCustomerCommand>> SaveCustomerAsync(SaveCateringCustomerCommand customer, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<SeedBooksCustomerCommand>> SaveContactAsync(string customerId, SaveCateringContactCommand contact, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
     private static (CateringPublicController Controller, CateringBusinessContext Active) At(string? host)
     {
         var active = new CateringBusinessContext();
         var menus = new Menus(active, new() { [A.Id] = [OnlyOfA], [B.Id] = [NorthOfB, SouthOfB] });
         var http = new DefaultHttpContext();
         if (host is not null) http.Request.Headers[CateringPublicController.HostHeader] = host;
-        var controller = new CateringPublicController(new Hosts(), menus, null!, null!, active, null!) { ControllerContext = new ControllerContext { HttpContext = http } };
+        var controller = new CateringPublicController(new Hosts(), menus, null!, null!, active, Closed(active)) { ControllerContext = new ControllerContext { HttpContext = http } };
         return (controller, active);
     }
 
@@ -104,6 +117,19 @@ public class CateringGuestHostTests
 
         var business = Assert.IsType<CateringGuestBusiness>(Assert.IsType<OkObjectResult>(await atB.Business(CancellationToken.None)).Value);
         Assert.Equal(["North", "South"], business.Locations.Select(l => l.Name));
+        // Not connected to Geek-Accounting: the storefront says online ordering is not open; /quote still is (P2.3).
+        Assert.False(business.OrderingOpen);
+    }
+
+    [Fact]
+    public async Task Without_Geek_Accounting_an_order_is_refused_with_the_guest_message_and_never_names_it()
+    {
+        var (atB, _) = At("hilltop.geek-cater.geekatyourspot.com");
+        var order = new CateringGuestOrderCommand(SouthOfB.Id, false, null, null, DateTime.UtcNow.AddDays(2), 10, [], "Ana", "ana@example.com", null, null);
+        var refused = Assert.IsType<ObjectResult>(await atB.Order(order, CancellationToken.None));
+        Assert.Equal(StatusCodes.Status412PreconditionFailed, refused.StatusCode);
+        Assert.Equal("Online ordering isn't open yet. Call us or request a quote.", refused.Value);
+        Assert.DoesNotContain("Geek-Accounting", (string)refused.Value!, StringComparison.Ordinal);
     }
 
     [Fact]

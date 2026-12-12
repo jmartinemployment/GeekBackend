@@ -36,7 +36,9 @@ public sealed class CateringPublicController(
     public async Task<IActionResult> Business(CancellationToken ct)
     {
         var guest = await GuestAsync(ct);
-        return guest.Error ?? Ok(guest.Business);
+        if (guest.Error is not null) return guest.Error;
+        var open = await customers.RequireConnectedAsync(ct);
+        return Ok(guest.Business! with { OrderingOpen = open.IsSuccess });
     }
 
     [HttpGet("zones")]

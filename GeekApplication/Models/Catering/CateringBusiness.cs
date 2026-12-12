@@ -43,7 +43,8 @@ public sealed record ProvisionedCateringBusiness(CateringBusiness Business, Cate
 public sealed record TenantBrand(string DisplayName, string? LogoUrl, string? Accent, string? ReplyToEmail, string? FooterText);
 
 /// <summary>The business a guest host names, its brand, and its locations, for the guest to pick one when there are several.</summary>
-public sealed record CateringGuestBusiness(Guid BusinessId, TenantBrand Brand, IReadOnlyList<CateringGuestLocation> Locations);
+/// <summary>OrderingOpen: online orders can be taken (the business has connected Geek-Accounting, P2.3). /quote is always open.</summary>
+public sealed record CateringGuestBusiness(Guid BusinessId, TenantBrand Brand, IReadOnlyList<CateringGuestLocation> Locations, bool OrderingOpen = true);
 
 /// <summary>QuoteReplyTime is the location's own promise on /quote (1.5); null promises no time.</summary>
 public sealed record CateringGuestLocation(Guid Id, string Name, string? TimeZone = null, string? QuoteReplyTime = null);
