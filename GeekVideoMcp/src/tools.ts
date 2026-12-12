@@ -279,7 +279,7 @@ export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoAp
     async (args, extra) =>
       runTool(async () => {
         const { projectId, shortId, ...rest } = args;
-        const payload = Object.keys(rest).length > 0 ? rest : undefined;
+        const payload = Object.keys(rest).length > 0 ? rest : {};
         const raw = await apiClient.createShortDrafts(projectId, shortId, payload, extra.signal);
         const drafts = parseUpstreamResponse(VideoDraftListSchema, raw, "Short drafts list");
         return { drafts, count: drafts.length };

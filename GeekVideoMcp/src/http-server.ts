@@ -73,7 +73,7 @@ async function readJsonBody(
   const rawContentLength = req.headers["content-length"];
   if (typeof rawContentLength === "string" && /^\d+$/.test(rawContentLength.trim())) {
     const declared = Number(rawContentLength.trim());
-    if (Number.isSafeInteger(declared) && declared > maxBodyBytes) {
+    if (!Number.isSafeInteger(declared) || declared > maxBodyBytes) {
       req.on("error", ignoreRequestError);
       req.resume();
       throw new GeekVideoMcpError(
@@ -274,7 +274,7 @@ export function createGeekVideoHttpHandler(options: GeekVideoHttpHandlerOptions)
     } finally {
       log({
         method,
-        path,
+        path: redactSecrets(path, [bearerToken]),
         status,
         code,
         ms: Math.round(performance.now() - started),

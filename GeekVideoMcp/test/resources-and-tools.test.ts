@@ -1117,4 +1117,56 @@ describe("white-label seam and parameter helpers", () => {
       await h.close();
     }
   });
+
+  it("video_create_short_drafts with omitted optional fields sends Content-Type: application/json and '{}'", async () => {
+    const shortDrafts = [
+      makeDraftFixture({
+        id: SHORT_DRAFT_LI_ID,
+        platform: "linkedin",
+        postType: "short_video",
+        awaitingYouTubeUrl: true,
+      }),
+    ];
+    const h = await createConnectedHarness((req) => {
+      if (req.method === "POST" && req.pathname === `/api/geek-video/projects/${PROJECT_ID}/shorts/${SHORT_ID}/drafts`) {
+        return jsonResponse(shortDrafts);
+      }
+      return jsonResponse({ error: "not found", code: "not_found" }, 404);
+    });
+
+    try {
+      const res = await h.client.callTool({
+        name: "video_create_short_drafts",
+        arguments: { projectId: PROJECT_ID, shortId: SHORT_ID },
+      });
+      assert.notEqual(res.isError, true);
+      assert.equal(h.captured.length, 1);
+      assert.equal(h.captured[0]!.method, "POST");
+      assert.equal(h.captured[0]!.headers.get("content-type"), "application/json");
+      assert.deepEqual(h.captured[0]!.body, {});
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("advertises UUID JSON Schema pattern in tools/list that accepts uppercase UUIDs", async () => {
+    const h = await createConnectedHarness(() => jsonResponse({}));
+    try {
+      const toolsList = await h.client.listTools();
+      const jobStatusTool = toolsList.tools.find((t) => t.name === "video_get_job_status");
+      assert.ok(jobStatusTool, "Expected video_get_job_status tool");
+      const props = jobStatusTool.inputSchema.properties as Record<string, { pattern?: string }> | undefined;
+      const pattern = props?.["jobId"]?.pattern;
+      assert.ok(typeof pattern === "string" && pattern.length > 0, "Expected JSON Schema pattern on jobId");
+
+      // JSON Schema regexes do not support JS /i flags, so the advertised pattern must match uppercase hex directly.
+      const schemaRegex = new RegExp(pattern);
+      assert.equal(schemaRegex.test("11111111-AAAA-4BBB-8CCC-DDDDDDDDDDDD"), true);
+      assert.equal(schemaRegex.test("11111111-aaaa-4bbb-8ccc-dddddddddddd"), true);
+      assert.equal(schemaRegex.test("11111111-aAbB-4CcD-8eEf-0123456789Ab"), true);
+      assert.equal(schemaRegex.test("not-a-uuid"), false);
+    } finally {
+      await h.close();
+    }
+  });
 });

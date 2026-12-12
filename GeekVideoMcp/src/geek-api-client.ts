@@ -161,19 +161,22 @@ export class GeekVideoApiClient {
 
       if (rawText.trim().length > 0) {
         try {
-          const parsed = JSON.parse(rawText) as Record<string, unknown>;
-          if (typeof parsed["error"] === "string" && parsed["error"].trim().length > 0) {
-            errorMessage = parsed["error"];
-          } else if (typeof parsed["message"] === "string" && parsed["message"].trim().length > 0) {
-            errorMessage = parsed["message"];
-          } else if (typeof parsed["title"] === "string" && parsed["title"].trim().length > 0) {
-            errorMessage = parsed["title"];
-          }
-          if (typeof parsed["code"] === "string" && parsed["code"].trim().length > 0) {
-            errorCode = parsed["code"].trim();
-          }
-          if (parsed["details"] !== undefined) {
-            details = parsed["details"];
+          const parsed: unknown = JSON.parse(rawText);
+          if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const obj = parsed as Record<string, unknown>;
+            if (typeof obj["error"] === "string" && obj["error"].trim().length > 0) {
+              errorMessage = obj["error"];
+            } else if (typeof obj["message"] === "string" && obj["message"].trim().length > 0) {
+              errorMessage = obj["message"];
+            } else if (typeof obj["title"] === "string" && obj["title"].trim().length > 0) {
+              errorMessage = obj["title"];
+            }
+            if (typeof obj["code"] === "string" && obj["code"].trim().length > 0) {
+              errorCode = obj["code"].trim();
+            }
+            if (obj["details"] !== undefined) {
+              details = obj["details"];
+            }
           }
         } catch {
           errorMessage = rawText.trim().slice(0, 500);
@@ -392,10 +395,11 @@ export class GeekVideoApiClient {
     payload?: unknown,
     signal?: AbortSignal,
   ): Promise<T> {
+    const body = payload ?? {};
     return this.requestJson<T>(
       "POST",
       `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/shorts/${encodeSegment("shortId", shortId)}/drafts`,
-      payload,
+      body,
       signal,
     );
   }

@@ -60,7 +60,7 @@ Steps in Railway:
 1. Create a service pointing at the `GeekBackend` repository (do not change the repo root build context).
 2. Set **Config-as-code** to `railway.geekvideomcp.toml`.
 3. Configure service variables:
-   - `GEEK_API_URL=https://api.geekatyourspot.com` (or internal Railway URL with `https://`)
+   - `GEEK_API_URL=https://api.geekatyourspot.com` (`config.ts` requires `https://` for all non-loopback hosts)
    - `PORT=3000`
    - `REQUEST_TIMEOUT_MS=30000`
 4. Attach custom domain `video-mcp.geekatyourspot.com` and confirm `GET https://video-mcp.geekatyourspot.com/health` returns `200 OK`.
@@ -84,7 +84,7 @@ Steps in Railway:
 
 ### Option B: Local Stdio Bridge
 
-Build first with `npm run build`, then configure your client to spawn `dist/src/stdio-bridge.js`:
+Build first with `npm run build`, then configure your client to spawn `dist/src/stdio-bridge.js` (`GEEK_API_URL` uses `https://api.geekatyourspot.com`; `config.ts` requires `https://` for all non-loopback hosts):
 
 ```json
 {
@@ -92,7 +92,7 @@ Build first with `npm run build`, then configure your client to spawn `dist/src/
     "geek-video-local": {
       "command": "node",
       "args": [
-        "/Users/jeffmartin/development/GeekBackend/GeekVideoMcp/dist/src/stdio-bridge.js"
+        "/path/to/GeekBackend/GeekVideoMcp/dist/src/stdio-bridge.js"
       ],
       "env": {
         "GEEK_API_URL": "https://api.geekatyourspot.com",

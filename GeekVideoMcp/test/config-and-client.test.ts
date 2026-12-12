@@ -357,4 +357,88 @@ describe("GeekVideoApiClient", () => {
     assert.doesNotMatch(serialized, /c2lnbmF0dXJl/);
     assert.ok(serialized.includes("[TRUNCATED]"));
   });
+
+  it("redacts JWTs and explicit secrets embedded in GeekVideoMcpError.code", () => {
+    const errWithJwt = new GeekVideoMcpError(
+      403,
+      `err_${SAMPLE_JWT}`,
+      "Forbidden",
+      undefined,
+      [SAMPLE_JWT],
+    );
+    assert.doesNotMatch(errWithJwt.code, /eyJhbGci/);
+    assert.doesNotMatch(errWithJwt.code, /c2lnbmF0dXJl/);
+    assert.equal(errWithJwt.code, `err_${REDACTED_TOKEN}`);
+
+    const errWithExtraSecret = new GeekVideoMcpError(
+      500,
+      "code_super-secret-value",
+      "Failed",
+      undefined,
+      ["super-secret-value"],
+    );
+    assert.equal(errWithExtraSecret.code, `code_${REDACTED_TOKEN}`);
+  });
+
+  it("sends Content-Type: application/json and '{}' when createShortDrafts is called with omitted payload", async () => {
+    const captured: Array<{ method: string; url: string; contentType: string | null; body: string | null }> = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      captured.push({
+        method: init?.method ?? "GET",
+        url,
+        contentType: headers.get("content-type"),
+        body: typeof init?.body === "string" ? init.body : null,
+      });
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const client = new GeekVideoApiClient({
+      baseUrl: "https://api.geekatyourspot.com",
+      bearerToken: SAMPLE_JWT,
+      fetchImpl: fakeFetch,
+    });
+
+    await client.createShortDrafts("proj-1", "short-1");
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.method, "POST");
+    assert.equal(
+      captured[0]!.url,
+      "https://api.geekatyourspot.com/api/geek-video/projects/proj-1/shorts/short-1/drafts",
+    );
+    assert.equal(captured[0]!.contentType, "application/json");
+    assert.equal(captured[0]!.body, "{}");
+  });
+
+  it("handles non-object JSON error responses (null, array, primitive) without crashing", async () => {
+    for (const rawJson of ["null", '["bad"]', "42"]) {
+      const fakeFetch: typeof fetch = async () =>
+        new Response(rawJson, {
+          status: 500,
+          statusText: "Internal Server Error",
+          headers: { "content-type": "application/json" },
+        });
+
+      const client = new GeekVideoApiClient({
+        baseUrl: "https://api.geekatyourspot.com",
+        bearerToken: SAMPLE_JWT,
+        fetchImpl: fakeFetch,
+      });
+
+      await assert.rejects(
+        () => client.getBrand(),
+        (err: unknown) => {
+          assert.ok(err instanceof GeekVideoMcpError);
+          assert.equal(err.status, 500);
+          assert.equal(err.code, "upstream_error");
+          assert.equal(err.message, "Internal Server Error");
+          return true;
+        },
+      );
+    }
+  });
 });

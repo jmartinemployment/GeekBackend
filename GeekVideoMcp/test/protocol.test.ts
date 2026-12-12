@@ -1185,5 +1185,30 @@ describe("GeekVideoMcp Protocol E2E (Streamable HTTP + Stdio)", () => {
     assert.doesNotThrow(() => {
       timeout408.reqStream.emit("error", new Error("ECONNRESET"));
     });
+
+    // 4. Non-safe-integer digit-only Content-Length is rejected fast-path with 413
+    const huge413 = await invokeMockRequest(
+      { "content-length": "99999999999999999999999999" },
+      64,
+      5_000,
+    );
+    assert.equal(huge413.status, 413);
+    assert.equal(huge413.body["code"], "body_too_large");
+    assert.doesNotThrow(() => {
+      huge413.reqStream.emit("error", new Error("ECONNRESET"));
+    });
+  });
+
+  it("redacts JWTs embedded in HTTP request URL paths before writing server logs", async () => {
+    const startIndex = serverLogs.length;
+    const res = await fetch(`${mcpServer.url}/mcp/${TENANT_A_JWT}`);
+    assert.equal(res.status, 404);
+
+    const recentLogs = serverLogs.slice(startIndex);
+    assert.ok(recentLogs.length >= 1, "Expected at least one HTTP log line");
+    const serialized = JSON.stringify(recentLogs);
+    assert.ok(!serialized.includes(TENANT_A_JWT), "HTTP log path must redact embedded JWTs");
+    assert.ok(!serialized.includes("eyJhbGci"), "HTTP log path must not contain raw JWT header");
+    assert.equal(recentLogs[recentLogs.length - 1]!.path, `/mcp/${REDACTED_TOKEN}`);
   });
 });

@@ -11,15 +11,20 @@ using GeekAPI.Controllers.Video;
 using GeekAPI.HttpClients;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.Social.Content;
+using GeekAPI.Services.Video;
 using GeekApplication.Interfaces.ContentCreator;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Video;
 using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator;
+using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.GeekCrawler;
+using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Social;
 using GeekApplication.Models.Video;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
+using System.Text;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
@@ -96,6 +101,8 @@ public sealed class VideoToolsPagesAndJobReadTests
     private sealed class StubVideoRepo : IVideoRepositoryClient
     {
         public Dictionary<Guid, RenderJobDto> Jobs { get; } = new();
+        public Dictionary<Guid, VideoProjectDto> Projects { get; } = new();
+        public Dictionary<Guid, VideoShortDto> Shorts { get; } = new();
 
         public Task<Result<RenderJobDto>> GetRenderJobAsync(Guid workspaceId, Guid jobId, CancellationToken ct = default) =>
             Task.FromResult(Jobs.TryGetValue(jobId, out var job) && job.WorkspaceId == workspaceId
@@ -106,7 +113,10 @@ public sealed class VideoToolsPagesAndJobReadTests
         public Task<Result<TenantBrandDto>> UpsertBrandAsync(Guid workspaceId, UpsertTenantBrandCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<PublicTenantThemeDto>> ResolveBrandByHostAsync(string host, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<VideoProjectDto>>> ListProjectsAsync(Guid workspaceId, string? status = null, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<VideoProjectDto>> GetProjectAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<VideoProjectDto>> GetProjectAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) =>
+            Task.FromResult(Projects.TryGetValue(projectId, out var project) && project.WorkspaceId == workspaceId
+                ? Result<VideoProjectDto>.Success(project)
+                : Result<VideoProjectDto>.Failure("Video project not found.", VideoFailureCodes.NotFound));
         public Task<Result<VideoProjectDto>> CreateProjectAsync(Guid workspaceId, CreateVideoProjectCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<VideoProjectDto>> UpdateProjectAsync(Guid workspaceId, Guid projectId, UpdateVideoProjectCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<VideoProjectDto>> SetProjectYouTubeAsync(Guid workspaceId, Guid projectId, SetVideoProjectYouTubeCommand command, CancellationToken ct = default) => throw new NotSupportedException();
@@ -114,7 +124,10 @@ public sealed class VideoToolsPagesAndJobReadTests
         public Task<Result<VideoStoryboardDto>> GetStoryboardAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<VideoStoryboardDto>> UpsertStoryboardAsync(Guid workspaceId, Guid projectId, UpsertVideoStoryboardCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<VideoShortDto>>> ListShortsAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<VideoShortDto>> GetShortAsync(Guid workspaceId, Guid projectId, Guid shortId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<VideoShortDto>> GetShortAsync(Guid workspaceId, Guid projectId, Guid shortId, CancellationToken ct = default) =>
+            Task.FromResult(Shorts.TryGetValue(shortId, out var s) && s.WorkspaceId == workspaceId && s.VideoProjectId == projectId
+                ? Result<VideoShortDto>.Success(s)
+                : Result<VideoShortDto>.Failure("Video Short not found.", VideoFailureCodes.NotFound));
         public Task<Result<VideoShortDto>> CreateShortAsync(Guid workspaceId, Guid projectId, CreateVideoShortCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<VideoShortDto>> UpdateShortAsync(Guid workspaceId, Guid projectId, Guid shortId, UpdateVideoShortCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteShortAsync(Guid workspaceId, Guid projectId, Guid shortId, CancellationToken ct = default) => throw new NotSupportedException();
@@ -272,11 +285,39 @@ public sealed class VideoToolsPagesAndJobReadTests
         }
     }
 
+    private sealed class StubDraftStore : IAgentRunDraftStore
+    {
+        public Task<Result<AgentRunDraft>> CreateStandaloneAsync(Guid workspaceId, CreateStandaloneDraftCommand command, CancellationToken ct = default)
+        {
+            var now = new DateTimeOffset(2026, 12, 12, 16, 0, 0, TimeSpan.Zero);
+            return Task.FromResult(Result<AgentRunDraft>.Success(new AgentRunDraft(
+                Guid.NewGuid(), workspaceId, null, AgentRunDraftMethods.Repurpose,
+                command.Platform, command.PostType, command.Title, command.BodyText,
+                command.MediaId, null, command.Hashtags, now, now,
+                LinkUrl: command.LinkUrl,
+                Graphic: command.Graphic,
+                ReviewState: command.ReviewState,
+                ValidationReport: command.ValidationReport,
+                ValidationContentHash: command.ValidationContentHash,
+                RenderPreflightJson: command.RenderPreflightJson,
+                SourceVideoProjectId: command.SourceVideoProjectId,
+                AwaitingYouTubeUrl: command.AwaitingYouTubeUrl)));
+        }
+
+        public Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRunDraft>> GetAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRunDraft>> UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRunDraft>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<AgentRunDraft>>> ListByVideoProjectAsync(Guid workspaceId, Guid videoProjectId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRunDraft>> ResolveVideoYouTubeUrlAsync(Guid workspaceId, Guid draftId, ResolveDraftYouTubeUrlCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
     private static async Task<WebApplication> StartTestApiAsync(
         StubVideoRepo repo,
         StubWorkspaces workspaces,
         StubOwnProjects ownProjects,
-        SitePages sitePages)
+        SitePages sitePages,
+        VideoShortsService? shortsService = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.WebHost.UseTestServer();
@@ -286,6 +327,8 @@ public sealed class VideoToolsPagesAndJobReadTests
         builder.Services.AddSingleton<IWorkspaceMemberStore>(workspaces);
         builder.Services.AddSingleton<IGccOwnProjectRepository>(ownProjects);
         builder.Services.AddSingleton(sitePages);
+        if (shortsService is not null)
+            builder.Services.AddSingleton(shortsService);
 
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddScheme<AuthenticationSchemeOptions, TestBearerAuthHandler>(JwtBearerDefaults.AuthenticationScheme, _ => { });
@@ -578,6 +621,73 @@ public sealed class VideoToolsPagesAndJobReadTests
             using var doc = JsonDocument.Parse(await allRes.Content.ReadAsStringAsync());
             Assert.Equal("/", doc.RootElement.GetProperty("pathPrefix").GetString());
             Assert.Equal(2, doc.RootElement.GetProperty("totalCount").GetInt32());
+        }
+    }
+
+    [Fact]
+    public async Task CreateShortDrafts_http_route_accepts_empty_body_and_empty_json_object_without_415()
+    {
+        var repo = new StubVideoRepo();
+        var workspaces = new StubWorkspaces();
+        var ownProjects = new StubOwnProjects();
+        var sitePages = new SitePages(ownProjects, new StubSiteCrawls(), new StubCrawlPages(), new StubRagClient());
+        var shortsService = new VideoShortsService(repo, new StubDraftStore());
+
+        var now = new DateTimeOffset(2026, 12, 12, 16, 0, 0, TimeSpan.Zero);
+        var projectId = Guid.NewGuid();
+        var shortId = Guid.NewGuid();
+        var videoMediaId = Guid.NewGuid();
+        var thumbMediaId = Guid.NewGuid();
+
+        repo.Projects[projectId] = new VideoProjectDto(
+            projectId, WorkspaceA, VideoSourceTypes.SitePage, null, "page-1",
+            "https://geekatyourspot.com/tools/marketing/zapier", "Zapier Guide",
+            VideoContentAngles.ToolOverview, VideoProjectStatuses.Rendered, 1,
+            videoMediaId, thumbMediaId, 90_000, null, null, null, null, OwnerUserA, now, now);
+        repo.Shorts[shortId] = new VideoShortDto(
+            shortId, WorkspaceA, projectId, "Zapier Quick Tip", "Save hours automating workflows.",
+            VideoShortSourceModes.NativeScenes, ["scene-1"], null, null,
+            VideoShortCropModes.NativeVertical, "word_highlight", "Try it today.",
+            null, videoMediaId, thumbMediaId, VideoShortStatuses.Rendered, now, now);
+
+        await using var app = await StartTestApiAsync(repo, workspaces, ownProjects, sitePages, shortsService);
+        var client = app.GetTestClient();
+        var route = $"/api/geek-video/projects/{projectId:D}/shorts/{shortId:D}/drafts";
+
+        // 1. Raw bodyless POST (no Content-Type, no body) must succeed with 200 OK (never 415 Unsupported Media Type)
+        using (var emptyReq = new HttpRequestMessage(HttpMethod.Post, route))
+        {
+            emptyReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", $"{OwnerUserA:D}|{VideoAuthConstants.ManageScope}");
+            using var emptyRes = await client.SendAsync(emptyReq);
+            Assert.Equal(HttpStatusCode.OK, emptyRes.StatusCode);
+            var drafts = await emptyRes.Content.ReadFromJsonAsync<List<AgentRunDraft>>(GeekApiJsonOptions.ForBinding());
+            Assert.NotNull(drafts);
+            Assert.Equal(4, drafts!.Count);
+        }
+
+        // 2. Chunked empty-body POST (no Content-Length, no Content-Type) must also succeed with 200 OK (never 415)
+        using (var chunkedEmptyReq = new HttpRequestMessage(HttpMethod.Post, route))
+        {
+            chunkedEmptyReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", $"{OwnerUserA:D}|{VideoAuthConstants.ManageScope}");
+            chunkedEmptyReq.Content = new StreamContent(new MemoryStream([]));
+            chunkedEmptyReq.Headers.TransferEncodingChunked = true;
+            using var chunkedEmptyRes = await client.SendAsync(chunkedEmptyReq);
+            Assert.Equal(HttpStatusCode.OK, chunkedEmptyRes.StatusCode);
+            var drafts = await chunkedEmptyRes.Content.ReadFromJsonAsync<List<AgentRunDraft>>(GeekApiJsonOptions.ForBinding());
+            Assert.NotNull(drafts);
+            Assert.Equal(4, drafts!.Count);
+        }
+
+        // 3. JSON '{}' POST (Content-Type: application/json) must also succeed with 200 OK
+        using (var jsonReq = new HttpRequestMessage(HttpMethod.Post, route))
+        {
+            jsonReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", $"{OwnerUserA:D}|{VideoAuthConstants.ManageScope}");
+            jsonReq.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var jsonRes = await client.SendAsync(jsonReq);
+            Assert.Equal(HttpStatusCode.OK, jsonRes.StatusCode);
+            var drafts = await jsonRes.Content.ReadFromJsonAsync<List<AgentRunDraft>>(GeekApiJsonOptions.ForBinding());
+            Assert.NotNull(drafts);
+            Assert.Equal(4, drafts!.Count);
         }
     }
 }

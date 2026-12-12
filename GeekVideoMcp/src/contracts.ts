@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { GeekVideoMcpError, redactSecrets } from "./errors.ts";
 
-const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;

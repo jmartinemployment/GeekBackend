@@ -494,7 +494,6 @@ public sealed class VideoProjectsController(
     public async Task<IActionResult> CreateShortDrafts(
         Guid id,
         Guid shortId,
-        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateShortDraftsHttpRequest? request = null,
         CancellationToken ct = default)
     {
         var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
@@ -505,6 +504,9 @@ public sealed class VideoProjectsController(
             return VideoFailure(this, "A project id and a Short id are required.", VideoFailureCodes.InvalidRequest);
         if (shortsService is null)
             return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var (request, bodyError) = await ReadOptionalJsonRequestAsync<CreateShortDraftsHttpRequest>("Short drafts request", ct);
+        if (bodyError is not null) return bodyError;
 
         var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
         var created = await shortsService.CreateShortDraftsAsync(

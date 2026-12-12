@@ -885,22 +885,20 @@ public sealed class VideoShortsAndYouTubeUrlTests
         var shortUnrendered = planned.Shorts[0];
 
         // Unrendered Short (missing output_media_id) -> 409 Conflict for video platforms.
-        var noMedia = Assert.IsType<ObjectResult>(await h.ProjectsController(OwnerUser).CreateShortDrafts(
-            project.Id,
-            shortUnrendered.Id,
-            new VideoProjectsController.CreateShortDraftsHttpRequest([PostPlatforms.LinkedIn]),
-            CancellationToken.None));
+        var noMedia = Assert.IsType<ObjectResult>(await h.ProjectsController(
+            OwnerUser,
+            JsonSerializer.Serialize(new VideoProjectsController.CreateShortDraftsHttpRequest([PostPlatforms.LinkedIn]), GeekApiJsonOptions.ForBinding()))
+            .CreateShortDrafts(project.Id, shortUnrendered.Id, CancellationToken.None));
         Assert.Equal(StatusCodes.Status409Conflict, noMedia.StatusCode);
 
         // Google Business requires thumbnail_media_id; succeeds even if Short output_media_id is null when project thumbnail exists,
         // and refuses 409 if both Short and Project thumbnail_media_id are null.
         var (noThumbProject, _) = h.SeedProjectWithStoryboard(longFormMediaId: LongFormMediaId, thumbnailMediaId: null);
         var noThumbShort = (await h.Repo.CreateShortAsync(WorkspaceA, noThumbProject.Id, new CreateVideoShortCommand("No Thumb", SceneIds: ["scene-2"]))).Value!;
-        var gbpNoThumb = Assert.IsType<ObjectResult>(await h.ProjectsController(OwnerUser).CreateShortDrafts(
-            noThumbProject.Id,
-            noThumbShort.Id,
-            new VideoProjectsController.CreateShortDraftsHttpRequest([PostPlatforms.GoogleBusiness]),
-            CancellationToken.None));
+        var gbpNoThumb = Assert.IsType<ObjectResult>(await h.ProjectsController(
+            OwnerUser,
+            JsonSerializer.Serialize(new VideoProjectsController.CreateShortDraftsHttpRequest([PostPlatforms.GoogleBusiness]), GeekApiJsonOptions.ForBinding()))
+            .CreateShortDrafts(noThumbProject.Id, noThumbShort.Id, CancellationToken.None));
         Assert.Equal(StatusCodes.Status409Conflict, gbpNoThumb.StatusCode);
 
         // Demo workspace -> 403 demo_preview_only.
@@ -908,7 +906,7 @@ public sealed class VideoShortsAndYouTubeUrlTests
         var demoShort = (await h.Repo.CreateShortAsync(WorkspaceDemo, demoProject.Id, new CreateVideoShortCommand("Demo", SceneIds: ["scene-2"]))).Value!;
         h.Repo.Shorts[demoShort.Id] = demoShort with { OutputMediaId = ShortVideoMediaId, Status = VideoShortStatuses.Rendered };
         var demoDrafts = Assert.IsType<ObjectResult>(await h.ProjectsController(DemoUser).CreateShortDrafts(
-            demoProject.Id, demoShort.Id, null, CancellationToken.None));
+            demoProject.Id, demoShort.Id, CancellationToken.None));
         Assert.Equal(StatusCodes.Status403Forbidden, demoDrafts.StatusCode);
 
         // Mark Short rendered with output + thumbnail media.
@@ -919,16 +917,17 @@ public sealed class VideoShortsAndYouTubeUrlTests
             Status = VideoShortStatuses.Rendered,
         };
 
-        var createdRes = Assert.IsType<OkObjectResult>(await h.ProjectsController(OwnerUser).CreateShortDrafts(
-            project.Id,
-            shortUnrendered.Id,
-            new VideoProjectsController.CreateShortDraftsHttpRequest([
-                SocialAccountPlatforms.LinkedInOrganization,
-                PostPlatforms.Facebook,
-                PostPlatforms.Instagram,
-                PostPlatforms.GoogleBusiness,
-            ]),
-            CancellationToken.None));
+        var createdRes = Assert.IsType<OkObjectResult>(await h.ProjectsController(
+            OwnerUser,
+            JsonSerializer.Serialize(
+                new VideoProjectsController.CreateShortDraftsHttpRequest([
+                    SocialAccountPlatforms.LinkedInOrganization,
+                    PostPlatforms.Facebook,
+                    PostPlatforms.Instagram,
+                    PostPlatforms.GoogleBusiness,
+                ]),
+                GeekApiJsonOptions.ForBinding()))
+            .CreateShortDrafts(project.Id, shortUnrendered.Id, CancellationToken.None));
         var drafts = Assert.IsType<IReadOnlyList<AgentRunDraft>>(createdRes.Value, exactMatch: false);
         Assert.Equal(4, drafts.Count);
 
@@ -1136,7 +1135,7 @@ public sealed class VideoShortsAndYouTubeUrlTests
         Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await h.ProjectsController(ClientGuestUser).ListShorts(Guid.Empty, CancellationToken.None)).StatusCode);
         Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await h.ProjectsController(ReviewerUser).RenderShort(Guid.Empty, Guid.Empty, ct: CancellationToken.None)).StatusCode);
         Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await h.ProjectsController(ReviewerUser).CreateYouTubeDraft(Guid.Empty, null, CancellationToken.None)).StatusCode);
-        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await h.ProjectsController(ReviewerUser).CreateShortDrafts(Guid.Empty, Guid.Empty, null, CancellationToken.None)).StatusCode);
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(await h.ProjectsController(ReviewerUser).CreateShortDrafts(Guid.Empty, Guid.Empty, CancellationToken.None)).StatusCode);
 
         var projectId = Guid.NewGuid();
         var draftId = Guid.NewGuid();

@@ -62,7 +62,7 @@ export class GeekVideoMcpError extends Error {
     super(redactSecrets(message, extraSecrets));
     this.name = "GeekVideoMcpError";
     this.status = status;
-    this.code = code;
+    this.code = redactSecrets(code, extraSecrets);
     if (details !== undefined) {
       this.details = redactUnknown(details, extraSecrets);
     }
