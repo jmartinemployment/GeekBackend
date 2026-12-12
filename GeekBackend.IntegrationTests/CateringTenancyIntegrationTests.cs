@@ -82,8 +82,18 @@ public sealed class CateringTenancyIntegrationTests
         await Assert.ThrowsAnyAsync<Exception>(() => InBusinessAsync(a, db => db.Database.ExecuteSqlRawAsync(
             "INSERT INTO geek_catering.locations (id, name, business_id) VALUES ({0}, 'Smuggled', {1})", Guid.NewGuid(), b)));
 
-        // No business set: FORCE RLS applies even to the owner, and the policy matches nothing.
-        Assert.Equal(0, await InBusinessAsync(null, db => db.Locations.IgnoreQueryFilters().CountAsync()));
+        // The app role with no business named matches nothing. (The login itself may be a superuser, which bypasses RLS;
+        // no request reaches a tenant table that way, because CateringTenantMiddleware refuses a request without a business.)
+        Assert.Equal(0, await AsAppRoleWithoutBusinessAsync(db => db.Locations.IgnoreQueryFilters().CountAsync()));
+    }
+
+    private static async Task<T> AsAppRoleWithoutBusinessAsync<T>(Func<CateringDbContext, Task<T>> work)
+    {
+        var options = new DbContextOptionsBuilder<CateringDbContext>().UseNpgsql(IntegrationTestConfig.DatabaseUrl!).Options;
+        await using var db = new CateringDbContext(options, new CateringTenant());
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("SET LOCAL ROLE geek_catering_app");
+        return await work(db);
     }
 
     [Fact]
@@ -94,7 +104,14 @@ public sealed class CateringTenancyIntegrationTests
         var a = await NewBusinessAsync("A");
         await InBusinessAsync(a, async db => { db.Locations.Add(new CateringLocationRow { Id = Guid.NewGuid(), Name = "A kitchen" }); await db.SaveChangesAsync(); });
 
+        // Every later unit of work on the pool is back to the login's own role, with no business left over.
         for (var i = 0; i < 5; i++)
-            Assert.Equal(0, await InBusinessAsync(null, db => db.Locations.IgnoreQueryFilters().CountAsync()));
+        {
+            var (role, business) = await InBusinessAsync(null, async db => (
+                await db.Database.SqlQueryRaw<string>("SELECT current_user::text AS \"Value\"").SingleAsync(),
+                await db.Database.SqlQueryRaw<string>("SELECT coalesce(current_setting('app.business_id', true), '') AS \"Value\"").SingleAsync()));
+            Assert.NotEqual("geek_catering_app", role);
+            Assert.Equal("", business);
+        }
     }
 }
