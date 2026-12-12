@@ -116,6 +116,7 @@ export class GeekVideoApiClient {
     const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
     let response: Response;
+    let rawText: string;
     try {
       response = await this.#fetch(url, {
         method,
@@ -123,6 +124,7 @@ export class GeekVideoApiClient {
         body: serializedBody,
         signal: combinedSignal,
       });
+      rawText = await response.text();
     } catch (err) {
       if (signal?.aborted) {
         throw new GeekVideoMcpError(
@@ -151,8 +153,6 @@ export class GeekVideoApiClient {
         [this.#bearerToken],
       );
     }
-
-    const rawText = await response.text();
 
     if (!response.ok) {
       let errorMessage = response.statusText || `GeekAPI returned HTTP ${response.status}.`;

@@ -264,4 +264,97 @@ describe("GeekVideoApiClient", () => {
       (err: unknown) => err instanceof GeekVideoMcpError && err.status === 401 && err.code === "unauthorized",
     );
   });
+
+  it("translates timeout, caller abort, and stream errors during response.text() into redacted GeekVideoMcpError", async () => {
+    const failingStreamResponse = (onRead: () => unknown): Response =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.error(onRead());
+          },
+        }),
+        { status: 200, statusText: "OK" },
+      );
+
+    const timeoutDuringBodyFetch: typeof fetch = async () =>
+      failingStreamResponse(() => new DOMException(`Body timed out with Bearer ${SAMPLE_JWT}`, "TimeoutError"));
+
+    const timeoutClient = new GeekVideoApiClient({
+      baseUrl: "https://api.geekatyourspot.com",
+      bearerToken: SAMPLE_JWT,
+      requestTimeoutMs: 5_000,
+      fetchImpl: timeoutDuringBodyFetch,
+    });
+
+    await assert.rejects(
+      () => timeoutClient.getBrand(),
+      (err: unknown) => {
+        assert.ok(err instanceof GeekVideoMcpError);
+        assert.equal(err.status, 504);
+        assert.equal(err.code, "upstream_timeout");
+        assert.doesNotMatch(err.message, /eyJhbGci/);
+        return true;
+      },
+    );
+
+    const callerAbortController = new AbortController();
+    const abortDuringBodyFetch: typeof fetch = async () =>
+      failingStreamResponse(() => {
+        callerAbortController.abort();
+        return new DOMException("Aborted", "AbortError");
+      });
+
+    const abortClient = new GeekVideoApiClient({
+      baseUrl: "https://api.geekatyourspot.com",
+      bearerToken: SAMPLE_JWT,
+      fetchImpl: abortDuringBodyFetch,
+    });
+
+    await assert.rejects(
+      () => abortClient.getBrand(callerAbortController.signal),
+      (err: unknown) => {
+        assert.ok(err instanceof GeekVideoMcpError);
+        assert.equal(err.status, 499);
+        assert.equal(err.code, "request_aborted");
+        return true;
+      },
+    );
+
+    const streamResetFetch: typeof fetch = async () =>
+      failingStreamResponse(() => new Error(`socket hang up for Bearer ${SAMPLE_JWT}`));
+
+    const streamResetClient = new GeekVideoApiClient({
+      baseUrl: "https://api.geekatyourspot.com",
+      bearerToken: SAMPLE_JWT,
+      fetchImpl: streamResetFetch,
+    });
+
+    await assert.rejects(
+      () => streamResetClient.getBrand(),
+      (err: unknown) => {
+        assert.ok(err instanceof GeekVideoMcpError);
+        assert.equal(err.status, 502);
+        assert.equal(err.code, "upstream_unreachable");
+        assert.doesNotMatch(err.message, /eyJhbGci/);
+        assert.ok(err.message.includes(REDACTED_TOKEN));
+        return true;
+      },
+    );
+  });
+
+  it("fails closed when redacting secrets nested deeper than 8 levels in GeekVideoMcpError.details", () => {
+    let nested: Record<string, unknown> = {
+      leakedJwt: SAMPLE_JWT,
+      leakedList: [`Bearer ${SAMPLE_JWT}`],
+    };
+    for (let i = 0; i < 12; i++) {
+      nested = { level: nested };
+    }
+
+    const err = new GeekVideoMcpError(500, "upstream_error", "Upstream error", nested, [SAMPLE_JWT]);
+    const serialized = JSON.stringify(err.details);
+    assert.doesNotMatch(serialized, /eyJhbGci/);
+    assert.doesNotMatch(serialized, /c2lnbmF0dXJl/);
+    assert.ok(serialized.includes("[TRUNCATED]"));
+  });
 });

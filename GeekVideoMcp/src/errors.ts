@@ -21,17 +21,23 @@ export function redactSecrets(text: string, extraSecrets?: readonly (string | un
   return sanitized;
 }
 
+const MAX_REDACT_DEPTH = 8;
+const TRUNCATED_VALUE = "[TRUNCATED]";
+
 function redactUnknown(value: unknown, extraSecrets?: readonly (string | undefined)[], depth = 0): unknown {
-  if (depth > 8 || value === null || value === undefined) {
+  if (value === null || value === undefined) {
     return value;
   }
   if (typeof value === "string") {
     return redactSecrets(value, extraSecrets);
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => redactUnknown(item, extraSecrets, depth + 1));
-  }
   if (typeof value === "object") {
+    if (depth > MAX_REDACT_DEPTH) {
+      return TRUNCATED_VALUE;
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => redactUnknown(item, extraSecrets, depth + 1));
+    }
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
       out[key] = redactUnknown(val, extraSecrets, depth + 1);
