@@ -20,6 +20,9 @@ public abstract class HttpStoreClient(HttpClient http, ILogger logger)
     /// <summary>The header every workspace-scoped call carries; GeekRepository refuses a workspace-scoped call without it.</summary>
     public const string WorkspaceHeader = "X-Workspace-Id";
 
+    /// <summary>Header name sent for workspace-scoped calls; subclasses targeting a different middleware header override this.</summary>
+    protected virtual string HeaderName => WorkspaceHeader;
+
     private const int MessageLimit = 300;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -38,7 +41,7 @@ public abstract class HttpStoreClient(HttpClient http, ILogger logger)
             if (workspaceId is { } workspace)
             {
                 if (workspace == Guid.Empty) return Result<T>.Failure("A workspace is required.", StoreFailureCodes.InvalidRequest);
-                request.Headers.Add(WorkspaceHeader, workspace.ToString());
+                request.Headers.Add(HeaderName, workspace.ToString());
             }
             if (body is not null)
                 request.Content = new StringContent(JsonSerializer.Serialize(body, JsonOpts), Encoding.UTF8, "application/json");

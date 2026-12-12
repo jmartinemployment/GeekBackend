@@ -13,6 +13,7 @@ using GeekAPI.Services.Receptionist;
 using GeekAPI.Services.Receptionist.Relay;
 using GeekAPI.Services.Social;
 using GeekAPI.Services.Visitors;
+using GeekAPI.Services.Video;
 using GeekAPI.Services.Voice;
 using GeekAPI.Services.Voice.OwnerAuth;
 using GeekAPI.Services.Workflow.Hosting;
@@ -20,6 +21,7 @@ using GeekAPI.Services.Workflow.Infrastructure;
 using GeekApplication.Interfaces;
 using GeekApplication.Interfaces.ContentWriterV3;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.IdentityModel.Tokens;
 
@@ -277,6 +279,7 @@ builder.Services.AddHttpClient<GeekApplication.Interfaces.Catering.IAccountGoBoo
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringBooksService>();
+builder.Services.AddVideoServices();
 // The voice AI behind the consent step: GeekAPI's configured default LLM provider (LlmProviders__DefaultProvider), no default.
 builder.Services.AddReceptionistRelay();
 
@@ -385,6 +388,13 @@ builder.Services.AddAuthorizationBuilder()
         policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
         policy.RequireAuthenticatedUser();
         policy.RequireAssertion(context => GeekAPI.Auth.MultiAgentAuthConstants.Allows(context.User));
+    })
+    // Geek-Video's routes (/api/geek-video/*): Geek-Video's own scope, Content Creator's scope, or Geek-Social-v2's.
+    .AddPolicy(GeekAPI.Auth.VideoAuthConstants.ManagePolicy, policy =>
+    {
+        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+        policy.RequireAuthenticatedUser();
+        policy.RequireAssertion(context => GeekAPI.Auth.VideoAuthConstants.Allows(context.User));
     })
     // Geek-Cater's four role scopes (P1.2): each policy passes for an active member of X-Catering-Business holding that scope or catering.admin.
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.AdminPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.AdminScope))
@@ -542,6 +552,10 @@ app.MapHub<GeekAPI.Controllers.Publishing.Hubs.PublishingHub>(GeekAPI.Controller
 app.MapHub<GeekAPI.Controllers.Catering.Hubs.CateringHub>(GeekAPI.Controllers.Catering.Hubs.CateringHub.Path,
     options => options.Transports =
         Microsoft.AspNetCore.Http.Connections.HttpTransportType.WebSockets | Microsoft.AspNetCore.Http.Connections.HttpTransportType.ServerSentEvents);
+
+// Geek-Video's live screens and render worker: WebSockets or Server-Sent Events only. Long polling is off, so nothing polls.
+app.MapHub<GeekAPI.Controllers.Video.Hubs.VideoHub>(GeekAPI.Controllers.Video.Hubs.VideoHub.Path,
+    options => options.Transports = HttpTransportType.WebSockets | HttpTransportType.ServerSentEvents);
 
 // Workflow: loads persisted projects/clients from GeekRepository at startup.
 await app.HydrateWorkflowAsync();

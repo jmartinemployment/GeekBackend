@@ -44,7 +44,7 @@ public class ApiKeyMiddleware
     public async Task InvokeAsync(HttpContext context)
     {
         var normalizedPath = NormalizePath(context.Request.Path.Value);
-        if (PublicPaths.Contains(normalizedPath) || IsPublicBlogRead(context) || IsPublicCatering(normalizedPath) || IsPublicPublishingReview(normalizedPath))
+        if (PublicPaths.Contains(normalizedPath) || IsPublicBlogRead(context) || IsPublicCatering(normalizedPath) || IsPublicPublishingReview(normalizedPath) || IsPublicVideoTheme(context, normalizedPath))
         {
             await _next(context);
             return;
@@ -259,6 +259,11 @@ public class ApiKeyMiddleware
     // Public external client review magic links: strictly validated by SHA-256 token hash in PublicClientReviewController.
     private static bool IsPublicPublishingReview(string path) =>
         path.StartsWith("/api/publishing/review/", StringComparison.OrdinalIgnoreCase);
+
+    // Pre-login white-label tenant theme lookup: returns only safe PublicTenantThemeDto fields via SECURITY DEFINER SQL function.
+    private static bool IsPublicVideoTheme(HttpContext context, string path) =>
+        HttpMethods.IsGet(context.Request.Method)
+        && path.Equals("/api/geek-video/public/theme", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsPublicBlogRead(HttpContext context)
     {
