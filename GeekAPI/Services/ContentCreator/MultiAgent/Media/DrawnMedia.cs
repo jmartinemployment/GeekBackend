@@ -21,6 +21,9 @@ public sealed partial class DrawnMedia(
     RepurposingMediaSettings settings,
     ILogger<DrawnMedia> logger)
 {
+    /// <summary>Whether media server staging settings are configured for this service instance.</summary>
+    public bool IsConfigured => settings.Configured;
+
     /// <summary>
     /// Records a file just drawn not yet stored, and uploads it; answers its id on the media server. <paramref name="what"/> names it in
     /// every failure ("The carousel's PDF"). <paramref name="runId"/> is the run it is drawn for, null for a draft whose run no longer

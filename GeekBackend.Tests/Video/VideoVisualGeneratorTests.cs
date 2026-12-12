@@ -470,12 +470,13 @@ public sealed class VideoVisualGeneratorTests : IDisposable
         Assert.False(demoStatusRes.IsSuccess);
         Assert.Equal(VideoFailureCodes.DemoPreviewOnly, demoStatusRes.ErrorCode);
 
-        // 3. Unconfigured provider -> not_configured
+        // 3. Unconfigured provider -> not_configured (Geek-Video-neutral message, no Content Creator copy)
         var unconfiguredGen = new VideoVisualGenerator(
             repo, imgClient, ImageSettings(null), drawnMedia, new VideoGuardrailValidator(brandBrain), clock: clock);
         var unconfiguredRes = await unconfiguredGen.GenerateSceneVisualAsync(WorkspaceA, project.Id, "scene-1", isDemo: false);
         Assert.False(unconfiguredRes.IsSuccess);
         Assert.Equal(VideoFailureCodes.NotConfigured, unconfiguredRes.ErrorCode);
+        Assert.DoesNotContain("Untick Graphic", unconfiguredRes.Error ?? "", StringComparison.OrdinalIgnoreCase);
 
         // 4. Unknown provider -> invalid_request
         var badProviderRes = await generator.GenerateSceneVisualAsync(
@@ -506,6 +507,75 @@ public sealed class VideoVisualGeneratorTests : IDisposable
         Assert.Equal(VideoFailureCodes.InvalidRequest, policyRes.ErrorCode);
 
         Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task GenerateVisual_and_Thumbnail_fail_fast_before_calling_image_generator_when_media_staging_unconfigured()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 20, 18, 0, TimeSpan.Zero));
+        var repo = new InMemoryVideoRepository(clock);
+        var workspaces = new StubWorkspaceStore();
+        var stagedStore = new InMemoryStagedMediaStore();
+        var vpsMedia = new InMemoryVpsMediaClient();
+        var unconfiguredMediaSettings = RepurposingMediaSettings.From(_ => null, () => []);
+        var unconfiguredDrawnMedia = new DrawnMedia(
+            stagedStore,
+            workspaces,
+            vpsMedia,
+            unconfiguredMediaSettings,
+            NullLogger<DrawnMedia>.Instance);
+        Assert.False(unconfiguredDrawnMedia.IsConfigured);
+
+        var httpCalls = 0;
+        var imgClient = CreateImageGeneratorClient((_, _) =>
+        {
+            httpCalls++;
+            return WebpImageResponse("openai");
+        });
+
+        var (project, _) = await SeedProjectWithStoryboardAsync(repo, WorkspaceA);
+        var generator = new VideoVisualGenerator(
+            repo,
+            imgClient,
+            ImageSettings("openai"),
+            unconfiguredDrawnMedia,
+            new VideoGuardrailValidator(),
+            clock: clock);
+
+        var sceneRes = await generator.GenerateSceneVisualAsync(WorkspaceA, project.Id, "scene-1", isDemo: false);
+        Assert.False(sceneRes.IsSuccess);
+        Assert.Equal(VideoFailureCodes.NotConfigured, sceneRes.ErrorCode);
+
+        var thumbRes = await generator.GenerateThumbnailAsync(WorkspaceA, project.Id, isDemo: false);
+        Assert.False(thumbRes.IsSuccess);
+        Assert.Equal(VideoFailureCodes.NotConfigured, thumbRes.ErrorCode);
+
+        Assert.Equal(0, httpCalls);
+    }
+
+    [Fact]
+    public async Task GenerateSceneVisualAsync_handles_null_formats_payload_without_throwing()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 20, 19, 0, TimeSpan.Zero));
+        var repo = new InMemoryVideoRepository(clock);
+        var workspaces = new StubWorkspaceStore();
+        var stagedStore = new InMemoryStagedMediaStore();
+        var vpsMedia = new InMemoryVpsMediaClient();
+        var drawnMedia = new DrawnMedia(stagedStore, workspaces, vpsMedia, ConfiguredMediaSettings(), NullLogger<DrawnMedia>.Instance);
+        var imgClient = CreateImageGeneratorClient((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "{\"images\":[{\"provider\":\"openai\",\"durationMs\":400,\"formats\":null}]}",
+                Encoding.UTF8,
+                "application/json"),
+        });
+
+        var (project, _) = await SeedProjectWithStoryboardAsync(repo, WorkspaceA);
+        var generator = new VideoVisualGenerator(repo, imgClient, ImageSettings("openai"), drawnMedia, clock: clock);
+
+        var res = await generator.GenerateSceneVisualAsync(WorkspaceA, project.Id, "scene-1", isDemo: false);
+        Assert.False(res.IsSuccess);
+        Assert.Equal(VideoFailureCodes.StoreUnavailable, res.ErrorCode);
     }
 
     [Fact]
@@ -679,13 +749,72 @@ public sealed class VideoVisualGeneratorTests : IDisposable
         var queued = SeedJob(RenderJobStatuses.Queued, t0.AddMinutes(3));
         var ready = SeedJob(RenderJobStatuses.Ready, t0.AddMinutes(3));
         var expired = SeedJob(RenderJobStatuses.Assembling, t0.AddSeconds(-1));
+        var nullLease = SeedJob(RenderJobStatuses.Assembling, null);
 
-        foreach (var job in new[] { queued, ready, expired })
+        foreach (var job in new[] { queued, ready, expired, nullLease })
         {
             var res = await renderJobs.GetWorkerMediaFetchUrlAsync(job.Id, mediaId, "mac-m4", WorkspaceA);
             Assert.False(res.IsSuccess);
             Assert.Equal(VideoFailureCodes.LockLost, res.ErrorCode);
         }
+
+        // Explicit workspace mismatch check even if repo returned a job with another workspaceId.
+        var mismatchedId = Guid.NewGuid();
+        var mismatchedJob = new RenderJobDto(
+            mismatchedId, WorkspaceB, project.Id, null, RenderJobTypes.LongForm,
+            new RenderSpecDto(mismatchedId, WorkspaceB, project.Id, null, RenderJobTypes.LongForm),
+            RenderJobStatuses.Assembling, 20, "mac-m4", t0.AddMinutes(3),
+            null, null, null, null, t0, t0, null);
+        repo.OverrideNextGetRenderJob = Result<RenderJobDto>.Success(mismatchedJob);
+        var mismatchRes = await renderJobs.GetWorkerMediaFetchUrlAsync(mismatchedId, mediaId, "mac-m4", WorkspaceA);
+        Assert.False(mismatchRes.IsSuccess);
+        Assert.Equal(VideoFailureCodes.NotFound, mismatchRes.ErrorCode);
+    }
+
+    [Fact]
+    public async Task WorkspaceOwnsMediaAsync_prioritizes_preferredProjectId_and_avoids_scanning_unrelated_projects()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 12, 20, 34, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(t0);
+        var repo = new InMemoryVideoRepository(clock);
+        var mediaSettings = ConfiguredMediaSettings();
+        var signer = new MediaUploadTokenSigner(mediaSettings, clock);
+        var renderJobs = new VideoRenderJobService(
+            repo,
+            uploadTokenSigner: signer,
+            mediaSettings: mediaSettings,
+            clock: clock);
+
+        var (project1, board1) = await SeedProjectWithStoryboardAsync(repo, WorkspaceA);
+        var (project2, _) = await SeedProjectWithStoryboardAsync(repo, WorkspaceA);
+        var (project3, _) = await SeedProjectWithStoryboardAsync(repo, WorkspaceA);
+
+        var targetVisualId = Guid.NewGuid();
+        repo.Storyboards[project1.Id] = board1 with
+        {
+            Scenes =
+            [
+                board1.Scenes[0] with { GeneratedVisualMediaId = targetVisualId },
+                board1.Scenes[1],
+            ],
+        };
+
+        var jobId = Guid.NewGuid();
+        repo.Jobs[jobId] = new RenderJobDto(
+            jobId, WorkspaceA, project1.Id, null, RenderJobTypes.LongForm,
+            new RenderSpecDto(jobId, WorkspaceA, project1.Id, null, RenderJobTypes.LongForm),
+            RenderJobStatuses.Assembling, 40, "mac-m4", t0.AddMinutes(3),
+            null, null, null, null, t0, t0, null);
+
+        repo.StoryboardReadProjectIds.Clear();
+        repo.ShortsListProjectIds.Clear();
+
+        var fetchRes = await renderJobs.GetWorkerMediaFetchUrlAsync(jobId, targetVisualId, "mac-m4", WorkspaceA);
+        Assert.True(fetchRes.IsSuccess, fetchRes.Error);
+        Assert.Equal([project1.Id], repo.StoryboardReadProjectIds);
+        Assert.Empty(repo.ShortsListProjectIds);
+        Assert.DoesNotContain(project2.Id, repo.StoryboardReadProjectIds);
+        Assert.DoesNotContain(project3.Id, repo.StoryboardReadProjectIds);
     }
 
     // ----- 3. WorkspaceOwnsMediaAsync Tests -----
@@ -1222,6 +1351,9 @@ public sealed class VideoVisualGeneratorTests : IDisposable
 
         public Result<VideoStoryboardDto>? NextUpsertStoryboardFailure { get; set; }
         public Result<VideoProjectDto>? NextUpdateProjectFailure { get; set; }
+        public Result<RenderJobDto>? OverrideNextGetRenderJob { get; set; }
+        public List<Guid> StoryboardReadProjectIds { get; } = [];
+        public List<Guid> ShortsListProjectIds { get; } = [];
 
         public Task<Result<TenantBrandDto>> GetBrandAsync(Guid workspaceId, CancellationToken ct = default) =>
             Task.FromResult(Brands.TryGetValue(workspaceId, out var brand)
@@ -1302,10 +1434,13 @@ public sealed class VideoVisualGeneratorTests : IDisposable
         public Task<Result<VideoProjectDto>> SetProjectYouTubeAsync(Guid workspaceId, Guid projectId, SetVideoProjectYouTubeCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteProjectAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) => throw new NotSupportedException();
 
-        public Task<Result<VideoStoryboardDto>> GetStoryboardAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) =>
-            Task.FromResult(Storyboards.TryGetValue(projectId, out var board) && board.WorkspaceId == workspaceId
+        public Task<Result<VideoStoryboardDto>> GetStoryboardAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default)
+        {
+            StoryboardReadProjectIds.Add(projectId);
+            return Task.FromResult(Storyboards.TryGetValue(projectId, out var board) && board.WorkspaceId == workspaceId
                 ? Result<VideoStoryboardDto>.Success(board)
                 : Result<VideoStoryboardDto>.Failure("Storyboard not found.", VideoFailureCodes.NotFound));
+        }
 
         public Task<Result<VideoStoryboardDto>> UpsertStoryboardAsync(Guid workspaceId, Guid projectId, UpsertVideoStoryboardCommand command, CancellationToken ct = default)
         {
@@ -1342,9 +1477,12 @@ public sealed class VideoVisualGeneratorTests : IDisposable
             return Task.FromResult(Result<VideoStoryboardDto>.Success(dto));
         }
 
-        public Task<Result<IReadOnlyList<VideoShortDto>>> ListShortsAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) =>
-            Task.FromResult(Result<IReadOnlyList<VideoShortDto>>.Success(
+        public Task<Result<IReadOnlyList<VideoShortDto>>> ListShortsAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default)
+        {
+            ShortsListProjectIds.Add(projectId);
+            return Task.FromResult(Result<IReadOnlyList<VideoShortDto>>.Success(
                 Shorts.Values.Where(s => s.WorkspaceId == workspaceId && s.VideoProjectId == projectId).ToList()));
+        }
 
         public Task<Result<VideoShortDto>> GetShortAsync(Guid workspaceId, Guid projectId, Guid shortId, CancellationToken ct = default) => throw new NotSupportedException();
 
@@ -1367,10 +1505,18 @@ public sealed class VideoVisualGeneratorTests : IDisposable
             Task.FromResult(Result<IReadOnlyList<RenderJobDto>>.Success(
                 Jobs.Values.Where(j => j.WorkspaceId == workspaceId && (projectId is null || j.VideoProjectId == projectId)).ToList()));
 
-        public Task<Result<RenderJobDto>> GetRenderJobAsync(Guid workspaceId, Guid jobId, CancellationToken ct = default) =>
-            Task.FromResult(Jobs.TryGetValue(jobId, out var j) && j.WorkspaceId == workspaceId
+        public Task<Result<RenderJobDto>> GetRenderJobAsync(Guid workspaceId, Guid jobId, CancellationToken ct = default)
+        {
+            if (OverrideNextGetRenderJob is { } overridden)
+            {
+                OverrideNextGetRenderJob = null;
+                return Task.FromResult(overridden);
+            }
+
+            return Task.FromResult(Jobs.TryGetValue(jobId, out var j) && j.WorkspaceId == workspaceId
                 ? Result<RenderJobDto>.Success(j)
                 : Result<RenderJobDto>.Failure("Render job not found.", VideoFailureCodes.NotFound));
+        }
 
         public Task<Result<RenderJobDto>> CancelRenderJobAsync(Guid workspaceId, Guid jobId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RenderJobDto?>> ClaimNextRenderJobAsync(ClaimNextRenderJobCommand command, CancellationToken ct = default) => throw new NotSupportedException();

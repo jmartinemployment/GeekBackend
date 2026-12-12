@@ -371,17 +371,30 @@ public sealed class VideoRenderJobService(
         return Result<MediaFetchUrlView>.Success(new MediaFetchUrlView(mediaId, fetch.Address.AbsoluteUri, fetch.ExpiresAt));
     }
 
-    public Task<Result<bool>> WorkspaceOwnsMediaAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default) =>
-        CheckWorkspaceOwnsMediaAsync(repo, workspaceId, mediaId, ct);
+    public Task<Result<bool>> WorkspaceOwnsMediaAsync(
+        Guid workspaceId,
+        Guid mediaId,
+        CancellationToken ct = default,
+        Guid? preferredProjectId = null) =>
+        CheckWorkspaceOwnsMediaAsync(repo, workspaceId, mediaId, preferredProjectId, ct);
 
     internal static async Task<Result<bool>> CheckWorkspaceOwnsMediaAsync(
         IVideoRepositoryClient repo,
         Guid workspaceId,
         Guid mediaId,
+        Guid? preferredProjectId = null,
         CancellationToken ct = default)
     {
         if (workspaceId == Guid.Empty || mediaId == Guid.Empty)
             return Result<bool>.Success(false);
+
+        if (preferredProjectId is { } targetProjectId && targetProjectId != Guid.Empty)
+        {
+            var preferredHit = await ProjectOwnsStoryboardOrShortMediaAsync(repo, workspaceId, targetProjectId, mediaId, ct)
+                .ConfigureAwait(false);
+            if (!preferredHit.IsSuccess || preferredHit.Value)
+                return preferredHit;
+        }
 
         var projects = await repo.ListProjectsAsync(workspaceId, status: null, ct).ConfigureAwait(false);
         if (!projects.IsSuccess)
@@ -421,32 +434,48 @@ public sealed class VideoRenderJobService(
         foreach (var project in projects.Value!)
         {
             if (project.WorkspaceId != workspaceId) continue;
+            if (preferredProjectId is { } checkedId && project.Id == checkedId) continue;
 
-            var board = await repo.GetStoryboardAsync(workspaceId, project.Id, ct).ConfigureAwait(false);
-            if (board.IsSuccess)
-            {
-                if (board.Value!.WorkspaceId == workspaceId && StoryboardOwnsMedia(board.Value, mediaId))
-                    return Result<bool>.Success(true);
-            }
-            else if (board.ErrorCode != VideoFailureCodes.NotFound)
-            {
-                return Result<bool>.Failure(
-                    board.Error ?? "Storyboard could not be loaded.",
-                    board.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
-            }
+            var projectHit = await ProjectOwnsStoryboardOrShortMediaAsync(repo, workspaceId, project.Id, mediaId, ct)
+                .ConfigureAwait(false);
+            if (!projectHit.IsSuccess || projectHit.Value)
+                return projectHit;
+        }
 
-            var shorts = await repo.ListShortsAsync(workspaceId, project.Id, ct).ConfigureAwait(false);
-            if (shorts.IsSuccess)
-            {
-                if (shorts.Value!.Any(s => s.WorkspaceId == workspaceId && (s.OutputMediaId == mediaId || s.ThumbnailMediaId == mediaId)))
-                    return Result<bool>.Success(true);
-            }
-            else if (shorts.ErrorCode != VideoFailureCodes.NotFound)
-            {
-                return Result<bool>.Failure(
-                    shorts.Error ?? "Video Shorts could not be loaded.",
-                    shorts.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
-            }
+        return Result<bool>.Success(false);
+    }
+
+    private static async Task<Result<bool>> ProjectOwnsStoryboardOrShortMediaAsync(
+        IVideoRepositoryClient repo,
+        Guid workspaceId,
+        Guid projectId,
+        Guid mediaId,
+        CancellationToken ct)
+    {
+        var board = await repo.GetStoryboardAsync(workspaceId, projectId, ct).ConfigureAwait(false);
+        if (board.IsSuccess)
+        {
+            if (board.Value!.WorkspaceId == workspaceId && StoryboardOwnsMedia(board.Value, mediaId))
+                return Result<bool>.Success(true);
+        }
+        else if (board.ErrorCode != VideoFailureCodes.NotFound)
+        {
+            return Result<bool>.Failure(
+                board.Error ?? "Storyboard could not be loaded.",
+                board.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
+        var shorts = await repo.ListShortsAsync(workspaceId, projectId, ct).ConfigureAwait(false);
+        if (shorts.IsSuccess)
+        {
+            if (shorts.Value!.Any(s => s.WorkspaceId == workspaceId && (s.OutputMediaId == mediaId || s.ThumbnailMediaId == mediaId)))
+                return Result<bool>.Success(true);
+        }
+        else if (shorts.ErrorCode != VideoFailureCodes.NotFound)
+        {
+            return Result<bool>.Failure(
+                shorts.Error ?? "Video Shorts could not be loaded.",
+                shorts.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
         }
 
         return Result<bool>.Success(false);
@@ -511,6 +540,9 @@ public sealed class VideoRenderJobService(
         }
 
         var job = jobResult.Value!;
+        if (job.WorkspaceId != workspaceId)
+            return Result<MediaFetchUrlView>.Failure("Render job not found.", VideoFailureCodes.NotFound);
+
         if (RenderJobStatuses.IsTerminal(job.Status) || !RenderJobStatuses.IsActive(job.Status))
         {
             return Result<MediaFetchUrlView>.Failure(
@@ -525,7 +557,7 @@ public sealed class VideoRenderJobService(
                 VideoFailureCodes.LockLost);
         }
 
-        if (job.LeaseExpiresAt is { } leaseExpiresAt && leaseExpiresAt <= _clock.GetUtcNow())
+        if (job.LeaseExpiresAt is null || job.LeaseExpiresAt <= _clock.GetUtcNow())
         {
             return Result<MediaFetchUrlView>.Failure(
                 $"Lease for render job {jobId} has expired; extend the lease before fetching media.",
@@ -535,7 +567,8 @@ public sealed class VideoRenderJobService(
         if (uploadTokenSigner is null || mediaSettings is not { Configured: true, BaseUrl: not null, SigningKey: not null })
             return Result<MediaFetchUrlView>.Failure(RepurposingMediaSettings.Unconfigured, VideoFailureCodes.NotConfigured);
 
-        var owned = await WorkspaceOwnsMediaAsync(workspaceId, mediaId, ct).ConfigureAwait(false);
+        var owned = await WorkspaceOwnsMediaAsync(workspaceId, mediaId, ct, preferredProjectId: job.VideoProjectId)
+            .ConfigureAwait(false);
         if (!owned.IsSuccess)
         {
             return Result<MediaFetchUrlView>.Failure(

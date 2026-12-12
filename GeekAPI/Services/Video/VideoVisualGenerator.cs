@@ -110,6 +110,7 @@ public sealed class VideoVisualGenerator(
         var useMascot = command?.UseMascotReference ?? true;
         var referenceResult = await ResolveReferenceImageBase64Async(
             workspaceId,
+            projectId,
             brand,
             useMascot,
             command?.ReferenceMediaId,
@@ -266,6 +267,7 @@ public sealed class VideoVisualGenerator(
         var useMascot = command?.UseMascotReference ?? true;
         var referenceResult = await ResolveReferenceImageBase64Async(
             workspaceId,
+            projectId,
             brand,
             useMascot,
             command?.ReferenceMediaId,
@@ -365,7 +367,7 @@ public sealed class VideoVisualGenerator(
                 VideoFailureCodes.NotConfigured);
         }
 
-        if (drawnMedia is null)
+        if (drawnMedia is null || !drawnMedia.IsConfigured)
         {
             return Result<string>.Failure(
                 RepurposingMediaSettings.Unconfigured,
@@ -388,9 +390,9 @@ public sealed class VideoVisualGenerator(
         var defaultProvider = imageSettings?.Provider;
         if (string.IsNullOrWhiteSpace(defaultProvider))
         {
-            var message = imageSettings?.Unconfigured
-                ?? $"No image provider is configured; set {RepurposingImageSettings.ProviderVariable} to openai.";
-            return Result<string>.Failure(message, VideoFailureCodes.NotConfigured);
+            return Result<string>.Failure(
+                $"No image provider is configured for video visuals; set {RepurposingImageSettings.ProviderVariable} to one of: {string.Join(", ", RepurposingImageSettings.Providers)}.",
+                VideoFailureCodes.NotConfigured);
         }
 
         return Result<string>.Success(defaultProvider.Trim());
@@ -470,6 +472,7 @@ public sealed class VideoVisualGenerator(
 
     private async Task<Result<string?>> ResolveReferenceImageBase64Async(
         Guid workspaceId,
+        Guid preferredProjectId,
         TenantBrandDto? brand,
         bool useMascotReference,
         Guid? explicitReferenceMediaId,
@@ -487,6 +490,7 @@ public sealed class VideoVisualGenerator(
                     repo,
                     workspaceId,
                     referenceMediaId,
+                    preferredProjectId,
                     ct).ConfigureAwait(false);
                 if (!ownershipResult.IsSuccess)
                 {
@@ -616,7 +620,7 @@ public sealed class VideoVisualGenerator(
 
         var actualProvider = !string.IsNullOrWhiteSpace(image.Provider) ? image.Provider.Trim() : provider;
 
-        if (image.Formats.Webp is { BytesBase64.Length: > 0 } webp)
+        if (image.Formats?.Webp is { BytesBase64.Length: > 0 } webp)
         {
             try
             {
@@ -638,7 +642,7 @@ public sealed class VideoVisualGenerator(
             }
         }
 
-        if (image.Formats.Avif is { BytesBase64.Length: > 0 } avif)
+        if (image.Formats?.Avif is { BytesBase64.Length: > 0 } avif)
         {
             try
             {
