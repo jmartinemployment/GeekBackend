@@ -9,9 +9,11 @@ namespace GeekBackend.Tests.Catering;
 
 public class CateringJobTests
 {
+    // 0155 replaces the status check 0104 created (1.3), so the last definition of each constraint wins.
     private static string Sql => Regex.Replace(
-        File.ReadAllText(Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0104_geek_catering_jobs.sql"))),
+        string.Join('\n', new[] { "0104_geek_catering_jobs.sql", "0155_geek_catering_delivered_completed.sql" }.Select(file =>
+            File.ReadAllText(Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", file))))),
         @"--[^\n]*",
         string.Empty);
 
@@ -296,8 +298,8 @@ public class CateringJobTests
 
     private static string[] Listed(string constraint)
     {
-        var match = Regex.Match(Sql, constraint + @"\s+CHECK\s*\(\s*[a-z_]+ IN \(([^)]*)\)");
-        Assert.True(match.Success, constraint);
-        return Regex.Matches(match.Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value).ToArray();
+        var match = Regex.Matches(Sql, constraint + @"\s+CHECK\s*\(\s*[a-z_]+ IN \(([^)]*)\)").LastOrDefault();
+        Assert.True(match is { Success: true }, constraint);
+        return Regex.Matches(match!.Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value).ToArray();
     }
 }

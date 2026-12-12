@@ -133,6 +133,8 @@ builder.Services.AddHostedService<GeekRepository.Infrastructure.Catering.Caterin
 // P1.5 retention: one scheduled step per proof photo or signature deletes it from the files bucket when its business's period ends.
 builder.Services.AddHttpClient(nameof(GeekRepository.Infrastructure.Catering.CateringFileExpiryHandler));
 builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringFileExpiryHandler>();
+// 1.3: a recorded proof schedules the job's completion for the start of the next local day.
+builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringJobCompletionHandler>();
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
 builder.Services.AddDbContext<GeekRepository.Data.CateringDbContext>(options => options
     .UseNpgsql(connectionString)

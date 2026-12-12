@@ -52,5 +52,7 @@ public sealed class CateringDeliveryProofRow : ICateringTenantRow
     public DateTime DeliveredAt { get; set; }
     public DateTime? VoidedAt { get; set; }
     public string? VoidReason { get; set; }
+    /// <summary>The GeekOAuth subject of the person who voided the proof (0155).</summary>
+    public string? VoidedBy { get; set; }
     public DateTime CreatedAt { get; set; }
 }

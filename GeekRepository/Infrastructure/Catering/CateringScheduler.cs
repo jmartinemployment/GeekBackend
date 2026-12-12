@@ -24,6 +24,9 @@ public interface ICateringScheduledJobHandler
 public interface ICateringScheduler
 {
     Task ScheduleAsync(string kind, object payload, DateTimeOffset runAt, string? dedupeKey, CancellationToken ct);
+
+    /// <summary>Removes the active business's pending (kind, dedupeKey) step, if there is one.</summary>
+    Task CancelAsync(string kind, string dedupeKey, CancellationToken ct);
 }
 
 public sealed class CateringScheduler(CateringDbContext db, ICateringTenant tenant) : ICateringScheduler
@@ -47,6 +50,16 @@ public sealed class CateringScheduler(CateringDbContext db, ICateringTenant tena
             VALUES ({Guid.NewGuid()}, {business}, {kind}, CAST({json} AS jsonb), {at}, {dedupeKey})
             ON CONFLICT (business_id, kind, dedupe_key) WHERE status = 'pending' AND dedupe_key IS NOT NULL
             DO UPDATE SET run_at = EXCLUDED.run_at, payload = EXCLUDED.payload, updated_at = now()
+            """, ct);
+    }
+
+    public async Task CancelAsync(string kind, string dedupeKey, CancellationToken ct)
+    {
+        if (tenant.BusinessId is not { } business)
+            throw new InvalidOperationException("A step cannot be cancelled without an active business.");
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            DELETE FROM geek_catering.scheduled_jobs
+            WHERE business_id = {business} AND kind = {kind} AND dedupe_key = {dedupeKey} AND status = 'pending'
             """, ct);
     }
 }

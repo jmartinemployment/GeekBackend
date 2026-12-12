@@ -15,6 +15,13 @@ public static class CateringProduction
         return $"A job in {from} cannot move to {to}.";
     }
 
+    /// <summary>
+    /// The scheduled step and a payment both ask this (1.3): a delivered job completes once its next local day has started and
+    /// nothing is owed. Anything else stays as it is.
+    /// </summary>
+    public static bool Completes(string status, DateTime nowUtc, DateTime completesAtUtc, int balanceDueCents) =>
+        status == CateringJobStatuses.Delivered && nowUtc >= completesAtUtc && balanceDueCents <= 0;
+
     public static bool OnDriverRoute(string serviceStyle) => serviceStyle != CateringServiceStyles.Pickup;
 
     public static string? ProofRefusal(string status, string serviceStyle)
@@ -131,10 +138,12 @@ public sealed record CateringDeliveryProof(
     string? Note,
     DateTime DeliveredAt,
     DateTime? VoidedAt,
-    string? VoidReason);
+    string? VoidReason,
+    string? VoidedBy = null);
 
 public sealed record RecordCateringProofCommand(string ReceivedBy, string? Note);
 
-public sealed record VoidCateringProofCommand(string Reason);
+/// <summary><paramref name="VoidedBy"/> is the signed-in person's GeekOAuth subject; GeekAPI sets it and ignores any value a caller sends.</summary>
+public sealed record VoidCateringProofCommand(string Reason, string? VoidedBy = null);
 
 public sealed record MoveCateringJobCommand(string Status);

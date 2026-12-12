@@ -31,4 +31,8 @@ public static class CateringTime
     /// <summary>The local date an instant falls on in <paramref name="zone"/>.</summary>
     public static DateOnly LocalDate(DateTime utc, TimeZoneInfo zone) =>
         DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), zone));
+
+    /// <summary>The start of the local day after the one <paramref name="utc"/> falls on (1.3: when a delivered job completes).</summary>
+    public static DateTime NextLocalDayStart(DateTime utc, TimeZoneInfo zone) =>
+        StartOf(LocalDate(utc, zone).AddDays(1), zone);
 }

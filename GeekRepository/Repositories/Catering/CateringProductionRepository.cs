@@ -3,12 +3,13 @@ using GeekApplication.Models.Catering;
 using GeekApplication.Results;
 using GeekRepository.Data;
 using GeekRepository.Data.Entities.Catering;
+using GeekRepository.Infrastructure.Catering;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
 namespace GeekRepository.Repositories.Catering;
 
-public sealed class CateringProductionRepository(CateringDbContext db, TimeProvider clock) : ICateringProductionStore
+public sealed class CateringProductionRepository(CateringDbContext db, TimeProvider clock, ICateringScheduler scheduler) : ICateringProductionStore
 {
     public async Task<Result<IReadOnlyList<CateringStation>>> ListStationsAsync(Guid locationId, CancellationToken ct = default)
     {
@@ -154,7 +155,7 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
         {
             jobs.AddRange(await db.Fulfillments.AsNoTracking()
                 .Where(x => x.LocationId == locationId && x.KitchenReadyAt >= start && x.KitchenReadyAt < end
-                    && CateringJobStatuses.Operations.Contains(x.Status))
+                    && CateringJobStatuses.Kitchen.Contains(x.Status))
                 .ToListAsync(ct));
         }
         jobs = jobs.OrderBy(x => x.KitchenReadyAt).ThenBy(x => x.Venue).ToList();
@@ -232,7 +233,7 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
         var received = command.ReceivedBy?.Trim() ?? "";
         if (received.Length == 0)
             return Result<CateringDeliveryProof>.Failure("Proof of delivery needs the name of the person who received it.", CateringFailureCodes.InvalidRequest);
-        var job = await db.Fulfillments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == fulfillmentId, ct);
+        var job = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == fulfillmentId, ct);
         if (job is null)
             return Result<CateringDeliveryProof>.Failure("That job does not exist.", CateringFailureCodes.NotFound);
         var refusal = CateringProduction.ProofRefusal(job.Status, job.ServiceStyle);
@@ -242,6 +243,10 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
             return Result<CateringDeliveryProof>.Failure("That job already has a delivery proof. Void it before recording another.", CateringFailureCodes.InvalidRequest);
 
         var now = clock.GetUtcNow().UtcDateTime;
+        var zone = await db.Locations.AsNoTracking().Where(x => x.Id == job.LocationId).Select(x => x.TimeZone).FirstOrDefaultAsync(ct);
+        if (CateringJobCompletion.CompletesAt(zone, now) is not { } completesAt)
+            return Result<CateringDeliveryProof>.Failure(
+                "Set this location's time zone in Settings before recording a delivery.", CateringFailureCodes.InvalidRequest);
         var row = new CateringDeliveryProofRow
         {
             Id = Guid.NewGuid(),
@@ -252,6 +257,9 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
             CreatedAt = now,
         };
         db.DeliveryProofs.Add(row);
+        // 1.3: the proof sets Delivered (the revision does not change) and, in the request's transaction, schedules the job's one
+        // completion step for the start of the next local day.
+        job.Status = CateringJobStatuses.Delivered;
         try
         {
             await db.SaveChangesAsync(ct);
@@ -264,6 +272,12 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
         {
             return Result<CateringDeliveryProof>.Failure("That job already has a delivery proof. Void it before recording another.", CateringFailureCodes.InvalidRequest);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Result<CateringDeliveryProof>.Failure("That job changed while the proof was recorded. Open it again.", CateringFailureCodes.Conflict);
+        }
+        await scheduler.ScheduleAsync(CateringJobCompletion.JobKind, new CateringJobCompletion.Payload(fulfillmentId),
+            new DateTimeOffset(completesAt, TimeSpan.Zero), CateringJobCompletion.DedupeKey(fulfillmentId), ct);
         return Result<CateringDeliveryProof>.Success(MapProof(row));
     }
 
@@ -272,14 +286,32 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
         var reason = command.Reason?.Trim() ?? "";
         if (reason.Length == 0)
             return Result<CateringDeliveryProof>.Failure("A void reason is required.", CateringFailureCodes.InvalidRequest);
+        var actor = command.VoidedBy?.Trim() ?? "";
+        if (actor.Length == 0)
+            return Result<CateringDeliveryProof>.Failure("A void needs the person who voided it.", CateringFailureCodes.InvalidRequest);
         var row = await db.DeliveryProofs.FirstOrDefaultAsync(x => x.Id == proofId, ct);
         if (row is null)
             return Result<CateringDeliveryProof>.Failure("That proof does not exist.", CateringFailureCodes.NotFound);
         if (row.VoidedAt is not null)
             return Result<CateringDeliveryProof>.Failure("That proof is already voided.", CateringFailureCodes.InvalidRequest);
+        var job = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == row.FulfillmentId, ct);
+        if (job?.Status == CateringJobStatuses.Completed)
+            return Result<CateringDeliveryProof>.Failure("A completed job's proof cannot be voided.", CateringFailureCodes.InvalidRequest);
         row.VoidedAt = clock.GetUtcNow().UtcDateTime;
         row.VoidReason = reason;
-        await db.SaveChangesAsync(ct);
+        row.VoidedBy = actor;
+        // 1.3: the job goes back to Out for delivery (the revision does not change) and its pending completion step is removed, so a
+        // new proof can be recorded and schedules completion again.
+        if (job?.Status == CateringJobStatuses.Delivered) job.Status = CateringJobStatuses.OutForDelivery;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Result<CateringDeliveryProof>.Failure("That job changed while the proof was voided. Open it again.", CateringFailureCodes.Conflict);
+        }
+        if (job is not null) await scheduler.CancelAsync(CateringJobCompletion.JobKind, CateringJobCompletion.DedupeKey(job.Id), ct);
         return Result<CateringDeliveryProof>.Success(MapProof(row));
     }
 
@@ -328,7 +360,7 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
     private static CateringStation MapStation(CateringStationRow row) => new(row.Id, row.LocationId, row.Name, row.SortOrder);
 
     private static CateringDeliveryProof MapProof(CateringDeliveryProofRow row) => new(
-        row.Id, row.FulfillmentId, row.ReceivedBy, row.Note, row.DeliveredAt, row.VoidedAt, row.VoidReason);
+        row.Id, row.FulfillmentId, row.ReceivedBy, row.Note, row.DeliveredAt, row.VoidedAt, row.VoidReason, row.VoidedBy);
 
     private static string? Blank(string? value)
     {

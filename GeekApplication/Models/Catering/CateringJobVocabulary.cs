@@ -46,12 +46,20 @@ public static class CateringJobStatuses
     public const string Confirmed = "confirmed";
     public const string InProduction = "in_production";
     public const string OutForDelivery = "out_for_delivery";
+    public const string Delivered = "delivered";
+    public const string Completed = "completed";
     public const string Cancelled = "cancelled";
 
-    public static readonly string[] All = [Draft, Confirmed, InProduction, OutForDelivery, Cancelled];
+    public static readonly string[] All = [Draft, Confirmed, InProduction, OutForDelivery, Delivered, Completed, Cancelled];
 
-    /// <summary>The default /jobs board. A draft and a cancelled job stay off it.</summary>
-    public static readonly string[] Operations = [Confirmed, InProduction, OutForDelivery];
+    /// <summary>The default /jobs board. A draft, a completed and a cancelled job stay off it; a delivered job still owes or is waiting for its next local day.</summary>
+    public static readonly string[] Operations = [Confirmed, InProduction, OutForDelivery, Delivered];
+
+    /// <summary>The kitchen board: a delivered job has left the kitchen, so it is not on it.</summary>
+    public static readonly string[] Kitchen = [Confirmed, InProduction, OutForDelivery];
+
+    /// <summary>Set only by the system (1.3): Delivered by a recorded proof, Completed by the step after delivery or the payment that clears the balance.</summary>
+    public static readonly string[] SetBySystem = [Delivered, Completed];
 
     public static bool IsKnown(string? value) => value is not null && All.Contains(value);
 

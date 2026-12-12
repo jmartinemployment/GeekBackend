@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using GeekAPI.Auth;
 using GeekAPI.Services.Catering;
 using GeekApplication.Interfaces.Catering;
@@ -88,7 +89,9 @@ public sealed class CateringProductionController(ICateringProductionStore store,
     public async Task<IActionResult> VoidProof(Guid id, [FromBody] VoidCateringProofCommand? command, CancellationToken ct)
     {
         if (command is null) return BadRequest("A void reason is required.");
-        return ToAction(await store.VoidProofAsync(id, command, ct));
+        var actor = User.FindFirstValue("sub");
+        if (string.IsNullOrWhiteSpace(actor)) return Forbid();
+        return ToAction(await store.VoidProofAsync(id, command with { VoidedBy = actor }, ct));
     }
 
     private IActionResult ToAction<T>(Result<T> result)

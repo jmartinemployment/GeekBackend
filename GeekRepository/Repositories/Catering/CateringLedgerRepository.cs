@@ -3,6 +3,7 @@ using GeekApplication.Models.Catering;
 using GeekApplication.Results;
 using GeekRepository.Data;
 using GeekRepository.Data.Entities.Catering;
+using GeekRepository.Infrastructure.Catering;
 using Microsoft.EntityFrameworkCore;
 
 namespace GeekRepository.Repositories.Catering;
@@ -109,6 +110,19 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         };
         db.Payments.Add(row);
         await db.SaveChangesAsync(ct);
+        // 1.3: a delivered job whose completion step already found a balance completes when a payment clears it.
+        if (job.Status == CateringJobStatuses.Delivered)
+        {
+            try
+            {
+                await CateringJobCompletion.TryCompleteAsync(db, clock, job.Id, ct);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // The job changed at the same moment; the payment stands and the job keeps the status it has.
+                db.ChangeTracker.Clear();
+            }
+        }
         return Result<CateringPayment>.Success(MapPayment(row));
     }
 

@@ -136,6 +136,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var row = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == id, ct);
         if (row is null)
             return CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound);
+        if (row.Status != command.Status && CateringJobStatuses.SetBySystem.Contains(command.Status))
+            return CateringJobWrite.Fail(
+                "Delivered is set by recording the delivery, and Completed by the system.", CateringFailureCodes.InvalidRequest);
         var lines = await db.FulfillmentLines.Where(x => x.FulfillmentId == id).OrderBy(x => x.SortOrder).ToListAsync(ct);
         var priced = lines.Select(x => new CateringPricedLine(x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList();
         var quantityError = CateringQuantities.WithGuestCount(priced, command.GuestCount, out var recomputed);
