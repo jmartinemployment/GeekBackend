@@ -59,7 +59,12 @@ public class CateringAccountingEventsTests
         public Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<CateringBusiness>> SetAccountingLinkAsync(Guid id, CateringAccountingLink? link, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<CateringBusiness>> SetAccountingSubscriptionAsync(Guid id, string subscriptionId, string sealedSecret, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default) => throw new NotSupportedException();
+        public List<string?> TaxesSet { get; } = [];
+        public Task<Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default)
+        {
+            TaxesSet.Add(taxId);
+            return Task.FromResult(Result<CateringBusiness>.Success(business));
+        }
         public Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
     }
@@ -106,10 +111,14 @@ public class CateringAccountingEventsTests
         }
     }
 
-    private static (CateringAccountingEventsController Controller, Copy Copy, CateringLiveEvents Live) Build(string body, string id, string secret, DateTimeOffset? signedAt = null)
+    private static (CateringAccountingEventsController Controller, Copy Copy, CateringLiveEvents Live) Build(string body, string id, string secret, DateTimeOffset? signedAt = null) =>
+        Build(body, id, secret, signedAt, null, out _);
+
+    private static (CateringAccountingEventsController Controller, Copy Copy, CateringLiveEvents Live) Build(
+        string body, string id, string secret, DateTimeOffset? signedAt, string? defaultTax, out Businesses store)
     {
         var protector = new CateringSecretProtector(Key);
-        var link = new CateringAccountingLink("ws_9", "sabor-books", "Sabor Books", DateTime.UtcNow, "admin", null, "sub_1", protector.Seal(Business, Secret));
+        var link = new CateringAccountingLink("ws_9", "sabor-books", "Sabor Books", DateTime.UtcNow, "admin", defaultTax, "sub_1", protector.Seal(Business, Secret));
         var business = new CateringBusiness(Business, "Sabor", "sabor", null, null, "{}", DateTime.UtcNow, Accounting: link);
         var copy = new Copy();
         var live = new CateringLiveEvents(new Silent());
@@ -121,7 +130,8 @@ public class CateringAccountingEventsTests
         http.Request.Headers["webhook-timestamp"] = ts;
         http.Request.Headers["webhook-signature"] = CateringWebhookSignature.Sign(secret, id, ts, body);
         http.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
-        var controller = new CateringAccountingEventsController(new Businesses(business), copy, protector, live, active, TimeProvider.System,
+        store = new Businesses(business);
+        var controller = new CateringAccountingEventsController(store, copy, protector, live, active, TimeProvider.System,
             NullLogger<CateringAccountingEventsController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = http },
@@ -134,6 +144,28 @@ public class CateringAccountingEventsTests
         specversion = "1.0", id, source, type = "invoice.paid", sequence = 42, time = "2026-12-12T13:00:00Z",
         data = new { invoiceId = "inv_1", status = "paid", total = 388.80m, balanceDue = 0m },
     });
+
+    private static string TaxEvent(string id, string taxId, string? replacedBy) => JsonSerializer.Serialize(new
+    {
+        specversion = "1.0", id, source = "geek-accounting/ws_9", type = "tax.changed", sequence = 43, time = "2026-12-12T13:00:00Z",
+        data = new { taxId, name = "Florida sales tax", rate = 7m, isActive = false, retiredFrom = "2027-01-01", replacedByTaxId = replacedBy },
+    });
+
+    [Fact]
+    public async Task When_the_default_tax_is_replaced_by_a_new_rate_the_business_follows_it()
+    {
+        var replaced = Build(TaxEvent("evt_t1", "tax_old", "tax_new"), "evt_t1", Secret, null, "tax_old", out var store);
+        Assert.IsType<NoContentResult>(await replaced.Controller.Receive(Business, default));
+        Assert.Equal(["tax_new"], store.TaxesSet);
+
+        // Another tax, or a change that replaces nothing, leaves the default alone.
+        var other = Build(TaxEvent("evt_t2", "tax_other", "tax_x"), "evt_t2", Secret, null, "tax_old", out var otherStore);
+        Assert.IsType<NoContentResult>(await other.Controller.Receive(Business, default));
+        var plain = Build(TaxEvent("evt_t3", "tax_old", null), "evt_t3", Secret, null, "tax_old", out var plainStore);
+        Assert.IsType<NoContentResult>(await plain.Controller.Receive(Business, default));
+        Assert.Empty(otherStore.TaxesSet);
+        Assert.Empty(plainStore.TaxesSet);
+    }
 
     [Fact]
     public async Task A_verified_event_updates_the_copy_as_its_business_and_reaches_open_screens()

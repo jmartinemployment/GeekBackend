@@ -30,6 +30,26 @@ public sealed class CateringAccountingEventsController(
 {
     private const int MaxBody = 256 * 1024;
 
+    /// <summary>
+    /// P2.6: a rate change retires a tax and names the one that replaced it. When it was the business's default tax for invoices, the
+    /// default moves to the replacement, so taxed jobs keep invoicing at the rate in force.
+    /// </summary>
+    private async Task FollowReplacedTaxAsync(Guid businessId, CateringBooksEvent booksEvent, CancellationToken ct)
+    {
+        var data = booksEvent.Data;
+        if (data.ValueKind != JsonValueKind.Object
+            || !data.TryGetProperty("taxId", out var taxProp) || taxProp.GetString() is not { } taxId
+            || !data.TryGetProperty("replacedByTaxId", out var nextProp) || nextProp.ValueKind != JsonValueKind.String || nextProp.GetString() is not { } replacement)
+            return;
+        var business = await businesses.GetAsync(businessId, ct);
+        if (!business.IsSuccess || business.Value!.Accounting?.DefaultTaxId != taxId) return;
+        var moved = await businesses.SetAccountingTaxAsync(businessId, replacement, ct);
+        if (moved.IsSuccess)
+            logger.LogInformation("Business {BusinessId} default tax moved from {Old} to {New} after a rate change.", businessId, taxId, replacement);
+        else
+            logger.LogWarning("Business {BusinessId} default tax {Old} was replaced by {New} and could not follow: {Error}", businessId, taxId, replacement, moved.Error);
+    }
+
     [HttpPost("{businessId:guid}")]
     public async Task<IActionResult> Receive(Guid businessId, CancellationToken ct)
     {
@@ -84,6 +104,8 @@ public sealed class CateringAccountingEventsController(
             }
             return StatusCode(StatusCodes.Status503ServiceUnavailable, "The event was not recorded. Send it again.");
         }
+        if (!applied.Value!.Duplicate && booksEvent.Type == CateringBooksEventTypes.TaxChanged)
+            await FollowReplacedTaxAsync(businessId, booksEvent, ct);
         if (!applied.Value!.Duplicate)
         {
             if (applied.Value.JobIds.Count == 0) await live.PublishAsync(businessId, "BooksChanged", null, CateringLiveEvents.Today);
