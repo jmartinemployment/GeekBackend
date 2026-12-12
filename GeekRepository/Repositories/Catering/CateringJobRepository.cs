@@ -1380,6 +1380,42 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         return money.IsSuccess ? money.Value!.BalanceDueCents : null;
     }
 
+    /// <summary>
+    /// Today's "Needs action" queue (Sprint 3.7), sorted by due time: draft jobs to confirm, jobs past deliver-by and not delivered, and
+    /// delivered jobs with a balance. <paramref name="locationId"/> narrows it to one location. <paramref name="person"/> is who asks;
+    /// every row today is for everyone, and later row kinds (tasks) use it.
+    /// </summary>
+    public async Task<Result<IReadOnlyList<CateringActionRow>>> ActionQueueAsync(Guid? locationId, string? person, CancellationToken ct = default)
+    {
+        _ = person;
+        var now = DateTime.UtcNow;
+        var query = db.Fulfillments.AsNoTracking().Where(x =>
+            x.Status == CateringJobStatuses.Draft
+            || (x.DeliverByAt < now && (x.Status == CateringJobStatuses.Confirmed || x.Status == CateringJobStatuses.InProduction || x.Status == CateringJobStatuses.OutForDelivery))
+            || x.Status == CateringJobStatuses.Delivered);
+        if (locationId is Guid only) query = query.Where(x => x.LocationId == only);
+        var rows = await query.ToListAsync(ct);
+        var names = await NamesAsync(rows.Select(x => x.AccountGoCustomerId), rows.Select(x => x.AccountGoContactId), ct);
+        var delivered = rows.Where(x => x.Status == CateringJobStatuses.Delivered).ToList();
+        var money = await MoneyOfAsync(delivered, ct);
+        var queue = new List<CateringActionRow>();
+        foreach (var row in rows)
+        {
+            var client = NameOf(names.Customers, row.AccountGoCustomerId) ?? NameOf(names.Contacts, row.AccountGoContactId) ?? row.Venue;
+            var kind = row.Status switch
+            {
+                CateringJobStatuses.Draft => CateringActionKinds.Confirm,
+                CateringJobStatuses.Delivered => money[row.Id].Balance > 0 ? CateringActionKinds.Collect : null,
+                _ => CateringActionKinds.Overdue,
+            };
+            if (kind is null) continue;
+            queue.Add(new CateringActionRow(kind, row.Id, row.LocationId, client, row.GuestCount, row.DeliverByAt, row.Status, row.Version,
+                kind == CateringActionKinds.Collect ? money[row.Id].Balance : 0));
+        }
+        IReadOnlyList<CateringActionRow> sorted = queue.OrderBy(x => x.DueAt).ToList();
+        return Result<IReadOnlyList<CateringActionRow>>.Success(sorted);
+    }
+
     /// <summary>A job's revisions, newest first (Sprint 3.1).</summary>
     public async Task<Result<IReadOnlyList<CateringRevisionEntry>>> HistoryAsync(Guid id, CancellationToken ct = default)
     {

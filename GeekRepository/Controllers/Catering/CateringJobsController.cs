@@ -36,6 +36,10 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Created($"/repo/catering/jobs/{result.Value.Id}", result.Value);
     }
 
+    [HttpGet("action-queue")]
+    public async Task<IActionResult> ActionQueue([FromQuery] Guid? locationId, [FromQuery] string? person, CancellationToken ct) =>
+        ToAction(await store.ActionQueueAsync(locationId, person, ct));
+
     [HttpPost("jobs/{id:guid}/parts")]
     public async Task<IActionResult> AddPart(Guid id, [FromBody] AddCateringPartCommand? command, CancellationToken ct) =>
         command is null ? BadRequest("A part is required.") : ToAction(await store.AddPartAsync(id, command, ct));

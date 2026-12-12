@@ -36,6 +36,15 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default) =>
         Send<CateringJob>(HttpMethod.Post, "repo/catering/jobs/storefront", command, null, ct);
 
+    public Task<Result<IReadOnlyList<CateringActionRow>>> ActionQueueAsync(Guid? locationId, string? person, CancellationToken ct = default)
+    {
+        var query = new List<string>();
+        if (locationId is Guid id) query.Add($"locationId={id}");
+        if (!string.IsNullOrWhiteSpace(person)) query.Add($"person={Uri.EscapeDataString(person)}");
+        var path = query.Count == 0 ? "repo/catering/action-queue" : $"repo/catering/action-queue?{string.Join('&', query)}";
+        return SendList<CateringActionRow>(HttpMethod.Get, path, null, null, ct);
+    }
+
     public Task<Result<CateringJob>> AddPartAsync(Guid id, AddCateringPartCommand command, CancellationToken ct = default) =>
         Send<CateringJob>(HttpMethod.Post, $"repo/catering/jobs/{id}/parts", command, null, ct);
 

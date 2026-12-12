@@ -20,6 +20,15 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
     public async Task<IActionResult> ListJobs([FromQuery] string? status, [FromQuery] string? channel, [FromQuery] string? q, CancellationToken ct) =>
         q is { Length: > 100 } ? BadRequest("A search is at most 100 characters.") : ToAction(await store.ListJobsAsync(status, channel, q, ct));
 
+    /// <summary>
+    /// Today's "Needs action" queue (Sprint 3.7) for a location and the signed-in person, by due time. Rows come and go over the live
+    /// stream: the writes that change them publish JobChanged to Today.
+    /// </summary>
+    [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
+    [HttpGet("action-queue")]
+    public async Task<IActionResult> ActionQueue([FromQuery] Guid? locationId, CancellationToken ct) =>
+        ToAction(await store.ActionQueueAsync(locationId, User.FindFirst("sub")?.Value, ct));
+
     /// <summary>"Add a part" (Sprint 3.5): the next fulfillment on the job's booking, with its own clocks.</summary>
     [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
     [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
