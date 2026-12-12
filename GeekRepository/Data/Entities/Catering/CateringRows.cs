@@ -12,6 +12,8 @@ public sealed class CateringLocationRow : ICateringTenantRow
     public DateTime CreatedAt { get; set; }
     public int? TaxRatePpm { get; set; }
     public int? DailyGuestCap { get; set; }
+    /// <summary>Jobs per local day before the capacity meter warns (0171, Sprint 2.6). Null is no cap.</summary>
+    public int? DailyJobCap { get; set; }
 
     /// <summary>IANA time zone (0152). Null until set; nothing assumes one.</summary>
     public string? TimeZone { get; set; }

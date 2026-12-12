@@ -18,6 +18,12 @@ public interface ICateringJobStore
     /// <summary>A guest checkout. Same fulfillment as a phone order, with channel storefront, and no account required.</summary>
     Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default);
 
+    /// <summary>Guests and jobs due on a location's local day, against its caps (Sprint 2.6).</summary>
+    Task<Result<CateringCapacity>> CapacityAsync(Guid locationId, DateOnly day, CancellationToken ct = default);
+
+    /// <summary>A Geek-Accounting customer's most recent order and their order count, for "Reorder" (Sprint 2.6). NotFound when none.</summary>
+    Task<Result<CateringLastOrder>> LastOrderAsync(string customerId, CancellationToken ct = default);
+
     Task<CateringJobWrite> UpdateJobAsync(Guid id, uint version, UpdateCateringJobCommand command, CancellationToken ct = default);
 
     /// <summary>Confirmed to in production, or in production to out for delivery. The revision stays.</summary>

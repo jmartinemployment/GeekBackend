@@ -90,10 +90,26 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             AccountGoContactId = BlankToNull(command.ContactId),
             CreatedAt = now,
         };
-        var subtotal = built.Lines!.Sum(x => checked(x.Quantity * x.UnitPriceCents));
-        var zone = await FeeForAsync(command, subtotal, ct);
+        // Only included lines count toward the zone minimum (Sprint 2.4).
+        var subtotal = built.Lines!.Where(x => CateringLineStatuses.InTotal(x.Status)).Sum(x => checked(x.Quantity * x.UnitPriceCents));
+        var staff = channel == CateringChannels.Phone;
+        var zone = await FeeForAsync(command, subtotal, ct, allowUnderMinimum: staff);
         if (zone.Error is not null)
             return Result<CateringJob>.Failure(zone.Error, CateringFailureCodes.InvalidRequest);
+
+        // Sprint 2.6: a staff order's warnings never block it, but continuing past them takes a reason, kept with revision 1.
+        string? overrideReason = null;
+        if (staff)
+        {
+            var warnings = await WarningsAsync(command, built.Lines!, zone.Id, zone.Minimum, subtotal, ct);
+            overrideReason = BlankToNull(command.OverrideReason);
+            if (overrideReason is { Length: > CateringOrderWarnings.ReasonMax })
+                return Result<CateringJob>.Failure("A reason is at most 500 characters.", CateringFailureCodes.InvalidRequest);
+            if (warnings.Count > 0 && overrideReason is null)
+                return Result<CateringJob>.Failure(CateringOrderWarnings.NeedsReason(warnings), CateringFailureCodes.InvalidRequest);
+            if (warnings.Count == 0) overrideReason = null;
+            else summary = $"{summary} Continued anyway: {string.Join(" ", warnings.Select(w => w.Message))}";
+        }
         var fulfillment = new CateringFulfillmentRow
         {
             Id = Guid.NewGuid(),
@@ -130,6 +146,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             Revision = 1,
             Summary = summary,
             CreatedAt = now,
+            OverrideReason = overrideReason,
         });
         await db.SaveChangesAsync(ct);
         return Result<CateringJob>.Success((await LoadJobAsync(fulfillment.Id, ct))!);
@@ -840,13 +857,67 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
     private static IReadOnlyList<string> MissingOf(CateringProposalVersionRow v, int lineCount) =>
         CateringProposalReadiness.Missing(v.GuestCount, v.ServiceStyle, v.KitchenReadyAt, v.DriverPickupAt, v.DeliverByAt, v.ServeEndAt, v.Venue, lineCount);
 
-    private async Task<(Guid? Id, int Fee, string? Error)> FeeForAsync(CateringEventCommand command, int subtotalCents, CancellationToken ct)
+    /// <summary>
+    /// The zone's fee. Staff may take an order under the zone's minimum (Sprint 2.6: a warning, with a reason); a guest may not.
+    /// </summary>
+    private async Task<(Guid? Id, int Fee, int? Minimum, string? Error)> FeeForAsync(
+        CateringEventCommand command, int subtotalCents, CancellationToken ct, bool allowUnderMinimum = false)
     {
-        if (command.DeliveryZoneId is not Guid zoneId) return (null, 0, null);
+        if (command.DeliveryZoneId is not Guid zoneId) return (null, 0, null, null);
         var zone = await db.DeliveryZones.AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == zoneId && x.LocationId == command.LocationId, ct);
-        var error = CateringZoneRules.Refusal(command.ServiceStyle, zone is not null, subtotalCents, zone?.MinimumSubtotalCents ?? 0);
-        return error is null ? (zone!.Id, zone.FeeCents, null) : (null, 0, error);
+        var minimum = allowUnderMinimum ? 0 : zone?.MinimumSubtotalCents ?? 0;
+        var error = CateringZoneRules.Refusal(command.ServiceStyle, zone is not null, subtotalCents, minimum);
+        return error is null ? (zone!.Id, zone.FeeCents, zone.MinimumSubtotalCents, null) : (null, 0, null, error);
+    }
+
+    /// <summary>A staff order's warnings (Sprint 2.6): lead times, the day's caps, the zone and its minimum.</summary>
+    private async Task<List<CateringOrderWarning>> WarningsAsync(
+        CateringEventCommand command, List<BuiltLine> lines, Guid? zoneId, int? zoneMinimum, int subtotalCents, CancellationToken ct)
+    {
+        var ids = lines.Select(x => x.ItemId).ToArray();
+        var leads = await db.Items.AsNoTracking().Where(x => ids.Contains(x.Id)).Select(x => new { x.Name, x.LeadTimeMinutes }).ToListAsync(ct);
+        var location = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == command.LocationId, ct);
+        CateringCapacity? day = null;
+        if (location?.TimeZone is { Length: > 0 } tz)
+        {
+            var zone = CateringTime.Zone(tz);
+            var localDay = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(Utc(command.DeliverByAt), zone));
+            day = await CapacityOfAsync(location, localDay, ct);
+        }
+        return CateringOrderWarnings.For(
+            DateTime.UtcNow, Utc(command.DeliverByAt), leads.Select(x => (x.Name, x.LeadTimeMinutes)), day,
+            command.GuestCount, command.ServiceStyle, zoneId is not null, subtotalCents, zoneMinimum);
+    }
+
+    public async Task<Result<CateringCapacity>> CapacityAsync(Guid locationId, DateOnly day, CancellationToken ct = default)
+    {
+        var location = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == locationId, ct);
+        if (location is null) return Result<CateringCapacity>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
+        if (string.IsNullOrWhiteSpace(location.TimeZone))
+            return Result<CateringCapacity>.Failure("Set this location's time zone in Settings first.", CateringFailureCodes.InvalidRequest);
+        return Result<CateringCapacity>.Success(await CapacityOfAsync(location, day, ct));
+    }
+
+    /// <summary>Guests and jobs due on the location's local day, cancelled jobs aside.</summary>
+    private async Task<CateringCapacity> CapacityOfAsync(CateringLocationRow location, DateOnly day, CancellationToken ct)
+    {
+        var (start, end) = CateringTime.LocalDay(day, CateringTime.Zone(location.TimeZone!));
+        var due = await db.Fulfillments.AsNoTracking()
+            .Where(x => x.LocationId == location.Id && x.DeliverByAt >= start && x.DeliverByAt < end && x.Status != CateringJobStatuses.Cancelled)
+            .Select(x => x.GuestCount)
+            .ToListAsync(ct);
+        return new CateringCapacity(location.Id, day, due.Sum(), location.DailyGuestCap, due.Count, location.DailyJobCap);
+    }
+
+    /// <summary>The customer's most recent order, cancelled ones aside, and how many orders they have had (Sprint 2.6).</summary>
+    public async Task<Result<CateringLastOrder>> LastOrderAsync(string customerId, CancellationToken ct = default)
+    {
+        var orders = db.Fulfillments.AsNoTracking().Where(x => x.AccountGoCustomerId == customerId && x.Status != CateringJobStatuses.Cancelled);
+        var lastId = await orders.OrderByDescending(x => x.DeliverByAt).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
+        if (lastId is not Guid id) return Result<CateringLastOrder>.Failure("This customer has no earlier order.", CateringFailureCodes.NotFound);
+        var count = await orders.CountAsync(ct);
+        return Result<CateringLastOrder>.Success(new CateringLastOrder((await LoadJobAsync(id, ct))!, count));
     }
 
     private async Task<Built> BuildFreshLinesAsync(CateringEventCommand command, CancellationToken ct)

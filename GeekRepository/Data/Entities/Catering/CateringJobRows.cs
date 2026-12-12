@@ -280,6 +280,8 @@ public sealed class CateringFulfillmentRevisionRow : ICateringTenantRow
     public int Revision { get; set; }
     public string Summary { get; set; } = "";
     public DateTime CreatedAt { get; set; }
+    /// <summary>Why a staff order continued past its warnings (0171, Sprint 2.6).</summary>
+    public string? OverrideReason { get; set; }
 }
 
 /// <summary>What catering alone keeps about a Geek-Accounting customer (0164). Name, terms and contacts are Geek-Accounting's.</summary>

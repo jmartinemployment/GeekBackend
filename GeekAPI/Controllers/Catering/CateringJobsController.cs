@@ -20,6 +20,20 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
     public async Task<IActionResult> ListJobs([FromQuery] string? status, [FromQuery] string? channel, CancellationToken ct) =>
         ToAction(await store.ListJobsAsync(status, channel, ct));
 
+    /// <summary>The capacity meter (Sprint 2.6): guests and jobs due on a location's local day, against its caps.</summary>
+    [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
+    [HttpGet("capacity")]
+    public async Task<IActionResult> Capacity([FromQuery] Guid locationId, [FromQuery] DateOnly date, CancellationToken ct) =>
+        locationId == Guid.Empty ? BadRequest("A location is required.") : ToAction(await store.CapacityAsync(locationId, date, ct));
+
+    /// <summary>"Reorder" (Sprint 2.6): the customer's most recent order and their order count; 404 when there is none.</summary>
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [HttpGet("customers/{customerId}/last-order")]
+    public async Task<IActionResult> LastOrder(string customerId, CancellationToken ct) =>
+        System.Text.RegularExpressions.Regex.IsMatch(customerId, "^cus_[A-Za-z0-9_-]{1,80}$")
+            ? ToAction(await store.LastOrderAsync(customerId, ct))
+            : BadRequest("That is not a customer.");
+
     [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
     [HttpGet("jobs/{id:guid}")]
     public async Task<IActionResult> GetJob(Guid id, CancellationToken ct)

@@ -35,6 +35,12 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default) =>
         Send<CateringJob>(HttpMethod.Post, "repo/catering/jobs/storefront", command, null, ct);
 
+    public Task<Result<CateringCapacity>> CapacityAsync(Guid locationId, DateOnly day, CancellationToken ct = default) =>
+        Send<CateringCapacity>(HttpMethod.Get, $"repo/catering/capacity?locationId={locationId}&date={day:yyyy-MM-dd}", null, null, ct);
+
+    public Task<Result<CateringLastOrder>> LastOrderAsync(string customerId, CancellationToken ct = default) =>
+        Send<CateringLastOrder>(HttpMethod.Get, $"repo/catering/customers/{Uri.EscapeDataString(customerId)}/last-order", null, null, ct);
+
     public Task<CateringJobWrite> UpdateJobAsync(Guid id, uint version, UpdateCateringJobCommand command, CancellationToken ct = default) =>
         SendWrite<CateringJob, CateringJobWrite>(HttpMethod.Put, $"repo/catering/jobs/{id}", command, version, CateringJobWrite.Ok, CateringJobWrite.Stale, CateringJobWrite.Fail, ct);
 

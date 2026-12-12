@@ -36,6 +36,14 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Created($"/repo/catering/jobs/{result.Value.Id}", result.Value);
     }
 
+    [HttpGet("capacity")]
+    public async Task<IActionResult> Capacity([FromQuery] Guid locationId, [FromQuery] DateOnly date, CancellationToken ct) =>
+        ToAction(await store.CapacityAsync(locationId, date, ct));
+
+    [HttpGet("customers/{customerId}/last-order")]
+    public async Task<IActionResult> LastOrder(string customerId, CancellationToken ct) =>
+        ToAction(await store.LastOrderAsync(customerId, ct));
+
     [HttpPost("jobs/storefront")]
     public async Task<IActionResult> CreateStorefrontJob([FromBody] CateringEventCommand? command, CancellationToken ct)
     {

@@ -180,7 +180,9 @@ public sealed record CateringEventCommand(
     Guid? DeliveryZoneId,
     string? CustomerId = null,
     string? ContactId = null,
-    CateringEventNotes? EventNotes = null);
+    CateringEventNotes? EventNotes = null,
+    /// <summary>Sprint 2.6: why a staff order continues past its warnings; kept with revision 1.</summary>
+    string? OverrideReason = null);
 
 public sealed record UpdateCateringJobCommand(
     int GuestCount,

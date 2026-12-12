@@ -45,7 +45,8 @@ public sealed record CateringItemDetails(
 /// <summary>TimeZone is the location's IANA zone (1.1); null until someone sets it.</summary>
 public sealed record CateringLocation(
     Guid Id, string Name, int? TaxRatePpm, int? DailyGuestCap, uint Version, string? TimeZone = null,
-    int? LoadingBufferMinutes = null, IReadOnlyDictionary<string, int>? ServeMinutes = null, string? QuoteReplyTime = null);
+    int? LoadingBufferMinutes = null, IReadOnlyDictionary<string, int>? ServeMinutes = null, string? QuoteReplyTime = null,
+    int? DailyJobCap = null);
 
 /// <summary>
 /// The clock rules a location keeps (1.2): minutes between kitchen ready and driver pickup, and each service style's default serve
@@ -55,7 +56,8 @@ public sealed record UpdateCateringLocationClocksCommand(int? LoadingBufferMinut
 
 /// <summary>A null TimeZone leaves the stored zone as it is; once set, a zone is changed, never cleared.</summary>
 /// <summary>A null QuoteReplyTime leaves it as it is; an empty one clears it, and /quote then promises no time (1.5).</summary>
-public sealed record UpdateCateringLocationCommand(int? TaxRatePpm, int? DailyGuestCap, string? TimeZone = null, string? QuoteReplyTime = null);
+/// <summary>DailyJobCap (Sprint 2.6) is set like DailyGuestCap: null is no cap.</summary>
+public sealed record UpdateCateringLocationCommand(int? TaxRatePpm, int? DailyGuestCap, string? TimeZone = null, string? QuoteReplyTime = null, int? DailyJobCap = null);
 
 public sealed record CateringLocationWrite(CateringLocation? Location, string? Error, string? ErrorCode)
 {
