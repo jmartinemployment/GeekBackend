@@ -8,12 +8,34 @@ public static class CateringProduction
 {
     public const string UnassignedStation = "Unassigned";
 
-    public static string? Move(string from, string to)
+    /// <summary>
+    /// The status stepper's one next step (Sprint 3.2): Draft → Confirmed → In production → Out for delivery, and Delivered → Completed
+    /// once nothing is owed (the caller checks the balance). A pickup has no drive: In production → Delivered when it is picked up.
+    /// A delivery is Delivered by its recorded proof, not by a move.
+    /// </summary>
+    public static string? Move(string from, string to, string? serviceStyle = null)
     {
+        var pickup = serviceStyle == CateringServiceStyles.Pickup;
+        if (from == CateringJobStatuses.Draft && to == CateringJobStatuses.Confirmed) return null;
         if (from == CateringJobStatuses.Confirmed && to == CateringJobStatuses.InProduction) return null;
-        if (from == CateringJobStatuses.InProduction && to == CateringJobStatuses.OutForDelivery) return null;
+        if (from == CateringJobStatuses.InProduction && to == CateringJobStatuses.OutForDelivery)
+            return pickup ? "A pickup is not sent out; mark it picked up." : null;
+        if (from == CateringJobStatuses.InProduction && to == CateringJobStatuses.Delivered)
+            return pickup ? null : "A delivery is marked delivered by recording its proof.";
+        if (from == CateringJobStatuses.Delivered && to == CateringJobStatuses.Completed) return null;
         return $"A job in {from} cannot move to {to}.";
     }
+
+    /// <summary>The step after <paramref name="status"/> on the stepper, or null at the end (Sprint 3.2).</summary>
+    public static string? NextStep(string status, string serviceStyle) => status switch
+    {
+        CateringJobStatuses.Draft => CateringJobStatuses.Confirmed,
+        CateringJobStatuses.Confirmed => CateringJobStatuses.InProduction,
+        CateringJobStatuses.InProduction => serviceStyle == CateringServiceStyles.Pickup ? CateringJobStatuses.Delivered : CateringJobStatuses.OutForDelivery,
+        CateringJobStatuses.OutForDelivery => CateringJobStatuses.Delivered,
+        CateringJobStatuses.Delivered => CateringJobStatuses.Completed,
+        _ => null,
+    };
 
     /// <summary>
     /// The scheduled step and a payment both ask this (1.3): a delivered job completes once its next local day has started and
@@ -149,3 +171,6 @@ public sealed record RecordCateringProofCommand(string ReceivedBy, string? Note)
 public sealed record VoidCateringProofCommand(string Reason, string? VoidedBy = null);
 
 public sealed record MoveCateringJobCommand(string Status);
+
+/// <summary>Cancel a job (Sprint 3.2). A reason is required; it is kept with the cancelling revision.</summary>
+public sealed record CancelCateringJobCommand(string Reason);

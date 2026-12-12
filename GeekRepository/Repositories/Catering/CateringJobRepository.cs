@@ -301,9 +301,17 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var row = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == id, ct);
         if (row is null)
             return CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound);
-        var refusal = CateringProduction.Move(row.Status, status);
+        var refusal = CateringProduction.Move(row.Status, status, row.ServiceStyle);
         if (refusal is not null)
             return CateringJobWrite.Fail(refusal, CateringFailureCodes.InvalidRequest);
+        if (status == CateringJobStatuses.Completed)
+        {
+            // Completed means nothing is owed (1.3); the stepper's Complete is the same rule, sooner than the next local day.
+            var money = await new CateringLedgerRepository(db, TimeProvider.System).JobMoneyAsync(id, ct);
+            if (!money.IsSuccess) return CateringJobWrite.Fail(money.Error ?? "The balance could not be read.", money.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            if (money.Value!.BalanceDueCents > 0)
+                return CateringJobWrite.Fail($"The job still owes ${money.Value.BalanceDueCents / 100m:0.00}. It completes when that is paid.", CateringFailureCodes.InvalidRequest);
+        }
         db.Entry(row).Property(x => x.Version).OriginalValue = version;
         row.Status = status;
         try
@@ -317,6 +325,49 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             return current is null
                 ? CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound)
                 : CateringJobWrite.Stale(current);
+        }
+        return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
+    }
+
+    /// <summary>
+    /// Cancel with a reason (Sprint 3.2). The cancellation is a revision: it records the status change and the reason, with the author.
+    /// A completed or cancelled job cannot be cancelled.
+    /// </summary>
+    public async Task<CateringJobWrite> CancelJobAsync(Guid id, uint version, string? reason, CancellationToken ct = default)
+    {
+        var why = BlankToNull(reason);
+        if (why is null) return CateringJobWrite.Fail("Say why the job is cancelled.", CateringFailureCodes.InvalidRequest);
+        if (why.Length > 500) return CateringJobWrite.Fail("A reason is at most 500 characters.", CateringFailureCodes.InvalidRequest);
+        var row = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null) return CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound);
+        if (row.Status is CateringJobStatuses.Completed or CateringJobStatuses.Cancelled)
+            return CateringJobWrite.Fail($"A {row.Status} job cannot be cancelled.", CateringFailureCodes.InvalidRequest);
+        db.Entry(row).Property(x => x.Version).OriginalValue = version;
+        var changes = new List<CateringFieldChange>
+        {
+            new("status", "Status", row.Status, CateringJobStatuses.Cancelled),
+            new("cancelReason", "Cancel reason", null, why),
+        };
+        row.Status = CateringJobStatuses.Cancelled;
+        row.Revision += 1;
+        db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
+        {
+            Id = Guid.NewGuid(),
+            FulfillmentId = id,
+            Revision = row.Revision,
+            Summary = $"Cancelled: {why}",
+            CreatedAt = DateTime.UtcNow,
+            Changes = CateringFieldChanges.ToJson(changes),
+        });
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await LoadJobAsync(id, ct);
+            return current is null ? CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound) : CateringJobWrite.Stale(current);
         }
         return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
     }

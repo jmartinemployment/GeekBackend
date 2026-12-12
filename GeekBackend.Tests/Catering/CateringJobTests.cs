@@ -199,6 +199,10 @@ public class CateringJobTests
     [InlineData("in_production", "out_for_delivery", null)]
     [InlineData("confirmed", "out_for_delivery", "A job in confirmed cannot move to out_for_delivery.")]
     [InlineData("draft", "in_production", "A job in draft cannot move to in_production.")]
+    [InlineData("draft", "confirmed", null)]
+    [InlineData("delivered", "completed", null)]
+    [InlineData("out_for_delivery", "delivered", "A job in out_for_delivery cannot move to delivered.")]
+    [InlineData("in_production", "delivered", "A delivery is marked delivered by recording its proof.")]
     [InlineData("cancelled", "in_production", "A job in cancelled cannot move to in_production.")]
     public void Production_moves_only_one_step(string from, string to, string? expected)
     {

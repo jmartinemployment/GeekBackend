@@ -85,6 +85,28 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return missing ?? Ok(write.Job);
     }
 
+    /// <summary>Cancel with a reason (Sprint 3.2).</summary>
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [PublishCateringChange("JobChanged", JobIdFrom.Route, CateringLiveEvents.Today, CateringLiveEvents.Kitchen, CateringLiveEvents.Drive)]
+    [HttpPost("jobs/{id:guid}/cancel")]
+    public async Task<IActionResult> CancelJob(Guid id, [FromBody] CancelCateringJobCommand? command, CancellationToken ct)
+    {
+        if (command is null || string.IsNullOrWhiteSpace(command.Reason))
+            return BadRequest("Say why the job is cancelled.");
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the job version.");
+        var write = await store.CancelJobAsync(id, version, command.Reason, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Job is not null)
+        {
+            SetEtag(write.Job.Version);
+            return Conflict(write.Job);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringJob>.Failure(write.Error ?? "The job was not cancelled.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Job!.Version);
+        return Ok(write.Job);
+    }
+
     [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
     [PublishCateringChange("JobChanged", JobIdFrom.Route, CateringLiveEvents.Today, CateringLiveEvents.Kitchen, CateringLiveEvents.Drive)]
     [HttpPost("jobs/{id:guid}/production")]
