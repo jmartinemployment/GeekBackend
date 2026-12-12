@@ -20,6 +20,15 @@ public sealed class CateringCustomersController(ICateringLedgerStore ledger, Cat
     [HttpGet("customers")]
     public async Task<IActionResult> List([FromQuery] string? search, CancellationToken ct) => ToAction(await ledger.ListCustomersAsync(search, ct));
 
+    /// <summary>Whether customers can be created and orders taken: the business has connected Geek-Accounting (P2.3).</summary>
+    [HttpGet("customers-connection")]
+    public async Task<IActionResult> Connection(CancellationToken ct)
+    {
+        var connected = await customers.RequireConnectedAsync(ct);
+        if (!connected.IsSuccess && connected.ErrorCode != CateringFailureCodes.NotConnected) return ToAction(connected);
+        return Ok(new { connected = connected.IsSuccess });
+    }
+
     [HttpGet("customers/{id}")]
     public async Task<IActionResult> Get(string id, CancellationToken ct) => ToAction(await ledger.GetCustomerAsync(id, ct));
 
