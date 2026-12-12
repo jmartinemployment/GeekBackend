@@ -144,6 +144,35 @@ public sealed class PublishingPolishSprint4Tests
             Now);
         Assert.True(igOk.Passed);
 
+        // Daily/campaign Instagram drafts carry code-inserted "Learn more: https://..." line and must pass preflight
+        // while still blocking arbitrary raw URLs in the body.
+        var igCampaignOk = MediaPreflightInspector.Evaluate(new MediaPreflightInput(
+            PostPlatforms.Instagram,
+            PostTypes.Graphic,
+            "Headline",
+            "Gusto keeps payroll on time with Geek @ Your Spot.\n\nLearn more: https://geekatyourspot.com/tools/accounting/gusto\n\nGet Your Free AI Assessment\ngeekatyourspot.com",
+            Guid.NewGuid(),
+            null,
+            Now.AddHours(2),
+            Asset: new MediaAssetFacts("image/jpeg", 512_000, 1080, 1350),
+            AllowLearnMoreLine: true),
+            Now);
+        Assert.True(igCampaignOk.Passed);
+
+        var igCampaignExtraUrl = MediaPreflightInspector.Evaluate(new MediaPreflightInput(
+            PostPlatforms.Instagram,
+            PostTypes.Graphic,
+            "Headline",
+            "Visit https://evil.example right now.\n\nLearn more: https://geekatyourspot.com/tools/accounting/gusto",
+            Guid.NewGuid(),
+            null,
+            Now.AddHours(2),
+            Asset: new MediaAssetFacts("image/jpeg", 512_000, 1080, 1350),
+            AllowLearnMoreLine: true),
+            Now);
+        Assert.False(igCampaignExtraUrl.Passed);
+        Assert.Contains(igCampaignExtraUrl.Violations, v => v.Code == "IG_CAPTION_URL_DISALLOWED");
+
         // Instagram carousel_images: 1 slide rejected, 3 slides passes.
         var oneSlide = JsonSerializer.SerializeToElement(new[] { new CarouselSlide("Cover", "One line") });
         var igCarouselBad = MediaPreflightInspector.Evaluate(new MediaPreflightInput(

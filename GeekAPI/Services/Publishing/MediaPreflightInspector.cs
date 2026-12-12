@@ -27,7 +27,8 @@ public sealed record MediaPreflightInput(
     YouTubeSettings? YouTube = null,
     MediaAssetFacts? Asset = null,
     string? FirstCommentText = null,
-    bool RequireMediaId = true);
+    bool RequireMediaId = true,
+    bool AllowLearnMoreLine = false);
 
 /// <summary>One pre-flight failure found before scheduling.</summary>
 public sealed record MediaPreflightViolation(string Code, string Message);
@@ -159,7 +160,10 @@ public static partial class MediaPreflightInspector
         List<MediaPreflightViolation> violations)
     {
         checks.Add("instagram_no_caption_urls");
-        if (!string.IsNullOrWhiteSpace(input.BodyText) && CaptionUrlPattern().IsMatch(input.BodyText))
+        var captionForUrlCheck = input.AllowLearnMoreLine
+            ? LearnMoreLinePattern().Replace(input.BodyText ?? string.Empty, string.Empty)
+            : (input.BodyText ?? string.Empty);
+        if (!string.IsNullOrWhiteSpace(captionForUrlCheck) && CaptionUrlPattern().IsMatch(captionForUrlCheck))
         {
             violations.Add(new MediaPreflightViolation(
                 "IG_CAPTION_URL_DISALLOWED",
@@ -432,4 +436,7 @@ public static partial class MediaPreflightInspector
 
     [GeneratedRegex(@"(?i)\b(?:https?://|www\.)\S+", RegexOptions.CultureInvariant)]
     private static partial Regex CaptionUrlPattern();
+
+    [GeneratedRegex(@"(?im)^[ \t]*Learn more:[ \t]+\S+[ \t]*$", RegexOptions.CultureInvariant)]
+    private static partial Regex LearnMoreLinePattern();
 }
