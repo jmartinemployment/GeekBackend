@@ -158,4 +158,55 @@ public sealed class CateringBooksEventsIntegrationTests
         var replay = await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_21", 21, "receipt.reversed", new { receiptId = "rcpt_9" })));
         Assert.True(replay.Value!.Duplicate);
     }
+
+    [Fact]
+    public async Task Geek_POS_events_mark_payments_ready_and_put_an_open_dispute_on_Today_until_it_closes()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await CateringTestSchema.ApplyAsync();
+        var business = await BusinessAsync();
+        var merchant = Guid.NewGuid();
+        var job = Guid.NewGuid();
+        await InBusinessAsync(business, async (db, _) =>
+        {
+            var row = await db.Businesses.FirstAsync(x => x.Id == business);
+            row.PosMerchantId = merchant;
+            row.PosStatus = "pending";
+            var location = new CateringLocationRow { Id = Guid.NewGuid(), Name = "Miami", CreatedAt = DateTime.UtcNow };
+            db.Locations.Add(location);
+            await db.SaveChangesAsync();
+            var at = DateTime.UtcNow.AddDays(3);
+            db.Fulfillments.Add(new CateringFulfillmentRow
+            {
+                Id = job, LocationId = location.Id, Channel = "phone", ServiceStyle = "drop_off", GuestCount = 40, Venue = "Office",
+                KitchenReadyAt = at, DriverPickupAt = at, DeliverByAt = at, ServeEndAt = at, Status = "confirmed", Revision = 1, CreatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+            return 0;
+        });
+
+        var onboarded = await InBusinessAsync(business, (_, store) => store.ApplyPosEventAsync(new CateringPosEvent("pos-1", "merchant.onboarded",
+            JsonSerializer.SerializeToElement(new { merchantId = merchant, provider = "paypal", environment = "sandbox", businessRef = business.ToString() }))));
+        Assert.False(onboarded.Value!.Duplicate);
+        Assert.Equal("onboarded", await InBusinessAsync(business, async (db, _) => (await db.Businesses.AsNoTracking().FirstAsync(x => x.Id == business)).PosStatus));
+
+        var disputeId = Guid.NewGuid();
+        object Dispute(string status) => new
+        {
+            merchantId = merchant, disputeId, reference = $"job:{job}", reason = "MERCHANDISE_OR_SERVICE_NOT_RECEIVED", amountMinor = 82724, currency = "USD",
+            status, respondBy = "2026-12-30T00:00:00Z", businessRef = business.ToString(),
+        };
+        var opened = await InBusinessAsync(business, (_, store) => store.ApplyPosEventAsync(new CateringPosEvent("pos-2", "dispute.opened", JsonSerializer.SerializeToElement(Dispute("open")))));
+        Assert.Equal([job], opened.Value!.JobIds);
+        var replay = await InBusinessAsync(business, (_, store) => store.ApplyPosEventAsync(new CateringPosEvent("pos-2", "dispute.opened", JsonSerializer.SerializeToElement(Dispute("open")))));
+        Assert.True(replay.Value!.Duplicate);
+
+        var today = await InBusinessAsync(business, (db, _) => new CateringJobRepository(db).ActionQueueAsync(null, null));
+        var row = Assert.Single(today.Value!, r => r.Kind == CateringActionKinds.Dispute);
+        Assert.Equal((job, 82724, "MERCHANDISE_OR_SERVICE_NOT_RECEIVED"), (row.JobId, row.BalanceCents, row.Note));
+
+        await InBusinessAsync(business, (_, store) => store.ApplyPosEventAsync(new CateringPosEvent("pos-3", "dispute.closed", JsonSerializer.SerializeToElement(Dispute("closed")))));
+        var after = await InBusinessAsync(business, (db, _) => new CateringJobRepository(db).ActionQueueAsync(null, null));
+        Assert.DoesNotContain(after.Value!, r => r.Kind == CateringActionKinds.Dispute);
+    }
 }

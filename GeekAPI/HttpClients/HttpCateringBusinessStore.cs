@@ -32,6 +32,11 @@ public sealed class HttpCateringBusinessStore(HttpClient http, ILogger<HttpCater
     public Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) =>
         Send<CateringBusiness>(HttpMethod.Put, $"repo/catering/businesses/{id}/settings", command, ct);
 
+    public Task<Result<CateringBusiness>> SetPaymentsLinkAsync(Guid id, CateringPaymentsLink? link, CancellationToken ct = default) =>
+        link is null
+            ? Send<CateringBusiness>(HttpMethod.Delete, $"repo/catering/businesses/{id}/payments-link", null, ct)
+            : Send<CateringBusiness>(HttpMethod.Put, $"repo/catering/businesses/{id}/payments-link", link, ct);
+
     public Task<Result<CateringBusiness>> SetAccountingLinkAsync(Guid id, CateringAccountingLink? link, CancellationToken ct = default) =>
         link is null
             ? Send<CateringBusiness>(HttpMethod.Delete, $"repo/catering/businesses/{id}/accounting-link", null, ct)

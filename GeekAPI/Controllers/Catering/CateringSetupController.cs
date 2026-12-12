@@ -9,7 +9,7 @@ namespace GeekAPI.Controllers.Catering;
 /// <summary>
 /// The first sign-in checklist (blueprint Sprint 4.6): Location and time zone, Connect Geek-Accounting, Tax (every category mapped),
 /// Charges, Delivery zones, Terms, Menu. Each step says done or not and links to its page. Settings opens on it while a location has
-/// no time zone; Today shows "Finish setup (N of 7)" until every step is done. Track P3 adds "Connect payments" after step 2.
+/// no time zone; Today shows "Finish setup (N of 7)" until every step is done. Track P3 added "Connect payments" after step 2.
 /// </summary>
 [ApiController]
 [Route("api/catering/setup")]
@@ -50,6 +50,8 @@ public sealed class CateringSetupController(
         [
             new("location", "Location and time zone", zoned, "/settings#locations"),
             new("accounting", "Connect Geek-Accounting", connected, "/settings#geek-accounting"),
+            // Track P3.3: done when Geek-POS says merchant.onboarded (the business's PayPal account can take payments).
+            new("payments", "Connect payments", b.Payments?.Ready ?? false, "/settings#payments"),
             new("tax", "Tax: map each tax category to a Geek-Accounting tax", taxed, "/settings#tax"),
             new("charges", "Charges", b.DefaultCharges is not null, "/settings#charges"),
             new("zones", "Delivery zones", zones, "/settings#zones"),

@@ -298,6 +298,12 @@ builder.Services.AddHttpClient<GeekApplication.Interfaces.Catering.IAccountGoBoo
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 builder.Services.AddHttpClient<GeekAPI.HttpClients.HttpAccountGoConnections>(client => client.Timeout = TimeSpan.FromSeconds(30));
+// Track P3: Geek-POS, the payments service, reached as the geek-cater machine client with pos.charge. Unset GEEK_POS_URL leaves payments
+// "not set up" rather than stopping GeekAPI; GEEK_POS_WEBHOOK_SECRET verifies the events Geek-POS sends.
+builder.Services.AddSingleton(GeekAPI.HttpClients.GeekPosSettings.FromEnvironment());
+builder.Services.AddHttpClient(nameof(GeekAPI.HttpClients.GeekPosMachineToken), client => client.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddSingleton<GeekAPI.HttpClients.GeekPosMachineToken>();
+builder.Services.AddHttpClient<GeekAPI.HttpClients.IGeekPos, GeekAPI.HttpClients.HttpGeekPos>(client => client.Timeout = TimeSpan.FromSeconds(30));
 // P2.2: Geek-Accounting's events arrive signed with each business's own subscription secret, sealed with CATERING_SECRETS_KEY.
 builder.Services.AddSingleton(GeekAPI.Services.Catering.CateringSecretProtector.FromEnvironment());
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringBooksService>();

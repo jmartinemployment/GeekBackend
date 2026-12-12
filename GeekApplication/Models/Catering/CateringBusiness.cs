@@ -7,7 +7,19 @@ public sealed record CateringBusiness(
     CateringAccountingLink? Accounting = null,
     string AllergenList = CateringMenuLists.Us,
     /// <summary>Sprint 4.6: the charges new jobs and quotes start with; null until the business sets them.</summary>
-    CateringCharges? DefaultCharges = null);
+    CateringCharges? DefaultCharges = null,
+    /// <summary>Track P3: the Geek-POS merchant it takes payments as; null until an admin connects payments.</summary>
+    CateringPaymentsLink? Payments = null);
+
+/// <summary>
+/// The Geek-POS merchant a business takes payments as (Track P3), and whether its payment account is ready (Status "onboarded"):
+/// Geek-POS refuses charges until it is. Detail says what is left, in the provider's words.
+/// </summary>
+public sealed record CateringPaymentsLink(Guid MerchantId, string Status, string? Detail, DateTime ConnectedAt)
+{
+    public const string Onboarded = "onboarded";
+    public bool Ready => Status == Onboarded;
+}
 
 /// <summary>The Geek-Accounting workspace a business admin connected (P2.1). Geek-Accounting holds the grant and enforces it.</summary>
 /// <summary>

@@ -6,6 +6,10 @@ namespace GeekApplication.Interfaces.Catering;
 /// <summary>The active business's event-fed copy of its Geek-Accounting records (P2.2). GeekRepository implements it.</summary>
 public interface ICateringBooksEventStore
 {
+    /// <summary>Track P3.4: applies a Geek-POS event once (a repeat is a duplicate); answers the jobs whose screens change.</summary>
+    Task<Result<CateringBooksEventResult>> ApplyPosEventAsync(CateringPosEvent posEvent, CancellationToken ct = default) =>
+        Task.FromResult(Result<CateringBooksEventResult>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
     /// <summary>Records the event once by id and updates the read copy; an event older than what a row already holds changes nothing.</summary>
     Task<Result<CateringBooksEventResult>> ApplyAsync(CateringBooksEvent booksEvent, CancellationToken ct = default);
 

@@ -16,6 +16,79 @@ namespace GeekRepository.Repositories.Catering;
 /// </summary>
 public sealed class CateringBooksEventRepository(CateringDbContext db, ICateringTenant tenant) : ICateringBooksEventStore
 {
+    /// <summary>
+    /// Track P3.4: a Geek-POS event, once. merchant.onboarded marks the business's payment account ready (the setup checklist step
+    /// turns done); a dispute opened or closed is kept for Today. Payment events are recorded here; Track P3.5 settles them.
+    /// </summary>
+    public async Task<Result<CateringBooksEventResult>> ApplyPosEventAsync(CateringPosEvent e, CancellationToken ct = default)
+    {
+        if (tenant.BusinessId is not { } business)
+            return Result<CateringBooksEventResult>.Failure("No business is active.", CateringFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(e.EventId) || string.IsNullOrWhiteSpace(e.Type))
+            return Result<CateringBooksEventResult>.Failure("That is not a Geek-POS event.", CateringFailureCodes.InvalidRequest);
+        var recorded = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO geek_catering.pos_event_receipts (business_id, event_id, type, received_at)
+            VALUES ({business}, {e.EventId}, {e.Type}, now())
+            ON CONFLICT (business_id, event_id) DO NOTHING
+            """, ct);
+        if (recorded == 0) return Result<CateringBooksEventResult>.Success(new(true, []));
+        var data = e.Data;
+        try
+        {
+            switch (e.Type)
+            {
+                case CateringPosEventTypes.MerchantOnboarded:
+                {
+                    var merchant = Guid.Parse(Text(data, "merchantId", required: true)!);
+                    var row = await db.Businesses.FirstOrDefaultAsync(x => x.Id == business, ct);
+                    if (row is null || row.PosMerchantId != merchant) return Result<CateringBooksEventResult>.Success(new(false, []));
+                    row.PosStatus = CateringPaymentsLink.Onboarded;
+                    row.PosStatusDetail = null;
+                    await db.SaveChangesAsync(ct);
+                    return Result<CateringBooksEventResult>.Success(new(false, []));
+                }
+                case CateringPosEventTypes.DisputeOpened or CateringPosEventTypes.DisputeClosed:
+                {
+                    var posDispute = Guid.Parse(Text(data, "disputeId", required: true)!);
+                    var dispute = await db.PosDisputes.FirstOrDefaultAsync(x => x.PosDisputeId == posDispute, ct);
+                    var reference = Text(data, "reference");
+                    var job = CateringPosEventTypes.JobOf(reference);
+                    if (job is Guid j && !await db.Fulfillments.AsNoTracking().AnyAsync(x => x.Id == j, ct)) job = null;
+                    if (dispute is null)
+                    {
+                        dispute = new GeekRepository.Data.Entities.Catering.CateringPosDisputeRow
+                        {
+                            BusinessId = business, Id = Guid.NewGuid(), PosDisputeId = posDispute, OpenedAt = DateTime.UtcNow,
+                        };
+                        db.PosDisputes.Add(dispute);
+                    }
+                    dispute.FulfillmentId = job ?? dispute.FulfillmentId;
+                    dispute.Reference = reference ?? dispute.Reference;
+                    dispute.Reason = Text(data, "reason") ?? dispute.Reason;
+                    dispute.AmountCents = checked((int)(data.TryGetProperty("amountMinor", out var amount) && amount.TryGetInt64(out var minor) ? minor : dispute.AmountCents));
+                    dispute.Currency = Text(data, "currency") ?? dispute.Currency;
+                    if (data.TryGetProperty("respondBy", out var respond) && respond.ValueKind == JsonValueKind.String && respond.TryGetDateTime(out var by))
+                        dispute.RespondBy = DateTime.SpecifyKind(by.ToUniversalTime(), DateTimeKind.Utc);
+                    if (e.Type == CateringPosEventTypes.DisputeClosed)
+                    {
+                        dispute.Status = "closed";
+                        dispute.ClosedAt = DateTime.UtcNow;
+                        dispute.Outcome = Text(data, "outcome");
+                    }
+                    await db.SaveChangesAsync(ct);
+                    return Result<CateringBooksEventResult>.Success(new(false, dispute.FulfillmentId is Guid f ? [f] : []));
+                }
+                default:
+                    // Payments are recorded; Track P3.5 marks installments Paid (settling) from them.
+                    return Result<CateringBooksEventResult>.Success(new(false, []));
+            }
+        }
+        catch (FormatException ex)
+        {
+            return Result<CateringBooksEventResult>.Failure(ex.Message, CateringFailureCodes.InvalidRequest);
+        }
+    }
+
     public async Task<Result<CateringBooksEventResult>> ApplyAsync(CateringBooksEvent e, CancellationToken ct = default)
     {
         if (tenant.BusinessId is not { } business)

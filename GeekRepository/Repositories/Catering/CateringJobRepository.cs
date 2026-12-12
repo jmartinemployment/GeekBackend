@@ -1473,6 +1473,17 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                     installment.AmountCents - installment.PaidCents, installment.Label));
             }
         }
+        // Track P3.4: a dispute a buyer opened at the provider, until it closes; due when the business must answer it.
+        var disputes = await db.PosDisputes.AsNoTracking().Where(x => x.Status == "open" && x.FulfillmentId != null).ToListAsync(ct);
+        foreach (var dispute in disputes)
+        {
+            var job = await db.Fulfillments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == dispute.FulfillmentId, ct);
+            if (job is null || (locationId is Guid only2 && job.LocationId != only2)) continue;
+            var jobNames = await NamesAsync([job.AccountGoCustomerId], [job.AccountGoContactId], ct);
+            var client = NameOf(jobNames.Customers, job.AccountGoCustomerId) ?? NameOf(jobNames.Contacts, job.AccountGoContactId) ?? job.Venue;
+            queue.Add(new CateringActionRow(CateringActionKinds.Dispute, job.Id, job.LocationId, client, job.GuestCount,
+                dispute.RespondBy ?? dispute.OpenedAt, job.Status, job.Version, dispute.AmountCents, null, dispute.Reason));
+        }
         IReadOnlyList<CateringActionRow> sorted = queue.OrderBy(x => x.DueAt).ToList();
         return Result<IReadOnlyList<CateringActionRow>>.Success(sorted);
     }

@@ -48,6 +48,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
     public DbSet<CateringInstallmentRow> Installments => Set<CateringInstallmentRow>();
     public DbSet<CateringBookingInvoiceRow> BookingInvoices => Set<CateringBookingInvoiceRow>();
+    public DbSet<CateringPosEventReceiptRow> PosEventReceipts => Set<CateringPosEventReceiptRow>();
+    public DbSet<CateringPosDisputeRow> PosDisputes => Set<CateringPosDisputeRow>();
 
     /// <summary>The business this request acts for (Sprint 4.2: its default tax and tax mapping).</summary>
     public Guid? ActiveBusinessId => tenant.BusinessId;
@@ -184,6 +186,17 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.ToTable("booking_invoices", "geek_catering");
             e.HasKey(x => new { x.BusinessId, x.Id });
             e.Property(x => x.Groups).HasColumnType("jsonb");
+        });
+        // Geek-POS (0180, Track P3).
+        modelBuilder.Entity<CateringPosEventReceiptRow>(e =>
+        {
+            e.ToTable("pos_event_receipts", "geek_catering");
+            e.HasKey(x => new { x.BusinessId, x.EventId });
+        });
+        modelBuilder.Entity<CateringPosDisputeRow>(e =>
+        {
+            e.ToTable("pos_disputes", "geek_catering");
+            e.HasKey(x => new { x.BusinessId, x.Id });
         });
         // The payment schedule (0176, Sprint 4.3).
         modelBuilder.Entity<CateringInstallmentRow>(e =>

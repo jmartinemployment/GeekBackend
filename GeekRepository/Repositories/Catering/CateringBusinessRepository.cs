@@ -175,6 +175,20 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
         return Result<CateringBusiness>.Success(ToModel(row));
     }
 
+    public async Task<Result<CateringBusiness>> SetPaymentsLinkAsync(Guid id, CateringPaymentsLink? link, CancellationToken ct = default)
+    {
+        var row = await db.Businesses.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null) return Result<CateringBusiness>.Failure("That business does not exist.", CateringFailureCodes.NotFound);
+        if (link is not null && (link.MerchantId == Guid.Empty || string.IsNullOrWhiteSpace(link.Status)))
+            return Result<CateringBusiness>.Failure("A payments link needs its Geek-POS merchant and status.", CateringFailureCodes.InvalidRequest);
+        row.PosMerchantId = link?.MerchantId;
+        row.PosStatus = link?.Status.Trim();
+        row.PosStatusDetail = string.IsNullOrWhiteSpace(link?.Detail) ? null : link.Detail.Trim();
+        row.PosConnectedAt = link is null ? null : DateTime.SpecifyKind(link.ConnectedAt, DateTimeKind.Utc);
+        await db.SaveChangesAsync(ct);
+        return Result<CateringBusiness>.Success(ToModel(row));
+    }
+
     public async Task<Result<CateringBusiness>> SetAccountingSubscriptionAsync(Guid id, string subscriptionId, string sealedSecret, CancellationToken ct = default)
     {
         var row = await db.Businesses.FirstOrDefaultAsync(x => x.Id == id, ct);
@@ -207,5 +221,8 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
                     row.AccountGoDefaultTaxId, row.AccountGoSubscriptionId, row.AccountGoWebhookSecret)
                 : null,
             row.AllergenList,
-            row.DefaultCharges is null ? null : CateringCharges.Of(row.DefaultCharges));
+            row.DefaultCharges is null ? null : CateringCharges.Of(row.DefaultCharges),
+            row.PosMerchantId is { } merchant
+                ? new CateringPaymentsLink(merchant, row.PosStatus ?? "pending", row.PosStatusDetail, row.PosConnectedAt ?? row.CreatedAt)
+                : null);
 }

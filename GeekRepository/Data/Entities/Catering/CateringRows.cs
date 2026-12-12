@@ -113,6 +113,12 @@ public sealed class CateringBusinessRow
 
     /// <summary>The workspace's event subscription and its signing secret, sealed by GeekAPI (0163). Cleared with the connection.</summary>
     public string? AccountGoSubscriptionId { get; set; }
+
+    /// <summary>Track P3: the Geek-POS merchant this business takes payments as, and whether its payment account is ready.</summary>
+    public Guid? PosMerchantId { get; set; }
+    public string? PosStatus { get; set; }
+    public string? PosStatusDetail { get; set; }
+    public DateTime? PosConnectedAt { get; set; }
     public string? AccountGoWebhookSecret { get; set; }
 
     /// <summary>The allergen list menu items use (0168): "us" (nine major allergens) or "uk_eu" (14).</summary>

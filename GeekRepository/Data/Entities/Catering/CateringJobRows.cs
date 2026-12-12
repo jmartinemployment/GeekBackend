@@ -434,3 +434,30 @@ public sealed class CateringBookingInvoiceRow : ICateringTenantRow
     public DateTime CreatedAt { get; set; }
     public DateTime? VoidedAt { get; set; }
 }
+
+/// <summary>A Geek-POS event already applied (0180, Track P3): a repeat of the same id changes nothing.</summary>
+public sealed class CateringPosEventReceiptRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public string EventId { get; set; } = "";
+    public string Type { get; set; } = "";
+    public DateTime ReceivedAt { get; set; }
+}
+
+/// <summary>A buyer's dispute of a payment (0180, Track P3.4): open ones are rows on Today.</summary>
+public sealed class CateringPosDisputeRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid PosDisputeId { get; set; }
+    public Guid? FulfillmentId { get; set; }
+    public string? Reference { get; set; }
+    public string? Reason { get; set; }
+    public int AmountCents { get; set; }
+    public string Currency { get; set; } = "USD";
+    public string Status { get; set; } = "open";
+    public string? Outcome { get; set; }
+    public DateTime? RespondBy { get; set; }
+    public DateTime OpenedAt { get; set; }
+    public DateTime? ClosedAt { get; set; }
+}

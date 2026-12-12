@@ -34,3 +34,25 @@ public static class CateringBooksEventTypes
 
 /// <summary>A job's Geek-Accounting invoice as the event-fed copy knows it (P2.2). Never the truth; Geek-Accounting is.</summary>
 public sealed record CateringBooksInvoice(string InvoiceId, string? Number, string Status, long TotalCents, long BalanceCents, DateTime UpdatedAt);
+
+/// <summary>
+/// One event from Geek-POS (Track P3.4), after GeekAPI verified its Standard Webhooks signature: merchant.onboarded, payment.captured,
+/// payment.failed, payment.refunded, dispute.opened, dispute.closed. Data is the CloudEvent's data.
+/// </summary>
+public sealed record CateringPosEvent(string EventId, string Type, JsonElement Data);
+
+public static class CateringPosEventTypes
+{
+    public const string MerchantOnboarded = "merchant.onboarded";
+    public const string PaymentCaptured = "payment.captured";
+    public const string PaymentFailed = "payment.failed";
+    public const string PaymentRefunded = "payment.refunded";
+    public const string DisputeOpened = "dispute.opened";
+    public const string DisputeClosed = "dispute.closed";
+
+    /// <summary>Geek-Cater names the job a payment is for in its Geek-POS reference: "job:{fulfillment id}".</summary>
+    public static string ReferenceFor(Guid fulfillmentId) => $"job:{fulfillmentId}";
+
+    public static Guid? JobOf(string? reference) =>
+        reference is { Length: > 4 } r && r.StartsWith("job:", StringComparison.Ordinal) && Guid.TryParse(r[4..], out var id) ? id : null;
+}

@@ -26,6 +26,10 @@ public interface ICateringBusinessStore
     /// <summary>Records the workspace's event subscription and its sealed signing secret (P2.2). Refused while not connected.</summary>
     Task<Result<CateringBusiness>> SetAccountingSubscriptionAsync(Guid id, string subscriptionId, string sealedSecret, CancellationToken ct = default);
 
+    /// <summary>Track P3: the Geek-POS merchant and its readiness; null disconnects.</summary>
+    Task<Result<CateringBusiness>> SetPaymentsLinkAsync(Guid id, CateringPaymentsLink? link, CancellationToken ct = default) =>
+        Task.FromResult(Result<CateringBusiness>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
     Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default);
 
     /// <summary>

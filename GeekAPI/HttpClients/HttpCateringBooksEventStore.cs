@@ -19,6 +19,9 @@ public sealed class HttpCateringBooksEventStore(HttpClient http, ILogger<HttpCat
     public Task<Result<CateringBooksEventResult>> ApplyAsync(CateringBooksEvent booksEvent, CancellationToken ct = default) =>
         Send<CateringBooksEventResult>(HttpMethod.Post, "repo/catering/books/events", booksEvent, ct);
 
+    public Task<Result<CateringBooksEventResult>> ApplyPosEventAsync(CateringPosEvent posEvent, CancellationToken ct = default) =>
+        Send<CateringBooksEventResult>(HttpMethod.Post, "repo/catering/books/pos-events", posEvent, ct);
+
     public Task<Result<bool>> SeedCustomerAsync(SeedBooksCustomerCommand command, CancellationToken ct = default) =>
         Send<bool>(HttpMethod.Put, "repo/catering/books/customers", command, ct);
 

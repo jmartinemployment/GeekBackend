@@ -47,6 +47,13 @@ public sealed class CateringBusinessesController(ICateringBusinessStore store) :
     public async Task<IActionResult> SetAccountingSubscription(Guid id, [FromBody] AccountingSubscriptionBody? body, CancellationToken ct) =>
         ToAction(await store.SetAccountingSubscriptionAsync(id, body?.SubscriptionId ?? "", body?.SealedSecret ?? "", ct));
 
+    [HttpPut("{id:guid}/payments-link")]
+    public async Task<IActionResult> SetPaymentsLink(Guid id, [FromBody] CateringPaymentsLink? link, CancellationToken ct) =>
+        link is null ? BadRequest("A payments link is required.") : ToAction(await store.SetPaymentsLinkAsync(id, link, ct));
+
+    [HttpDelete("{id:guid}/payments-link")]
+    public async Task<IActionResult> RemovePaymentsLink(Guid id, CancellationToken ct) => ToAction(await store.SetPaymentsLinkAsync(id, null, ct));
+
     [HttpDelete("{id:guid}/accounting-link")]
     public async Task<IActionResult> ClearAccountingLink(Guid id, CancellationToken ct) =>
         ToAction(await store.SetAccountingLinkAsync(id, null, ct));

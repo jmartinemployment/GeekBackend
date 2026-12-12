@@ -15,7 +15,9 @@ public sealed record CateringActionRow(
     uint Version,
     int BalanceCents,
     /// <summary>Sprint 4.8: the installment's label ("Deposit", "Balance") on an installment row.</summary>
-    string? Installment = null);
+    string? Installment = null,
+    /// <summary>Track P3.4: a dispute's reason, in the provider's words.</summary>
+    string? Note = null);
 
 public static class CateringActionKinds
 {
@@ -33,4 +35,7 @@ public static class CateringActionKinds
 
     /// <summary>Sprint 4.8: an installment's due date passed unpaid → Open billing.</summary>
     public const string InstallmentPastDue = "installment_past_due";
+
+    /// <summary>Track P3.4: a buyer opened a dispute of a payment at the provider → Open billing. BalanceCents is the disputed amount.</summary>
+    public const string Dispute = "dispute";
 }
