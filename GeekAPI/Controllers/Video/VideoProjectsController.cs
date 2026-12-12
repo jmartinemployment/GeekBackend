@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Workspaces;
@@ -7,16 +8,19 @@ using GeekApplication.Interfaces.Video;
 using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.Video;
 using GeekApplication.Models.Workspaces;
+using GeekApplication.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 using static GeekAPI.Controllers.Workspaces.StoreAnswers;
 
 namespace GeekAPI.Controllers.Video;
 
 /// <summary>
-/// Workspace-scoped video project CRUD and storyboard saving with optimistic concurrency (<c>409</c>)
-/// and immediate server-side <see cref="VideoGuardrailValidator"/> evaluation on every save.
+/// Workspace-scoped video project CRUD, storyboard saving with optimistic concurrency (<c>409</c>),
+/// native 9:16 Short planning, multi-platform draft generation, and immediate server-side
+/// <see cref="VideoGuardrailValidator"/> evaluation.
 /// </summary>
 [ApiController]
 [Route("api/geek-video/projects")]
@@ -28,11 +32,39 @@ public sealed class VideoProjectsController(
     IWorkspaceMemberStore? members = null,
     VideoLiveEvents? liveEvents = null,
     VideoStoryboardGenerator? storyboardGenerator = null,
-    VideoRenderJobService? renderJobService = null) : ControllerBase
+    VideoRenderJobService? renderJobService = null,
+    VideoShortsService? shortsService = null) : ControllerBase
 {
     private const int MaxRenderRequestBytes = 16_384;
 
     public sealed record RenderProjectRequest(int? ScenePadMs = null);
+
+    public sealed record UpdateShortRequest(
+        string? Title = null,
+        string? HookText = null,
+        IReadOnlyList<string>? SceneIds = null,
+        int? StartMs = null,
+        int? EndMs = null,
+        string? CropMode = null,
+        string? CaptionStyle = null,
+        string? CtaText = null,
+        string? Status = null,
+        string? ExpectedVersion = null,
+        DateTimeOffset? ExpectedUpdatedAt = null);
+
+    public sealed record CreateYouTubeDraftHttpRequest(
+        string? Privacy,
+        bool? MadeForKids,
+        bool? AlteredContent,
+        string? Title = null,
+        string? Description = null,
+        IReadOnlyList<string>? Tags = null,
+        Guid? ThumbnailMediaId = null);
+
+    public sealed record CreateShortDraftsHttpRequest(
+        IReadOnlyList<string>? Platforms = null,
+        string? CtaText = null,
+        IReadOnlyDictionary<string, string>? Captions = null);
     [HttpGet]
     public async Task<IActionResult> ListProjects([FromQuery] string? status, CancellationToken ct)
     {
@@ -245,7 +277,7 @@ public sealed class VideoProjectsController(
         if (renderJobService is null)
             return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
 
-        var (body, bodyError) = await ReadOptionalRenderRequestAsync(ct);
+        var (body, bodyError) = await ReadOptionalJsonRequestAsync<RenderProjectRequest>("Render request", ct);
         if (bodyError is not null) return bodyError;
 
         var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
@@ -254,6 +286,216 @@ public sealed class VideoProjectsController(
         return queued.IsSuccess
             ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
             : VideoFailure(this, queued.Error, queued.ErrorCode);
+    }
+
+    [HttpGet("{id:guid}/shorts")]
+    public async Task<IActionResult> ListShorts(Guid id, CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty)
+            return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+
+        var listed = shortsService is not null
+            ? await shortsService.ListShortsAsync(workspace!.Id, id, ct)
+            : await repo.ListShortsAsync(workspace!.Id, id, ct);
+        return listed.IsSuccess
+            ? Ok(listed.Value)
+            : VideoFailure(this, listed.Error, listed.ErrorCode);
+    }
+
+    [HttpPost("{id:guid}/shorts/plan")]
+    public async Task<IActionResult> PlanShorts(Guid id, CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.StartRuns, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty)
+            return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        if (shortsService is null)
+            return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var (body, bodyError) = await ReadOptionalJsonRequestAsync<PlanShortsCommand>("Short plan request", ct);
+        if (bodyError is not null) return bodyError;
+
+        var planned = await shortsService.PlanShortsAsync(workspace!.Id, id, body, ct);
+        return planned.IsSuccess
+            ? Ok(planned.Value)
+            : VideoFailure(this, planned.Error, planned.ErrorCode);
+    }
+
+    [HttpPatch("{id:guid}/shorts/{shortId:guid}")]
+    public async Task<IActionResult> UpdateShort(
+        Guid id,
+        Guid shortId,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] UpdateShortRequest? request,
+        CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.EditDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty || shortId == Guid.Empty)
+            return VideoFailure(this, "A project id and a Short id are required.", VideoFailureCodes.InvalidRequest);
+        if (request is null)
+            return VideoFailure(this, "A Short update payload is required.", VideoFailureCodes.InvalidRequest);
+        if (shortsService is null)
+            return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var expectedUpdatedAt = request.ExpectedUpdatedAt;
+        if (expectedUpdatedAt is null)
+        {
+            var token = !string.IsNullOrWhiteSpace(request.ExpectedVersion)
+                ? request.ExpectedVersion
+                : TryReadIfMatchHeader();
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                if (!DateTimeOffset.TryParse(token.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+                    return VideoFailure(this, "expectedVersion must be a valid ISO-8601 timestamp.", VideoFailureCodes.InvalidRequest);
+                expectedUpdatedAt = parsed;
+            }
+        }
+
+        var updated = await shortsService.UpdateShortAsync(
+            workspace!.Id,
+            id,
+            shortId,
+            new UpdateVideoShortCommand(
+                Title: request.Title,
+                HookText: request.HookText,
+                SceneIds: request.SceneIds,
+                StartMs: request.StartMs,
+                EndMs: request.EndMs,
+                CropMode: request.CropMode,
+                CaptionStyle: request.CaptionStyle,
+                CtaText: request.CtaText,
+                Status: request.Status,
+                ExpectedUpdatedAt: expectedUpdatedAt),
+            ct);
+        return updated.IsSuccess
+            ? Ok(updated.Value)
+            : VideoFailure(this, updated.Error, updated.ErrorCode);
+    }
+
+    [HttpDelete("{id:guid}/shorts/{shortId:guid}")]
+    public async Task<IActionResult> DeleteShort(Guid id, Guid shortId, CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.DeleteDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty || shortId == Guid.Empty)
+            return VideoFailure(this, "A project id and a Short id are required.", VideoFailureCodes.InvalidRequest);
+        if (shortsService is null)
+            return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var deleted = await shortsService.DeleteShortAsync(workspace!.Id, id, shortId, ct);
+        return deleted.IsSuccess
+            ? Ok(deleted.Value)
+            : VideoFailure(this, deleted.Error, deleted.ErrorCode);
+    }
+
+    [HttpPost("{id:guid}/shorts/{shortId:guid}/render")]
+    public async Task<IActionResult> RenderShort(
+        Guid id,
+        Guid shortId,
+        [FromQuery] int? scenePadMs = null,
+        CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.StartRuns, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty || shortId == Guid.Empty)
+            return VideoFailure(this, "A project id and a Short id are required.", VideoFailureCodes.InvalidRequest);
+
+        var (body, bodyError) = await ReadOptionalJsonRequestAsync<RenderProjectRequest>("Render request", ct);
+        if (bodyError is not null) return bodyError;
+
+        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
+        var effectiveScenePadMs = body?.ScenePadMs ?? scenePadMs;
+
+        Result<RenderJobDto> queued;
+        if (shortsService is not null)
+            queued = await shortsService.RenderShortAsync(workspace.Id, id, shortId, isDemo, effectiveScenePadMs, ct);
+        else if (renderJobService is not null)
+            queued = await renderJobService.EnqueueShortRenderAsync(workspace.Id, id, shortId, isDemo, effectiveScenePadMs, ct);
+        else
+            return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
+
+        return queued.IsSuccess
+            ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
+            : VideoFailure(this, queued.Error, queued.ErrorCode);
+    }
+
+    [HttpPost("{id:guid}/youtube-draft")]
+    public async Task<IActionResult> CreateYouTubeDraft(
+        Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateYouTubeDraftHttpRequest? request,
+        CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.StartRuns, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty)
+            return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        if (request is null)
+            return VideoFailure(this, "A YouTube draft payload is required.", VideoFailureCodes.InvalidRequest);
+        if (shortsService is null)
+            return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
+        var created = await shortsService.CreateYouTubeDraftAsync(
+            workspace.Id,
+            id,
+            isDemo,
+            new CreateYouTubeDraftCommand(
+                Privacy: request.Privacy,
+                MadeForKids: request.MadeForKids,
+                AlteredContent: request.AlteredContent,
+                Title: request.Title,
+                Description: request.Description,
+                Tags: request.Tags,
+                ThumbnailMediaId: request.ThumbnailMediaId),
+            ct);
+        return created.IsSuccess
+            ? Created($"/api/geek-content-creator/drafts/{created.Value!.Id:D}", created.Value)
+            : VideoFailure(this, created.Error, created.ErrorCode);
+    }
+
+    [HttpPost("{id:guid}/shorts/{shortId:guid}/drafts")]
+    public async Task<IActionResult> CreateShortDrafts(
+        Guid id,
+        Guid shortId,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateShortDraftsHttpRequest? request = null,
+        CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.StartRuns, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty || shortId == Guid.Empty)
+            return VideoFailure(this, "A project id and a Short id are required.", VideoFailureCodes.InvalidRequest);
+        if (shortsService is null)
+            return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
+        var created = await shortsService.CreateShortDraftsAsync(
+            workspace.Id,
+            id,
+            shortId,
+            isDemo,
+            request is null
+                ? null
+                : new CreateVideoShortDraftsCommand(request.Platforms, request.CtaText, request.Captions),
+            ct);
+        return created.IsSuccess
+            ? Ok(created.Value)
+            : VideoFailure(this, created.Error, created.ErrorCode);
     }
 
     [HttpPost("{id:guid}/re-export")]
@@ -311,13 +553,15 @@ public sealed class VideoProjectsController(
             : VideoFailure(this, cancelled.Error, cancelled.ErrorCode);
     }
 
-    private async Task<(RenderProjectRequest? Body, IActionResult? Refusal)> ReadOptionalRenderRequestAsync(CancellationToken ct)
+    private async Task<(TRequest? Body, IActionResult? Refusal)> ReadOptionalJsonRequestAsync<TRequest>(
+        string label,
+        CancellationToken ct) where TRequest : class
     {
         if (HttpContext?.Request is not { } request)
             return (null, null);
 
         if (request.ContentLength is > MaxRenderRequestBytes)
-            return (null, VideoFailure(this, "Render request body is too large.", VideoFailureCodes.InvalidRequest));
+            return (null, VideoFailure(this, $"{label} body is too large.", VideoFailureCodes.InvalidRequest));
 
         if (request.Body is null || !request.Body.CanRead || (request.ContentLength is null or 0 && string.IsNullOrWhiteSpace(request.ContentType)))
             return (null, null);
@@ -333,7 +577,7 @@ public sealed class VideoProjectsController(
         }
 
         if (totalRead > MaxRenderRequestBytes)
-            return (null, VideoFailure(this, "Render request body is too large.", VideoFailureCodes.InvalidRequest));
+            return (null, VideoFailure(this, $"{label} body is too large.", VideoFailureCodes.InvalidRequest));
         if (totalRead == 0)
             return (null, null);
 
@@ -343,13 +587,23 @@ public sealed class VideoProjectsController(
 
         try
         {
-            var parsed = JsonSerializer.Deserialize<RenderProjectRequest>(raw, GeekApiJsonOptions.ForBinding());
+            var parsed = JsonSerializer.Deserialize<TRequest>(raw, GeekApiJsonOptions.ForBinding());
             return (parsed, null);
         }
         catch (JsonException)
         {
-            return (null, VideoFailure(this, "Render request JSON payload is malformed.", VideoFailureCodes.InvalidRequest));
+            return (null, VideoFailure(this, $"{label} JSON payload is malformed.", VideoFailureCodes.InvalidRequest));
         }
+    }
+
+    private string? TryReadIfMatchHeader()
+    {
+        var raw = HttpContext?.Request?.Headers.IfMatch.FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[2..].Trim();
+        return trimmed.Trim('"');
     }
 
     private static ObjectResult VideoFailure(ControllerBase controller, string? error, string? code) =>

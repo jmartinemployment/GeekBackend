@@ -216,6 +216,29 @@ public sealed class AgentRunDraftsStoreController(IAgentRunDraftStore drafts, ID
         if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
         return ToAction(this, await drafts.DeleteAsync(workspaceId, draftId, ct));
     }
+
+    [HttpPost("standalone")]
+    public async Task<IActionResult> CreateStandalone([FromBody] CreateStandaloneDraftCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A standalone draft") : ToAction(this, await drafts.CreateStandaloneAsync(workspaceId, command, ct));
+    }
+
+    [HttpGet("by-video-project/{videoProjectId:guid}")]
+    public async Task<IActionResult> ListByVideoProject(Guid videoProjectId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await drafts.ListByVideoProjectAsync(workspaceId, videoProjectId, ct));
+    }
+
+    [HttpPost("{draftId:guid}/resolve-youtube-url")]
+    public async Task<IActionResult> ResolveVideoYouTubeUrl(Guid draftId, [FromBody] ResolveDraftYouTubeUrlCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null
+            ? Missing(this, "A YouTube URL update")
+            : ToAction(this, await drafts.ResolveVideoYouTubeUrlAsync(workspaceId, draftId, command, ct));
+    }
 }
 
 /// <summary>repo/content-creator/ctas: one workspace's CTA library, the addresses a long-form article may link to.</summary>

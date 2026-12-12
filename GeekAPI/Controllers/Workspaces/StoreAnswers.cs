@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using Microsoft.AspNetCore.Mvc;
@@ -19,7 +20,9 @@ internal static class StoreAnswers
         StoreFailureCodes.InvalidRequest => StatusCodes.Status400BadRequest,
         StoreFailureCodes.Forbidden => StatusCodes.Status403Forbidden,
         StoreFailureCodes.NotFound => StatusCodes.Status404NotFound,
-        StoreFailureCodes.Conflict or StoreFailureCodes.LockLost => StatusCodes.Status409Conflict,
+        StoreFailureCodes.Conflict
+            or StoreFailureCodes.LockLost
+            or PublishingFailureCodes.AwaitingYouTubeUrl => StatusCodes.Status409Conflict,
         _ => StatusCodes.Status503ServiceUnavailable,
     };
 

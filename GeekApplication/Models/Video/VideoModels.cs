@@ -211,7 +211,34 @@ public sealed record UpdateVideoShortCommand(
     string? CropMode = null,
     string? CaptionStyle = null,
     string? CtaText = null,
-    string? Status = null);
+    string? Status = null,
+    DateTimeOffset? ExpectedUpdatedAt = null);
+
+public sealed record PlanShortsCommand(
+    IReadOnlyList<IReadOnlyList<string>>? SceneGroups = null,
+    string CaptionStyle = "word_highlight",
+    string? CtaText = null,
+    bool ReplaceExistingPlanned = false);
+
+public sealed record PlannedShortsResult(
+    Guid ProjectId,
+    string AspectRatio,
+    int ScenePadMs,
+    IReadOnlyList<VideoShortDto> Shorts);
+
+public sealed record CreateYouTubeDraftCommand(
+    string? Privacy,
+    bool? MadeForKids,
+    bool? AlteredContent,
+    string? Title = null,
+    string? Description = null,
+    IReadOnlyList<string>? Tags = null,
+    Guid? ThumbnailMediaId = null);
+
+public sealed record CreateVideoShortDraftsCommand(
+    IReadOnlyList<string>? Platforms = null,
+    string? CtaText = null,
+    IReadOnlyDictionary<string, string>? Captions = null);
 
 // ----- Render Spec & Render Jobs -----
 

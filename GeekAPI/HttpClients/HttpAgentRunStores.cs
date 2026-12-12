@@ -89,6 +89,15 @@ public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStor
     Task<Result<AgentRunDraft>> IAgentRunDraftStore.DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct) =>
         SendAsync<AgentRunDraft>(workspaceId, HttpMethod.Delete, $"repo/content-creator/drafts/{draftId}", null, ct);
 
+    Task<Result<AgentRunDraft>> IAgentRunDraftStore.CreateStandaloneAsync(Guid workspaceId, CreateStandaloneDraftCommand command, CancellationToken ct) =>
+        SendAsync<AgentRunDraft>(workspaceId, HttpMethod.Post, "repo/content-creator/drafts/standalone", command, ct);
+
+    async Task<Result<IReadOnlyList<AgentRunDraft>>> IAgentRunDraftStore.ListByVideoProjectAsync(Guid workspaceId, Guid videoProjectId, CancellationToken ct) =>
+        AsReadOnly(await SendAsync<List<AgentRunDraft>>(workspaceId, HttpMethod.Get, $"repo/content-creator/drafts/by-video-project/{videoProjectId}", null, ct).ConfigureAwait(false));
+
+    Task<Result<AgentRunDraft>> IAgentRunDraftStore.ResolveVideoYouTubeUrlAsync(Guid workspaceId, Guid draftId, ResolveDraftYouTubeUrlCommand command, CancellationToken ct) =>
+        SendAsync<AgentRunDraft>(workspaceId, HttpMethod.Post, $"repo/content-creator/drafts/{draftId}/resolve-youtube-url", command, ct);
+
     // ----- Daily posts -----
 
     async Task<Result<IReadOnlyList<AgentRunDraft>>> IDailyDraftStore.SaveDailyAsync(Guid workspaceId, SaveDailyDraftsCommand command, CancellationToken ct) =>

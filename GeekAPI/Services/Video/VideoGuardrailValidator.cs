@@ -37,13 +37,51 @@ public sealed class VideoGuardrailValidator(IBrandBrainStore? brand = null)
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(storyboard);
+        var loaded = await LoadWorkspacePolicyAsync(workspaceId, ct).ConfigureAwait(false);
+        if (!loaded.IsSuccess)
+            return Result<GuardrailReportDto>.Failure(loaded.Error!, loaded.ErrorCode!);
+
+        var (activeProfile, activeRules) = loaded.Value;
+        return Result<GuardrailReportDto>.Success(ValidateStoryboard(storyboard, activeProfile, activeRules));
+    }
+
+    public async Task<Result<GuardrailReportDto>> ValidateFieldsAsync(
+        Guid workspaceId,
+        IReadOnlyList<(string FieldPath, string Text)> fields,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        var loaded = await LoadWorkspacePolicyAsync(workspaceId, ct).ConfigureAwait(false);
+        if (!loaded.IsSuccess)
+            return Result<GuardrailReportDto>.Failure(loaded.Error!, loaded.ErrorCode!);
+
+        var (activeProfile, rules) = loaded.Value;
+        var activeRules = PrepareRules(rules);
+        var canonicalBrandName = activeProfile?.CanonicalBrandName;
+        var issues = new List<GuardrailIssueDto>();
+
+        foreach (var (fieldPath, text) in fields)
+        {
+            if (string.IsNullOrEmpty(text)) continue;
+            EvaluateField(fieldPath, text, canonicalBrandName, activeRules, issues);
+        }
+
+        var errorCount = issues.Count(i => !string.Equals(i.Severity, BrandPolicySeverities.Warning, StringComparison.OrdinalIgnoreCase));
+        var warningCount = issues.Count - errorCount;
+        return Result<GuardrailReportDto>.Success(new GuardrailReportDto(errorCount == 0, errorCount, warningCount, issues));
+    }
+
+    private async Task<Result<(BrandProfile? Profile, IReadOnlyList<BrandPolicyRule> Rules)>> LoadWorkspacePolicyAsync(
+        Guid workspaceId,
+        CancellationToken ct)
+    {
         if (brand is null)
-            return Result<GuardrailReportDto>.Success(ValidateStoryboard(storyboard, []));
+            return Result<(BrandProfile?, IReadOnlyList<BrandPolicyRule>)>.Success((null, []));
 
         var profile = await brand.GetBaseProfileAsync(workspaceId, ct).ConfigureAwait(false);
         if (!profile.IsSuccess && profile.ErrorCode != StoreFailureCodes.NotFound)
         {
-            return Result<GuardrailReportDto>.Failure(
+            return Result<(BrandProfile?, IReadOnlyList<BrandPolicyRule>)>.Failure(
                 $"Brand Brain could not be read, so copy validation failed closed: {profile.Error}",
                 profile.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
         }
@@ -52,12 +90,12 @@ public sealed class VideoGuardrailValidator(IBrandBrainStore? brand = null)
         var rules = await brand.ListPolicyRulesAsync(workspaceId, activeProfile?.Id, activeOnly: true, ct).ConfigureAwait(false);
         if (!rules.IsSuccess)
         {
-            return Result<GuardrailReportDto>.Failure(
+            return Result<(BrandProfile?, IReadOnlyList<BrandPolicyRule>)>.Failure(
                 $"Brand policy rules could not be read, so copy validation failed closed: {rules.Error}",
                 rules.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
         }
 
-        return Result<GuardrailReportDto>.Success(ValidateStoryboard(storyboard, activeProfile, rules.Value ?? []));
+        return Result<(BrandProfile?, IReadOnlyList<BrandPolicyRule>)>.Success((activeProfile, rules.Value ?? []));
     }
 
     public static GuardrailReportDto ValidateStoryboard(

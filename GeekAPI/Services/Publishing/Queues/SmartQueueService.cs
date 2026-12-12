@@ -1,4 +1,5 @@
 using GeekAPI.Services.ContentCreator.Guardrail;
+using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Scheduling;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Publishing;
@@ -105,6 +106,8 @@ public sealed class SmartQueueService(
 
             if (draftPosts.Refusal(draft) is { } refusal)
                 return Result<AdvanceSmartQueueResult>.Failure(refusal, StoreFailureCodes.InvalidRequest);
+            if (AwaitingYouTubeUrlGuard.Check(draft, allowWithoutYouTubeUrl: false) is { } awaitingRefusal)
+                return Result<AdvanceSmartQueueResult>.Failure(awaitingRefusal.Error!, awaitingRefusal.ErrorCode!);
 
             if (PostTypes.IsYouTubeVideo(draft.PostType, draft.Platform))
             {

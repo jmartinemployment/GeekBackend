@@ -1,3 +1,4 @@
+using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing;
@@ -44,16 +45,18 @@ public sealed class PostsController(
     public sealed record YouTubeSettingsRequest(string? Privacy, bool? MadeForKids, bool? AlteredContent);
 
     /// <param name="DraftId">The draft to copy into the post.</param>
-    /// <param name="YouTube">Required for a YouTube Short, refused for any other post.</param>
+    /// <param name="YouTube">Required for a YouTube Short or long-form video unless carried explicitly in the draft metadata, refused for any other post.</param>
     /// <param name="FirstCommentText">Optional chained first comment for LinkedIn or Facebook posts.</param>
     /// <param name="UtmParams">Optional deterministic UTM overrides for non-Instagram posts with a link URL.</param>
+    /// <param name="AllowWithoutYouTubeUrl">When true, overrides the <c>awaiting_youtube_url</c> schedule guard.</param>
     public sealed record SchedulePostRequest(
         Guid? DraftId,
         Guid? AccountId,
         DateTimeOffset? ScheduledFor,
         YouTubeSettingsRequest? YouTube = null,
         string? FirstCommentText = null,
-        UtmParams? UtmParams = null);
+        UtmParams? UtmParams = null,
+        bool AllowWithoutYouTubeUrl = false);
 
     /// <summary>The workspace's posts, latest time first; only those in <paramref name="status"/> when it is given.</summary>
     [HttpGet]
@@ -93,11 +96,13 @@ public sealed class PostsController(
 
         // Refused now, not at its time: a post nothing can send would otherwise wait for its time only to fail.
         if (draftPosts.Refusal(draft) is { } cannot) return Failure(this, cannot, StoreFailureCodes.InvalidRequest);
+        if (AwaitingYouTubeUrlGuard.Check(draft, request.AllowWithoutYouTubeUrl) is { } awaitingRefusal)
+            return Failure(this, awaitingRefusal.Error, awaitingRefusal.ErrorCode);
 
         YouTubeSettings? youTube = null;
         if (PostTypes.IsYouTubeVideo(draft.PostType, draft.Platform))
         {
-            var answers = request.YouTube;
+            var answers = request.YouTube ?? ReadStoredYouTubeSettings(draft.RenderPreflightJson);
             if (YouTubeShortRules.AnswersProblem(answers?.Privacy, answers?.MadeForKids, answers?.AlteredContent) is { } unanswered)
                 return Failure(this, unanswered, StoreFailureCodes.InvalidRequest);
             youTube = new YouTubeSettings(answers!.Privacy!, answers.MadeForKids!.Value, answers.AlteredContent!.Value);
@@ -108,10 +113,42 @@ public sealed class PostsController(
                 StoreFailureCodes.InvalidRequest);
         }
 
-        var scheduled = request.FirstCommentText is null && request.UtmParams is null
+        var scheduled = !request.AllowWithoutYouTubeUrl && request.FirstCommentText is null && request.UtmParams is null
             ? await draftPosts.ScheduleAsync(workspace.Id, draft, accountId, scheduledFor, youTube, ct)
-            : await draftPosts.ScheduleAsync(workspace.Id, draft, accountId, scheduledFor, youTube, ct, request.FirstCommentText, request.UtmParams);
+            : await draftPosts.ScheduleAsync(
+                workspace.Id,
+                draft,
+                accountId,
+                scheduledFor,
+                youTube,
+                ct,
+                request.FirstCommentText,
+                request.UtmParams,
+                allowWithoutYouTubeUrl: request.AllowWithoutYouTubeUrl);
         return Answer(this, scheduled);
+    }
+
+    private static YouTubeSettingsRequest? ReadStoredYouTubeSettings(JsonElement? renderPreflightJson)
+    {
+        if (renderPreflightJson is not { ValueKind: JsonValueKind.Object } meta)
+            return null;
+
+        var privacy = meta.TryGetProperty("youtubePrivacy", out var privProp) && privProp.ValueKind == JsonValueKind.String
+            ? privProp.GetString()
+            : null;
+        bool? madeForKids = meta.TryGetProperty("youtubeMadeForKids", out var kidsProp)
+            && kidsProp.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? kidsProp.GetBoolean()
+            : null;
+        bool? altered = meta.TryGetProperty("youtubeAlteredContent", out var altProp)
+            && altProp.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? altProp.GetBoolean()
+            : null;
+
+        if (privacy is null && madeForKids is null && altered is null)
+            return null;
+
+        return new YouTubeSettingsRequest(privacy, madeForKids, altered);
     }
 
     /// <summary>

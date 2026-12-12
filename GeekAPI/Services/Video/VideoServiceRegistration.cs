@@ -1,11 +1,14 @@
 using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator.Generation;
+using GeekAPI.Services.ContentCreator.Guardrail;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Workflow.Providers;
 using GeekApplication.Interfaces.ContentCreator;
+using GeekApplication.Interfaces.ContentCreator.MultiAgent;
+using GeekApplication.Interfaces.Publishing;
 using GeekApplication.Interfaces.Video;
 using GeekApplication.Interfaces.Workspaces;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -58,6 +61,18 @@ public static class VideoServiceRegistration
             sp.GetService<IWorkspaceStore>(),
             sp.GetService<TimeProvider>(),
             sp.GetService<ILogger<VideoRenderJobService>>()));
+        services.AddScoped(sp => new VideoShortsService(
+            sp.GetRequiredService<IVideoRepositoryClient>(),
+            sp.GetService<IAgentRunDraftStore>(),
+            sp.GetService<VideoRenderJobService>(),
+            sp.GetRequiredService<VideoGuardrailValidator>(),
+            sp.GetService<DraftCopyValidator>(),
+            sp.GetService<IBrandBrainStore>(),
+            sp.GetService<VideoLiveEvents>(),
+            sp.GetService<IAgentRunNotifier>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<VideoShortsService>>()));
+        services.AddScoped<IYouTubePublishHook>(sp => sp.GetRequiredService<VideoShortsService>());
         services.AddSingleton<VideoLiveTickets>();
         services.AddSingleton<VideoLiveEvents>();
         return services;

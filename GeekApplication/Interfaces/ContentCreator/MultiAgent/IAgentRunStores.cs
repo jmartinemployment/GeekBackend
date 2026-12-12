@@ -102,6 +102,25 @@ public interface IAgentRunDraftStore
     /// their copy.
     /// </summary>
     Task<Result<AgentRunDraft>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default);
+
+    /// <summary>Creates a standalone <c>repurpose</c> draft outside an agent run (for Geek-Video projects and Shorts).</summary>
+    Task<Result<AgentRunDraft>> CreateStandaloneAsync(Guid workspaceId, CreateStandaloneDraftCommand command, CancellationToken ct = default) =>
+        Task.FromResult(Result<AgentRunDraft>.Failure("Standalone draft creation is not supported by this store.", GeekApplication.Models.Workspaces.StoreFailureCodes.NotConfigured));
+
+    /// <summary>Lists all drafts in <paramref name="workspaceId"/> linked to <paramref name="videoProjectId"/>.</summary>
+    async Task<Result<IReadOnlyList<AgentRunDraft>>> ListByVideoProjectAsync(Guid workspaceId, Guid videoProjectId, CancellationToken ct = default)
+    {
+        var listed = await ListAsync(workspaceId, GeekApplication.Models.Workspaces.StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
+        if (!listed.IsSuccess) return listed;
+        return Result<IReadOnlyList<AgentRunDraft>>.Success(
+            listed.Value!.Where(d => d.SourceVideoProjectId == videoProjectId).ToList());
+    }
+
+    /// <summary>
+    /// Populates a dependent video draft's resolved YouTube URL fields and clears <c>awaiting_youtube_url</c> without reverting review state.
+    /// </summary>
+    Task<Result<AgentRunDraft>> ResolveVideoYouTubeUrlAsync(Guid workspaceId, Guid draftId, ResolveDraftYouTubeUrlCommand command, CancellationToken ct = default) =>
+        Task.FromResult(Result<AgentRunDraft>.Failure("YouTube URL draft resolution is not supported by this store.", GeekApplication.Models.Workspaces.StoreFailureCodes.NotConfigured));
 }
 
 /// <summary>content_creator.ctas: one workspace's CTA library, the addresses a long-form article may link to.</summary>

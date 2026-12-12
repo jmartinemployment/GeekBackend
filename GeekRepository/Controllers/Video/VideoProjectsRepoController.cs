@@ -414,7 +414,7 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
         if (RangeProblem(command.StartMs, command.EndMs) is { } rangeError)
             return VideoRepoSupport.Invalid(rangeError);
 
-        var now = DateTime.UtcNow;
+        var now = TruncateToMicroseconds(DateTime.UtcNow);
         var row = new VideoShortRow
         {
             Id = Guid.NewGuid(),
@@ -455,6 +455,14 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
             .FirstOrDefaultAsync(x => x.Id == shortId && x.VideoProjectId == projectId, ct);
         if (row is null)
             return VideoRepoSupport.NotFound("Video Short not found.");
+
+        if (command.ExpectedUpdatedAt is { } expectedUpdatedAt)
+        {
+            var currentMicros = DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc).Ticks / 10;
+            var expectedMicros = expectedUpdatedAt.UtcTicks / 10;
+            if (currentMicros != expectedMicros)
+                return VideoRepoSupport.Conflict("Video Short was modified concurrently. Re-read and retry.");
+        }
 
         if (command.Title is not null)
         {
@@ -498,7 +506,10 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
             row.Status = command.Status;
         }
 
-        row.UpdatedAt = DateTime.UtcNow;
+        var nextUpdated = TruncateToMicroseconds(DateTime.UtcNow);
+        if (nextUpdated <= row.UpdatedAt)
+            nextUpdated = DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc).AddTicks(10);
+        row.UpdatedAt = nextUpdated;
         await db.SaveChangesAsync(ct);
 
         return Ok(VideoRepoSupport.ToShortDto(row));
@@ -545,4 +556,7 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
         if (endMs <= startMs) return "endMs must be greater than startMs.";
         return null;
     }
+
+    private static DateTime TruncateToMicroseconds(DateTime value) =>
+        new((value.ToUniversalTime().Ticks / 10) * 10, DateTimeKind.Utc);
 }

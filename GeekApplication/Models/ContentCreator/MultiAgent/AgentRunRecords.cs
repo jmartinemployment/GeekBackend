@@ -279,6 +279,39 @@ public sealed record UpdateDraftCommand(
     Guid? SourceVideoProjectId = null,
     bool AwaitingYouTubeUrl = false);
 
+/// <summary>
+/// A standalone <c>repurpose</c> draft written directly from a Geek-Video project (no AI agent run): either the 16:9 YouTube
+/// long-form draft or a derived 9:16 Short draft across social platforms.
+/// </summary>
+public sealed record CreateStandaloneDraftCommand(
+    string Platform,
+    string PostType,
+    string? Title,
+    string BodyText,
+    Guid? MediaId,
+    JsonElement? Hashtags = null,
+    string? LinkUrl = null,
+    JsonElement? Graphic = null,
+    Guid? PictureMediaId = null,
+    string ReviewState = DraftReviewStates.Approved,
+    JsonElement? ValidationReport = null,
+    string? ValidationContentHash = null,
+    JsonElement? RenderPreflightJson = null,
+    Guid? SourceVideoProjectId = null,
+    bool AwaitingYouTubeUrl = false);
+
+/// <summary>
+/// Resolves a dependent video Short draft's <c>awaiting_youtube_url</c> state once its source video project has published to YouTube,
+/// updating its platform-specific URL fields and recomputing its validation hash without invalidating approval.
+/// </summary>
+public sealed record ResolveDraftYouTubeUrlCommand(
+    string? BodyText = null,
+    string? LinkUrl = null,
+    JsonElement? RenderPreflightJson = null,
+    JsonElement? ValidationReport = null,
+    string? ValidationContentHash = null,
+    bool AwaitingYouTubeUrl = false);
+
 // ----- CTA library -----
 
 /// <summary>One of a workspace's calls to action, an assessment being one: what a long-form article may link to.</summary>

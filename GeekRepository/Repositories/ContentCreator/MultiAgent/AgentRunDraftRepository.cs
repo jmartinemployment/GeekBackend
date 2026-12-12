@@ -290,6 +290,151 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         return Result<AgentRunDraft>.Success(draft.ToModel());
     }
 
+    public async Task<Result<AgentRunDraft>> CreateStandaloneAsync(Guid workspaceId, CreateStandaloneDraftCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty) return Invalid<AgentRunDraft>("A workspace is required.");
+        if (command is null) return Invalid<AgentRunDraft>("A draft payload is required.");
+
+        var validationError = NewDraftProblem(new NewAgentRunDraft(
+            command.Platform,
+            command.PostType,
+            command.Title,
+            command.BodyText,
+            command.MediaId,
+            null,
+            command.Hashtags,
+            command.LinkUrl,
+            command.Graphic,
+            command.PictureMediaId));
+        if (validationError is not null)
+            return Invalid<AgentRunDraft>(validationError);
+        if (!DraftReviewStates.All.Contains(command.ReviewState))
+            return Invalid<AgentRunDraft>($"A review state is one of {string.Join(", ", DraftReviewStates.All)}.");
+        if (command.SourceVideoProjectId == Guid.Empty)
+            return Invalid<AgentRunDraft>("A video project id cannot be empty.");
+
+        try
+        {
+            await using var conn = await OpenAsync(db, ct);
+            var row = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
+                INSERT INTO content_creator.agent_run_drafts (
+                    workspace_id, run_id, method, platform, post_type, title, body_text, media_id,
+                    carousel_slides, hashtags, link_url, graphic, picture_media_id, review_state, reviewed_at,
+                    validation_report, validation_content_hash, render_preflight_json,
+                    source_video_project_id, awaiting_youtube_url)
+                VALUES (
+                    @workspaceId, NULL, '{AgentRunDraftMethods.Repurpose}', @Platform, @PostType, @Title, @BodyText, @MediaId,
+                    NULL, @Hashtags::jsonb, @LinkUrl, @Graphic::jsonb, @PictureMediaId, @ReviewState,
+                    CASE WHEN @ReviewState = '{DraftReviewStates.Approved}' THEN now() ELSE NULL END,
+                    @ValidationReport::jsonb, @ValidationContentHash, @RenderPreflightJson::jsonb,
+                    @SourceVideoProjectId, @AwaitingYouTubeUrl)
+                RETURNING {Columns};
+                """,
+                new
+                {
+                    workspaceId,
+                    command.Platform,
+                    command.PostType,
+                    Title = Blank(command.Title) ? null : command.Title!.Trim(),
+                    command.BodyText,
+                    command.MediaId,
+                    Hashtags = JsonText(command.Hashtags),
+                    LinkUrl = Blank(command.LinkUrl) ? null : command.LinkUrl!.Trim(),
+                    Graphic = JsonText(command.Graphic),
+                    command.PictureMediaId,
+                    command.ReviewState,
+                    ValidationReport = JsonText(command.ValidationReport),
+                    ValidationContentHash = Blank(command.ValidationContentHash) ? null : command.ValidationContentHash!.Trim(),
+                    RenderPreflightJson = JsonText(command.RenderPreflightJson),
+                    command.SourceVideoProjectId,
+                    command.AwaitingYouTubeUrl,
+                },
+                cancellationToken: ct));
+
+            return Result<AgentRunDraft>.Success(row.ToModel());
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            logger.LogWarning("Standalone draft insert was refused by check constraint {Constraint}.", ex.ConstraintName);
+            return Invalid<AgentRunDraft>("The draft was refused by the database.");
+        }
+    }
+
+    public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListByVideoProjectAsync(Guid workspaceId, Guid videoProjectId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || videoProjectId == Guid.Empty)
+            return Invalid<IReadOnlyList<AgentRunDraft>>("A workspace and a video project are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var rows = await conn.QueryAsync<DraftRow>(new CommandDefinition($"""
+            SELECT {Columns}
+              FROM content_creator.agent_run_drafts
+             WHERE workspace_id = @workspaceId
+               AND source_video_project_id = @videoProjectId
+             ORDER BY created_at ASC, id ASC;
+            """, new { workspaceId, videoProjectId }, cancellationToken: ct));
+        return Result<IReadOnlyList<AgentRunDraft>>.Success(rows.Select(r => r.ToModel()).ToList());
+    }
+
+    public async Task<Result<AgentRunDraft>> ResolveVideoYouTubeUrlAsync(Guid workspaceId, Guid draftId, ResolveDraftYouTubeUrlCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || draftId == Guid.Empty)
+            return Invalid<AgentRunDraft>("A workspace and a draft are required.");
+        if (command is null)
+            return Invalid<AgentRunDraft>("A YouTube URL resolution payload is required.");
+        if (command.BodyText is not null && (Blank(command.BodyText) || command.BodyText.Contains('\0')))
+            return Invalid<AgentRunDraft>("A draft's text cannot be empty or contain NUL characters.");
+        if (PostLinks.Problem(command.LinkUrl) is { } linkProblem)
+            return Invalid<AgentRunDraft>(linkProblem);
+
+        try
+        {
+            await using var conn = await OpenAsync(db, ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+
+            var current = await ReadAsync(conn, tx, workspaceId, draftId, lockRow: true, ct);
+            if (current is null)
+            {
+                await tx.RollbackAsync(ct);
+                return NotFound<AgentRunDraft>("No draft has that id.");
+            }
+
+            var row = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
+                UPDATE content_creator.agent_run_drafts
+                   SET body_text = COALESCE(@BodyText, body_text),
+                       link_url = COALESCE(@LinkUrl, link_url),
+                       render_preflight_json = COALESCE(@RenderPreflightJson::jsonb, render_preflight_json),
+                       validation_report = COALESCE(@ValidationReport::jsonb, validation_report),
+                       validation_content_hash = COALESCE(@ValidationContentHash, validation_content_hash),
+                       awaiting_youtube_url = @AwaitingYouTubeUrl,
+                       updated_at = now()
+                 WHERE id = @draftId
+                   AND workspace_id = @workspaceId
+                RETURNING {Columns};
+                """,
+                new
+                {
+                    workspaceId,
+                    draftId,
+                    command.BodyText,
+                    LinkUrl = Blank(command.LinkUrl) ? null : command.LinkUrl!.Trim(),
+                    RenderPreflightJson = JsonText(command.RenderPreflightJson),
+                    ValidationReport = JsonText(command.ValidationReport),
+                    ValidationContentHash = Blank(command.ValidationContentHash) ? null : command.ValidationContentHash!.Trim(),
+                    command.AwaitingYouTubeUrl,
+                },
+                tx, cancellationToken: ct));
+
+            await tx.CommitAsync(ct);
+            return Result<AgentRunDraft>.Success(row.ToModel());
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            logger.LogWarning("YouTube URL resolution update was refused by check constraint {Constraint}.", ex.ConstraintName);
+            return Invalid<AgentRunDraft>("The draft update was refused by the database.");
+        }
+    }
+
     /// <summary>
     /// Marks a file GeekAPI drew stored (a carousel's PDF, a graphic's picture), inside the transaction that writes the draft naming it:
     /// only a file of <paramref name="kind"/> GeekAPI drew (origin ai) for the draft's run (or for none, when the run is gone), recorded and

@@ -340,4 +340,5 @@ public static class PublishingFailureCodes
     public const string ContentHashMismatch = "CONTENT_HASH_MISMATCH";
     public const string CopyGuardrailBlocked = "COPY_GUARDRAIL_BLOCKED";
     public const string MediaPreflightFailed = "MEDIA_PREFLIGHT_FAILED";
+    public const string AwaitingYouTubeUrl = "awaiting_youtube_url";
 }

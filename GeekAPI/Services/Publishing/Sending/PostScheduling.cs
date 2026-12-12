@@ -101,6 +101,22 @@ public static class PublishTimes
     public static int HoldSeconds => (int)Math.Ceiling(Hold.TotalSeconds);
 }
 
+/// <summary>
+/// Schedule-time guard blocking dependent Short drafts whose <see cref="AgentRunDraft.AwaitingYouTubeUrl"/> flag is still set,
+/// returning <see cref="PublishingFailureCodes.AwaitingYouTubeUrl"/> (<c>409 Conflict</c>) unless
+/// <c>allowWithoutYouTubeUrl: true</c> is passed. Preserves <see cref="PublishTimes.LateLimit"/> and send-time checks untouched.
+/// </summary>
+public static class AwaitingYouTubeUrlGuard
+{
+    public const string RefusalMessage =
+        "This draft is waiting for the parent YouTube video URL before it can be scheduled. Publish the YouTube video first or pass allowWithoutYouTubeUrl: true.";
+
+    public static Result<Post>? Check(AgentRunDraft draft, bool allowWithoutYouTubeUrl) =>
+        draft.AwaitingYouTubeUrl && !allowWithoutYouTubeUrl
+            ? Result<Post>.Failure(RefusalMessage, PublishingFailureCodes.AwaitingYouTubeUrl)
+            : null;
+}
+
 /// <summary>Which publisher sends what.</summary>
 public sealed class PostPublishers(IEnumerable<IPostPublisher> publishers)
 {

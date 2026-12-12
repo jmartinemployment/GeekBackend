@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using GeekAPI.Services.ContentCreator.Guardrail;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Sending;
@@ -44,9 +46,13 @@ public sealed class DraftPosts(
         CancellationToken ct,
         string? firstCommentText = null,
         UtmParams? utmParams = null,
-        MediaAssetFacts? assetFacts = null)
+        MediaAssetFacts? assetFacts = null,
+        bool allowWithoutYouTubeUrl = false)
     {
-        var trimmedFirstComment = string.IsNullOrWhiteSpace(firstCommentText) ? null : firstCommentText.Trim();
+        if (AwaitingYouTubeUrlGuard.Check(draft, allowWithoutYouTubeUrl) is { } awaitingRefusal)
+            return awaitingRefusal;
+
+        var trimmedFirstComment = ResolveFirstCommentText(draft, firstCommentText);
         if (trimmedFirstComment is not null)
         {
             if (!FirstCommentStatuses.SupportedForPlatform(draft.Platform))
@@ -105,7 +111,7 @@ public sealed class DraftPosts(
 
         var contentHash = UnifiedCopyGuardrail.ComputeContentHash(draft.Platform, "bodyText", draft.BodyText);
         var normalizedUtm = UtmLinkBuilder.NormalizeForStorage(draft.LinkUrl, utmParams, draft.Platform, draft.Id);
-        var preflightJson = MediaPreflightInspector.ToJson(preflight);
+        var preflightJson = BuildPostMediaPreflightJson(draft, preflight);
 
         var created = await posts.CreateAsync(workspaceId, new NewPostCommand(
             draft.Id, draft.Platform, draft.PostType, draft.Title, draft.BodyText, mediaId, draft.CarouselSlides, draft.Hashtags,
@@ -138,5 +144,42 @@ public sealed class DraftPosts(
                 rules.ErrorCode ?? StoreFailureCodes.StoreUnavailable);
 
         return Result<WorkspaceBrandPolicy>.Success(WorkspaceBrandPolicy.FromBrandBrain(profile.IsSuccess ? profile.Value : null, rules.Value));
+    }
+
+    private static string? ResolveFirstCommentText(AgentRunDraft draft, string? explicitFirstCommentText)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitFirstCommentText))
+            return explicitFirstCommentText.Trim();
+
+        if (!FirstCommentStatuses.SupportedForPlatform(draft.Platform))
+            return null;
+
+        if (draft.RenderPreflightJson is { ValueKind: JsonValueKind.Object } meta
+            && meta.TryGetProperty("firstCommentText", out var prop)
+            && prop.ValueKind == JsonValueKind.String)
+        {
+            var stored = prop.GetString();
+            return string.IsNullOrWhiteSpace(stored) ? null : stored.Trim();
+        }
+
+        return null;
+    }
+
+    private static JsonElement BuildPostMediaPreflightJson(AgentRunDraft draft, MediaPreflightReport preflight)
+    {
+        var baseJson = MediaPreflightInspector.ToJson(preflight);
+        if (draft.PostType != PostTypes.VideoLongForm
+            || draft.RenderPreflightJson is not { ValueKind: JsonValueKind.Object } meta
+            || !meta.TryGetProperty("thumbnailMediaId", out var thumbProp)
+            || thumbProp.ValueKind != JsonValueKind.String
+            || !Guid.TryParse(thumbProp.GetString(), out var thumbId)
+            || thumbId == Guid.Empty)
+        {
+            return baseJson;
+        }
+
+        var obj = JsonNode.Parse(baseJson.GetRawText()) as JsonObject ?? new JsonObject();
+        obj["thumbnailMediaId"] = thumbId.ToString("D");
+        return JsonSerializer.SerializeToElement(obj);
     }
 }
