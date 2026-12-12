@@ -105,6 +105,16 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Created($"/repo/catering/quotes/{result.Value.Id}", result.Value);
     }
 
+    [HttpPost("quote-requests")]
+    public async Task<IActionResult> RequestQuote([FromBody] CateringQuoteRequestCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A quote request is required.");
+        var result = await store.RequestQuoteAsync(command, ct);
+        if (!result.IsSuccess) return ToAction(result);
+        SetEtag(result.Value!.Current.Version);
+        return Created($"/repo/catering/quotes/{result.Value.Id}", result.Value);
+    }
+
     [HttpPost("quotes/{id:guid}/versions")]
     public async Task<IActionResult> ReviseQuote(Guid id, [FromBody] CateringEventCommand? command, CancellationToken ct)
     {

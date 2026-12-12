@@ -45,6 +45,9 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
         if (!quote.IsSuccess || quote.Value is null)
             return Result<int>.Failure(quote.Error ?? "That quote does not exist.", quote.ErrorCode ?? CateringFailureCodes.NotFound);
         var current = quote.Value.Current;
+        // 1.5: a draft still missing its style, guests, clocks, venue or menu has no proposal PDF yet.
+        if (CateringProposalReadiness.Missing(current).Count > 0)
+            return Result<int>.Success(0);
         var listed = await ledger.ListProposalDocumentsAsync(current.Id, ct);
         if (!listed.IsSuccess || listed.Value is null)
             return Result<int>.Failure(listed.Error ?? "The proposal documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
@@ -55,14 +58,14 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             CateringDocumentKinds.Proposal,
             current.VersionNumber,
             "Proposal",
-            current.GuestCount,
-            current.ServiceStyle,
-            current.Venue,
+            current.GuestCount!.Value,
+            current.ServiceStyle!,
+            current.Venue ?? "",
             current.DietaryNotes,
-            current.KitchenReadyAt,
-            current.DriverPickupAt,
-            current.DeliverByAt,
-            current.ServeEndAt,
+            current.KitchenReadyAt!.Value,
+            current.DriverPickupAt!.Value,
+            current.DeliverByAt!.Value,
+            current.ServeEndAt!.Value,
             current.Lines,
             CateringBalances.Subtotal(current.Lines),
             0,

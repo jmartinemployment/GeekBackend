@@ -22,7 +22,7 @@ public sealed record CateringItem(
 /// <summary>TimeZone is the location's IANA zone (1.1); null until someone sets it.</summary>
 public sealed record CateringLocation(
     Guid Id, string Name, int? TaxRatePpm, int? DailyGuestCap, uint Version, string? TimeZone = null,
-    int? LoadingBufferMinutes = null, IReadOnlyDictionary<string, int>? ServeMinutes = null);
+    int? LoadingBufferMinutes = null, IReadOnlyDictionary<string, int>? ServeMinutes = null, string? QuoteReplyTime = null);
 
 /// <summary>
 /// The clock rules a location keeps (1.2): minutes between kitchen ready and driver pickup, and each service style's default serve
@@ -31,7 +31,8 @@ public sealed record CateringLocation(
 public sealed record UpdateCateringLocationClocksCommand(int? LoadingBufferMinutes, IReadOnlyDictionary<string, int>? ServeMinutes);
 
 /// <summary>A null TimeZone leaves the stored zone as it is; once set, a zone is changed, never cleared.</summary>
-public sealed record UpdateCateringLocationCommand(int? TaxRatePpm, int? DailyGuestCap, string? TimeZone = null);
+/// <summary>A null QuoteReplyTime leaves it as it is; an empty one clears it, and /quote then promises no time (1.5).</summary>
+public sealed record UpdateCateringLocationCommand(int? TaxRatePpm, int? DailyGuestCap, string? TimeZone = null, string? QuoteReplyTime = null);
 
 public sealed record CateringLocationWrite(CateringLocation? Location, string? Error, string? ErrorCode)
 {

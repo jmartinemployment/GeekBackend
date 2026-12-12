@@ -50,17 +50,18 @@ public sealed record CateringJob(
     string? DeliveryZoneName,
     int DeliveryFeeCents);
 
+/// <summary>A proposal version. A short quote request's draft leaves unknown fields null until staff fill them in (1.5).</summary>
 public sealed record CateringProposal(
     Guid Id,
     int VersionNumber,
-    int GuestCount,
-    string ServiceStyle,
-    string Venue,
+    int? GuestCount,
+    string? ServiceStyle,
+    string? Venue,
     string? DietaryNotes,
-    DateTime KitchenReadyAt,
-    DateTime DriverPickupAt,
-    DateTime DeliverByAt,
-    DateTime ServeEndAt,
+    DateTime? KitchenReadyAt,
+    DateTime? DriverPickupAt,
+    DateTime? DeliverByAt,
+    DateTime? ServeEndAt,
     string Status,
     uint Version,
     IReadOnlyList<CateringLine> Lines);
@@ -70,11 +71,12 @@ public sealed record CateringQuoteSummary(
     string? AccountName,
     string? ContactName,
     int VersionNumber,
-    int GuestCount,
-    string Venue,
-    DateTime DeliverByAt,
+    int? GuestCount,
+    string? Venue,
+    DateTime? DeliverByAt,
     uint Version,
-    Guid LocationId = default);
+    Guid LocationId = default,
+    DateOnly? EventDate = null);
 
 public sealed record CateringQuote(
     Guid Id,
@@ -85,7 +87,24 @@ public sealed record CateringQuote(
     string? ContactName,
     string? Source,
     string? Notes,
-    CateringProposal Current);
+    CateringProposal Current,
+    CateringQuoteRequest? Request = null);
+
+/// <summary>The guest's answers on a short quote request (1.5), exactly as given. ServiceStyle is "not_sure" when the guest did not know.</summary>
+public sealed record CateringQuoteRequest(DateOnly? EventDate, int? ApproximateGuests, string? ServiceStyle, string? Budget, string? Message);
+
+/// <summary>What /quote sends (1.5): contact, event date, approximate guests, a style or "not_sure", budget and message. No menu, no clock.</summary>
+public sealed record CateringQuoteRequestCommand(
+    Guid LocationId,
+    string? ContactName,
+    string? ContactEmail,
+    string? ContactPhone,
+    string? Company,
+    DateOnly? EventDate,
+    int? ApproximateGuests,
+    string? ServiceStyle,
+    string? Budget,
+    string? Message);
 
 public sealed record CateringEventCommand(
     Guid LocationId,

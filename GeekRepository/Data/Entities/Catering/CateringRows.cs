@@ -22,6 +22,9 @@ public sealed class CateringLocationRow : ICateringTenantRow
     /// <summary>jsonb {serviceStyle: minutes} (0154): each style's default serve duration. A style not named derives nothing.</summary>
     public string ServeMinutes { get; set; } = "{}";
 
+    /// <summary>The business's own promise on /quote, such as "2 business hours" (0158). Null promises no time.</summary>
+    public string? QuoteReplyTime { get; set; }
+
     /// <summary>Postgres xmin. Not a column in 0111. Every update's WHERE names the xmin the caller read.</summary>
     public uint Version { get; set; }
 }

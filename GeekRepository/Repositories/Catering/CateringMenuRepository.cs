@@ -101,7 +101,8 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
     public async Task<CateringLocationWrite> UpdateLocationAsync(Guid id, uint version, UpdateCateringLocationCommand command, CancellationToken ct = default)
     {
         var error = ValidateLocation(command.TaxRatePpm, command.DailyGuestCap)
-            ?? (command.TimeZone is not null && !CateringTime.IsValidZone(command.TimeZone) ? "That is not a time zone. Choose one such as America/New_York." : null);
+            ?? (command.TimeZone is not null && !CateringTime.IsValidZone(command.TimeZone) ? "That is not a time zone. Choose one such as America/New_York." : null)
+            ?? (command.QuoteReplyTime is { } reply && reply.Trim().Length > 60 ? "A quote reply time is at most 60 characters, such as \"2 business hours\"." : null);
         if (error is not null)
             return CateringLocationWrite.Fail(error, CateringFailureCodes.InvalidRequest);
 
@@ -113,6 +114,7 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         row.TaxRatePpm = command.TaxRatePpm;
         row.DailyGuestCap = command.DailyGuestCap;
         if (command.TimeZone is not null) row.TimeZone = command.TimeZone;
+        if (command.QuoteReplyTime is not null) row.QuoteReplyTime = command.QuoteReplyTime.Trim() is { Length: > 0 } promise ? promise : null;
 
         try
         {
@@ -206,7 +208,7 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
     }
 
     private static CateringLocation ToLocation(CateringLocationRow row) =>
-        new(row.Id, row.Name, row.TaxRatePpm, row.DailyGuestCap, row.Version, row.TimeZone, row.LoadingBufferMinutes, ServeMinutesOf(row.ServeMinutes));
+        new(row.Id, row.Name, row.TaxRatePpm, row.DailyGuestCap, row.Version, row.TimeZone, row.LoadingBufferMinutes, ServeMinutesOf(row.ServeMinutes), row.QuoteReplyTime);
 
     private static IReadOnlyDictionary<string, int> ServeMinutesOf(string json) =>
         System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(string.IsNullOrWhiteSpace(json) ? "{}" : json) ?? [];

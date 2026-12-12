@@ -29,6 +29,9 @@ public interface ICateringJobStore
 
     Task<Result<CateringQuote>> CreateQuoteAsync(CateringEventCommand command, CancellationToken ct = default);
 
+    /// <summary>A short quote request from /quote (1.5): a lead with the guest's answers and an empty draft.</summary>
+    Task<Result<CateringQuote>> RequestQuoteAsync(CateringQuoteRequestCommand command, CancellationToken ct = default);
+
     Task<CateringQuoteWrite> ReviseQuoteAsync(Guid leadId, uint version, CateringEventCommand command, CancellationToken ct = default);
 
     /// <summary>Turns the current draft into a fulfillment. The lead stays off the default jobs board until this succeeds.</summary>

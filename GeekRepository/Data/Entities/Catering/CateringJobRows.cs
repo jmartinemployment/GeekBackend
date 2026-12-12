@@ -123,6 +123,14 @@ public sealed class CateringLeadRow : ICateringTenantRow
     public Guid LocationId { get; set; }
     public string? Source { get; set; }
     public string? Notes { get; set; }
+
+    /// <summary>The guest's own answers on a short quote request (0158), kept exactly as given.</summary>
+    public DateOnly? EventDate { get; set; }
+    public int? ApproximateGuests { get; set; }
+    public string? ServiceStyle { get; set; }
+    public string? Budget { get; set; }
+    public string? Message { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }
 
@@ -134,13 +142,15 @@ public sealed class CateringProposalVersionRow : ICateringTenantRow
     public Guid Id { get; set; }
     public Guid BookingId { get; set; }
     public int VersionNumber { get; set; }
-    public int GuestCount { get; set; }
-    public string ServiceStyle { get; set; } = "";
-    public DateTime KitchenReadyAt { get; set; }
-    public DateTime DriverPickupAt { get; set; }
-    public DateTime DeliverByAt { get; set; }
-    public DateTime ServeEndAt { get; set; }
-    public string Venue { get; set; } = "";
+
+    // Null until known (0158): a short quote request's draft leaves what the guest did not say empty.
+    public int? GuestCount { get; set; }
+    public string? ServiceStyle { get; set; }
+    public DateTime? KitchenReadyAt { get; set; }
+    public DateTime? DriverPickupAt { get; set; }
+    public DateTime? DeliverByAt { get; set; }
+    public DateTime? ServeEndAt { get; set; }
+    public string? Venue { get; set; }
     public string? DietaryNotes { get; set; }
     public string Status { get; set; } = "";
     public DateTime CreatedAt { get; set; }

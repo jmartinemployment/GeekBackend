@@ -74,17 +74,15 @@ public sealed class CateringPublicController(
 
     [PublishCateringChange("QuoteChanged", JobIdFrom.None, CateringLiveEvents.Today)]
     [HttpPost("quotes")]
-    public async Task<IActionResult> Quote([FromBody] CateringEventCommand? command, CancellationToken ct)
+    public async Task<IActionResult> Quote([FromBody] CateringQuoteRequestCommand? command, CancellationToken ct)
     {
-        if (command is null) return BadRequest("A quote is required.");
+        if (command is null) return BadRequest("A quote request is required.");
         var location = await LocationAsync(command.LocationId == Guid.Empty ? null : command.LocationId, ct);
         if (location.Error is not null) return location.Error;
-        var result = await jobs.CreateQuoteAsync(command with { LocationId = location.Id }, ct);
+        // 1.5: a lead and an empty draft on /quotes. The proposal PDF is drawn once staff complete the draft.
+        var result = await jobs.RequestQuoteAsync(command with { LocationId = location.Id }, ct);
         if (!result.IsSuccess) return ToAction(result);
-        var issued = await documents.IssueProposalAsync(result.Value!.Id, ct);
-        if (!issued.IsSuccess)
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, $"The quote is saved. The proposal PDF was not stored. {issued.Error}");
-        return Created($"/api/catering/public/quotes/{result.Value.Id}", result.Value);
+        return Created($"/api/catering/public/quotes/{result.Value!.Id}", new { result.Value.Id });
     }
 
     [HttpGet("proposals/{token}")]
@@ -133,7 +131,7 @@ public sealed class CateringPublicController(
         active.BusinessId = found.Value!.Id;
         var locations = await menu.ListLocationsAsync(ct);
         if (!locations.IsSuccess) return (null, ToAction(locations));
-        return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name, l.TimeZone)).ToList()), null);
+        return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name, l.TimeZone, l.QuoteReplyTime)).ToList()), null);
     }
 
     /// <summary>The business's only location, or the one the guest chose. With several and no choice, the guest is asked.</summary>

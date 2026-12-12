@@ -250,7 +250,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                     x.Venue,
                     x.DeliverByAt,
                     x.Version,
-                    booking.LocationId);
+                    booking.LocationId,
+                    leadByBooking[x.BookingId].EventDate);
             })
             .ToList();
         return Result<IReadOnlyList<CateringQuoteSummary>>.Success(items);
@@ -297,6 +298,64 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         db.Leads.Add(lead);
         db.ProposalVersions.Add(proposal);
         AddProposalLines(proposal.Id, built.Lines!);
+        await db.SaveChangesAsync(ct);
+        return Result<CateringQuote>.Success((await LoadQuoteAsync(lead.Id, ct))!);
+    }
+
+    /// <summary>
+    /// A short quote request from /quote (1.5). The lead keeps the guest's answers as given; the draft proposal leaves its style, guests,
+    /// venue, clocks and menu empty until staff fill them in. It is a lead and a draft on /quotes, never a job.
+    /// </summary>
+    public async Task<Result<CateringQuote>> RequestQuoteAsync(CateringQuoteRequestCommand command, CancellationToken ct = default)
+    {
+        var contactName = BlankToNull(command.ContactName);
+        if (contactName is null)
+            return Result<CateringQuote>.Failure("Tell us your name.", CateringFailureCodes.InvalidRequest);
+        if (BlankToNull(command.ContactEmail) is null && BlankToNull(command.ContactPhone) is null)
+            return Result<CateringQuote>.Failure("Leave an email or a phone number so we can reply.", CateringFailureCodes.InvalidRequest);
+        if (command.ApproximateGuests is < 1)
+            return Result<CateringQuote>.Failure("Guests must be at least 1.", CateringFailureCodes.InvalidRequest);
+        var style = BlankToNull(command.ServiceStyle);
+        if (style is not null && !CateringQuoteStyles.IsKnown(style))
+            return Result<CateringQuote>.Failure("That service style is unknown.", CateringFailureCodes.InvalidRequest);
+        if (!await db.Locations.AsNoTracking().AnyAsync(x => x.Id == command.LocationId, ct))
+            return Result<CateringQuote>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
+
+        var people = await AddPeopleAsync(new CateringEventCommand(
+            command.LocationId, command.Company, contactName, command.ContactEmail, command.ContactPhone,
+            null, null, "", 0, "", null, default, default, default, default, [], null), ct);
+        var now = DateTime.UtcNow;
+        var booking = new CateringBookingRow
+        {
+            Id = Guid.NewGuid(),
+            LocationId = command.LocationId,
+            AccountId = people.AccountId,
+            ContactId = people.ContactId,
+            CreatedAt = now,
+        };
+        var lead = new CateringLeadRow
+        {
+            Id = Guid.NewGuid(),
+            BookingId = booking.Id,
+            LocationId = command.LocationId,
+            Source = "Quote request",
+            EventDate = command.EventDate,
+            ApproximateGuests = command.ApproximateGuests,
+            ServiceStyle = style,
+            Budget = BlankToNull(command.Budget),
+            Message = BlankToNull(command.Message),
+            CreatedAt = now,
+        };
+        db.Bookings.Add(booking);
+        db.Leads.Add(lead);
+        db.ProposalVersions.Add(new CateringProposalVersionRow
+        {
+            Id = Guid.NewGuid(),
+            BookingId = booking.Id,
+            VersionNumber = 1,
+            Status = CateringProposalStatuses.Draft,
+            CreatedAt = now,
+        });
         await db.SaveChangesAsync(ct);
         return Result<CateringQuote>.Success((await LoadQuoteAsync(lead.Id, ct))!);
     }
@@ -353,6 +412,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             return CateringConfirmWrite.Fail("This quote has no draft to confirm.", CateringFailureCodes.InvalidRequest);
         var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == lead.BookingId, ct);
         var lines = await db.ProposalLines.AsNoTracking().Where(x => x.ProposalVersionId == draft.Id).OrderBy(x => x.SortOrder).ToListAsync(ct);
+        var missing = MissingOf(draft, lines.Count);
+        if (missing.Count > 0)
+            return CateringConfirmWrite.Fail(CateringProposalReadiness.Refusal("confirming", missing), CateringFailureCodes.InvalidRequest);
 
         db.Entry(draft).Property(x => x.Version).OriginalValue = version;
         draft.Status = CateringProposalStatuses.Confirmed;
@@ -366,14 +428,14 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             ContactId = booking.ContactId,
             SourceProposalVersionId = draft.Id,
             Channel = CateringChannels.Proposal,
-            ServiceStyle = draft.ServiceStyle,
-            GuestCount = draft.GuestCount,
-            Venue = draft.Venue,
+            ServiceStyle = draft.ServiceStyle!,
+            GuestCount = draft.GuestCount!.Value,
+            Venue = draft.Venue ?? "",
             DietaryNotes = draft.DietaryNotes,
-            KitchenReadyAt = draft.KitchenReadyAt,
-            DriverPickupAt = draft.DriverPickupAt,
-            DeliverByAt = draft.DeliverByAt,
-            ServeEndAt = draft.ServeEndAt,
+            KitchenReadyAt = draft.KitchenReadyAt!.Value,
+            DriverPickupAt = draft.DriverPickupAt!.Value,
+            DeliverByAt = draft.DeliverByAt!.Value,
+            ServeEndAt = draft.ServeEndAt!.Value,
             Status = CateringJobStatuses.Confirmed,
             Revision = 1,
             CreatedAt = now,
@@ -428,6 +490,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             .FirstOrDefaultAsync(x => x.BookingId == lead.BookingId && x.Status == CateringProposalStatuses.Draft, ct);
         if (draft is null)
             return Result<CateringProposalLink>.Failure("This quote has no draft to send.", CateringFailureCodes.InvalidRequest);
+        var lineCount = await db.ProposalLines.AsNoTracking().CountAsync(x => x.ProposalVersionId == draft.Id, ct);
+        var missing = MissingOf(draft, lineCount);
+        if (missing.Count > 0)
+            return Result<CateringProposalLink>.Failure(CateringProposalReadiness.Refusal("sending", missing), CateringFailureCodes.InvalidRequest);
 
         var token = CateringProposalLinks.NewToken();
         var now = DateTime.UtcNow;
@@ -470,6 +536,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
         var booking = await db.Bookings.FirstAsync(x => x.Id == draft.BookingId, ct);
         var lines = await db.ProposalLines.AsNoTracking().Where(x => x.ProposalVersionId == draft.Id).OrderBy(x => x.SortOrder).ToListAsync(ct);
+        if (MissingOf(draft, lines.Count).Count > 0)
+            return CateringAcceptWrite.Fail("That link does not exist.", CateringFailureCodes.NotFound);
         db.Entry(booking).Property(x => x.Version).OriginalValue = bookingVersion;
         draft.Status = CateringProposalStatuses.Confirmed;
         var now = DateTime.UtcNow;
@@ -482,14 +550,14 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             ContactId = booking.ContactId,
             SourceProposalVersionId = draft.Id,
             Channel = CateringChannels.Proposal,
-            ServiceStyle = draft.ServiceStyle,
-            GuestCount = draft.GuestCount,
-            Venue = draft.Venue,
+            ServiceStyle = draft.ServiceStyle!,
+            GuestCount = draft.GuestCount!.Value,
+            Venue = draft.Venue ?? "",
             DietaryNotes = draft.DietaryNotes,
-            KitchenReadyAt = draft.KitchenReadyAt,
-            DriverPickupAt = draft.DriverPickupAt,
-            DeliverByAt = draft.DeliverByAt,
-            ServeEndAt = draft.ServeEndAt,
+            KitchenReadyAt = draft.KitchenReadyAt!.Value,
+            DriverPickupAt = draft.DriverPickupAt!.Value,
+            DeliverByAt = draft.DeliverByAt!.Value,
+            ServeEndAt = draft.ServeEndAt!.Value,
             Status = CateringJobStatuses.Confirmed,
             Revision = 1,
             CreatedAt = now,
@@ -546,19 +614,21 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             .Where(x => x.ProposalVersionId == version.Id)
             .OrderBy(x => x.SortOrder)
             .ToListAsync(ct);
+        // Only a complete version is ever sent (1.5); an incomplete one behind a link is treated as no link at all.
+        if (MissingOf(version, lines.Count).Count > 0) return null;
         return new CateringPublicProposal(
             version.Id,
             version.VersionNumber,
             version.Status,
             CateringProposalLinks.Refusal(link.RevokedAt is not null, version.Status),
-            version.GuestCount,
-            version.ServiceStyle,
-            version.Venue,
+            version.GuestCount!.Value,
+            version.ServiceStyle!,
+            version.Venue ?? "",
             version.DietaryNotes,
-            version.KitchenReadyAt,
-            version.DriverPickupAt,
-            version.DeliverByAt,
-            version.ServeEndAt,
+            version.KitchenReadyAt!.Value,
+            version.DriverPickupAt!.Value,
+            version.DeliverByAt!.Value,
+            version.ServeEndAt!.Value,
             booking.Version,
             lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList());
     }
@@ -637,8 +707,14 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 current.ServeEndAt,
                 current.Status,
                 current.Version,
-                lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList()));
+                lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList()),
+            lead.EventDate is null && lead.ApproximateGuests is null && lead.ServiceStyle is null && lead.Budget is null && lead.Message is null
+                ? null
+                : new CateringQuoteRequest(lead.EventDate, lead.ApproximateGuests, lead.ServiceStyle, lead.Budget, lead.Message));
     }
+
+    private static IReadOnlyList<string> MissingOf(CateringProposalVersionRow v, int lineCount) =>
+        CateringProposalReadiness.Missing(v.GuestCount, v.ServiceStyle, v.KitchenReadyAt, v.DriverPickupAt, v.DeliverByAt, v.ServeEndAt, v.Venue, lineCount);
 
     private async Task<(Guid? AccountId, Guid? ContactId)> AddPeopleAsync(CateringEventCommand command, CancellationToken ct)
     {

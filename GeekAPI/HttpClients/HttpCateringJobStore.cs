@@ -58,6 +58,9 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringQuote>> CreateQuoteAsync(CateringEventCommand command, CancellationToken ct = default) =>
         Send<CateringQuote>(HttpMethod.Post, "repo/catering/quotes", command, null, ct);
 
+    public Task<Result<CateringQuote>> RequestQuoteAsync(CateringQuoteRequestCommand command, CancellationToken ct = default) =>
+        Send<CateringQuote>(HttpMethod.Post, "repo/catering/quote-requests", command, null, ct);
+
     public Task<CateringQuoteWrite> ReviseQuoteAsync(Guid leadId, uint version, CateringEventCommand command, CancellationToken ct = default) =>
         SendWrite<CateringQuote, CateringQuoteWrite>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/versions", command, version, CateringQuoteWrite.Ok, CateringQuoteWrite.Stale, CateringQuoteWrite.Fail, ct);
 
