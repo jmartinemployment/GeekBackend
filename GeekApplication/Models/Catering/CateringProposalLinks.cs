@@ -55,11 +55,13 @@ public sealed record CateringPublicProposal(
 /// </summary>
 public sealed record CateringProposalMoney(int SubtotalCents, int DeliveryFeeCents, int? TaxRatePpm, int TaxCents, int TotalCents, int PerGuestCents)
 {
-    public static CateringProposalMoney Of(IReadOnlyList<CateringLine> lines, int deliveryFeeCents, int? taxRatePpm, int guestCount)
+    public static CateringProposalMoney Of(IReadOnlyList<CateringLine> lines, int deliveryFeeCents, int? taxRatePpm, int guestCount, CateringCharges? charges = null)
     {
-        var subtotal = CateringBalances.Subtotal(lines);
-        var tax = taxRatePpm is int ppm ? CateringBalances.TaxCents(subtotal, ppm) : 0;
-        var total = checked(subtotal + deliveryFeeCents + tax);
+        // Sprint 4.1: the same rules as the job and the invoice. "Subtotal" here is everything before delivery and tax.
+        var money = CateringMoney.Of(lines, charges, deliveryFeeCents, taxRatePpm, taxExempt: false);
+        var subtotal = money.SubtotalCents - money.DeliveryCents;
+        var tax = money.TaxCents;
+        var total = money.TotalCents;
         var perGuest = guestCount > 0 ? (int)Math.Round(total / (decimal)guestCount, MidpointRounding.AwayFromZero) : total;
         return new(subtotal, deliveryFeeCents, taxRatePpm, tax, total, perGuest);
     }

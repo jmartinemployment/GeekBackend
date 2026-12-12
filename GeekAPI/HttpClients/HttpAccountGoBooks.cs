@@ -265,7 +265,7 @@ public sealed class HttpAccountGoBooks(
                 ["itemDescription"] = line.Description,
                 ["quantity"] = line.Quantity,
                 ["amount"] = line.UnitAmount,
-                ["discount"] = 0m,
+                ["discount"] = line.DiscountPercent,
                 ["taxId"] = line.TaxId,
                 ["isGratuity"] = line.IsGratuity,
             });

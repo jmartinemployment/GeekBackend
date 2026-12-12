@@ -36,7 +36,8 @@ public sealed record CateringJobBooks(
 
 
 /// <summary>IsGratuity (P2.5): Geek-Accounting posts the line to the workspace's Gratuities Payable liability, never revenue.</summary>
-public sealed record AccountGoInvoiceLineDraft(string Description, decimal Quantity, decimal UnitAmount, string? TaxId, bool IsGratuity = false);
+/// <summary>DiscountPercent (Sprint 4.1): the discount on a food line, as Geek-Accounting's line discount (0 to 100, two decimals).</summary>
+public sealed record AccountGoInvoiceLineDraft(string Description, decimal Quantity, decimal UnitAmount, string? TaxId, bool IsGratuity = false, decimal DiscountPercent = 0);
 
 /// <summary>A draft invoice. Staff review and issue it in Geek-Accounting; a draft does not post to the ledger.</summary>
 public sealed record AccountGoInvoiceDraft(
@@ -83,16 +84,20 @@ public static class CateringBooksInvoices
                     CateringFailureCodes.InvalidRequest);
         }
 
-        // Only included lines are invoiced (Sprint 2.4); optional and internal lines are not in the total.
-        var lines = job.Lines
-            .Where(line => CateringLineStatuses.InTotal(line.Status))
-            .Select(line => new AccountGoInvoiceLineDraft(line.Name, line.Quantity, Dollars(line.UnitPriceCents), taxId))
-            .ToList();
-        if (money.DeliveryFeeCents > 0)
+        // Sprint 4.1: the invoice carries exactly the lines catering computes (CateringMoney): included food lines with the discount
+        // percent, the service charge, the gratuity (to the gratuity liability), each fee and the delivery fee, each taxed as computed.
+        // Job money always carries its breakdown; without one (an older caller), a taxed job's food and taxable charges are marked taxed
+        // (any positive rate marks them; the tax id says which tax Geek-Accounting applies).
+        var breakdown = money.Breakdown ?? CateringMoney.Of(job.Lines, job.Charges, money.DeliveryFeeCents,
+            money.TaxExemptApplies || money.TaxCents <= 0 ? null : 1, money.TaxExemptApplies);
+        var lines = breakdown.Lines.Select(line =>
         {
-            var zone = string.IsNullOrWhiteSpace(job.DeliveryZoneName) ? "Delivery" : $"Delivery, {job.DeliveryZoneName}";
-            lines.Add(new AccountGoInvoiceLineDraft(zone, 1, Dollars(money.DeliveryFeeCents), null));
-        }
+            var description = line.Kind == CateringMoneyLineKinds.Delivery && !string.IsNullOrWhiteSpace(job.DeliveryZoneName)
+                ? $"Delivery, {job.DeliveryZoneName}"
+                : line.Description;
+            return new AccountGoInvoiceLineDraft(description, line.Quantity, Dollars(line.UnitPriceCents), line.Taxed ? taxId : null,
+                line.IsGratuity, line.DiscountPercent);
+        }).ToList();
 
         var reference = $"Catering job {job.Id.ToString("N")[..8]} revision {job.Revision}";
         var notes = $"{job.ServiceStyle}, {job.GuestCount} guests, deliver by {job.DeliverByAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC. {job.Venue}".Trim();

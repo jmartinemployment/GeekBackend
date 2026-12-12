@@ -98,7 +98,9 @@ public sealed record CateringJob(
     Guid? BookingId = null,
     string? PartName = null,
     IReadOnlyList<CateringPart>? Parts = null,
-    bool ShowPartSubtotals = true);
+    bool ShowPartSubtotals = true,
+    /// <summary>Sprint 4.1: the service charge, gratuity, discount and fees on this job.</summary>
+    CateringCharges? Charges = null);
 
 /// <summary>A proposal version. A short quote request's draft leaves unknown fields null until staff fill them in (1.5).</summary>
 public sealed record CateringProposal(
@@ -120,7 +122,8 @@ public sealed record CateringProposal(
     int? TaxRatePpm = null,
     string? Terms = null,
     DateTime? SentAt = null,
-    CateringEventNotes? EventNotes = null);
+    CateringEventNotes? EventNotes = null,
+    CateringCharges? Charges = null);
 
 public sealed record CateringQuoteSummary(
     Guid Id,
@@ -192,7 +195,9 @@ public sealed record CateringEventCommand(
     string? ContactId = null,
     CateringEventNotes? EventNotes = null,
     /// <summary>Sprint 2.6: why a staff order continues past its warnings; kept with revision 1.</summary>
-    string? OverrideReason = null);
+    string? OverrideReason = null,
+    /// <summary>Sprint 4.1: the charges. On a quote revision null keeps the previous version's; on a new job or quote, none.</summary>
+    CateringCharges? Charges = null);
 
 public sealed record UpdateCateringJobCommand(
     int GuestCount,
@@ -206,7 +211,9 @@ public sealed record UpdateCateringJobCommand(
     string Status,
     CateringEventNotes? EventNotes = null,
     /// <summary>Sprint 3.3: the job's lines from the Menu tab. Null keeps them; a kept line keeps its name and price unless repriced.</summary>
-    IReadOnlyList<CateringLineInput>? Lines = null);
+    IReadOnlyList<CateringLineInput>? Lines = null,
+    /// <summary>Sprint 4.1: the charges. Null keeps them.</summary>
+    CateringCharges? Charges = null);
 
 public sealed record CateringJobWrite(CateringJob? Job, string? Error, string? ErrorCode)
 {

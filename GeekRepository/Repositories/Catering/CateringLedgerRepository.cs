@@ -215,12 +215,11 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             note = "Tax-exempt certificate on the customer.";
         var mappedLines = lines.Select(CateringJobRepository.ToLine).ToList();
         var mappedPayments = payments.Select(MapPayment).ToList();
-        var subtotal = CateringBalances.Subtotal(mappedLines);
         var applied = CateringBalances.Applied(mappedPayments);
-        var tax = 0;
+        // Sprint 4.1: the money rules (charges, discount, line-by-line tax as Geek-Accounting computes it).
+        var money = CateringMoney.Of(mappedLines, CateringCharges.Of(job.Charges), job.DeliveryFeeCents, location?.TaxRatePpm, applies);
         if (!applies && location?.TaxRatePpm is int ppm)
         {
-            tax = CateringBalances.TaxCents(subtotal, ppm);
             var rate = $"Location tax {CateringBalances.FormatTaxPercent(ppm)}.";
             note = note is null ? rate : $"{note} {rate}";
         }
@@ -229,14 +228,15 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             note = "No tax rate is set for this location.";
         }
         return Result<CateringJobMoney>.Success(new CateringJobMoney(
-            subtotal,
+            money.FoodCents,
             applied,
-            CateringBalances.Due(subtotal + tax + job.DeliveryFeeCents, applied),
+            CateringBalances.Due(money.TotalCents, applied),
             applies,
             note,
             mappedPayments,
-            tax,
-            job.DeliveryFeeCents));
+            money.TaxCents,
+            job.DeliveryFeeCents,
+            money));
     }
 
     public async Task<Result<CateringPayment>> RecordPaymentAsync(Guid fulfillmentId, RecordCateringPaymentCommand command, CancellationToken ct = default)

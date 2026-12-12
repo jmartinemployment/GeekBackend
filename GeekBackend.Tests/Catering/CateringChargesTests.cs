@@ -1,0 +1,87 @@
+using GeekApplication.Models.Catering;
+
+namespace GeekBackend.Tests.Catering;
+
+/// <summary>Sprint 4.1: charges, and money computed line by line the way Geek-Accounting computes an invoice.</summary>
+public class CateringChargesTests
+{
+    private static CateringLine Line(string name, int quantity, int cents) =>
+        new(Guid.NewGuid(), Guid.NewGuid(), name, CateringPricingModes.Fixed, null, quantity, cents);
+
+    [Fact]
+    public void A_separately_stated_gratuity_paid_to_staff_is_untaxed_and_a_service_charge_is_taxed()
+    {
+        var charges = new CateringCharges(
+            new CateringServiceCharge("Service charge", 180_000, Taxable: true),
+            new CateringGratuity("Gratuity", 150_000, Taxable: true, SeparatelyStated: true, PaidToStaff: true));
+        var money = CateringMoney.Of([Line("Tray", 4, 8_500)], charges, 0, 70_000, taxExempt: false);
+
+        var service = money.Lines.Single(l => l.Kind == CateringMoneyLineKinds.ServiceCharge);
+        var gratuity = money.Lines.Single(l => l.Kind == CateringMoneyLineKinds.Gratuity);
+        Assert.Equal(6_120, service.SubtotalCents);  // 18% of $340.00
+        Assert.True(service.Taxed);
+        Assert.Equal(428, service.TaxCents);          // 7% of $61.20 = 4.284 → 4.28
+        Assert.Equal(5_100, gratuity.SubtotalCents);  // 15% of $340.00
+        Assert.False(gratuity.Taxed);
+        Assert.Equal(0, gratuity.TaxCents);
+        Assert.True(gratuity.IsGratuity);
+        Assert.Equal(34_000 + 6_120 + 5_100 + 2_380 + 428, money.TotalCents);
+    }
+
+    [Fact]
+    public void A_gratuity_not_paid_to_staff_takes_its_taxable_flag()
+    {
+        Assert.True(new CateringGratuity("Gratuity", 100_000, Taxable: true, SeparatelyStated: true, PaidToStaff: false).IsTaxed);
+        Assert.False(new CateringGratuity("Gratuity", 100_000, Taxable: false, SeparatelyStated: false, PaidToStaff: false).IsTaxed);
+    }
+
+    [Fact]
+    public void A_discount_comes_off_every_food_line_before_tax_and_charges_follow_the_discounted_food()
+    {
+        var money = CateringMoney.Of([Line("Tray", 4, 8_500), Line("Cake", 1, 6_000)],
+            new CateringCharges(new CateringServiceCharge("Service", 100_000), Discount: new CateringDiscount("Loyal client", RatePpm: 100_000),
+                Fees: [new CateringFee("Setup", 5_000, Taxable: false)]),
+            2_500, 70_000, taxExempt: false);
+        Assert.Equal(40_000, money.FoodGrossCents);
+        Assert.Equal(4_000, money.DiscountCents);
+        Assert.Equal(36_000, money.FoodCents);
+        Assert.Equal(3_600, money.ServiceChargeCents);
+        Assert.Equal(5_000, money.FeesCents);
+        Assert.Equal(2_500, money.DeliveryCents);
+        // Tax on the food lines (30,600 → 2,142; 5,400 → 378) and the service charge (3,600 → 252); none on the untaxed fee or delivery.
+        Assert.Equal(2_142 + 378 + 252, money.TaxCents);
+    }
+
+    [Fact]
+    public void An_amount_discount_becomes_a_two_decimal_percent_as_geek_accounting_keeps_it()
+    {
+        var money = CateringMoney.Of([Line("Tray", 3, 3_333)], new CateringCharges(Discount: new CateringDiscount("Comp", AmountCents: 1_000)), 0, null, false);
+        var line = Assert.Single(money.Lines);
+        Assert.Equal(10.00m, line.DiscountPercent);       // $10.00 of $99.99 → 10.0010% → 10.00%
+        Assert.Equal(8_999, line.SubtotalCents);          // 99.99 − 9.999 = 89.991 → 89.99
+        Assert.Equal(1_000, money.DiscountCents);
+    }
+
+    /// <summary>Geek-Accounting's PurchaseInvoiceLine.SubtotalOf and TaxOf, as written there, against catering's.</summary>
+    [Theory]
+    [InlineData(3, 3_333, 12.5, 8.25)]
+    [InlineData(7, 1_995, 0, 7)]
+    [InlineData(1, 12_345, 33.33, 6.625)]
+    public void Each_line_rounds_like_geek_accounting(int quantity, int cents, double discount, double rate)
+    {
+        decimal amount = cents / 100m, d = (decimal)discount, r = (decimal)rate;
+        var gross = quantity * amount;
+        var subtotal = Math.Round(gross - (d > 0 ? gross * (d / 100m) : 0), 2, MidpointRounding.AwayFromZero);
+        var tax = Math.Round(subtotal * r / 100m, 2, MidpointRounding.AwayFromZero);
+        Assert.Equal((int)(subtotal * 100), CateringMoney.SubtotalOf(quantity, cents, d));
+        Assert.Equal((int)(tax * 100), CateringMoney.TaxOf((int)(subtotal * 100), r));
+    }
+
+    [Fact]
+    public void Charges_are_checked()
+    {
+        Assert.NotNull(CateringCharges.Check(new CateringCharges(Discount: new CateringDiscount("x", 10_000, 500))));
+        Assert.NotNull(CateringCharges.Check(new CateringCharges(Fees: [new CateringFee("", 100)])));
+        Assert.Null(CateringCharges.Check(new CateringCharges(new CateringServiceCharge("Service", 180_000))));
+    }
+}

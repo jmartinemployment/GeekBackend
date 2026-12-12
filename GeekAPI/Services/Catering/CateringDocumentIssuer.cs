@@ -53,7 +53,7 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             return Result<int>.Failure(listed.Error ?? "The proposal documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
         if (listed.Value.Any(x => x.Kind == CateringDocumentKinds.Proposal && x.VoidedAt is null && x.CreatedAt >= sentAt))
             return Result<int>.Success(0);
-        var money = CateringProposalMoney.Of(current.Lines, current.DeliveryFeeCents ?? 0, current.TaxRatePpm, current.GuestCount!.Value);
+        var money = CateringProposalMoney.Of(current.Lines, current.DeliveryFeeCents ?? 0, current.TaxRatePpm, current.GuestCount!.Value, current.Charges);
 
         var page = new CateringPdfDocument(
             CateringDocumentKinds.Proposal,

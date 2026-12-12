@@ -94,7 +94,9 @@ public sealed record CateringJobMoney(
     string? TaxNote,
     IReadOnlyList<CateringPayment> Payments,
     int TaxCents,
-    int DeliveryFeeCents);
+    int DeliveryFeeCents,
+    /// <summary>Sprint 4.1: every line and charge as the invoice carries it, and the totals.</summary>
+    CateringMoneyBreakdown? Breakdown = null);
 
 public sealed record CateringDocumentInfo(
     Guid Id,

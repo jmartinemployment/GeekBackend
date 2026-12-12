@@ -170,6 +170,9 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         // Dietary needs (0170, Sprint 2.5).
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
         modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
+        // Charges (0174, Sprint 4.1).
+        modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.Charges).HasColumnType("jsonb");
+        modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.Charges).HasColumnType("jsonb");
         // Revision field changes (0172, Sprint 3.1).
         modelBuilder.Entity<CateringFulfillmentRevisionRow>().Property(x => x.Changes).HasColumnType("jsonb");
         modelBuilder.Entity<CateringProposalLineRow>(e =>

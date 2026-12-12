@@ -175,6 +175,8 @@ public sealed class CateringProposalVersionRow : ICateringTenantRow
     public string? InternalNote { get; set; }
     /// <summary>jsonb list of {guests, need, allergen}.</summary>
     public string DietaryNeeds { get; set; } = "[]";
+    /// <summary>jsonb CateringCharges (0174, Sprint 4.1).</summary>
+    public string Charges { get; set; } = "{}";
 
     /// <summary>The delivery zone the version quotes (0159). A pickup has none.</summary>
     public Guid? DeliveryZoneId { get; set; }
@@ -240,6 +242,8 @@ public sealed class CateringFulfillmentRow : ICateringTenantRow
     public string? InternalNote { get; set; }
     /// <summary>jsonb list of {guests, need, allergen}.</summary>
     public string DietaryNeeds { get; set; } = "[]";
+    /// <summary>jsonb CateringCharges (0174, Sprint 4.1).</summary>
+    public string Charges { get; set; } = "{}";
     public DateTime KitchenReadyAt { get; set; }
     public DateTime DriverPickupAt { get; set; }
     public DateTime DeliverByAt { get; set; }
