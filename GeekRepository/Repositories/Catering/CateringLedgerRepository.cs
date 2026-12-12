@@ -213,7 +213,7 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             note = $"The tax-exempt certificate expired on {expiry:yyyy-MM-dd}.";
         else if (applies)
             note = "Tax-exempt certificate on the customer.";
-        var mappedLines = lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList();
+        var mappedLines = lines.Select(CateringJobRepository.ToLine).ToList();
         var mappedPayments = payments.Select(MapPayment).ToList();
         var subtotal = CateringBalances.Subtotal(mappedLines);
         var applied = CateringBalances.Applied(mappedPayments);

@@ -67,7 +67,7 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             current.DriverPickupAt!.Value,
             current.DeliverByAt!.Value,
             current.ServeEndAt!.Value,
-            current.Lines,
+            CateringLineStatuses.ForClient(current.Lines),
             money.SubtotalCents,
             0,
             money.TotalCents,
@@ -97,7 +97,7 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
         if (existing is not null)
             return Result<CateringDocumentInfo>.Success(existing);
 
-        var tasks = CateringProduction.Expand(job.Value.Lines, recipes.Value);
+        var tasks = CateringProduction.Expand(job.Value.Lines.Where(line => CateringLineStatuses.Made(line.Status)).ToList(), recipes.Value);
         var saved = await ledger.SaveDocumentAsync(new SaveCateringDocumentCommand(
             fulfillmentId,
             null,
@@ -130,7 +130,7 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             job.DriverPickupAt,
             job.DeliverByAt,
             job.ServeEndAt,
-            job.Lines,
+            job.Lines.Where(line => CateringLineStatuses.InTotal(line.Status)).ToList(),
             money.SubtotalCents,
             money.AppliedCents,
             money.BalanceDueCents,

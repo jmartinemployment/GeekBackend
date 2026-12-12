@@ -1,5 +1,9 @@
 namespace GeekApplication.Models.Catering;
 
+/// <summary>
+/// A line on a job or a proposal. Sprint 2.4: FollowsGuests is true while a per-person line's quantity is ceil(guests / servings);
+/// Status is included (in the total), optional (offered, not in the total) or internal (for the kitchen only, not in the total).
+/// </summary>
 public sealed record CateringLine(
     Guid Id,
     Guid CateringItemId,
@@ -7,9 +11,44 @@ public sealed record CateringLine(
     string PricingMode,
     int? Servings,
     int Quantity,
-    int UnitPriceCents);
+    int UnitPriceCents,
+    bool FollowsGuests = false,
+    string Status = CateringLineStatuses.Included,
+    string? Section = null,
+    string? ClientNote = null,
+    string? KitchenNote = null);
 
-public sealed record CateringLineInput(Guid CateringItemId, int? Quantity);
+/// <summary>
+/// A line as the line editor sends it (Sprint 2.4). A per-person line with no Quantity follows the guest count; typing a Quantity
+/// fixes it. UnitPriceCents, when given, reprices the line. Status defaults to included.
+/// </summary>
+public sealed record CateringLineInput(
+    Guid CateringItemId,
+    int? Quantity,
+    int? UnitPriceCents = null,
+    string? Status = null,
+    string? Section = null,
+    string? ClientNote = null,
+    string? KitchenNote = null);
+
+public static class CateringLineStatuses
+{
+    public const string Included = "included";
+    public const string Optional = "optional";
+    public const string Internal = "internal";
+
+    public static bool IsKnown(string? status) => status is Included or Optional or Internal;
+
+    /// <summary>Only an included line counts toward the total, the invoice and the deposit.</summary>
+    public static bool InTotal(string? status) => status is null or Included;
+
+    /// <summary>The kitchen makes included and internal lines; an optional one only once the client adds it.</summary>
+    public static bool Made(string? status) => status is null or Included or Internal;
+
+    /// <summary>What a client sees: included and optional lines, without the kitchen's notes. Internal lines are the kitchen's only.</summary>
+    public static List<CateringLine> ForClient(IEnumerable<CateringLine> lines) =>
+        lines.Where(line => line.Status != Internal).Select(line => line with { KitchenNote = null }).ToList();
+}
 
 public sealed record CateringJobSummary(
     Guid Id,

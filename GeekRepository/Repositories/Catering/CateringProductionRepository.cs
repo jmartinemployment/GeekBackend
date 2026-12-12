@@ -335,7 +335,8 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
     }
 
     private async Task<List<CateringFulfillmentLineRow>> LinesAsync(List<Guid> fulfillmentIds, CancellationToken ct) =>
-        await db.FulfillmentLines.AsNoTracking().Where(x => fulfillmentIds.Contains(x.FulfillmentId)).ToListAsync(ct);
+        // The kitchen makes included and internal lines; an optional line only once the client adds it (Sprint 2.4).
+        await db.FulfillmentLines.AsNoTracking().Where(x => fulfillmentIds.Contains(x.FulfillmentId) && x.Status != "optional").ToListAsync(ct);
 
     /// <summary>
     /// The local day <paramref name="day"/> at each location, in its own time zone (1.1). A location with no zone set has no local

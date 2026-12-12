@@ -196,6 +196,12 @@ public sealed class CateringProposalLineRow : ICateringTenantRow
     public int Quantity { get; set; }
     public int UnitPriceCents { get; set; }
     public int SortOrder { get; set; }
+    /// <summary>Sprint 2.4 (0169): see <see cref="GeekApplication.Models.Catering.CateringLine"/>.</summary>
+    public bool FollowsGuests { get; set; }
+    public string Status { get; set; } = "included";
+    public string? Section { get; set; }
+    public string? ClientNote { get; set; }
+    public string? KitchenNote { get; set; }
 }
 
 public sealed class CateringFulfillmentRow : ICateringTenantRow
@@ -244,6 +250,12 @@ public sealed class CateringFulfillmentLineRow : ICateringTenantRow
     public int Quantity { get; set; }
     public int UnitPriceCents { get; set; }
     public int SortOrder { get; set; }
+    /// <summary>Sprint 2.4 (0169): see <see cref="GeekApplication.Models.Catering.CateringLine"/>.</summary>
+    public bool FollowsGuests { get; set; }
+    public string Status { get; set; } = "included";
+    public string? Section { get; set; }
+    public string? ClientNote { get; set; }
+    public string? KitchenNote { get; set; }
 }
 
 public sealed class CateringFulfillmentRevisionRow : ICateringTenantRow

@@ -4,7 +4,7 @@ namespace GeekApplication.Models.Catering;
 /// One priced line on a job or a proposal. Per-person quantity follows the guest count.
 /// A fixed line keeps the quantity and the price that were saved onto it.
 /// </summary>
-public readonly record struct CateringPricedLine(string PricingMode, int? Servings, int Quantity, int UnitPriceCents);
+public readonly record struct CateringPricedLine(string PricingMode, int? Servings, int Quantity, int UnitPriceCents, bool FollowsGuests = true);
 
 public static class CateringQuantities
 {
@@ -18,7 +18,12 @@ public static class CateringQuantities
         if (guestCount < 1) return "Guest count must be at least 1.";
         foreach (var line in lines)
         {
-            if (line.PricingMode == CateringPricingModes.PerPerson)
+            if (line.PricingMode == CateringPricingModes.PerPerson && !line.FollowsGuests)
+            {
+                // Someone typed this quantity (Sprint 2.4): it stays when guests change.
+                next.Add(line);
+            }
+            else if (line.PricingMode == CateringPricingModes.PerPerson)
             {
                 if (line.Servings is null or < 1)
                     return "A per-person line has no servings, so its quantity cannot be computed.";

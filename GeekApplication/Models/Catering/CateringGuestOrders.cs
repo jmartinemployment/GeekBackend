@@ -91,7 +91,8 @@ public static class CateringGuestOrders
             DriverPickupAt: driverPickup,
             DeliverByAt: deliverBy,
             ServeEndAt: serveEnd,
-            Lines: order.Lines,
+            // A guest chooses items and quantities only; price, status and notes are the caterer's (Sprint 2.4).
+            Lines: order.Lines.Select(line => new CateringLineInput(line.CateringItemId, line.Quantity)).ToList(),
             DeliveryZoneId: zone?.Id), null);
     }
 

@@ -28,8 +28,10 @@ public static class CateringBalances
     public static int Subtotal(IEnumerable<CateringLine> lines)
     {
         var total = 0;
+        // Optional and internal lines are on the job and not in its total (Sprint 2.4).
         foreach (var line in lines)
-            total = checked(total + line.Quantity * line.UnitPriceCents);
+            if (CateringLineStatuses.InTotal(line.Status))
+                total = checked(total + line.Quantity * line.UnitPriceCents);
         return total;
     }
 

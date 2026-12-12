@@ -83,7 +83,9 @@ public static class CateringBooksInvoices
                     CateringFailureCodes.InvalidRequest);
         }
 
+        // Only included lines are invoiced (Sprint 2.4); optional and internal lines are not in the total.
         var lines = job.Lines
+            .Where(line => CateringLineStatuses.InTotal(line.Status))
             .Select(line => new AccountGoInvoiceLineDraft(line.Name, line.Quantity, Dollars(line.UnitPriceCents), taxId))
             .ToList();
         if (money.DeliveryFeeCents > 0)

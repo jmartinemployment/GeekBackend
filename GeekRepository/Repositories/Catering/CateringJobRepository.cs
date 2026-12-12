@@ -143,7 +143,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             return CateringJobWrite.Fail(
                 "Delivered is set by recording the delivery, and Completed by the system.", CateringFailureCodes.InvalidRequest);
         var lines = await db.FulfillmentLines.Where(x => x.FulfillmentId == id).OrderBy(x => x.SortOrder).ToListAsync(ct);
-        var priced = lines.Select(x => new CateringPricedLine(x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList();
+        var priced = lines.Select(x => new CateringPricedLine(x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents, x.FollowsGuests)).ToList();
         var quantityError = CateringQuantities.WithGuestCount(priced, command.GuestCount, out var recomputed);
         if (quantityError is not null)
             return CateringJobWrite.Fail(quantityError, CateringFailureCodes.InvalidRequest);
@@ -492,6 +492,11 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Quantity = line.Quantity,
                 UnitPriceCents = line.UnitPriceCents,
                 SortOrder = line.SortOrder,
+                FollowsGuests = line.FollowsGuests,
+                Status = line.Status,
+                Section = line.Section,
+                ClientNote = line.ClientNote,
+                KitchenNote = line.KitchenNote,
             });
         }
         db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
@@ -628,6 +633,11 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Quantity = line.Quantity,
                 UnitPriceCents = line.UnitPriceCents,
                 SortOrder = line.SortOrder,
+                FollowsGuests = line.FollowsGuests,
+                Status = line.Status,
+                Section = line.Section,
+                ClientNote = line.ClientNote,
+                KitchenNote = line.KitchenNote,
             });
         }
         db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
@@ -668,7 +678,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             .ToListAsync(ct);
         // Only a complete version is ever sent (1.5); an incomplete one behind a link is treated as no link at all.
         if (MissingOf(version, lines.Count).Count > 0) return null;
-        var mapped = lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList();
+        // The client's page: no internal lines and no kitchen notes (Sprint 2.4). Money is computed by the caller from these lines,
+        // and an internal line is never in the total anyway.
+        var mapped = CateringLineStatuses.ForClient(lines.Select(ToLine));
         return new CateringPublicProposal(
             version.Id,
             version.VersionNumber,
@@ -762,7 +774,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 current.ServeEndAt,
                 current.Status,
                 current.Version,
-                lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList(),
+                lines.Select(ToLine).ToList(),
                 current.DeliveryZoneId,
                 current.DeliveryFeeCents,
                 current.TaxRatePpm,
@@ -822,11 +834,14 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         {
             var input = inputs[i];
             var item = byId[input.CateringItemId];
-            var quantityError = QuantityFor(item.PricingMode, item.Servings, command.GuestCount, input.Quantity, out var quantity);
+            var quantityError = QuantityFor(item.PricingMode, item.Servings, command.GuestCount, input.Quantity, out var quantity, out var follows);
             if (quantityError is not null) return Built.Fail(quantityError, CateringFailureCodes.InvalidRequest);
             var bound = Bound(item.Name, item.MinQty, item.MaxQty, quantity);
             if (bound is not null) return Built.Fail(bound, CateringFailureCodes.InvalidRequest);
-            lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, item.UnitPriceCents));
+            var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
+            if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
+            lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, input.UnitPriceCents ?? item.UnitPriceCents,
+                follows, status, section, clientNote, kitchenNote));
         }
         return Built.Ok(lines);
     }
@@ -851,40 +866,55 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         {
             if (previousByItem.TryGetValue(input.CateringItemId, out var kept))
             {
-                var quantityError = QuantityFor(kept.PricingMode, kept.Servings, command.GuestCount, input.Quantity ?? kept.Quantity, out var quantity);
+                // A kept line keeps a typed quantity unless the editor sends a new one (Sprint 2.4).
+                var requested = input.Quantity ?? (kept.FollowsGuests ? null : kept.Quantity);
+                var quantityError = QuantityFor(kept.PricingMode, kept.Servings, command.GuestCount, requested, out var quantity, out var follows);
                 if (quantityError is not null) return Built.Fail(quantityError, CateringFailureCodes.InvalidRequest);
                 if (byId.TryGetValue(kept.CateringItemId, out var stillThere))
                 {
                     var bound = Bound(kept.Name, stillThere.MinQty, stillThere.MaxQty, quantity);
                     if (bound is not null) return Built.Fail(bound, CateringFailureCodes.InvalidRequest);
                 }
-                lines.Add(new BuiltLine(kept.CateringItemId, kept.Name, kept.PricingMode, kept.Servings, quantity, kept.UnitPriceCents));
+                var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
+                if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
+                lines.Add(new BuiltLine(kept.CateringItemId, kept.Name, kept.PricingMode, kept.Servings, quantity, input.UnitPriceCents ?? kept.UnitPriceCents,
+                    follows, status, section, clientNote, kitchenNote));
             }
             else
             {
                 var item = byId[input.CateringItemId];
-                var quantityError = QuantityFor(item.PricingMode, item.Servings, command.GuestCount, input.Quantity, out var quantity);
+                var quantityError = QuantityFor(item.PricingMode, item.Servings, command.GuestCount, input.Quantity, out var quantity, out var follows);
                 if (quantityError is not null) return Built.Fail(quantityError, CateringFailureCodes.InvalidRequest);
                 var bound = Bound(item.Name, item.MinQty, item.MaxQty, quantity);
                 if (bound is not null) return Built.Fail(bound, CateringFailureCodes.InvalidRequest);
-                lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, item.UnitPriceCents));
+                var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
+                if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
+                lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, input.UnitPriceCents ?? item.UnitPriceCents,
+                    follows, status, section, clientNote, kitchenNote));
             }
         }
         return Built.Ok(lines);
     }
 
-    private static string? QuantityFor(string pricingMode, int? servings, int guestCount, int? requested, out int quantity)
+    /// <summary>
+    /// A per-person line with no requested quantity follows the guest count: ceil(guests / servings). A requested quantity fixes it (Sprint
+    /// 2.4): it stays when guests change. A fixed item always needs its quantity.
+    /// </summary>
+    private static string? QuantityFor(string pricingMode, int? servings, int guestCount, int? requested, out int quantity, out bool followsGuests)
     {
         quantity = 0;
-        if (pricingMode == CateringPricingModes.PerPerson)
+        followsGuests = false;
+        if (pricingMode == CateringPricingModes.PerPerson && requested is null)
         {
             var error = CateringQuantities.WithGuestCount(
                 [new CateringPricedLine(pricingMode, servings, 0, 0)], guestCount, out var next);
             if (error is not null) return error;
             quantity = next[0].Quantity;
+            followsGuests = true;
             return null;
         }
-        if (requested is null or < 1) return "A fixed item needs a quantity of at least 1.";
+        if (pricingMode is not (CateringPricingModes.PerPerson or CateringPricingModes.Fixed)) return "A line has an unknown pricing mode.";
+        if (requested is null or < 1) return "A typed quantity must be at least 1.";
         quantity = requested.Value;
         return null;
     }
@@ -922,7 +952,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
     private static string? ChangeSummary(CateringFulfillmentRow row, UpdateCateringJobCommand command, bool guestChanged)
     {
         var parts = new List<string>();
-        if (guestChanged) parts.Add($"Guest count {row.GuestCount} to {command.GuestCount}. Per-person quantities recomputed. Fixed quantities and prices unchanged.");
+        if (guestChanged) parts.Add($"Guest count {row.GuestCount} to {command.GuestCount}. Quantities that follow the guest count recomputed. Typed quantities and prices unchanged.");
         if (row.ServiceStyle != command.ServiceStyle) parts.Add($"Service style {row.ServiceStyle} to {command.ServiceStyle}.");
         if (row.Venue != command.Venue.Trim()) parts.Add("Venue changed.");
         if (BlankToNull(row.DietaryNotes) != BlankToNull(command.DietaryNotes)) parts.Add("Dietary notes changed.");
@@ -971,6 +1001,11 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Quantity = line.Quantity,
                 UnitPriceCents = line.UnitPriceCents,
                 SortOrder = i,
+                FollowsGuests = line.FollowsGuests,
+                Status = line.Status,
+                Section = line.Section,
+                ClientNote = line.ClientNote,
+                KitchenNote = line.KitchenNote,
             });
         }
     }
@@ -991,6 +1026,11 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Quantity = line.Quantity,
                 UnitPriceCents = line.UnitPriceCents,
                 SortOrder = i,
+                FollowsGuests = line.FollowsGuests,
+                Status = line.Status,
+                Section = line.Section,
+                ClientNote = line.ClientNote,
+                KitchenNote = line.KitchenNote,
             });
         }
     }
@@ -1015,8 +1055,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
     private static string? NameOf(Dictionary<string, string> names, string? id) =>
         id is { } key && names.TryGetValue(key, out var name) ? name : null;
 
-    private static CateringLine ToLine(CateringFulfillmentLineRow row) =>
-        new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents);
+    internal static CateringLine ToLine(CateringFulfillmentLineRow row) =>
+        new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents,
+            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote);
 
     private static DateTime Utc(DateTime value) =>
         value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
@@ -1027,7 +1068,26 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 
-    private sealed record BuiltLine(Guid ItemId, string Name, string PricingMode, int? Servings, int Quantity, int UnitPriceCents);
+    private sealed record BuiltLine(Guid ItemId, string Name, string PricingMode, int? Servings, int Quantity, int UnitPriceCents,
+        bool FollowsGuests, string Status, string? Section, string? ClientNote, string? KitchenNote);
+
+    /// <summary>A line's status, section and notes as the editor sent them, checked (Sprint 2.4).</summary>
+    private static string? LineExtras(CateringLineInput input, out string status, out string? section, out string? clientNote, out string? kitchenNote)
+    {
+        status = BlankToNull(input.Status) ?? CateringLineStatuses.Included;
+        section = BlankToNull(input.Section);
+        clientNote = BlankToNull(input.ClientNote);
+        kitchenNote = BlankToNull(input.KitchenNote);
+        if (!CateringLineStatuses.IsKnown(status)) return "A line is included, optional or internal.";
+        if (section is { Length: > 80 }) return "A section name is at most 80 characters.";
+        if (clientNote is { Length: > 500 } || kitchenNote is { Length: > 500 }) return "A line note is at most 500 characters.";
+        if (input.UnitPriceCents is < 0) return "A price cannot be negative.";
+        return null;
+    }
+
+    internal static CateringLine ToLine(CateringProposalLineRow row) =>
+        new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents,
+            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote);
 
     private sealed record Built(List<BuiltLine>? Lines, string? Error, string? Code)
     {

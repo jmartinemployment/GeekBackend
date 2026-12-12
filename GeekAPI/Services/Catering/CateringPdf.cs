@@ -58,8 +58,16 @@ public static class CateringPdf
                     if (document.ProposalMoney is { } money)
                     {
                         // 1.6: what the client accepts, from the snapshot frozen at Send.
-                        foreach (var line in document.Lines)
-                            column.Item().Text($"{line.Name} · {line.Quantity} × {Money(line.UnitPriceCents)} · {Money(line.Quantity * line.UnitPriceCents)}");
+                        foreach (var section in document.Lines.GroupBy(line => line.Section))
+                        {
+                            if (section.Key is { Length: > 0 } heading) column.Item().PaddingTop(6).Text(heading).SemiBold();
+                            foreach (var line in section)
+                            {
+                                var optional = line.Status == CateringLineStatuses.Optional ? "Optional · " : "";
+                                column.Item().Text($"{optional}{line.Name} · {line.Quantity} × {Money(line.UnitPriceCents)} · {Money(line.Quantity * line.UnitPriceCents)}");
+                                if (!string.IsNullOrWhiteSpace(line.ClientNote)) column.Item().Text(line.ClientNote).Italic();
+                            }
+                        }
                         column.Item().Text($"Food {Money(money.SubtotalCents)}");
                         column.Item().Text($"Delivery {Money(money.DeliveryFeeCents)}");
                         column.Item().Text(money.TaxRatePpm is int ppm ? $"Tax {CateringBalances.FormatTaxPercent(ppm)} {Money(money.TaxCents)}" : "No tax");
