@@ -345,7 +345,6 @@ public sealed class VideoVisualGenerator(
                 "ProjectUpdated",
                 projectId: projectId,
                 status: updated.Value!.Status,
-                outputMediaId: mediaId,
                 ct: ct).ConfigureAwait(false);
         }
 

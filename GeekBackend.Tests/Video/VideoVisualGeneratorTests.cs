@@ -689,7 +689,7 @@ public sealed class VideoVisualGeneratorTests : IDisposable
             && s.Method == "ProjectUpdated"
             && s.Args[0] is VideoLiveEvent e
             && e.ProjectId == project.Id
-            && e.OutputMediaId == dto.ThumbnailMediaId);
+            && e.OutputMediaId == null);
     }
 
     [Fact]
