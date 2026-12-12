@@ -19,6 +19,9 @@ public interface ICateringJobStore
     /// <summary>A guest checkout. Same fulfillment as a phone order, with channel storefront, and no account required.</summary>
     Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default);
 
+    /// <summary>A job's revisions, newest first, with author and field changes (Sprint 3.1).</summary>
+    Task<Result<IReadOnlyList<CateringRevisionEntry>>> HistoryAsync(Guid id, CancellationToken ct = default);
+
     /// <summary>Guests and jobs due on a location's local day, against its caps (Sprint 2.6).</summary>
     Task<Result<CateringCapacity>> CapacityAsync(Guid locationId, DateOnly day, CancellationToken ct = default);
 

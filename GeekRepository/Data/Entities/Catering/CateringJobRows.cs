@@ -280,8 +280,11 @@ public sealed class CateringFulfillmentRevisionRow : ICateringTenantRow
     public int Revision { get; set; }
     public string Summary { get; set; } = "";
     public DateTime CreatedAt { get; set; }
-    /// <summary>Why a staff order continued past its warnings (0171, Sprint 2.6).</summary>
-    public string? OverrideReason { get; set; }
+    /// <summary>Who saved the revision (0172, Sprint 3.1); stamped from the request by CateringDbContext. Null for a guest or the system.</summary>
+    public string? AuthorId { get; set; }
+    public string? AuthorName { get; set; }
+    /// <summary>jsonb list of CateringFieldChange: each field changed, old and new (0172).</summary>
+    public string Changes { get; set; } = "[]";
 }
 
 /// <summary>What catering alone keeps about a Geek-Accounting customer (0164). Name, terms and contacts are Geek-Accounting's.</summary>

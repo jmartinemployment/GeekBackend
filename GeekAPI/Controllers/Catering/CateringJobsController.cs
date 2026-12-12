@@ -20,6 +20,11 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
     public async Task<IActionResult> ListJobs([FromQuery] string? status, [FromQuery] string? channel, [FromQuery] string? q, CancellationToken ct) =>
         q is { Length: > 100 } ? BadRequest("A search is at most 100 characters.") : ToAction(await store.ListJobsAsync(status, channel, q, ct));
 
+    /// <summary>History (Sprint 3.1): the job's revisions, newest first, with who saved each and what changed.</summary>
+    [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
+    [HttpGet("jobs/{id:guid}/history")]
+    public async Task<IActionResult> History(Guid id, CancellationToken ct) => ToAction(await store.HistoryAsync(id, ct));
+
     /// <summary>The capacity meter (Sprint 2.6): guests and jobs due on a location's local day, against its caps.</summary>
     [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
     [HttpGet("capacity")]

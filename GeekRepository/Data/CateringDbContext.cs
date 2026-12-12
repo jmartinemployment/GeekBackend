@@ -170,6 +170,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         // Dietary needs (0170, Sprint 2.5).
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
         modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
+        // Revision field changes (0172, Sprint 3.1).
+        modelBuilder.Entity<CateringFulfillmentRevisionRow>().Property(x => x.Changes).HasColumnType("jsonb");
         modelBuilder.Entity<CateringProposalLineRow>(e =>
         {
             e.ToTable("proposal_lines", Schema);
@@ -306,6 +308,12 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             if (entry.Entity.BusinessId != Guid.Empty && entry.Entity.BusinessId != business)
                 throw new InvalidOperationException("A catering row belongs to a different business than the active one.");
             entry.Entity.BusinessId = business;
+        }
+        // Sprint 3.1: a new revision records who saved it, from the request, unless the caller set it.
+        foreach (var entry in ChangeTracker.Entries<CateringFulfillmentRevisionRow>().Where(e => e.State == EntityState.Added))
+        {
+            entry.Entity.AuthorId ??= tenant.AuthorId;
+            entry.Entity.AuthorName ??= tenant.AuthorId is null ? null : tenant.AuthorName;
         }
     }
 

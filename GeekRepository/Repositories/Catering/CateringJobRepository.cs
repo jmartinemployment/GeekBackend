@@ -155,17 +155,21 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             return Result<CateringJob>.Failure(zone.Error, CateringFailureCodes.InvalidRequest);
 
         // Sprint 2.6: a staff order's warnings never block it, but continuing past them takes a reason, kept with revision 1.
-        string? overrideReason = null;
+        var changes = new List<CateringFieldChange>();
         if (staff)
         {
             var warnings = await WarningsAsync(command, built.Lines!, zone.Id, zone.Minimum, subtotal, ct);
-            overrideReason = BlankToNull(command.OverrideReason);
+            var overrideReason = BlankToNull(command.OverrideReason);
             if (overrideReason is { Length: > CateringOrderWarnings.ReasonMax })
                 return Result<CateringJob>.Failure("A reason is at most 500 characters.", CateringFailureCodes.InvalidRequest);
             if (warnings.Count > 0 && overrideReason is null)
                 return Result<CateringJob>.Failure(CateringOrderWarnings.NeedsReason(warnings), CateringFailureCodes.InvalidRequest);
-            if (warnings.Count == 0) overrideReason = null;
-            else summary = $"{summary} Continued anyway: {string.Join(" ", warnings.Select(w => w.Message))}";
+            if (warnings.Count > 0)
+            {
+                var warned = string.Join(" ", warnings.Select(w => w.Message));
+                changes.Add(new CateringFieldChange(CateringFieldChanges.Override, "Continued anyway", warned, overrideReason));
+                summary = $"{summary} Continued anyway: {warned}";
+            }
         }
         var fulfillment = new CateringFulfillmentRow
         {
@@ -203,7 +207,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             Revision = 1,
             Summary = summary,
             CreatedAt = now,
-            OverrideReason = overrideReason,
+            Changes = CateringFieldChanges.ToJson(changes),
         });
         await db.SaveChangesAsync(ct);
         return Result<CateringJob>.Success((await LoadJobAsync(fulfillment.Id, ct))!);
@@ -229,7 +233,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             return CateringJobWrite.Fail(quantityError, CateringFailureCodes.InvalidRequest);
 
         var guestChanged = row.GuestCount != command.GuestCount;
-        var summary = ChangeSummary(row, command, guestChanged, command.EventNotes is null ? null : updateNotes);
+        var changes = ChangesOf(row, command, command.EventNotes is null ? null : updateNotes);
+        var summary = changes.Count == 0 ? null : string.Join(" ", changes.Select(CateringFieldChanges.Text))
+            + (guestChanged ? " Quantities that follow the guest count recomputed; typed quantities and prices unchanged." : "");
         db.Entry(row).Property(x => x.Version).OriginalValue = version;
         if (summary is null)
             return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
@@ -271,6 +277,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             Revision = row.Revision,
             Summary = summary,
             CreatedAt = DateTime.UtcNow,
+            Changes = CateringFieldChanges.ToJson(changes),
         });
 
         try
@@ -1108,29 +1115,53 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         return null;
     }
 
-    private static string? ChangeSummary(CateringFulfillmentRow row, UpdateCateringJobCommand command, bool guestChanged, CateringEventNotes? cleanNotes)
+    /// <summary>Each field a job update changes, old and new (Sprint 3.1). Clocks are UTC ISO-8601; the reader shows local time.</summary>
+    private static List<CateringFieldChange> ChangesOf(CateringFulfillmentRow row, UpdateCateringJobCommand command, CateringEventNotes? cleanNotes)
     {
-        var parts = new List<string>();
-        if (guestChanged) parts.Add($"Guest count {row.GuestCount} to {command.GuestCount}. Quantities that follow the guest count recomputed. Typed quantities and prices unchanged.");
-        if (row.ServiceStyle != command.ServiceStyle) parts.Add($"Service style {row.ServiceStyle} to {command.ServiceStyle}.");
-        if (row.Venue != command.Venue.Trim()) parts.Add("Venue changed.");
-        if (BlankToNull(row.DietaryNotes) != BlankToNull(command.DietaryNotes)) parts.Add("Kitchen note changed.");
+        var changes = new List<CateringFieldChange>();
+        void Add(string field, string label, string? from, string? to)
+        {
+            if (from != to) changes.Add(new CateringFieldChange(field, label, from, to));
+        }
+        static string Clock(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+
+        Add("guestCount", "Guest count", row.GuestCount.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            command.GuestCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Add("serviceStyle", "Service style", row.ServiceStyle, command.ServiceStyle);
+        Add("venue", "Venue", row.Venue, command.Venue.Trim());
+        Add("kitchenReadyAt", "Kitchen ready", Clock(row.KitchenReadyAt), Clock(Utc(command.KitchenReadyAt)));
+        Add("driverPickupAt", "Driver pickup", Clock(row.DriverPickupAt), Clock(Utc(command.DriverPickupAt)));
+        Add("deliverByAt", "Deliver by", Clock(row.DeliverByAt), Clock(Utc(command.DeliverByAt)));
+        Add("serveEndAt", "Serve end", Clock(row.ServeEndAt), Clock(Utc(command.ServeEndAt)));
+        Add("status", "Status", row.Status, command.Status);
+        Add("kitchenNote", "Kitchen note", BlankToNull(row.DietaryNotes), BlankToNull(command.DietaryNotes));
         if (cleanNotes is { } notes)
         {
-            if (row.ClientNote != notes.Client) parts.Add("Client note changed.");
-            if (row.DriverNote != notes.Driver) parts.Add("Driver and setup note changed.");
-            if (row.InternalNote != notes.Internal) parts.Add("Internal note changed.");
-            if (row.DietaryNeeds != CateringEventNotes.NeedsJson(notes.DietaryNeeds)) parts.Add("Dietary needs changed.");
+            Add("clientNote", "Client note", row.ClientNote, notes.Client);
+            Add("driverNote", "Driver and setup note", row.DriverNote, notes.Driver);
+            Add("internalNote", "Internal note", row.InternalNote, notes.Internal);
+            var before = string.Join("; ", CateringEventNotes.Describe(CateringEventNotes.NeedsOf(row.DietaryNeeds)));
+            var after = string.Join("; ", CateringEventNotes.Describe(notes.DietaryNeeds));
+            Add("dietaryNeeds", "Dietary needs", before.Length == 0 ? null : before, after.Length == 0 ? null : after);
         }
-        if (row.KitchenReadyAt != Utc(command.KitchenReadyAt)
-            || row.DriverPickupAt != Utc(command.DriverPickupAt)
-            || row.DeliverByAt != Utc(command.DeliverByAt)
-            || row.ServeEndAt != Utc(command.ServeEndAt))
-            parts.Add("A clock changed.");
-        if (row.Status != command.Status) parts.Add($"Status {row.Status} to {command.Status}.");
         if (command.ServiceStyle == CateringServiceStyles.Pickup && row.DeliveryZoneId is not null)
-            parts.Add("Delivery zone removed because the job is a pickup.");
-        return parts.Count == 0 ? null : string.Join(" ", parts);
+            Add("deliveryZone", "Delivery zone", "set", null);
+        return changes;
+    }
+
+    /// <summary>A job's revisions, newest first (Sprint 3.1).</summary>
+    public async Task<Result<IReadOnlyList<CateringRevisionEntry>>> HistoryAsync(Guid id, CancellationToken ct = default)
+    {
+        if (!await db.Fulfillments.AsNoTracking().AnyAsync(x => x.Id == id, ct))
+            return Result<IReadOnlyList<CateringRevisionEntry>>.Failure("That job does not exist.", CateringFailureCodes.NotFound);
+        var rows = await db.FulfillmentRevisions.AsNoTracking()
+            .Where(x => x.FulfillmentId == id)
+            .OrderByDescending(x => x.Revision).ThenByDescending(x => x.CreatedAt)
+            .ToListAsync(ct);
+        IReadOnlyList<CateringRevisionEntry> entries = rows
+            .Select(x => new CateringRevisionEntry(x.Revision, x.Summary, x.CreatedAt, x.AuthorId, x.AuthorName, CateringFieldChanges.Of(x.Changes)))
+            .ToList();
+        return Result<IReadOnlyList<CateringRevisionEntry>>.Success(entries);
     }
 
     private static CateringProposalVersionRow NewProposal(Guid bookingId, int number, CateringEventCommand command, CateringEventNotes notes, string status, DateTime now) => new()

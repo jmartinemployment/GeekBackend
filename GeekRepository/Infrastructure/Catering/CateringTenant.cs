@@ -14,11 +14,20 @@ public interface ICateringTenantRow
 public interface ICateringTenant
 {
     Guid? BusinessId { get; }
+
+    /// <summary>The signed-in person GeekAPI acts for (Sprint 3.1): GeekOAuth subject and display name. Null for a guest or the system.</summary>
+    string? AuthorId { get; }
+
+    string? AuthorName { get; }
 }
 
 public sealed class CateringTenant : ICateringTenant
 {
     public Guid? BusinessId { get; set; }
+
+    public string? AuthorId { get; set; }
+
+    public string? AuthorName { get; set; }
 
     public static CateringTenant For(Guid businessId) => new() { BusinessId = businessId };
 }
@@ -34,6 +43,9 @@ public sealed class CateringTenant : ICateringTenant
 public sealed class CateringTenantMiddleware(RequestDelegate next)
 {
     public const string Header = "X-Catering-Business";
+    public const string AuthorIdHeader = "X-Catering-Author-Id";
+    /// <summary>URL-encoded, so a name outside ASCII survives a header.</summary>
+    public const string AuthorNameHeader = "X-Catering-Author-Name";
 
     public async Task InvokeAsync(HttpContext context, CateringTenant tenant, CateringDbContext db)
     {
@@ -46,6 +58,12 @@ public sealed class CateringTenantMiddleware(RequestDelegate next)
         var hasBusiness = context.Request.Headers.TryGetValue(Header, out var value)
             && Guid.TryParse(value.ToString(), out var id) && id != Guid.Empty;
         if (hasBusiness) tenant.BusinessId = Guid.Parse(value.ToString());
+        if (context.Request.Headers.TryGetValue(AuthorIdHeader, out var author) && author.ToString() is { Length: > 0 and <= 200 } authorId)
+        {
+            tenant.AuthorId = authorId;
+            var name = context.Request.Headers.TryGetValue(AuthorNameHeader, out var raw) ? Uri.UnescapeDataString(raw.ToString()).Trim() : "";
+            tenant.AuthorName = name.Length == 0 ? null : name.Length > 160 ? name[..160] : name;
+        }
 
         var provisioning = context.Request.Path.StartsWithSegments("/repo/catering/businesses", StringComparison.OrdinalIgnoreCase);
         if (!hasBusiness && !provisioning)

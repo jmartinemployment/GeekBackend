@@ -80,6 +80,9 @@ public sealed class CateringScopeHandler(IHttpContextAccessor http, CateringBusi
 /// </summary>
 public sealed class CateringBusinessHeaderHandler(IHttpContextAccessor http) : DelegatingHandler
 {
+    public const string AuthorIdHeader = "X-Catering-Author-Id";
+    public const string AuthorNameHeader = "X-Catering-Author-Name";
+
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         var business = http.HttpContext?.RequestServices.GetService<CateringBusinessContext>()?.BusinessId;
@@ -87,6 +90,18 @@ public sealed class CateringBusinessHeaderHandler(IHttpContextAccessor http) : D
         {
             request.Headers.Remove(CateringAuthConstants.BusinessHeader);
             request.Headers.TryAddWithoutValidation(CateringAuthConstants.BusinessHeader, id.ToString());
+
+            // Sprint 3.1: who is acting, so GeekRepository can record the author of a revision. A guest request has no subject.
+            request.Headers.Remove(AuthorIdHeader);
+            request.Headers.Remove(AuthorNameHeader);
+            var user = http.HttpContext?.User;
+            if (user?.Identity?.IsAuthenticated == true && user.FindFirst("sub")?.Value is { Length: > 0 and <= 200 } subject)
+            {
+                request.Headers.TryAddWithoutValidation(AuthorIdHeader, subject);
+                var name = user.FindFirst("name")?.Value ?? user.FindFirst("preferred_username")?.Value ?? user.FindFirst("email")?.Value;
+                if (!string.IsNullOrWhiteSpace(name))
+                    request.Headers.TryAddWithoutValidation(AuthorNameHeader, Uri.EscapeDataString(name.Trim().Length > 160 ? name.Trim()[..160] : name.Trim()));
+            }
         }
         return base.SendAsync(request, ct);
     }
