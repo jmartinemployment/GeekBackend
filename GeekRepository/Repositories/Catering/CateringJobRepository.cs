@@ -234,8 +234,29 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
         var guestChanged = row.GuestCount != command.GuestCount;
         var changes = ChangesOf(row, command, command.EventNotes is null ? null : updateNotes);
+
+        // Sprint 3.3: the Menu tab sends the lines. They are built like a quote revision's: a kept line keeps its name and price.
+        List<BuiltLine>? rebuilt = null;
+        if (command.Lines is { } inputs)
+        {
+            var asEvent = new CateringEventCommand(row.LocationId, null, null, null, null, null, null, command.ServiceStyle, command.GuestCount,
+                command.Venue, null, command.KitchenReadyAt, command.DriverPickupAt, command.DeliverByAt, command.ServeEndAt, inputs, null);
+            var previous = lines.Select(x => new CateringProposalLineRow
+            {
+                Id = x.Id, CateringItemId = x.CateringItemId, Name = x.Name, PricingMode = x.PricingMode, Servings = x.Servings,
+                Quantity = x.Quantity, UnitPriceCents = x.UnitPriceCents, SortOrder = x.SortOrder, FollowsGuests = x.FollowsGuests,
+                Status = x.Status, Section = x.Section, ClientNote = x.ClientNote, KitchenNote = x.KitchenNote,
+            }).ToList();
+            var built = await BuildRevisedLinesAsync(asEvent, previous, ct);
+            if (built.Error is not null)
+                return CateringJobWrite.Fail(built.Error, built.Code ?? CateringFailureCodes.InvalidRequest);
+            rebuilt = built.Lines!;
+            changes.AddRange(LineChanges(lines, rebuilt));
+        }
+
+        var bumps = changes.Any(CateringFieldChanges.Bumps);
         var summary = changes.Count == 0 ? null : string.Join(" ", changes.Select(CateringFieldChanges.Text))
-            + (guestChanged ? " Quantities that follow the guest count recomputed; typed quantities and prices unchanged." : "");
+            + (guestChanged && rebuilt is null ? " Quantities that follow the guest count recomputed; typed quantities and prices unchanged." : "");
         db.Entry(row).Property(x => x.Version).OriginalValue = version;
         if (summary is null)
             return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
@@ -261,8 +282,14 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         row.DeliverByAt = Utc(command.DeliverByAt);
         row.ServeEndAt = Utc(command.ServeEndAt);
         row.Status = command.Status;
-        row.Revision += 1;
-        if (guestChanged)
+        // The revision rule: an internal-note-only save keeps the revision and writes no revision row (Sprint 3.3).
+        if (bumps) row.Revision += 1;
+        if (rebuilt is not null)
+        {
+            db.FulfillmentLines.RemoveRange(lines);
+            AddFulfillmentLines(id, rebuilt);
+        }
+        else if (guestChanged)
         {
             for (var i = 0; i < lines.Count; i++)
             {
@@ -270,15 +297,18 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 lines[i].UnitPriceCents = recomputed[i].UnitPriceCents;
             }
         }
-        db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
+        if (bumps)
         {
-            Id = Guid.NewGuid(),
-            FulfillmentId = id,
-            Revision = row.Revision,
-            Summary = summary,
-            CreatedAt = DateTime.UtcNow,
-            Changes = CateringFieldChanges.ToJson(changes),
-        });
+            db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
+            {
+                Id = Guid.NewGuid(),
+                FulfillmentId = id,
+                Revision = row.Revision,
+                Summary = summary,
+                CreatedAt = DateTime.UtcNow,
+                Changes = CateringFieldChanges.ToJson(changes),
+            });
+        }
 
         try
         {
@@ -1198,6 +1228,34 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         if (command.ServiceStyle == CateringServiceStyles.Pickup && row.DeliveryZoneId is not null)
             Add("deliveryZone", "Delivery zone", "set", null);
         return changes;
+    }
+
+    /// <summary>Each line added, removed, or changed in quantity, price or status; and lines whose notes or section changed (Sprint 3.3).</summary>
+    private static IEnumerable<CateringFieldChange> LineChanges(List<CateringFulfillmentLineRow> before, List<BuiltLine> after)
+    {
+        static string Money(int cents) => $"${cents / 100m:0.00}";
+        static string Value(int quantity, int price, string status) =>
+            $"{quantity} × {Money(price)}{(status == CateringLineStatuses.Included ? "" : $" · {status}")}";
+        var old = before.ToDictionary(x => x.CateringItemId);
+        var now = after.ToDictionary(x => x.ItemId);
+        foreach (var line in after)
+        {
+            var field = $"{CateringFieldChanges.LinePrefix}{line.ItemId}";
+            var to = Value(line.Quantity, line.UnitPriceCents, line.Status);
+            if (!old.TryGetValue(line.ItemId, out var was))
+            {
+                yield return new CateringFieldChange(field, line.Name, null, to);
+                continue;
+            }
+            var from = Value(was.Quantity, was.UnitPriceCents, was.Status);
+            if (from != to) yield return new CateringFieldChange(field, line.Name, from, to);
+            if (was.Section != line.Section || was.ClientNote != line.ClientNote || was.KitchenNote != line.KitchenNote)
+                yield return new CateringFieldChange($"{CateringFieldChanges.LineNotesPrefix}{line.ItemId}", line.Name,
+                    $"{was.Section}|{was.ClientNote}|{was.KitchenNote}", $"{line.Section}|{line.ClientNote}|{line.KitchenNote}");
+        }
+        foreach (var gone in before.Where(x => !now.ContainsKey(x.CateringItemId)))
+            yield return new CateringFieldChange($"{CateringFieldChanges.LinePrefix}{gone.CateringItemId}", gone.Name,
+                Value(gone.Quantity, gone.UnitPriceCents, gone.Status), null);
     }
 
     /// <summary>A job's revisions, newest first (Sprint 3.1).</summary>

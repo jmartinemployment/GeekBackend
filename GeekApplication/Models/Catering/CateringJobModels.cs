@@ -199,7 +199,9 @@ public sealed record UpdateCateringJobCommand(
     DateTime DeliverByAt,
     DateTime ServeEndAt,
     string Status,
-    CateringEventNotes? EventNotes = null);
+    CateringEventNotes? EventNotes = null,
+    /// <summary>Sprint 3.3: the job's lines from the Menu tab. Null keeps them; a kept line keeps its name and price unless repriced.</summary>
+    IReadOnlyList<CateringLineInput>? Lines = null);
 
 public sealed record CateringJobWrite(CateringJob? Job, string? Error, string? ErrorCode)
 {

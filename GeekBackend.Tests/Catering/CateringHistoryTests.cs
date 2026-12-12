@@ -97,3 +97,58 @@ public class CateringCancelTests
         Assert.Equal("Dana Ruiz", latest.AuthorName);
     }
 }
+
+public class CateringRevisionRuleTests
+{
+    private static (CateringJobRepository Store, CateringDbContext Db, CateringFulfillmentRow Job, CateringItemRow Item, CateringItemRow Extra, DateTime At) Seeded()
+    {
+        var tenant = new CateringTenant { BusinessId = Guid.NewGuid(), AuthorId = "user-dana", AuthorName = "Dana Ruiz" };
+        var db = new CateringDbContext(new DbContextOptionsBuilder<CateringDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options, tenant);
+        var at = new DateTime(2026, 12, 18, 16, 30, 0, DateTimeKind.Utc);
+        var location = Guid.NewGuid();
+        var item = new CateringItemRow { Id = Guid.NewGuid(), LocationId = location, Name = "Tray", PricingMode = "per_person", Servings = 10, UnitPriceCents = 8500 };
+        var extra = new CateringItemRow { Id = Guid.NewGuid(), LocationId = location, Name = "Alfajores", PricingMode = "fixed", UnitPriceCents = 1800 };
+        db.Items.AddRange(item, extra);
+        var job = new CateringFulfillmentRow
+        {
+            Id = Guid.NewGuid(), LocationId = location, Channel = CateringChannels.Phone, ServiceStyle = CateringServiceStyles.DropOff,
+            GuestCount = 40, Venue = "Hall", Status = CateringJobStatuses.Confirmed, Revision = 4,
+            KitchenReadyAt = at, DriverPickupAt = at, DeliverByAt = at, ServeEndAt = at,
+        };
+        db.Fulfillments.Add(job);
+        db.FulfillmentLines.Add(new CateringFulfillmentLineRow
+        {
+            Id = Guid.NewGuid(), FulfillmentId = job.Id, CateringItemId = item.Id, Name = "Tray", PricingMode = "per_person", Servings = 10,
+            Quantity = 4, UnitPriceCents = 8000, FollowsGuests = true,
+        });
+        db.SaveChanges();
+        return (new CateringJobRepository(db), db, job, item, extra, at);
+    }
+
+    [Fact]
+    public async Task An_internal_note_alone_keeps_the_revision()
+    {
+        var (store, _, job, _, _, at) = Seeded();
+        var saved = await store.UpdateJobAsync(job.Id, job.Version, new UpdateCateringJobCommand(
+            40, CateringServiceStyles.DropOff, "Hall", null, at, at, at, at, CateringJobStatuses.Confirmed,
+            new CateringEventNotes(null, null, "Owner's cousin.", [])));
+        Assert.True(saved.IsSuccess, saved.Error);
+        Assert.Equal(4, saved.Job!.Revision);
+        Assert.Equal("Owner's cousin.", saved.Job.EventNotes!.Internal);
+        Assert.Empty((await store.HistoryAsync(job.Id)).Value!);
+    }
+
+    [Fact]
+    public async Task The_menu_tab_adds_a_line_and_keeps_the_saved_price()
+    {
+        var (store, _, job, item, extra, at) = Seeded();
+        var saved = await store.UpdateJobAsync(job.Id, job.Version, new UpdateCateringJobCommand(
+            40, CateringServiceStyles.DropOff, "Hall", null, at, at, at, at, CateringJobStatuses.Confirmed, null,
+            [new CateringLineInput(item.Id, null), new CateringLineInput(extra.Id, 3)]));
+        Assert.True(saved.IsSuccess, saved.Error);
+        Assert.Equal(5, saved.Job!.Revision);
+        Assert.Equal(8000, saved.Job.Lines.Single(l => l.CateringItemId == item.Id).UnitPriceCents);
+        var change = Assert.Single((await store.HistoryAsync(job.Id)).Value![0].Changes);
+        Assert.Equal("Alfajores added (3 × $18.00).", CateringFieldChanges.Text(change));
+    }
+}

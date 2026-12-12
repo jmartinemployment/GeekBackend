@@ -22,6 +22,16 @@ public static class CateringFieldChanges
 {
     public const string Override = "override";
 
+    /// <summary>A line's change is keyed "line:{itemId}"; its notes or section, "lineNotes:{itemId}" (Sprint 3.3).</summary>
+    public const string LinePrefix = "line:";
+    public const string LineNotesPrefix = "lineNotes:";
+
+    /// <summary>
+    /// The revision rule (plans/application.md, "What bumps a revision"): everything a job update records bumps the revision except
+    /// the internal note, which no one outside the staff sees.
+    /// </summary>
+    public static bool Bumps(CateringFieldChange change) => change.Field != "internalNote";
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public static string ToJson(IReadOnlyList<CateringFieldChange>? changes) => JsonSerializer.Serialize(changes ?? [], Json);
@@ -46,6 +56,13 @@ public static class CateringFieldChanges
     public static string Text(CateringFieldChange change)
     {
         if (change.Field == Override) return $"{change.Label}: {change.To}";
+        if (change.Field.StartsWith(LineNotesPrefix, StringComparison.Ordinal)) return $"{change.Label} notes changed.";
+        if (change.Field.StartsWith(LinePrefix, StringComparison.Ordinal))
+        {
+            if (change.From is null) return $"{change.Label} added ({change.To}).";
+            if (change.To is null) return $"{change.Label} removed.";
+            return $"{change.Label} {change.From} → {change.To}.";
+        }
         if (change.Field.EndsWith("At", StringComparison.Ordinal) || change.Field.EndsWith("Note", StringComparison.Ordinal) || change.Field == "dietaryNeeds")
             return $"{change.Label} changed.";
         if (change.To is null) return $"{change.Label} cleared.";
