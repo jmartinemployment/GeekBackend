@@ -327,4 +327,46 @@ public sealed class VideoSchemaParityTests
         Assert.Contains("PostgresErrorCodes.InvalidParameterValue", jobsControllerSource, StringComparison.Ordinal);
         Assert.Contains("VideoRepoSupport.Invalid(", jobsControllerSource, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Preserve_custom_thumbnail_migration_0177_preserves_project_thumbnail_and_all_complete_guards()
+    {
+        var sql0177 = Script("GeekRepository/Migrations/Sql/0177_geek_video_preserve_custom_thumbnail.sql");
+        var normalized = Regex.Replace(sql0177, @"\s+", " ");
+        normalized = Regex.Replace(normalized, @"\(\s+", "(");
+        normalized = Regex.Replace(normalized, @"\s+\)", ")");
+
+        var fnStart = normalized.IndexOf(
+            "CREATE OR REPLACE FUNCTION geek_video.complete_render_job(p_job_id uuid, p_worker_id text, p_output_media_id uuid, p_thumbnail_media_id uuid, p_duration_ms integer, p_local_project_path text)",
+            StringComparison.Ordinal);
+        Assert.True(fnStart >= 0, "Missing complete_render_job in 0177");
+        var fnEnd = normalized.IndexOf("$$;", fnStart, StringComparison.Ordinal);
+        Assert.True(fnEnd > fnStart, "Missing closing delimiter in 0177");
+        var body = normalized[fnStart..(fnEnd + 3)];
+
+        Assert.Contains("SECURITY DEFINER", body, StringComparison.Ordinal);
+        Assert.Contains("SET search_path = pg_catalog, geek_video", body, StringComparison.Ordinal);
+        Assert.Contains("v_job.job_type IN ('long_form', 'short_repurpose', 're_export')", body, StringComparison.Ordinal);
+        Assert.Contains("p_output_media_id IS NULL", body, StringComparison.Ordinal);
+        Assert.Contains("ERRCODE = '22023'", body, StringComparison.Ordinal);
+        Assert.Contains("REVOKE ALL ON FUNCTION geek_video.complete_render_job(uuid, text, uuid, uuid, integer, text) FROM PUBLIC", normalized, StringComparison.Ordinal);
+        Assert.Contains("GRANT EXECUTE ON FUNCTION geek_video.complete_render_job(uuid, text, uuid, uuid, integer, text) TO geek_video_app", normalized, StringComparison.Ordinal);
+
+        // video_projects must preserve existing custom thumbnail_media_id when non-null.
+        var projectUpdateMatch = Regex.Match(
+            body,
+            @"UPDATE geek_video\.video_projects SET .*? WHERE id = v_job\.video_project_id;",
+            RegexOptions.Singleline);
+        Assert.True(projectUpdateMatch.Success, "Missing UPDATE geek_video.video_projects statement in 0177");
+        Assert.Contains("thumbnail_media_id = coalesce(thumbnail_media_id, p_thumbnail_media_id)", projectUpdateMatch.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("thumbnail_media_id = coalesce(p_thumbnail_media_id, thumbnail_media_id)", projectUpdateMatch.Value, StringComparison.Ordinal);
+
+        // render_jobs still records the worker's preview_frame thumbnail.
+        var jobUpdateMatch = Regex.Match(
+            body,
+            @"UPDATE geek_video\.render_jobs SET .*? WHERE id = p_job_id",
+            RegexOptions.Singleline);
+        Assert.True(jobUpdateMatch.Success, "Missing UPDATE geek_video.render_jobs statement in 0177");
+        Assert.Contains("thumbnail_media_id = coalesce(p_thumbnail_media_id, thumbnail_media_id)", jobUpdateMatch.Value, StringComparison.Ordinal);
+    }
 }

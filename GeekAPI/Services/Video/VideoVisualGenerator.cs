@@ -98,11 +98,14 @@ public sealed class VideoVisualGenerator(
             return Result<GeneratedSceneVisualDto>.Failure(brandResult.Error!, brandResult.ErrorCode!);
         var brand = brandResult.Value;
 
+        var overlayTitle = NormalizeOptional(command?.OverlayTitle) ?? NormalizeOptional(scene.TitleOverlay);
+        var overlaySubtitle = NormalizeOptional(command?.OverlaySubtitle);
+
         var copyCheck = await ValidateUserFieldsAsync(
             workspaceId,
             command?.Prompt,
-            command?.OverlayTitle,
-            command?.OverlaySubtitle,
+            overlayTitle,
+            overlaySubtitle,
             ct).ConfigureAwait(false);
         if (!copyCheck.IsSuccess)
             return Result<GeneratedSceneVisualDto>.Failure(copyCheck.Error!, copyCheck.ErrorCode!);
@@ -118,8 +121,6 @@ public sealed class VideoVisualGenerator(
         if (!referenceResult.IsSuccess)
             return Result<GeneratedSceneVisualDto>.Failure(referenceResult.Error!, referenceResult.ErrorCode!);
 
-        var overlayTitle = NormalizeOptional(command?.OverlayTitle) ?? NormalizeOptional(scene.TitleOverlay);
-        var overlaySubtitle = NormalizeOptional(command?.OverlaySubtitle);
         var prompt = BuildScenePrompt(project, scene, command?.Prompt, overlayTitle, referenceResult.Value is not null);
         var (width, height) = DimensionsForAspectRatio(storyboard.AspectRatio);
 
@@ -255,11 +256,16 @@ public sealed class VideoVisualGenerator(
             return Result<GeneratedThumbnailDto>.Failure(brandResult.Error!, brandResult.ErrorCode!);
         var brand = brandResult.Value;
 
+        var overlayTitle = NormalizeOptional(command?.OverlayTitle)
+            ?? NormalizeOptional(storyboard?.Title)
+            ?? NormalizeOptional(project.SourceTitle);
+        var overlaySubtitle = NormalizeOptional(command?.OverlaySubtitle);
+
         var copyCheck = await ValidateUserFieldsAsync(
             workspaceId,
             command?.Prompt,
-            command?.OverlayTitle,
-            command?.OverlaySubtitle,
+            overlayTitle,
+            overlaySubtitle,
             ct).ConfigureAwait(false);
         if (!copyCheck.IsSuccess)
             return Result<GeneratedThumbnailDto>.Failure(copyCheck.Error!, copyCheck.ErrorCode!);
@@ -275,10 +281,6 @@ public sealed class VideoVisualGenerator(
         if (!referenceResult.IsSuccess)
             return Result<GeneratedThumbnailDto>.Failure(referenceResult.Error!, referenceResult.ErrorCode!);
 
-        var overlayTitle = NormalizeOptional(command?.OverlayTitle)
-            ?? NormalizeOptional(storyboard?.Title)
-            ?? NormalizeOptional(project.SourceTitle);
-        var overlaySubtitle = NormalizeOptional(command?.OverlaySubtitle);
         var prompt = BuildThumbnailPrompt(project, storyboard, command?.Prompt, overlayTitle, referenceResult.Value is not null);
 
         var generated = await GenerateAndDecodeImageAsync(

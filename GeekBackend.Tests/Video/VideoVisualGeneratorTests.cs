@@ -510,6 +510,93 @@ public sealed class VideoVisualGeneratorTests : IDisposable
     }
 
     [Fact]
+    public async Task GenerateSceneVisualAsync_and_GenerateThumbnailAsync_enforce_guardrails_on_fallback_overlayTitle()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 20, 16, 0, TimeSpan.Zero));
+        var repo = new InMemoryVideoRepository(clock);
+        var workspaces = new StubWorkspaceStore();
+        var stagedStore = new InMemoryStagedMediaStore();
+        var vpsMedia = new InMemoryVpsMediaClient();
+        var drawnMedia = new DrawnMedia(stagedStore, workspaces, vpsMedia, ConfiguredMediaSettings(), NullLogger<DrawnMedia>.Instance);
+        var brandBrain = new StubBrandBrainStore();
+        brandBrain.Rules.Add(new BrandPolicyRule(
+            Guid.NewGuid(),
+            WorkspaceA,
+            BrandProfileA,
+            BrandPolicyRuleTypes.BannedPhrase,
+            null,
+            "guaranteed overnight riches",
+            "Avoid unrealistic income promises.",
+            BrandPolicySeverities.Blocker,
+            true,
+            DateTimeOffset.UnixEpoch,
+            DateTimeOffset.UnixEpoch));
+
+        var httpCalls = 0;
+        var imgClient = CreateImageGeneratorClient((_, _) =>
+        {
+            httpCalls++;
+            return WebpImageResponse();
+        });
+
+        var generator = new VideoVisualGenerator(
+            repo, imgClient, ImageSettings("openai"), drawnMedia, new VideoGuardrailValidator(brandBrain), clock: clock);
+
+        var acronym = "S" + "MBs";
+
+        // 1. Scene fallback TitleOverlay with em dash, banned acronym, and BrandPolicyRule banned phrase
+        var (sceneProject, sceneBoard) = await SeedProjectWithStoryboardAsync(repo, WorkspaceA);
+        foreach (var badSceneTitle in new[]
+        {
+            "Fast billing \u2014 zero stress",
+            $"Tools built for {acronym}",
+            "Unlock guaranteed overnight riches",
+        })
+        {
+            repo.Storyboards[sceneProject.Id] = sceneBoard with
+            {
+                Scenes =
+                [
+                    sceneBoard.Scenes[0] with { TitleOverlay = badSceneTitle },
+                    sceneBoard.Scenes[1],
+                ],
+            };
+
+            var res = await generator.GenerateSceneVisualAsync(WorkspaceA, sceneProject.Id, "scene-1", isDemo: false);
+            Assert.False(res.IsSuccess, $"Expected guardrail rejection for fallback scene TitleOverlay '{badSceneTitle}'");
+            Assert.Equal(VideoFailureCodes.InvalidRequest, res.ErrorCode);
+        }
+
+        // 2. Thumbnail fallback storyboard.Title with en dash
+        repo.Storyboards[sceneProject.Id] = sceneBoard with { Title = "Invoices 2025 \u2013 2026 Guide" };
+        var boardTitleRes = await generator.GenerateThumbnailAsync(WorkspaceA, sceneProject.Id, isDemo: false);
+        Assert.False(boardTitleRes.IsSuccess);
+        Assert.Equal(VideoFailureCodes.InvalidRequest, boardTitleRes.ErrorCode);
+
+        // 3. Thumbnail fallback project.SourceTitle (when storyboard does not exist) with em dash, SMBs, and BrandPolicyRule
+        foreach (var badSourceTitle in new[]
+        {
+            "Invoice Guide \u2014 Complete Edition",
+            $"Automation Playbook for {acronym}",
+            "How to get guaranteed overnight riches",
+        })
+        {
+            var projectWithoutBoard = (await repo.CreateProjectAsync(
+                WorkspaceA,
+                new CreateVideoProjectCommand(
+                    VideoSourceTypes.SitePage,
+                    badSourceTitle,
+                    VideoContentAngles.ToolOverview))).Value!;
+
+            var thumbRes = await generator.GenerateThumbnailAsync(WorkspaceA, projectWithoutBoard.Id, isDemo: false);
+            Assert.False(thumbRes.IsSuccess, $"Expected guardrail rejection for fallback project SourceTitle '{badSourceTitle}'");
+            Assert.Equal(VideoFailureCodes.InvalidRequest, thumbRes.ErrorCode);
+        }
+
+        Assert.Equal(0, httpCalls);
+    }
+
+    [Fact]
     public async Task GenerateVisual_and_Thumbnail_fail_fast_before_calling_image_generator_when_media_staging_unconfigured()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 20, 18, 0, TimeSpan.Zero));

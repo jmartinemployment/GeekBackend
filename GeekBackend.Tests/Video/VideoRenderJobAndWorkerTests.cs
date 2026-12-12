@@ -485,7 +485,7 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
         {
             if (!Jobs.TryGetValue(jobId, out var job))
                 return Task.FromResult(Result<RenderJobDto>.Failure("Render job not found.", VideoFailureCodes.NotFound));
-            // Mirrors 0152/0157 complete_render_job: accepts matching worker_id even after momentary lease lapse if unclaimed.
+            // Mirrors 0152/0157/0177 complete_render_job: accepts matching worker_id even after momentary lease lapse if unclaimed.
             if (!string.Equals(job.WorkerId, command.WorkerId, StringComparison.Ordinal) || !RenderJobStatuses.IsActive(job.Status))
                 return Task.FromResult(Result<RenderJobDto>.Failure($"Worker '{command.WorkerId}' cannot complete job {jobId}.", VideoFailureCodes.LockLost));
             if (job.JobType is RenderJobTypes.LongForm or RenderJobTypes.ShortRepurpose or RenderJobTypes.ReExport
@@ -525,7 +525,7 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
                 {
                     Status = VideoProjectStatuses.Rendered,
                     LongFormMediaId = command.OutputMediaId ?? p.LongFormMediaId,
-                    ThumbnailMediaId = command.ThumbnailMediaId ?? p.ThumbnailMediaId,
+                    ThumbnailMediaId = p.ThumbnailMediaId ?? command.ThumbnailMediaId,
                     DurationMs = command.DurationMs,
                     LocalProjectPath = command.LocalProjectPath ?? p.LocalProjectPath,
                     UpdatedAt = now,
@@ -1530,5 +1530,60 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
             .Select(e => (e.Name, e.JobId!.Value, e.JobType!))
             .ToArray();
         Assert.Equal(expected, workspaceBroadcasts);
+    }
+
+    [Fact]
+    public async Task CompleteJobAsync_preserves_custom_project_thumbnail_across_long_form_and_re_export_and_adopts_when_null()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 12, 21, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(t0);
+        var repo = new InMemoryVideoRepository(clock);
+        var brand = new StubBrandBrainStore();
+        var renderJobs = new VideoRenderJobService(repo, new VideoGuardrailValidator(brand), clock: clock);
+
+        // 1. Project with pre-existing custom AI thumbnail preserves it on long_form and re_export completion,
+        //    while render_jobs.ThumbnailMediaId still stores the worker's preview_frame.
+        var (customProject, _) = await SeedValidProjectAsync(repo, WorkspaceA, localProjectPath: "/tmp/geek-video/custom.concat");
+        var customThumbnailId = Guid.NewGuid();
+        var updateThumb = await repo.UpdateProjectAsync(
+            WorkspaceA,
+            customProject.Id,
+            new UpdateVideoProjectCommand(ExpectedVersion: customProject.Version, ThumbnailMediaId: customThumbnailId));
+        Assert.True(updateThumb.IsSuccess, updateThumb.Error);
+        Assert.Equal(customThumbnailId, repo.Projects[customProject.Id].ThumbnailMediaId);
+
+        var longFormJob = (await renderJobs.EnqueueLongFormRenderAsync(WorkspaceA, customProject.Id, isDemo: false)).Value!;
+        Assert.True((await renderJobs.ClaimJobAsync(longFormJob.Id, "mac-m4")).IsSuccess);
+        var workerPreviewThumb1 = Guid.NewGuid();
+        var longComplete = await renderJobs.CompleteJobAsync(
+            longFormJob.Id,
+            new CompleteRenderJobCommand("mac-m4", OutputMediaId: Guid.NewGuid(), ThumbnailMediaId: workerPreviewThumb1, DurationMs: 42_000, LocalProjectPath: "/tmp/geek-video/custom.concat"));
+        Assert.True(longComplete.IsSuccess, longComplete.Error);
+        Assert.Equal(workerPreviewThumb1, longComplete.Value!.ThumbnailMediaId);
+        Assert.Equal(customThumbnailId, repo.Projects[customProject.Id].ThumbnailMediaId);
+
+        var reExportJob = (await renderJobs.EnqueueReExportAsync(WorkspaceA, customProject.Id, isDemo: false)).Value!;
+        Assert.True((await renderJobs.ClaimJobAsync(reExportJob.Id, "mac-m4")).IsSuccess);
+        var workerPreviewThumb2 = Guid.NewGuid();
+        var reExportComplete = await renderJobs.CompleteJobAsync(
+            reExportJob.Id,
+            new CompleteRenderJobCommand("mac-m4", OutputMediaId: Guid.NewGuid(), ThumbnailMediaId: workerPreviewThumb2, DurationMs: 43_000, LocalProjectPath: "/tmp/geek-video/custom.concat"));
+        Assert.True(reExportComplete.IsSuccess, reExportComplete.Error);
+        Assert.Equal(workerPreviewThumb2, reExportComplete.Value!.ThumbnailMediaId);
+        Assert.Equal(customThumbnailId, repo.Projects[customProject.Id].ThumbnailMediaId);
+
+        // 2. Project with NULL ThumbnailMediaId adopts worker's preview_frame on long_form completion.
+        var (nullThumbProject, _) = await SeedValidProjectAsync(repo, WorkspaceA);
+        Assert.Null(repo.Projects[nullThumbProject.Id].ThumbnailMediaId);
+
+        var freshJob = (await renderJobs.EnqueueLongFormRenderAsync(WorkspaceA, nullThumbProject.Id, isDemo: false)).Value!;
+        Assert.True((await renderJobs.ClaimJobAsync(freshJob.Id, "mac-m4")).IsSuccess);
+        var adoptedThumbId = Guid.NewGuid();
+        var freshComplete = await renderJobs.CompleteJobAsync(
+            freshJob.Id,
+            new CompleteRenderJobCommand("mac-m4", OutputMediaId: Guid.NewGuid(), ThumbnailMediaId: adoptedThumbId, DurationMs: 30_000));
+        Assert.True(freshComplete.IsSuccess, freshComplete.Error);
+        Assert.Equal(adoptedThumbId, freshComplete.Value!.ThumbnailMediaId);
+        Assert.Equal(adoptedThumbId, repo.Projects[nullThumbProject.Id].ThumbnailMediaId);
     }
 }

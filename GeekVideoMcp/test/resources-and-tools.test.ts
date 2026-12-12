@@ -502,7 +502,7 @@ describe("GeekVideoMcp tools (all 16)", () => {
     }
   });
 
-  it("invokes all 14 tools with exact GeekAPI HTTP methods, routes, queries, bodies, and validated structuredContent", async () => {
+  it("invokes the 14 core workflow tools with exact GeekAPI HTTP methods, routes, queries, bodies, and validated structuredContent", async () => {
     const brand = makeBrandFixture();
     const toolsPages = makeToolsPagesFixture();
     const project = makeProjectFixture();
@@ -839,6 +839,93 @@ describe("GeekVideoMcp tools (all 16)", () => {
     }
   });
 
+  it("invokes video_generate_scene_visual and video_generate_thumbnail with URL-encoded sceneId and strict validation", async () => {
+    const h = await createConnectedHarness((req) => {
+      if (
+        req.method === "POST" &&
+        req.pathname === `/api/geek-video/projects/${PROJECT_ID}/scenes/scene%2F1%20hero/generate-visual`
+      ) {
+        return jsonResponse({
+          projectId: PROJECT_ID,
+          sceneId: "scene/1 hero",
+          mediaId: MEDIA_ID,
+          contentType: "image/png",
+          provider: "openai",
+          storyboardVersion: 4,
+          updatedAt: NOW,
+        });
+      }
+      if (req.method === "POST" && req.pathname === `/api/geek-video/projects/${PROJECT_ID}/thumbnail/generate`) {
+        return jsonResponse({
+          projectId: PROJECT_ID,
+          thumbnailMediaId: THUMB_MEDIA_ID,
+          contentType: "image/png",
+          provider: "google-imagen",
+          projectVersion: 3,
+          updatedAt: NOW,
+        });
+      }
+      return jsonResponse({ error: "not found", code: "not_found" }, 404);
+    });
+
+    try {
+      const visualRes = await h.client.callTool({
+        name: "video_generate_scene_visual",
+        arguments: {
+          projectId: PROJECT_ID,
+          sceneId: "scene/1 hero",
+          prompt: "Show our mascot pointing at an invoice workflow diagram.",
+          overlayTitle: "Automated Invoices",
+          overlaySubtitle: "Save hours each week",
+          provider: "openai",
+          useMascotReference: true,
+        },
+      });
+      assert.notEqual(visualRes.isError, true);
+      const visualBody = parseFirstTextContent(visualRes);
+      assert.equal(visualBody["mediaId"], MEDIA_ID);
+      assert.equal(visualBody["storyboardVersion"], 4);
+      assert.deepEqual(h.captured[0]!.body, {
+        prompt: "Show our mascot pointing at an invoice workflow diagram.",
+        overlayTitle: "Automated Invoices",
+        overlaySubtitle: "Save hours each week",
+        provider: "openai",
+        useMascotReference: true,
+      });
+
+      const thumbRes = await h.client.callTool({
+        name: "video_generate_thumbnail",
+        arguments: {
+          projectId: PROJECT_ID,
+          overlayTitle: "Zapier Workflow Guide",
+          provider: "google-imagen",
+          useMascotReference: false,
+          referenceMediaId: MEDIA_ID,
+        },
+      });
+      assert.notEqual(thumbRes.isError, true);
+      const thumbBody = parseFirstTextContent(thumbRes);
+      assert.equal(thumbBody["thumbnailMediaId"], THUMB_MEDIA_ID);
+      assert.equal(thumbBody["projectVersion"], 3);
+      assert.deepEqual(h.captured[1]!.body, {
+        overlayTitle: "Zapier Workflow Guide",
+        provider: "google-imagen",
+        useMascotReference: false,
+        referenceMediaId: MEDIA_ID,
+      });
+
+      // Invalid provider must be rejected before hitting GeekAPI
+      const badProvider = await h.client.callTool({
+        name: "video_generate_thumbnail",
+        arguments: { projectId: PROJECT_ID, provider: "unknown-provider" },
+      });
+      assert.equal(badProvider.isError, true);
+      assert.equal(h.captured.length, 2);
+    } finally {
+      await h.close();
+    }
+  });
+
   it("enforces strict Zod input validation before calling GeekAPI", async () => {
     const h = await createConnectedHarness(() => {
       throw new Error("GeekAPI must not be called when tool input fails Zod validation");
@@ -1167,93 +1254,6 @@ describe("white-label seam and parameter helpers", () => {
       assert.equal(schemaRegex.test("11111111-aaaa-4bbb-8ccc-dddddddddddd"), true);
       assert.equal(schemaRegex.test("11111111-aAbB-4CcD-8eEf-0123456789Ab"), true);
       assert.equal(schemaRegex.test("not-a-uuid"), false);
-    } finally {
-      await h.close();
-    }
-  });
-
-  it("invokes video_generate_scene_visual and video_generate_thumbnail with URL-encoded sceneId and strict validation", async () => {
-    const h = await createConnectedHarness((req) => {
-      if (
-        req.method === "POST" &&
-        req.pathname === `/api/geek-video/projects/${PROJECT_ID}/scenes/scene%2F1%20hero/generate-visual`
-      ) {
-        return jsonResponse({
-          projectId: PROJECT_ID,
-          sceneId: "scene/1 hero",
-          mediaId: MEDIA_ID,
-          contentType: "image/png",
-          provider: "openai",
-          storyboardVersion: 4,
-          updatedAt: NOW,
-        });
-      }
-      if (req.method === "POST" && req.pathname === `/api/geek-video/projects/${PROJECT_ID}/thumbnail/generate`) {
-        return jsonResponse({
-          projectId: PROJECT_ID,
-          thumbnailMediaId: THUMB_MEDIA_ID,
-          contentType: "image/png",
-          provider: "google-imagen",
-          projectVersion: 3,
-          updatedAt: NOW,
-        });
-      }
-      return jsonResponse({ error: "not found", code: "not_found" }, 404);
-    });
-
-    try {
-      const visualRes = await h.client.callTool({
-        name: "video_generate_scene_visual",
-        arguments: {
-          projectId: PROJECT_ID,
-          sceneId: "scene/1 hero",
-          prompt: "Show our mascot pointing at an invoice workflow diagram.",
-          overlayTitle: "Automated Invoices",
-          overlaySubtitle: "Save hours each week",
-          provider: "openai",
-          useMascotReference: true,
-        },
-      });
-      assert.notEqual(visualRes.isError, true);
-      const visualBody = parseFirstTextContent(visualRes);
-      assert.equal(visualBody["mediaId"], MEDIA_ID);
-      assert.equal(visualBody["storyboardVersion"], 4);
-      assert.deepEqual(h.captured[0]!.body, {
-        prompt: "Show our mascot pointing at an invoice workflow diagram.",
-        overlayTitle: "Automated Invoices",
-        overlaySubtitle: "Save hours each week",
-        provider: "openai",
-        useMascotReference: true,
-      });
-
-      const thumbRes = await h.client.callTool({
-        name: "video_generate_thumbnail",
-        arguments: {
-          projectId: PROJECT_ID,
-          overlayTitle: "Zapier Workflow Guide",
-          provider: "google-imagen",
-          useMascotReference: false,
-          referenceMediaId: MEDIA_ID,
-        },
-      });
-      assert.notEqual(thumbRes.isError, true);
-      const thumbBody = parseFirstTextContent(thumbRes);
-      assert.equal(thumbBody["thumbnailMediaId"], THUMB_MEDIA_ID);
-      assert.equal(thumbBody["projectVersion"], 3);
-      assert.deepEqual(h.captured[1]!.body, {
-        overlayTitle: "Zapier Workflow Guide",
-        provider: "google-imagen",
-        useMascotReference: false,
-        referenceMediaId: MEDIA_ID,
-      });
-
-      // Invalid provider must be rejected before hitting GeekAPI
-      const badProvider = await h.client.callTool({
-        name: "video_generate_thumbnail",
-        arguments: { projectId: PROJECT_ID, provider: "unknown-provider" },
-      });
-      assert.equal(badProvider.isError, true);
-      assert.equal(h.captured.length, 2);
     } finally {
       await h.close();
     }
