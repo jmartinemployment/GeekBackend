@@ -364,6 +364,49 @@ public sealed class VideoLiveHubTests : IDisposable
     }
 
     [Fact]
+    public async Task VideoLiveEvents_records_and_replays_JobType_for_all_render_job_types()
+    {
+        var hubContext = new RecordingHubContext();
+        var events = new VideoLiveEvents(hubContext);
+        var tickets = new VideoLiveTickets(new EphemeralDataProtectionProvider(), TimeProvider.System);
+        var projectId = Guid.NewGuid();
+        var shortId = Guid.NewGuid();
+
+        await events.PublishWorkspaceEventAsync(WorkspaceA, "StoryboardUpdated", projectId: projectId);
+        await events.PublishWorkspaceEventAsync(WorkspaceA, "JobQueued", projectId: projectId, jobId: Guid.NewGuid(), status: "queued", progressPct: 0, jobType: "long_form");
+        await events.PublishWorkspaceEventAsync(WorkspaceA, "JobClaimed", projectId: projectId, shortId: shortId, jobId: Guid.NewGuid(), status: "claimed", progressPct: 0, jobType: "short_repurpose");
+        await events.PublishWorkspaceEventAsync(WorkspaceA, "JobProgress", projectId: projectId, jobId: Guid.NewGuid(), status: "exporting", progressPct: 60, jobType: "re_export");
+        await events.PublishWorkspaceEventAsync(WorkspaceA, "JobCompleted", projectId: projectId, jobId: Guid.NewGuid(), status: "ready", progressPct: 100, jobType: "preview_frame");
+
+        var buffered = events.Since(WorkspaceA, 0);
+        Assert.NotNull(buffered);
+        Assert.Equal(5, buffered!.Count);
+        Assert.Null(buffered[0].JobType);
+        Assert.Equal("long_form", buffered[1].JobType);
+        Assert.Equal("short_repurpose", buffered[2].JobType);
+        Assert.Equal("re_export", buffered[3].JobType);
+        Assert.Equal("preview_frame", buffered[4].JobType);
+
+        // Reconnect catch-up after seq=1 replays all four job events with JobType intact.
+        var raw = tickets.Mint(UserA.ToString("D"), WorkspaceA);
+        var reconnectHttp = new DefaultHttpContext();
+        reconnectHttp.Request.QueryString = new QueryString($"?ticket={Uri.EscapeDataString(raw)}&lastSeq=1");
+        var callerClients = new RecordingCallerClients();
+        var hub = new VideoHub(tickets, events)
+        {
+            Context = new TestCaller("browser-jobtype-replay", reconnectHttp),
+            Groups = new RecordingGroups(),
+            Clients = callerClients,
+        };
+
+        await hub.OnConnectedAsync();
+        Assert.Equal(4, callerClients.SentToCaller.Count);
+        Assert.Equal(
+            [("JobQueued", "long_form"), ("JobClaimed", "short_repurpose"), ("JobProgress", "re_export"), ("JobCompleted", "preview_frame")],
+            callerClients.SentToCaller.Select(call => (call.Method, Assert.IsType<VideoLiveEvent>(call.Args[0]).JobType)).ToArray());
+    }
+
+    [Fact]
     public void VideoHub_is_AllowAnonymous_has_no_client_methods_and_Program_disables_long_polling()
     {
         Assert.NotEmpty(typeof(VideoHub).GetCustomAttributes<AllowAnonymousAttribute>());

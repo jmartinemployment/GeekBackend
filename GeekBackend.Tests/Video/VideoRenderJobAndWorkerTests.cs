@@ -841,7 +841,8 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
             s.Group == VideoLiveEvents.WorkspaceGroup(WorkspaceA)
             && s.Method == "JobQueued"
             && s.Args[0] is VideoLiveEvent evt
-            && evt.JobId == job.Id);
+            && evt.JobId == job.Id
+            && evt.JobType == RenderJobTypes.LongForm);
 
         // Reusable native 9:16 Short compilation compiles 1080x1920 and defaults scenePadMs = 300.
         // First verify unknown sceneId fails cleanly, then compile with current scene-99.
@@ -987,7 +988,8 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
             s.Group == VideoLiveEvents.WorkspaceGroup(WorkspaceA)
             && s.Method == "JobClaimed"
             && s.Args[0] is VideoLiveEvent e
-            && e.JobId == enqueued.Id);
+            && e.JobId == enqueued.Id
+            && e.JobType == RenderJobTypes.LongForm);
 
         // 2. Advance 60s, send heartbeat -> extends lease_expires_at by +3 minutes from now, pushes JobProgress
         clock.Advance(TimeSpan.FromSeconds(60));
@@ -1008,7 +1010,8 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
             && s.Method == "JobProgress"
             && s.Args[0] is VideoLiveEvent e
             && e.ProgressPct == 55
-            && e.Status == RenderJobStatuses.Exporting);
+            && e.Status == RenderJobStatuses.Exporting
+            && e.JobType == RenderJobTypes.LongForm);
 
         // 3. Mint upload token: fails closed (403) for wrong worker, succeeds for lease owner with valid ES256 JWT
         using var wrongOwnerTokenRes = await PostWorkerAsync($"/api/geek-video/worker/jobs/{enqueued.Id:D}/upload-token", new
@@ -1094,7 +1097,8 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
             && s.Args[0] is VideoLiveEvent e
             && e.JobId == enqueued.Id
             && e.OutputMediaId == newMediaId
-            && e.LocalProjectPath == localConcatPath);
+            && e.LocalProjectPath == localConcatPath
+            && e.JobType == RenderJobTypes.LongForm);
 
         // Terminal job cannot mint upload tokens.
         using var terminalTokenRes = await PostWorkerAsync($"/api/geek-video/worker/jobs/{enqueued.Id:D}/upload-token", new
@@ -1127,7 +1131,8 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
             && s.Method == "JobFailed"
             && s.Args[0] is VideoLiveEvent e
             && e.JobId == enqueued2.Id
-            && e.ErrorMessage == "Concat export exited 1");
+            && e.ErrorMessage == "Concat export exited 1"
+            && e.JobType == RenderJobTypes.LongForm);
     }
 
     [Fact]
@@ -1309,7 +1314,8 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
             s.Group == VideoLiveEvents.WorkspaceGroup(WorkspaceA)
             && s.Method == "JobCancelled"
             && s.Args[0] is VideoLiveEvent e
-            && e.JobId == reExportJob.Id);
+            && e.JobId == reExportJob.Id
+            && e.JobType == RenderJobTypes.ReExport);
 
         // Double cancel -> 409 Conflict
         var doubleCancel = Assert.IsType<ObjectResult>(await controller.CancelJob(reExportJob.Id, CancellationToken.None));
@@ -1453,5 +1459,76 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
         var shortRes = await renderJobs.EnqueueShortRenderAsync(WorkspaceA, project.Id, shortDto.Id, isDemo: false);
         Assert.False(shortRes.IsSuccess);
         Assert.Equal(VideoFailureCodes.InvalidRequest, shortRes.ErrorCode);
+    }
+
+    [Fact]
+    public async Task VideoRenderJobService_emits_and_replays_JobType_across_all_job_lifecycle_events()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 12, 20, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(t0);
+        var repo = new InMemoryVideoRepository(clock);
+        var brand = new StubBrandBrainStore();
+        var hubContext = new RecordingHubContext();
+        var liveEvents = new VideoLiveEvents(hubContext);
+        var renderJobs = new VideoRenderJobService(repo, new VideoGuardrailValidator(brand), liveEvents, clock: clock);
+
+        var (project, _) = await SeedValidProjectAsync(repo, WorkspaceA, localProjectPath: "/tmp/geek-video/project.concat");
+        var shortDto = (await repo.CreateShortAsync(WorkspaceA, project.Id, new CreateVideoShortCommand("Vertical Short", SceneIds: ["scene-1"]))).Value!;
+
+        // 1. long_form: enqueue -> claim-next -> heartbeat -> complete
+        var longForm = (await renderJobs.EnqueueLongFormRenderAsync(WorkspaceA, project.Id, isDemo: false)).Value!;
+        Assert.True((await renderJobs.ClaimNextAsync("mac-m4")).IsSuccess);
+        Assert.True((await renderJobs.HeartbeatAsync(longForm.Id, "mac-m4", progressPct: 40, phase: RenderJobStatuses.Assembling)).IsSuccess);
+        Assert.True((await renderJobs.CompleteJobAsync(longForm.Id, new CompleteRenderJobCommand("mac-m4", OutputMediaId: Guid.NewGuid(), DurationMs: 25_000))).IsSuccess);
+
+        // 2. short_repurpose: enqueue -> explicit claim -> heartbeat -> fail
+        var shortJob = (await renderJobs.EnqueueShortRenderAsync(WorkspaceA, project.Id, shortDto.Id, isDemo: false)).Value!;
+        Assert.True((await renderJobs.ClaimJobAsync(shortJob.Id, "mac-m4")).IsSuccess);
+        Assert.True((await renderJobs.HeartbeatAsync(shortJob.Id, "mac-m4", progressPct: 25, phase: RenderJobStatuses.Exporting)).IsSuccess);
+        Assert.True((await renderJobs.FailJobAsync(shortJob.Id, new FailRenderJobCommand("mac-m4", "Encoder exited 1"))).IsSuccess);
+
+        // 3. re_export: enqueue -> cancel
+        var reExportJob = (await renderJobs.EnqueueReExportAsync(WorkspaceA, project.Id, isDemo: false)).Value!;
+        Assert.True((await renderJobs.CancelJobAsync(WorkspaceA, reExportJob.Id)).IsSuccess);
+
+        // 4. preview_frame: seeded queued job -> explicit claim -> heartbeat -> complete (null outputMediaId allowed)
+        var previewId = Guid.NewGuid();
+        var previewSpec = new RenderSpecDto(previewId, WorkspaceA, project.Id, null, RenderJobTypes.PreviewFrame);
+        var previewQueued = (await repo.EnqueueRenderJobAsync(
+            WorkspaceA,
+            new EnqueueRenderJobCommand(project.Id, RenderJobTypes.PreviewFrame, previewSpec, JobId: previewId))).Value!;
+        Assert.True((await renderJobs.ClaimJobAsync(previewQueued.Id, "mac-m4")).IsSuccess);
+        Assert.True((await renderJobs.HeartbeatAsync(previewQueued.Id, "mac-m4", progressPct: 80, phase: RenderJobStatuses.Exporting)).IsSuccess);
+        Assert.True((await renderJobs.CompleteJobAsync(previewQueued.Id, new CompleteRenderJobCommand("mac-m4", OutputMediaId: null, ThumbnailMediaId: Guid.NewGuid()))).IsSuccess);
+
+        var replayed = liveEvents.Since(WorkspaceA, 0);
+        Assert.NotNull(replayed);
+
+        var expected = new (string Name, Guid JobId, string JobType)[]
+        {
+            ("JobQueued", longForm.Id, RenderJobTypes.LongForm),
+            ("JobClaimed", longForm.Id, RenderJobTypes.LongForm),
+            ("JobProgress", longForm.Id, RenderJobTypes.LongForm),
+            ("JobCompleted", longForm.Id, RenderJobTypes.LongForm),
+            ("JobQueued", shortJob.Id, RenderJobTypes.ShortRepurpose),
+            ("JobClaimed", shortJob.Id, RenderJobTypes.ShortRepurpose),
+            ("JobProgress", shortJob.Id, RenderJobTypes.ShortRepurpose),
+            ("JobFailed", shortJob.Id, RenderJobTypes.ShortRepurpose),
+            ("JobQueued", reExportJob.Id, RenderJobTypes.ReExport),
+            ("JobCancelled", reExportJob.Id, RenderJobTypes.ReExport),
+            ("JobClaimed", previewQueued.Id, RenderJobTypes.PreviewFrame),
+            ("JobProgress", previewQueued.Id, RenderJobTypes.PreviewFrame),
+            ("JobCompleted", previewQueued.Id, RenderJobTypes.PreviewFrame),
+        };
+
+        Assert.Equal(expected, replayed!.Select(e => (e.Name, e.JobId!.Value, e.JobType!)).ToArray());
+
+        // Every broadcast workspace SignalR event carries the exact same JobType as the replay ring buffer.
+        var workspaceBroadcasts = hubContext.Sent
+            .Where(s => s.Group == VideoLiveEvents.WorkspaceGroup(WorkspaceA))
+            .Select(s => Assert.IsType<VideoLiveEvent>(s.Args[0]))
+            .Select(e => (e.Name, e.JobId!.Value, e.JobType!))
+            .ToArray();
+        Assert.Equal(expected, workspaceBroadcasts);
     }
 }

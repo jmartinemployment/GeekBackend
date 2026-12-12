@@ -17,7 +17,8 @@ public sealed record VideoLiveEvent(
     int? ProgressPct = null,
     Guid? OutputMediaId = null,
     string? LocalProjectPath = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    string? JobType = null);
 
 /// <summary>Payload pushed to <see cref="VideoLiveEvents.WorkersGroup"/> when a render job is queued.</summary>
 public sealed record RenderJobQueuedEvent(
@@ -57,6 +58,7 @@ public sealed class VideoLiveEvents(IHubContext<VideoHub> hub, ILogger<VideoLive
         Guid? outputMediaId = null,
         string? localProjectPath = null,
         string? errorMessage = null,
+        string? jobType = null,
         CancellationToken ct = default)
     {
         var buffer = _buffers.GetOrAdd(workspaceId, _ => new Buffer());
@@ -74,7 +76,8 @@ public sealed class VideoLiveEvents(IHubContext<VideoHub> hub, ILogger<VideoLive
                 progressPct,
                 outputMediaId,
                 localProjectPath,
-                errorMessage);
+                errorMessage,
+                jobType);
             buffer.Events.AddLast(evt);
             if (buffer.Events.Count > Kept)
                 buffer.Events.RemoveFirst();

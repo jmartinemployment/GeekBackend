@@ -336,6 +336,7 @@ public sealed class VideoRenderJobService(
                 jobId: job.Id,
                 status: job.Status,
                 progressPct: job.ProgressPct,
+                jobType: job.JobType,
                 ct: ct).ConfigureAwait(false);
         }
 
@@ -523,6 +524,7 @@ public sealed class VideoRenderJobService(
                 jobId: job.Id,
                 status: job.Status,
                 progressPct: job.ProgressPct,
+                jobType: job.JobType,
                 ct: ct).ConfigureAwait(false);
         }
 
@@ -683,6 +685,7 @@ public sealed class VideoRenderJobService(
                 progressPct: job.ProgressPct,
                 outputMediaId: job.OutputMediaId,
                 localProjectPath: job.LocalProjectPath,
+                jobType: job.JobType,
                 ct: ct).ConfigureAwait(false);
         }
 
@@ -721,6 +724,7 @@ public sealed class VideoRenderJobService(
                 status: job.Status,
                 progressPct: job.ProgressPct,
                 errorMessage: job.ErrorMessage,
+                jobType: job.JobType,
                 ct: ct).ConfigureAwait(false);
         }
 
@@ -826,6 +830,7 @@ public sealed class VideoRenderJobService(
                 jobId: job.Id,
                 status: job.Status,
                 progressPct: job.ProgressPct,
+                jobType: job.JobType,
                 ct: ct).ConfigureAwait(false);
         }
         else
@@ -845,6 +850,7 @@ public sealed class VideoRenderJobService(
             jobId: job.Id,
             status: job.Status,
             progressPct: job.ProgressPct,
+            jobType: job.JobType,
             ct: ct);
 
     private static Result<IReadOnlyList<VideoSceneDto>> SelectShortScenes(VideoStoryboardDto storyboard, VideoShortDto shortDto)
