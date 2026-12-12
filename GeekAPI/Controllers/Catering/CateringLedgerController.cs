@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using GeekAPI.Auth;
 using GeekAPI.Services.Catering;
 using GeekApplication.Interfaces.Catering;
@@ -11,7 +12,13 @@ namespace GeekAPI.Controllers.Catering;
 [ApiController]
 [Route("api/catering")]
 [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
-public sealed class CateringLedgerController(ICateringLedgerStore store, CateringDocumentIssuer documents, CateringDeposits deposits) : ControllerBase
+public sealed class CateringLedgerController(
+    ICateringLedgerStore store,
+    CateringDocumentIssuer documents,
+    CateringDeposits deposits,
+    CateringNotifications? notifications = null,
+    ICateringJobStore? jobs = null,
+    CateringBusinessContext? active = null) : ControllerBase
 {
     [HttpGet("jobs/{id:guid}/money")]
     public async Task<IActionResult> Money(Guid id, CancellationToken ct) => ToAction(await store.JobMoneyAsync(id, ct));
@@ -25,7 +32,19 @@ public sealed class CateringLedgerController(ICateringLedgerStore store, Caterin
         // P2.4: the payment is also a receipt in Geek-Accounting, applied to the job's invoice once it is issued. When that fails the
         // payment still stands; the job shows it is not in Geek-Accounting yet, with a way to send it again.
         var sent = await deposits.SendAsync(id, result.Value!.Id, skipWhenNotConnected: true, ct);
+        await NotifyPaymentAsync(id, result.Value, ct);
         return Created($"/api/catering/payments/{result.Value.Id}", sent.IsSuccess ? sent.Value : result.Value);
+    }
+
+    /// <summary>Sprint 2.1: "Payment recorded" in everyone's feed, unread for all but the person who recorded it.</summary>
+    private async Task NotifyPaymentAsync(Guid jobId, CateringPayment payment, CancellationToken ct)
+    {
+        if (notifications is null || active?.BusinessId is not { } businessId) return;
+        var job = jobs is null ? null : await jobs.GetJobAsync(jobId, ct);
+        var client = job is { IsSuccess: true } ? job.Value!.AccountName ?? job.Value.ContactName : null;
+        var amount = (payment.AmountCents / 100m).ToString("C", System.Globalization.CultureInfo.GetCultureInfo("en-US"));
+        await notifications.AddAsync(businessId, CateringNotificationTypes.PaymentRecorded, "Payment recorded",
+            $"{amount} {payment.Purpose}{(client is null ? "" : $" · {client}")}", jobId, User.FindFirstValue("sub"), ct);
     }
 
     /// <summary>Sends a payment that has not reached Geek-Accounting again, and applies it if the job's invoice is issued (P2.4).</summary>

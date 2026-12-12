@@ -20,6 +20,8 @@ public class CateringTenancyTests
         ["books_customers"] = "0163_geek_catering_books_events.sql",
         ["books_contacts"] = "0163_geek_catering_books_events.sql",
         ["customer_settings"] = "0164_geek_catering_customers_from_books.sql",
+        ["notifications"] = "0166_geek_catering_notifications.sql",
+        ["notification_reads"] = "0166_geek_catering_notifications.sql",
     };
 
     private static string Sql(string file) => Regex.Replace(

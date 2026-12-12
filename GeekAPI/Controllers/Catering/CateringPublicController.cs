@@ -25,7 +25,8 @@ public sealed class CateringPublicController(
     CateringDocumentIssuer documents,
     CateringBusinessContext active,
     CateringCustomers customers,
-    CateringFileStorage? storage = null) : ControllerBase
+    CateringFileStorage? storage = null,
+    CateringNotifications? notifications = null) : ControllerBase
 {
     public const string HostHeader = "X-Catering-Host";
 
@@ -89,6 +90,10 @@ public sealed class CateringPublicController(
         }
         var result = await jobs.CreateStorefrontJobAsync(command! with { CustomerId = customer.Value.CustomerId, ContactId = customer.Value.ContactId }, ct);
         if (!result.IsSuccess) return ToAction(result);
+        // Sprint 2.1: staff hear about it in their feed at once.
+        if (notifications is not null && active.BusinessId is { } businessId)
+            await notifications.AddAsync(businessId, CateringNotificationTypes.StorefrontOrder, "Storefront order placed",
+                $"{result.Value!.GuestCount} guests · {result.Value.ContactName ?? result.Value.AccountName ?? "guest"}", result.Value.Id, null, ct);
         var issued = await documents.IssueFulfillmentAsync(result.Value!.Id, ct);
         if (!issued.IsSuccess)
             return StatusCode(StatusCodes.Status503ServiceUnavailable, $"The order is saved. The PDF was not stored. {issued.Error}");

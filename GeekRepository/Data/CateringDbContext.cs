@@ -45,6 +45,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringCustomerSettingsRow> CustomerSettings => Set<CateringCustomerSettingsRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
     public DbSet<CateringBooksContactRow> BooksContacts => Set<CateringBooksContactRow>();
+    public DbSet<CateringNotificationRow> Notifications => Set<CateringNotificationRow>();
+    public DbSet<CateringNotificationReadRow> NotificationReads => Set<CateringNotificationReadRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -114,6 +116,17 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         {
             e.ToTable("books_customers", Schema);
             e.HasKey(x => new { x.BusinessId, x.CustomerId });
+        });
+        modelBuilder.Entity<CateringNotificationRow>(e =>
+        {
+            e.ToTable("notifications", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
+        });
+        modelBuilder.Entity<CateringNotificationReadRow>(e =>
+        {
+            e.ToTable("notification_reads", Schema);
+            e.HasKey(x => new { x.BusinessId, x.NotificationId, x.Person });
+            e.HasOne<CateringNotificationRow>().WithMany().HasForeignKey(x => new { x.BusinessId, x.NotificationId }).OnDelete(DeleteBehavior.Cascade);
         });
         modelBuilder.Entity<CateringBooksContactRow>(e =>
         {

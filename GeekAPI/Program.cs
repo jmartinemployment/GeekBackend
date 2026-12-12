@@ -262,6 +262,10 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringBooksEve
     new GeekAPI.HttpClients.HttpCateringBooksEventStore(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringBooksEventStore>>()));
+builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringFrameStore>(sp =>
+    new GeekAPI.HttpClients.HttpCateringFrameStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringFrameStore>>()));
 builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringProductionStore>(sp =>
     new GeekAPI.HttpClients.HttpCateringProductionStore(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
@@ -290,6 +294,7 @@ builder.Services.AddSingleton(GeekAPI.Services.Catering.CateringSecretProtector.
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringBooksService>();
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringCustomers>();
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringDeposits>();
+builder.Services.AddScoped<GeekAPI.Services.Catering.CateringNotifications>();
 builder.Services.AddVideoServices();
 // The voice AI behind the consent step: GeekAPI's configured default LLM provider (LlmProviders__DefaultProvider), no default.
 builder.Services.AddReceptionistRelay();

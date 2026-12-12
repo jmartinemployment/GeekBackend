@@ -303,3 +303,25 @@ public sealed class CateringBooksContactRow : ICateringTenantRow
     public long Sequence { get; set; }
     public DateTime UpdatedAt { get; set; }
 }
+
+/// <summary>A row in the business's notification feed (0166, Sprint 2.1).</summary>
+public sealed class CateringNotificationRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public string Type { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string? Detail { get; set; }
+    public Guid? JobId { get; set; }
+    public string? CreatedBy { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>One person's read mark on one notification (0166).</summary>
+public sealed class CateringNotificationReadRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid NotificationId { get; set; }
+    public string Person { get; set; } = "";
+    public DateTime ReadAt { get; set; }
+}
