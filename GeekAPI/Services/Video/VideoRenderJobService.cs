@@ -371,8 +371,18 @@ public sealed class VideoRenderJobService(
         return Result<MediaFetchUrlView>.Success(new MediaFetchUrlView(mediaId, fetch.Address.AbsoluteUri, fetch.ExpiresAt));
     }
 
-    private async Task<Result<bool>> WorkspaceOwnsMediaAsync(Guid workspaceId, Guid mediaId, CancellationToken ct)
+    public Task<Result<bool>> WorkspaceOwnsMediaAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default) =>
+        CheckWorkspaceOwnsMediaAsync(repo, workspaceId, mediaId, ct);
+
+    internal static async Task<Result<bool>> CheckWorkspaceOwnsMediaAsync(
+        IVideoRepositoryClient repo,
+        Guid workspaceId,
+        Guid mediaId,
+        CancellationToken ct = default)
     {
+        if (workspaceId == Guid.Empty || mediaId == Guid.Empty)
+            return Result<bool>.Success(false);
+
         var projects = await repo.ListProjectsAsync(workspaceId, status: null, ct).ConfigureAwait(false);
         if (!projects.IsSuccess)
         {
@@ -398,8 +408,7 @@ public sealed class VideoRenderJobService(
         var brand = await repo.GetBrandAsync(workspaceId, ct).ConfigureAwait(false);
         if (brand.IsSuccess)
         {
-            var b = brand.Value!;
-            if (b.WorkspaceId == workspaceId && (b.LogoMediaId == mediaId || b.FaviconMediaId == mediaId || b.WatermarkMediaId == mediaId))
+            if (BrandOwnsMedia(brand.Value!, workspaceId, mediaId))
                 return Result<bool>.Success(true);
         }
         else if (brand.ErrorCode != VideoFailureCodes.NotFound)
@@ -409,7 +418,136 @@ public sealed class VideoRenderJobService(
                 brand.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
         }
 
+        foreach (var project in projects.Value!)
+        {
+            if (project.WorkspaceId != workspaceId) continue;
+
+            var board = await repo.GetStoryboardAsync(workspaceId, project.Id, ct).ConfigureAwait(false);
+            if (board.IsSuccess)
+            {
+                if (board.Value!.WorkspaceId == workspaceId && StoryboardOwnsMedia(board.Value, mediaId))
+                    return Result<bool>.Success(true);
+            }
+            else if (board.ErrorCode != VideoFailureCodes.NotFound)
+            {
+                return Result<bool>.Failure(
+                    board.Error ?? "Storyboard could not be loaded.",
+                    board.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            }
+
+            var shorts = await repo.ListShortsAsync(workspaceId, project.Id, ct).ConfigureAwait(false);
+            if (shorts.IsSuccess)
+            {
+                if (shorts.Value!.Any(s => s.WorkspaceId == workspaceId && (s.OutputMediaId == mediaId || s.ThumbnailMediaId == mediaId)))
+                    return Result<bool>.Success(true);
+            }
+            else if (shorts.ErrorCode != VideoFailureCodes.NotFound)
+            {
+                return Result<bool>.Failure(
+                    shorts.Error ?? "Video Shorts could not be loaded.",
+                    shorts.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            }
+        }
+
         return Result<bool>.Success(false);
+    }
+
+    internal static bool BrandOwnsMedia(TenantBrandDto brand, Guid workspaceId, Guid mediaId)
+    {
+        if (brand.WorkspaceId != workspaceId) return false;
+        if (brand.LogoMediaId == mediaId || brand.FaviconMediaId == mediaId || brand.WatermarkMediaId == mediaId)
+            return true;
+
+        if (brand.BrandAssets is { Count: > 0 } assets)
+        {
+            foreach (var raw in assets.Values)
+            {
+                if (!string.IsNullOrWhiteSpace(raw) && Guid.TryParse(raw.Trim(), out var parsed) && parsed == mediaId)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool StoryboardOwnsMedia(VideoStoryboardDto storyboard, Guid mediaId)
+    {
+        if (storyboard.Scenes is null) return false;
+        foreach (var scene in storyboard.Scenes)
+        {
+            if (scene is null) continue;
+            if (scene.GeneratedVisualMediaId == mediaId)
+                return true;
+            if (scene.Layers is not null && scene.Layers.Any(l => l is not null && l.MediaId == mediaId))
+                return true;
+        }
+
+        return false;
+    }
+
+    public async Task<Result<MediaFetchUrlView>> GetWorkerMediaFetchUrlAsync(
+        Guid jobId,
+        Guid mediaId,
+        string? workerId,
+        Guid workspaceId,
+        CancellationToken ct = default)
+    {
+        if (jobId == Guid.Empty)
+            return Result<MediaFetchUrlView>.Failure("A job id is required.", VideoFailureCodes.InvalidRequest);
+        if (mediaId == Guid.Empty)
+            return Result<MediaFetchUrlView>.Failure("A media id is required.", VideoFailureCodes.InvalidRequest);
+        if (workspaceId == Guid.Empty)
+            return Result<MediaFetchUrlView>.Failure("A workspace id is required.", VideoFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(workerId))
+            return Result<MediaFetchUrlView>.Failure("workerId is required.", VideoFailureCodes.InvalidRequest);
+
+        var trimmedWorkerId = workerId.Trim();
+        var jobResult = await repo.GetRenderJobAsync(workspaceId, jobId, ct).ConfigureAwait(false);
+        if (!jobResult.IsSuccess)
+        {
+            return Result<MediaFetchUrlView>.Failure(
+                jobResult.Error ?? "Render job not found.",
+                jobResult.ErrorCode ?? VideoFailureCodes.NotFound);
+        }
+
+        var job = jobResult.Value!;
+        if (RenderJobStatuses.IsTerminal(job.Status) || !RenderJobStatuses.IsActive(job.Status))
+        {
+            return Result<MediaFetchUrlView>.Failure(
+                $"Render job {jobId} is in status '{job.Status}' and does not hold an active worker lease.",
+                VideoFailureCodes.LockLost);
+        }
+
+        if (!string.Equals(job.WorkerId, trimmedWorkerId, StringComparison.Ordinal))
+        {
+            return Result<MediaFetchUrlView>.Failure(
+                $"Worker '{trimmedWorkerId}' does not hold the active lease for render job {jobId}.",
+                VideoFailureCodes.LockLost);
+        }
+
+        if (job.LeaseExpiresAt is { } leaseExpiresAt && leaseExpiresAt <= _clock.GetUtcNow())
+        {
+            return Result<MediaFetchUrlView>.Failure(
+                $"Lease for render job {jobId} has expired; extend the lease before fetching media.",
+                VideoFailureCodes.LockLost);
+        }
+
+        if (uploadTokenSigner is null || mediaSettings is not { Configured: true, BaseUrl: not null, SigningKey: not null })
+            return Result<MediaFetchUrlView>.Failure(RepurposingMediaSettings.Unconfigured, VideoFailureCodes.NotConfigured);
+
+        var owned = await WorkspaceOwnsMediaAsync(workspaceId, mediaId, ct).ConfigureAwait(false);
+        if (!owned.IsSuccess)
+        {
+            return Result<MediaFetchUrlView>.Failure(
+                owned.Error ?? "Video media ownership could not be verified.",
+                owned.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
+        if (!owned.Value)
+            return Result<MediaFetchUrlView>.Failure("Video media not found.", VideoFailureCodes.NotFound);
+
+        var fetch = uploadTokenSigner.CreateFetchAddress(workspaceId, mediaId);
+        return Result<MediaFetchUrlView>.Success(new MediaFetchUrlView(mediaId, fetch.Address.AbsoluteUri, fetch.ExpiresAt));
     }
 
     // ----- Render Worker Protocol -----

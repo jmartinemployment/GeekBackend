@@ -42,6 +42,8 @@ public sealed class VideoWorkerController(VideoRenderJobService renderJobs) : Co
 
     public sealed record WorkerFailRequest(string? WorkerId, string? ErrorMessage);
 
+    public sealed record WorkerMediaFetchUrlRequest(string? WorkerId, Guid WorkspaceId);
+
     [HttpPost("claim-next")]
     public async Task<IActionResult> ClaimNext([FromBody] WorkerClaimRequest? request, CancellationToken ct)
     {
@@ -130,6 +132,25 @@ public sealed class VideoWorkerController(VideoRenderJobService renderJobs) : Co
         return Answer(await renderJobs.FailJobAsync(
             jobId,
             new FailRenderJobCommand(request.WorkerId ?? string.Empty, request.ErrorMessage ?? string.Empty),
+            ct));
+    }
+
+    [HttpPost("jobs/{jobId:guid}/media/{mediaId:guid}/fetch-url")]
+    public async Task<IActionResult> MediaFetchUrl(
+        Guid jobId,
+        Guid mediaId,
+        [FromBody] WorkerMediaFetchUrlRequest? request,
+        CancellationToken ct)
+    {
+        if (NotTheVideoWorker() is { } refusal) return refusal;
+        if (request is null)
+            return Failure("A media fetch-url payload is required.", VideoFailureCodes.InvalidRequest);
+
+        return Answer(await renderJobs.GetWorkerMediaFetchUrlAsync(
+            jobId,
+            mediaId,
+            request.WorkerId,
+            request.WorkspaceId,
             ct));
     }
 

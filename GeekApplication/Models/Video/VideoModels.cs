@@ -316,6 +316,41 @@ public sealed record CompleteRenderJobCommand(
 
 public sealed record FailRenderJobCommand(string WorkerId, string ErrorMessage);
 
+// ----- Visual & Thumbnail Generation -----
+
+public sealed record GenerateSceneVisualCommand(
+    string? Prompt = null,
+    string? OverlayTitle = null,
+    string? OverlaySubtitle = null,
+    string? Provider = null,
+    bool UseMascotReference = true,
+    Guid? ReferenceMediaId = null);
+
+public sealed record GeneratedSceneVisualDto(
+    Guid ProjectId,
+    string SceneId,
+    Guid MediaId,
+    string ContentType,
+    string Provider,
+    int StoryboardVersion,
+    DateTimeOffset UpdatedAt);
+
+public sealed record GenerateThumbnailCommand(
+    string? Prompt = null,
+    string? OverlayTitle = null,
+    string? OverlaySubtitle = null,
+    string? Provider = null,
+    bool UseMascotReference = true,
+    Guid? ReferenceMediaId = null);
+
+public sealed record GeneratedThumbnailDto(
+    Guid ProjectId,
+    Guid ThumbnailMediaId,
+    string ContentType,
+    string Provider,
+    int ProjectVersion,
+    DateTimeOffset UpdatedAt);
+
 // ----- Vocabularies, Failure Codes & Brand Rules -----
 
 public static class VideoFailureCodes

@@ -3,6 +3,7 @@ using GeekAPI.Services.ContentCreator.Generation;
 using GeekAPI.Services.ContentCreator.Guardrail;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
+using GeekAPI.Services.Gcw;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Workflow.Providers;
@@ -72,6 +73,15 @@ public static class VideoServiceRegistration
             sp.GetService<IAgentRunNotifier>(),
             sp.GetService<TimeProvider>(),
             sp.GetService<ILogger<VideoShortsService>>()));
+        services.AddScoped(sp => new VideoVisualGenerator(
+            sp.GetRequiredService<IVideoRepositoryClient>(),
+            sp.GetService<HttpImageGeneratorClient>(),
+            sp.GetService<RepurposingImageSettings>(),
+            sp.GetService<DrawnMedia>(),
+            sp.GetRequiredService<VideoGuardrailValidator>(),
+            sp.GetService<VideoLiveEvents>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<VideoVisualGenerator>>()));
         services.AddScoped<IYouTubePublishHook>(sp => sp.GetRequiredService<VideoShortsService>());
         services.AddSingleton<VideoLiveTickets>();
         services.AddSingleton<VideoLiveEvents>();

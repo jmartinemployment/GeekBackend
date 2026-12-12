@@ -127,6 +127,7 @@ public sealed class VideoToolsPagesAndJobReadTests
     {
         public Dictionary<Guid, RenderJobDto> Jobs { get; } = new();
         public Dictionary<Guid, VideoProjectDto> Projects { get; } = new();
+        public Dictionary<Guid, VideoStoryboardDto> Storyboards { get; } = new();
         public Dictionary<Guid, VideoShortDto> Shorts { get; } = new();
         public Dictionary<Guid, TenantBrandDto> Brands { get; } = new();
 
@@ -154,9 +155,16 @@ public sealed class VideoToolsPagesAndJobReadTests
         public Task<Result<VideoProjectDto>> UpdateProjectAsync(Guid workspaceId, Guid projectId, UpdateVideoProjectCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<VideoProjectDto>> SetProjectYouTubeAsync(Guid workspaceId, Guid projectId, SetVideoProjectYouTubeCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteProjectAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<VideoStoryboardDto>> GetStoryboardAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<VideoStoryboardDto>> GetStoryboardAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) =>
+            Task.FromResult(Storyboards.TryGetValue(projectId, out var board) && board.WorkspaceId == workspaceId
+                ? Result<VideoStoryboardDto>.Success(board)
+                : Result<VideoStoryboardDto>.Failure("Storyboard not found.", VideoFailureCodes.NotFound));
         public Task<Result<VideoStoryboardDto>> UpsertStoryboardAsync(Guid workspaceId, Guid projectId, UpsertVideoStoryboardCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<VideoShortDto>>> ListShortsAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<VideoShortDto>>> ListShortsAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<VideoShortDto>>.Success(
+                Shorts.Values
+                    .Where(s => s.WorkspaceId == workspaceId && s.VideoProjectId == projectId)
+                    .ToList()));
         public Task<Result<VideoShortDto>> GetShortAsync(Guid workspaceId, Guid projectId, Guid shortId, CancellationToken ct = default) =>
             Task.FromResult(Shorts.TryGetValue(shortId, out var s) && s.WorkspaceId == workspaceId && s.VideoProjectId == projectId
                 ? Result<VideoShortDto>.Success(s)

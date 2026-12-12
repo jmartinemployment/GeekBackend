@@ -40,7 +40,8 @@ public sealed class VideoProjectsController(
     VideoRenderJobService? renderJobService = null,
     VideoShortsService? shortsService = null,
     SitePages? sitePages = null,
-    IGccOwnProjectRepository? ownProjects = null) : ControllerBase
+    IGccOwnProjectRepository? ownProjects = null,
+    VideoVisualGenerator? visualGenerator = null) : ControllerBase
 {
     private const int MaxRenderRequestBytes = 16_384;
 
@@ -284,6 +285,56 @@ public sealed class VideoProjectsController(
         var viewer = RepurposingRagAccess.ViewerOf(ragOwnerId, isOperator);
 
         var generated = await storyboardGenerator.GenerateAsync(workspace.Id, id, isDemo, viewer, ct);
+        return generated.IsSuccess
+            ? Ok(generated.Value)
+            : VideoFailure(this, generated.Error, generated.ErrorCode);
+    }
+
+    [HttpPost("{id:guid}/scenes/{sceneId}/generate-visual")]
+    public async Task<IActionResult> GenerateSceneVisual(Guid id, string sceneId, CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.EditDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty)
+            return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(sceneId))
+            return VideoFailure(this, "A scene id is required.", VideoFailureCodes.InvalidRequest);
+        if (visualGenerator is null)
+            return VideoFailure(this, "Visual generator is not configured.", VideoFailureCodes.NotConfigured);
+
+        var (body, bodyError) = await ReadOptionalJsonRequestAsync<GenerateSceneVisualCommand>(
+            "Scene visual generation request",
+            ct);
+        if (bodyError is not null) return bodyError;
+
+        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
+        var generated = await visualGenerator.GenerateSceneVisualAsync(workspace.Id, id, sceneId, isDemo, body, ct);
+        return generated.IsSuccess
+            ? Ok(generated.Value)
+            : VideoFailure(this, generated.Error, generated.ErrorCode);
+    }
+
+    [HttpPost("{id:guid}/thumbnail/generate")]
+    public async Task<IActionResult> GenerateThumbnail(Guid id, CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.EditDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty)
+            return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        if (visualGenerator is null)
+            return VideoFailure(this, "Visual generator is not configured.", VideoFailureCodes.NotConfigured);
+
+        var (body, bodyError) = await ReadOptionalJsonRequestAsync<GenerateThumbnailCommand>(
+            "Thumbnail generation request",
+            ct);
+        if (bodyError is not null) return bodyError;
+
+        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
+        var generated = await visualGenerator.GenerateThumbnailAsync(workspace.Id, id, isDemo, body, ct);
         return generated.IsSuccess
             ? Ok(generated.Value)
             : VideoFailure(this, generated.Error, generated.ErrorCode);
