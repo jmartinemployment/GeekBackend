@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using GeekAPI.Auth;
 using GeekApplication.Interfaces.Catering;
 using GeekApplication.Models.Catering;
 using GeekApplication.Results;
@@ -11,19 +12,16 @@ using GeekApplication.Results;
 namespace GeekAPI.HttpClients;
 
 /// <summary>
-/// Where GeekAPI reaches Geek-Accounting (AccountGo). Read from the environment once at start.
-/// GEEK_ACCOUNTING_URL and GEEK_ACCOUNTING_KEY both set, or neither. The rest are optional.
+/// Where GeekAPI reaches Geek-Accounting (P2.1), read from the environment once at start. GeekAPI calls as the geek-cater machine
+/// client (GeekOAuth client credentials, scope accounting.integration); each business reaches only the workspace its admin granted.
+/// It is connected only when GEEK_ACCOUNTING_URL and CLIENT_SECRET_GEEKCATER are both set; with either missing, every route says
+/// Geek-Accounting is not set up rather than stopping GeekAPI. No shared integration key and no hard-wired person remain.
 /// </summary>
-public sealed record AccountGoSettings(
-    Uri? ApiUrl,
-    string? IntegrationKey,
-    string ActorEmail,
-    string? OrgSlug,
-    string? TaxId)
+public sealed record AccountGoSettings(Uri? ApiUrl, Uri TokenUrl, string ClientId, string? ClientSecret, string? TaxId)
 {
-    public const string DefaultActorEmail = "demo@geekatyourspot.com";
+    public const string Scope = "accounting.integration";
 
-    public bool IsConfigured => ApiUrl is not null && !string.IsNullOrEmpty(IntegrationKey);
+    public bool IsConfigured => ApiUrl is not null && !string.IsNullOrEmpty(ClientSecret);
 
     public static AccountGoSettings FromEnvironment() => From(Environment.GetEnvironmentVariable);
 
@@ -31,44 +29,54 @@ public sealed record AccountGoSettings(
     {
         static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         var url = Clean(read("GEEK_ACCOUNTING_URL"));
-        var key = Clean(read("GEEK_ACCOUNTING_KEY"));
-        if ((url is null) != (key is null))
-            throw new InvalidOperationException("GEEK_ACCOUNTING_URL and GEEK_ACCOUNTING_KEY must both be set, or neither.");
+        var secret = Clean(read("CLIENT_SECRET_GEEKCATER"));
         Uri? api = null;
-        if (url is not null)
-        {
-            if (!Uri.TryCreate(url.TrimEnd('/') + "/", UriKind.Absolute, out api)
-                || (api.Scheme != Uri.UriSchemeHttps && !api.IsLoopback))
-                throw new InvalidOperationException("GEEK_ACCOUNTING_URL must be an https address (http only for localhost).");
-        }
-        return new AccountGoSettings(
-            api,
-            key,
-            (Clean(read("GEEK_ACCOUNTING_ACTOR_EMAIL")) ?? DefaultActorEmail).ToLowerInvariant(),
-            Clean(read("GEEK_ACCOUNTING_ORG_SLUG")),
+        if (url is not null && (!Uri.TryCreate(url.TrimEnd('/') + "/", UriKind.Absolute, out api)
+            || (api.Scheme != Uri.UriSchemeHttps && !api.IsLoopback)))
+            throw new InvalidOperationException("GEEK_ACCOUNTING_URL must be an https address (http only for localhost).");
+        var auth = (Clean(read("AUTH_URL")) ?? "https://auth.geekatyourspot.com").TrimEnd('/');
+        return new AccountGoSettings(api, new Uri($"{auth}/connect/token"), Clean(read("GEEK_CATER_CLIENT_ID")) ?? "geek-cater", secret,
             Clean(read("GEEK_ACCOUNTING_TAX_ID")));
     }
 }
 
 /// <summary>
-/// One AccountGo session for the whole process, so each call does not sign in again first.
-/// The token is kept for ten minutes and minted again only when it lapses or AccountGo refuses it.
+/// The geek-cater machine token (P2.1): one GeekOAuth client-credentials token, kept until shortly before it expires. It names no
+/// person and no workspace; which workspace a call reaches is decided by Geek-Accounting from the business's grant.
 /// </summary>
-public sealed class AccountGoSessionCache(TimeProvider clock)
+public sealed class AccountGoMachineToken(IHttpClientFactory httpFactory, AccountGoSettings settings, TimeProvider clock, ILogger<AccountGoMachineToken> logger)
 {
+    private static readonly TimeSpan ExpiryGuard = TimeSpan.FromSeconds(60);
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private AccountGoSession? _current;
+    private string? _token;
+    private DateTimeOffset _expiresAt = DateTimeOffset.MinValue;
 
-    public async Task<AccountGoSession> GetAsync(Func<CancellationToken, Task<AccountGoSession>> mint, bool renew, CancellationToken ct)
+    public async Task<string> GetAsync(bool renew, CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var now = clock.GetUtcNow();
-            if (!renew && _current is { } held && held.ExpiresAt > now)
-                return held;
-            _current = await mint(ct).ConfigureAwait(false);
-            return _current;
+            if (!renew && _token is not null && clock.GetUtcNow() < _expiresAt) return _token;
+            using var client = httpFactory.CreateClient(nameof(AccountGoMachineToken));
+            using var response = await client.PostAsync(settings.TokenUrl, new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["grant_type"] = "client_credentials",
+                ["client_id"] = settings.ClientId,
+                ["client_secret"] = settings.ClientSecret ?? "",
+                ["scope"] = AccountGoSettings.Scope,
+            }), ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                // Never log the body: it can echo the secret back.
+                logger.LogError("GeekOAuth refused the geek-cater token ({Status}).", (int)response.StatusCode);
+                throw new AccountGoSessionException($"GeekOAuth refused the Geek-Cater machine token ({(int)response.StatusCode}).");
+            }
+            var parsed = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonObject;
+            _token = parsed?["access_token"]?.GetValue<string>()
+                ?? throw new AccountGoSessionException("GeekOAuth answered no Geek-Cater machine token.");
+            var seconds = parsed["expires_in"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : 300;
+            _expiresAt = clock.GetUtcNow().AddSeconds(seconds) - ExpiryGuard;
+            return _token;
         }
         finally
         {
@@ -77,18 +85,20 @@ public sealed class AccountGoSessionCache(TimeProvider clock)
     }
 }
 
-public sealed record AccountGoSession(string Token, string OrgSlug, DateTimeOffset ExpiresAt);
-
+/// <summary>
+/// Geek-Accounting for the active business (P2.1): every call carries the geek-cater machine token, the business's granted workspace
+/// (X-AccountGo-Org) and the business (X-Geek-Cater-Business). Geek-Accounting answers 403 for any workspace that business was not granted.
+/// </summary>
 public sealed class HttpAccountGoBooks(
     HttpClient http,
     AccountGoSettings settings,
-    AccountGoSessionCache sessions,
-    TimeProvider clock,
+    AccountGoMachineToken tokens,
+    ICateringBusinessContext active,
+    ICateringBusinessStore businesses,
     ILogger<HttpAccountGoBooks> logger) : IAccountGoBooks
 {
-    public const string IntegrationKeyHeader = "X-Catering-Integration-Key";
     public const string OrgHeader = "X-AccountGo-Org";
-    private static readonly TimeSpan SessionLifetime = TimeSpan.FromMinutes(10);
+    public const string BusinessHeader = "X-Geek-Cater-Business";
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -152,16 +162,27 @@ public sealed class HttpAccountGoBooks(
     private async Task<Result<JsonObject>> PostAsync(string path, JsonObject body, CancellationToken ct)
     {
         if (!settings.IsConfigured)
-            return Result<JsonObject>.Failure("Geek-Accounting is not connected to GeekAPI (GEEK_ACCOUNTING_URL).", CateringFailureCodes.StoreUnavailable);
+            return Result<JsonObject>.Failure("Geek-Accounting is not set up on GeekAPI (GEEK_ACCOUNTING_URL).", CateringFailureCodes.StoreUnavailable);
+        if (active.BusinessId is not { } businessId)
+            return Result<JsonObject>.Failure("No business is active.", CateringFailureCodes.InvalidRequest);
+        var business = await businesses.GetAsync(businessId, ct).ConfigureAwait(false);
+        if (!business.IsSuccess)
+            return Result<JsonObject>.Failure(business.Error ?? "The business could not be read.", business.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        if (business.Value!.Accounting is not { } link)
+            return Result<JsonObject>.Failure("Connect this business to Geek-Accounting in Settings first.", CateringFailureCodes.InvalidRequest);
         try
         {
-            var session = await sessions.GetAsync(MintAsync, renew: false, ct).ConfigureAwait(false);
-            var (status, text) = await SendAsync(path, body, session, ct).ConfigureAwait(false);
+            var token = await tokens.GetAsync(renew: false, ct).ConfigureAwait(false);
+            var (status, text) = await SendAsync(path, body, token, link.OrgSlug, businessId, ct).ConfigureAwait(false);
             if (status == HttpStatusCode.Unauthorized)
             {
-                session = await sessions.GetAsync(MintAsync, renew: true, ct).ConfigureAwait(false);
-                (status, text) = await SendAsync(path, body, session, ct).ConfigureAwait(false);
+                token = await tokens.GetAsync(renew: true, ct).ConfigureAwait(false);
+                (status, text) = await SendAsync(path, body, token, link.OrgSlug, businessId, ct).ConfigureAwait(false);
             }
+            if (status == HttpStatusCode.Forbidden)
+                return Result<JsonObject>.Failure(
+                    $"Geek-Accounting no longer lets this business reach the {link.OrgName} workspace. Connect it again in Settings.",
+                    CateringFailureCodes.InvalidRequest);
             if ((int)status is < 200 or > 299)
             {
                 var code = status == HttpStatusCode.BadRequest ? CateringFailureCodes.InvalidRequest : CateringFailureCodes.StoreUnavailable;
@@ -193,50 +214,17 @@ public sealed class HttpAccountGoBooks(
         }
     }
 
-    private async Task<(HttpStatusCode Status, string Text)> SendAsync(string path, JsonObject body, AccountGoSession session, CancellationToken ct)
+    private async Task<(HttpStatusCode Status, string Text)> SendAsync(
+        string path, JsonObject body, string token, string orgSlug, Guid businessId, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(settings.ApiUrl!, path));
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
-        request.Headers.Add(OrgHeader, session.OrgSlug);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Add(OrgHeader, orgSlug);
+        request.Headers.Add(BusinessHeader, businessId.ToString("D"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Content = new StringContent(body.ToJsonString(JsonOpts), Encoding.UTF8, "application/json");
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
         return (response.StatusCode, await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-    }
-
-    private async Task<AccountGoSession> MintAsync(CancellationToken ct)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(settings.ApiUrl!, "api/integrations/catering/session"));
-        request.Headers.Add(IntegrationKeyHeader, settings.IntegrationKey);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Content = new StringContent(
-            new JsonObject { ["email"] = settings.ActorEmail }.ToJsonString(JsonOpts), Encoding.UTF8, "application/json");
-        using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
-        var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            logger.LogError("Geek-Accounting refused the catering session ({Status}).", (int)response.StatusCode);
-            throw new AccountGoSessionException($"Geek-Accounting refused the catering session ({(int)response.StatusCode}): {Trim(text)}");
-        }
-        var parsed = JsonNode.Parse(text) as JsonObject
-            ?? throw new AccountGoSessionException("Geek-Accounting answered a session that is not an object.");
-        var token = parsed["accessToken"]?.GetValue<string>();
-        if (string.IsNullOrWhiteSpace(token))
-            throw new AccountGoSessionException("Geek-Accounting answered a session with no access token.");
-        var slugs = (parsed["organizations"] as JsonArray ?? [])
-            .OfType<JsonObject>()
-            .Select(org => org["slug"]?.GetValue<string>())
-            .Where(slug => !string.IsNullOrWhiteSpace(slug))
-            .Select(slug => slug!)
-            .ToList();
-        var orgSlug = settings.OrgSlug is { } wanted
-            ? slugs.FirstOrDefault(slug => string.Equals(slug, wanted, StringComparison.OrdinalIgnoreCase))
-            : slugs.FirstOrDefault();
-        if (orgSlug is null)
-            throw new AccountGoSessionException(settings.OrgSlug is null
-                ? $"{settings.ActorEmail} has no Geek-Accounting workspace."
-                : $"{settings.ActorEmail} is not a member of the Geek-Accounting workspace {settings.OrgSlug}.");
-        return new AccountGoSession(token, orgSlug, clock.GetUtcNow().Add(SessionLifetime));
     }
 
     private static string Trim(string text)

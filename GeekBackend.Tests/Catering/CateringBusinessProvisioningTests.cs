@@ -42,6 +42,9 @@ public class CateringBusinessProvisioningTests
         public Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
+        public Task<Result<CateringBusiness>> SetAccountingLinkAsync(Guid id, CateringAccountingLink? link, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
         public Task<Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default)
         {
             Deleted.Add(id);

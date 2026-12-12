@@ -17,6 +17,9 @@ public interface ICateringBusinessStore
     /// <summary>Saves the business's name, logo and proposal terms (1.6).</summary>
     Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default);
 
+    /// <summary>Records the Geek-Accounting workspace the business was granted (P2.1), or clears it with null.</summary>
+    Task<Result<CateringBusiness>> SetAccountingLinkAsync(Guid id, CateringAccountingLink? link, CancellationToken ct = default);
+
     Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default);
 
     /// <summary>

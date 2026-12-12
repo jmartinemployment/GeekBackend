@@ -3,7 +3,11 @@ namespace GeekApplication.Models.Catering;
 /// <summary>A tenant: one catering business. Brand is the default TenantBrand JSON (display name, accent, footer).</summary>
 public sealed record CateringBusiness(
     Guid Id, string Name, string Slug, string? LogoKey, string? ReplyToEmail, string Brand, DateTime CreatedAt, int? FileRetentionDays = null,
-    string? ProposalTerms = null);
+    string? ProposalTerms = null,
+    CateringAccountingLink? Accounting = null);
+
+/// <summary>The Geek-Accounting workspace a business admin connected (P2.1). Geek-Accounting holds the grant and enforces it.</summary>
+public sealed record CateringAccountingLink(string CompanyId, string OrgSlug, string OrgName, DateTime ConnectedAt, string ConnectedBy);
 
 /// <summary>
 /// The business's own settings (1.6): its name and logo (Settings › Location) and its terms and cancellation text (Settings › Papers).

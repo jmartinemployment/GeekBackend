@@ -270,14 +270,17 @@ builder.Services.AddSingleton<GeekAPI.Services.Catering.CateringLiveEvents>();
 // file routes answering 503 rather than stopping GeekAPI.
 builder.Services.AddSingleton(sp => new GeekAPI.Services.Catering.CateringFileStorage(
     GeekApplication.Storage.CateringStorageSettings.FromEnvironment(), sp.GetRequiredService<TimeProvider>()));
-// Geek-Accounting (AccountGo), reached over its HTTP API. Unset GEEK_ACCOUNTING_URL leaves it disconnected; the routes then say so.
+// Geek-Accounting (AccountGo), reached over its HTTP API. Unset GEEK_ACCOUNTING_URL and CLIENT_SECRET_GEEKCATER leave it disconnected; the routes then say so.
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
 builder.Services.AddSingleton(GeekAPI.HttpClients.AccountGoSettings.FromEnvironment());
-builder.Services.AddSingleton<GeekAPI.HttpClients.AccountGoSessionCache>();
+// P2.1: GeekAPI reaches Geek-Accounting as the geek-cater machine client; each business only its granted workspace.
+builder.Services.AddHttpClient(nameof(GeekAPI.HttpClients.AccountGoMachineToken), client => client.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddSingleton<GeekAPI.HttpClients.AccountGoMachineToken>();
 builder.Services.AddHttpClient<GeekApplication.Interfaces.Catering.IAccountGoBooks, GeekAPI.HttpClients.HttpAccountGoBooks>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(30);
 });
+builder.Services.AddHttpClient<GeekAPI.HttpClients.HttpAccountGoConnections>(client => client.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringBooksService>();
 builder.Services.AddVideoServices();
 // The voice AI behind the consent step: GeekAPI's configured default LLM provider (LlmProviders__DefaultProvider), no default.

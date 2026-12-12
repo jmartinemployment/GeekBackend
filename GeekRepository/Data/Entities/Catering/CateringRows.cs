@@ -84,6 +84,13 @@ public sealed class CateringBusinessRow
     /// <summary>The terms and cancellation text a proposal shows (0159, Settings › Papers). Frozen onto each version at Send.</summary>
     public string? ProposalTerms { get; set; }
 
+    // The Geek-Accounting workspace this business was granted (0161, P2.1): all set or all null.
+    public string? AccountGoCompanyId { get; set; }
+    public string? AccountGoOrgSlug { get; set; }
+    public string? AccountGoOrgName { get; set; }
+    public DateTime? AccountGoConnectedAt { get; set; }
+    public string? AccountGoConnectedBy { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }
 

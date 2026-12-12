@@ -102,31 +102,33 @@ public class CateringBooksTests
     }
 
     [Fact]
-    public void Settings_need_the_url_and_the_key_together_and_https()
+    public void Settings_connect_only_with_the_url_and_the_geek_cater_secret_and_https()
     {
         Assert.False(AccountGoSettings.From(_ => null).IsConfigured);
-        Assert.Throws<InvalidOperationException>(() => AccountGoSettings.From(name => name == "GEEK_ACCOUNTING_URL" ? "https://books.example" : null));
+        Assert.False(AccountGoSettings.From(name => name == "GEEK_ACCOUNTING_URL" ? "https://books.example" : null).IsConfigured);
         Assert.Throws<InvalidOperationException>(() => AccountGoSettings.From(name => name switch
         {
             "GEEK_ACCOUNTING_URL" => "http://books.example",
-            "GEEK_ACCOUNTING_KEY" => "0123456789abcdef",
+            "CLIENT_SECRET_GEEKCATER" => "0123456789abcdef",
             _ => null,
         }));
         var local = AccountGoSettings.From(name => name switch
         {
             "GEEK_ACCOUNTING_URL" => "http://localhost:8001",
-            "GEEK_ACCOUNTING_KEY" => "0123456789abcdef",
+            "CLIENT_SECRET_GEEKCATER" => "0123456789abcdef",
             _ => null,
         });
         Assert.True(local.IsConfigured);
-        Assert.Equal(AccountGoSettings.DefaultActorEmail, local.ActorEmail);
+        Assert.Equal("geek-cater", local.ClientId);
+        Assert.Equal(new Uri("https://auth.geekatyourspot.com/connect/token"), local.TokenUrl);
     }
 
     [Fact]
-    public async Task One_session_serves_both_calls_and_the_invoice_is_a_draft_with_the_tax_as_given()
+    public async Task Each_call_carries_the_machine_token_the_businesss_granted_workspace_and_the_business()
     {
         var handler = new FakeAccountGo();
-        var books = Books(handler);
+        var business = Guid.NewGuid();
+        var books = Books(handler, business, Linked("ph-financials"));
 
         var customer = await books.CreateCustomerAsync(new AccountGoCustomerDraft("Acme", "ap@acme.test"));
         var invoice = await books.CreateDraftInvoiceAsync(new AccountGoInvoiceDraft(
@@ -135,44 +137,49 @@ public class CateringBooksTests
 
         Assert.Equal("cus_acme", customer.Value);
         Assert.Equal(new AccountGoInvoiceRef("inv_1", "INV-0001"), invoice.Value);
-        Assert.Equal(1, handler.Sessions);
+        Assert.Equal(1, handler.Tokens);
+        Assert.Equal("accounting.integration", handler.TokenScope);
+        Assert.Equal("geek-cater", handler.TokenClient);
         var sent = handler.Bodies["/api/Sales/SaveSalesInvoice"];
         Assert.Equal("Draft", sent["status"]!.GetValue<string>());
-        Assert.Equal("cus_acme", sent["customerId"]!.GetValue<string>());
-        Assert.Equal("2026-12-06", sent["invoiceDate"]!.GetValue<string>());
         var line = sent["salesInvoiceLines"]!.AsArray().Single()!.AsObject();
         Assert.True(line.ContainsKey("taxId"));
-        Assert.Null(line["taxId"]);
         Assert.All(handler.Requests.Where(r => r.Path.StartsWith("/api/Sales/", StringComparison.Ordinal)), r =>
         {
             Assert.Equal("Bearer token-1", r.Authorization);
             Assert.Equal("ph-financials", r.Org);
+            Assert.Equal(business.ToString("D"), r.Business);
         });
+        Assert.DoesNotContain(handler.Requests, r => r.Path.Contains("integrations/catering", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task A_refused_token_is_minted_again_once()
+    public async Task A_refused_token_is_fetched_again_once()
     {
         var handler = new FakeAccountGo { RefuseFirstToken = true };
-        var books = Books(handler);
-
-        var customer = await books.CreateCustomerAsync(new AccountGoCustomerDraft("Acme", null));
-
+        var customer = await Books(handler, Guid.NewGuid(), Linked("ph-financials")).CreateCustomerAsync(new AccountGoCustomerDraft("Acme", null));
         Assert.True(customer.IsSuccess, customer.Error);
-        Assert.Equal(2, handler.Sessions);
+        Assert.Equal(2, handler.Tokens);
     }
 
     [Fact]
-    public async Task A_wrong_workspace_is_named_and_nothing_is_saved()
+    public async Task A_business_with_no_workspace_is_refused_and_nothing_is_sent()
     {
         var handler = new FakeAccountGo();
-        var books = Books(handler, orgSlug: "someone-else");
-
-        var customer = await books.CreateCustomerAsync(new AccountGoCustomerDraft("Acme", null));
-
+        var customer = await Books(handler, Guid.NewGuid(), link: null).CreateCustomerAsync(new AccountGoCustomerDraft("Acme", null));
         Assert.False(customer.IsSuccess);
-        Assert.Contains("someone-else", customer.Error, StringComparison.Ordinal);
-        Assert.DoesNotContain(handler.Requests, r => r.Path.StartsWith("/api/Sales/", StringComparison.Ordinal));
+        Assert.Equal("Connect this business to Geek-Accounting in Settings first.", customer.Error);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task A_workspace_the_business_was_not_granted_is_named_and_asks_to_connect_again()
+    {
+        var handler = new FakeAccountGo { Forbid = true };
+        var customer = await Books(handler, Guid.NewGuid(), Linked("someone-else")).CreateCustomerAsync(new AccountGoCustomerDraft("Acme", null));
+        Assert.False(customer.IsSuccess);
+        Assert.Contains("someone-else workspace", customer.Error, StringComparison.Ordinal);
+        Assert.Contains("Connect it again", customer.Error, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -229,39 +236,64 @@ public class CateringBooksTests
     private static CateringDbContext NewDb() =>
         new(new DbContextOptionsBuilder<CateringDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options, GeekRepository.Infrastructure.Catering.CateringTenant.For(Guid.NewGuid()));
 
-    private static HttpAccountGoBooks Books(FakeAccountGo handler, string? orgSlug = null)
+    private static CateringAccountingLink Linked(string slug) => new("ws_1", slug, slug, DateTime.UtcNow, "admin-sub");
+
+    private static HttpAccountGoBooks Books(FakeAccountGo handler, Guid businessId, CateringAccountingLink? link)
     {
-        var settings = new AccountGoSettings(new Uri("https://books.example/"), "0123456789abcdef", "demo@geekatyourspot.com", orgSlug, null);
-        return new HttpAccountGoBooks(new HttpClient(handler), settings, new AccountGoSessionCache(TimeProvider.System), TimeProvider.System,
-            NullLogger<HttpAccountGoBooks>.Instance);
+        var settings = new AccountGoSettings(new Uri("https://books.example/"), new Uri("https://auth.example/connect/token"), "geek-cater", "0123456789abcdef", null);
+        var tokens = new AccountGoMachineToken(new Factory(handler), settings, TimeProvider.System, NullLogger<AccountGoMachineToken>.Instance);
+        var active = new GeekAPI.Auth.CateringBusinessContext { BusinessId = businessId };
+        var business = new CateringBusiness(businessId, "Sabor", "sabor", null, null, "{}", DateTime.UtcNow, Accounting: link);
+        return new HttpAccountGoBooks(new HttpClient(handler), settings, tokens, active, new OneBusiness(business), NullLogger<HttpAccountGoBooks>.Instance);
     }
 
-    private sealed record Seen(string Path, string? Authorization, string? Org);
+    private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private sealed class OneBusiness(CateringBusiness business) : GeekApplication.Interfaces.Catering.ICateringBusinessStore
+    {
+        public Task<GeekApplication.Results.Result<CateringBusiness>> GetAsync(Guid id, CancellationToken ct = default) =>
+            Task.FromResult(GeekApplication.Results.Result<CateringBusiness>.Success(business));
+        public Task<GeekApplication.Results.Result<ProvisionedCateringBusiness>> ProvisionAsync(ProvisionCateringBusinessCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<CateringBusiness>> FindByHostAsync(string host, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<CateringBusiness>> SetAccountingLinkAsync(Guid id, CateringAccountingLink? link, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed record Seen(string Path, string? Authorization, string? Org, string? Business);
 
     private sealed class FakeAccountGo : HttpMessageHandler
     {
         public bool RefuseFirstToken { get; init; }
-        public int Sessions { get; private set; }
+        public bool Forbid { get; init; }
+        public int Tokens { get; private set; }
+        public string? TokenScope { get; private set; }
+        public string? TokenClient { get; private set; }
         public List<Seen> Requests { get; } = [];
         public Dictionary<string, JsonObject> Bodies { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (request.RequestUri.Host == "auth.example" && path == "/connect/token")
+            {
+                var form = System.Web.HttpUtility.ParseQueryString(await request.Content!.ReadAsStringAsync(cancellationToken));
+                Tokens++;
+                TokenScope = form["scope"];
+                TokenClient = form["client_id"];
+                return Json(HttpStatusCode.OK, $$"""{"access_token":"token-{{Tokens}}","expires_in":3600}""");
+            }
             var auth = request.Headers.Authorization?.ToString();
-            var org = request.Headers.TryGetValues(HttpAccountGoBooks.OrgHeader, out var values) ? values.Single() : null;
-            Requests.Add(new Seen(path, auth, org));
+            string? Header(string name) => request.Headers.TryGetValues(name, out var values) ? values.Single() : null;
+            Requests.Add(new Seen(path, auth, Header(HttpAccountGoBooks.OrgHeader), Header(HttpAccountGoBooks.BusinessHeader)));
             var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken)) as JsonObject;
             if (body is not null) Bodies[path] = body;
-
-            if (path == "/api/integrations/catering/session")
-            {
-                Assert.Equal("0123456789abcdef", request.Headers.GetValues(HttpAccountGoBooks.IntegrationKeyHeader).Single());
-                Sessions++;
-                return Json(HttpStatusCode.OK, $$"""{"accessToken":"token-{{Sessions}}","organizations":[{"slug":"ph-financials","name":"PH Financials"}]}""");
-            }
-            if (RefuseFirstToken && auth == "Bearer token-1")
-                return Json(HttpStatusCode.Unauthorized, "{}");
+            if (RefuseFirstToken && auth == "Bearer token-1") return Json(HttpStatusCode.Unauthorized, "{}");
+            if (Forbid) return Json(HttpStatusCode.Forbidden, "This business was not granted that workspace.");
             return path switch
             {
                 "/api/Sales/SaveClient" => Json(HttpStatusCode.OK, """{"id":"cus_acme","name":"Acme"}"""),

@@ -143,6 +143,24 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
         return Result<CateringBusiness>.Success(ToModel(row));
     }
 
+    public async Task<Result<CateringBusiness>> SetAccountingLinkAsync(Guid id, CateringAccountingLink? link, CancellationToken ct = default)
+    {
+        var row = await db.Businesses.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null) return Result<CateringBusiness>.Failure("That business does not exist.", CateringFailureCodes.NotFound);
+        if (link is not null && new[] { link.CompanyId, link.OrgSlug, link.OrgName, link.ConnectedBy }.Any(string.IsNullOrWhiteSpace))
+            return Result<CateringBusiness>.Failure("A Geek-Accounting link needs its workspace and who connected it.", CateringFailureCodes.InvalidRequest);
+        row.AccountGoCompanyId = link?.CompanyId.Trim();
+        row.AccountGoOrgSlug = link?.OrgSlug.Trim();
+        row.AccountGoOrgName = link?.OrgName.Trim();
+        row.AccountGoConnectedAt = link is null ? null : DateTime.SpecifyKind(link.ConnectedAt, DateTimeKind.Utc);
+        row.AccountGoConnectedBy = link?.ConnectedBy.Trim();
+        await db.SaveChangesAsync(ct);
+        return Result<CateringBusiness>.Success(ToModel(row));
+    }
+
     private static CateringBusiness ToModel(CateringBusinessRow row) =>
-        new(row.Id, row.Name, row.Slug, row.LogoKey, row.ReplyToEmail, row.Brand, row.CreatedAt, row.FileRetentionDays, row.ProposalTerms);
+        new(row.Id, row.Name, row.Slug, row.LogoKey, row.ReplyToEmail, row.Brand, row.CreatedAt, row.FileRetentionDays, row.ProposalTerms,
+            row.AccountGoCompanyId is { } company
+                ? new CateringAccountingLink(company, row.AccountGoOrgSlug!, row.AccountGoOrgName!, row.AccountGoConnectedAt!.Value, row.AccountGoConnectedBy!)
+                : null);
 }
