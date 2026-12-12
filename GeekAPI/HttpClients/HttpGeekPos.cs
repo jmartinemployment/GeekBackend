@@ -36,6 +36,12 @@ public sealed record GeekPosSettings(Uri? ApiUrl, Uri TokenUrl, string ClientId,
 public sealed record GeekPosBindingStart(Guid RequestId, string ApproveUrl);
 public sealed record GeekPosAccount(string Provider, string Environment, string Status, string? Detail);
 
+/// <summary>A checkout for the caller's page (P3.7): the provider order the buyer approves, and the provider's public values.</summary>
+public sealed record GeekPosCheckout(Guid SessionId, string Provider, string? ProviderOrderId, IReadOnlyDictionary<string, string> Client);
+
+/// <summary>Money Geek-POS captured or refunded, as its payment.* events carry it.</summary>
+public sealed record GeekPosPayment(Guid PaymentId, string Status, long AmountMinor, long RefundedMinor, long? FeeMinor, string? MethodSummary, string Reference);
+
 /// <summary>Geek-POS as Geek-Cater uses it today: binding a business to its merchant, and connecting its payment account.</summary>
 public interface IGeekPos
 {
@@ -46,6 +52,18 @@ public interface IGeekPos
     /// <summary>The provider's onboarding link; Conflict when the account is already connected.</summary>
     Task<Result<string>> StartOnboardingAsync(Guid merchantId, string returnUrl, CancellationToken ct);
     Task<Result<IReadOnlyList<GeekPosAccount>>> AccountsAsync(Guid merchantId, CancellationToken ct);
+
+    /// <summary>P3.7: a checkout for a job, naming the client and the invoice it pays in Geek-Accounting so Geek-POS settles it there.</summary>
+    Task<Result<GeekPosCheckout>> CreateCheckoutAsync(Guid merchantId, long amountMinor, string reference, string? description,
+        string? accountingCustomerId, string? accountingInvoiceId, string idempotencyKey, CancellationToken ct) =>
+        Task.FromResult(Result<GeekPosCheckout>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    Task<Result<GeekPosPayment>> CaptureAsync(Guid merchantId, Guid sessionId, string idempotencyKey, CancellationToken ct) =>
+        Task.FromResult(Result<GeekPosPayment>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    /// <summary>P3.6: full or part, with a reason. A captured payment is refunded, never voided.</summary>
+    Task<Result<GeekPosPayment>> RefundAsync(Guid merchantId, Guid paymentId, long? amountMinor, string? reason, string idempotencyKey, CancellationToken ct) =>
+        Task.FromResult(Result<GeekPosPayment>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
 }
 
 /// <summary>The geek-cater token for Geek-POS: client credentials with pos.charge, kept until shortly before it expires.</summary>
@@ -120,6 +138,42 @@ public sealed class HttpGeekPos(HttpClient http, GeekPosSettings settings, GeekP
             : [];
         return Result<IReadOnlyList<GeekPosAccount>>.Success(accounts);
     }
+
+    public async Task<Result<GeekPosCheckout>> CreateCheckoutAsync(Guid merchantId, long amountMinor, string reference, string? description,
+        string? accountingCustomerId, string? accountingInvoiceId, string idempotencyKey, CancellationToken ct)
+    {
+        var sent = await SendAsync(HttpMethod.Post, $"v1/merchants/{merchantId}/checkout-sessions", new JsonObject
+        {
+            ["amountMinor"] = amountMinor,
+            ["currency"] = "USD",
+            ["reference"] = reference,
+            ["description"] = description,
+            ["accountingCustomerId"] = accountingCustomerId,
+            ["accountingInvoiceId"] = accountingInvoiceId,
+        }, idempotencyKey, ct);
+        if (!sent.IsSuccess) return Result<GeekPosCheckout>.Failure(sent.Error!, sent.ErrorCode!);
+        var values = sent.Value!["client"]?["values"] as JsonObject;
+        return Result<GeekPosCheckout>.Success(new GeekPosCheckout(Guid.Parse(sent.Value["sessionId"]!.GetValue<string>()),
+            sent.Value["provider"]!.GetValue<string>(), sent.Value["providerOrderId"]?.GetValue<string>(),
+            values?.ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? []));
+    }
+
+    public async Task<Result<GeekPosPayment>> CaptureAsync(Guid merchantId, Guid sessionId, string idempotencyKey, CancellationToken ct)
+    {
+        var sent = await SendAsync(HttpMethod.Post, $"v1/merchants/{merchantId}/sessions/{sessionId}/capture", new JsonObject(), idempotencyKey, ct);
+        return sent.IsSuccess ? Result<GeekPosPayment>.Success(Payment(sent.Value!)) : Result<GeekPosPayment>.Failure(sent.Error!, sent.ErrorCode!);
+    }
+
+    public async Task<Result<GeekPosPayment>> RefundAsync(Guid merchantId, Guid paymentId, long? amountMinor, string? reason, string idempotencyKey, CancellationToken ct)
+    {
+        var sent = await SendAsync(HttpMethod.Post, $"v1/merchants/{merchantId}/payments/{paymentId}/refunds",
+            new JsonObject { ["amountMinor"] = amountMinor, ["reason"] = reason }, idempotencyKey, ct);
+        return sent.IsSuccess ? Result<GeekPosPayment>.Success(Payment(sent.Value!["payment"]!)) : Result<GeekPosPayment>.Failure(sent.Error!, sent.ErrorCode!);
+    }
+
+    private static GeekPosPayment Payment(JsonNode p) => new(Guid.Parse(p["paymentId"]!.GetValue<string>()), p["status"]!.GetValue<string>(),
+        p["amountMinor"]!.GetValue<long>(), p["refundedMinor"]?.GetValue<long>() ?? 0, p["feeMinor"]?.GetValue<long?>(), p["methodSummary"]?.GetValue<string>(),
+        p["reference"]?.GetValue<string>() ?? "");
 
     private async Task<Result<JsonNode>> SendAsync(HttpMethod method, string path, JsonNode? body, string? idempotencyKey, CancellationToken ct)
     {

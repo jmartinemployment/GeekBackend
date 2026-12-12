@@ -504,7 +504,10 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         row.VoidReason,
         row.CreatedAt,
         row.AccountGoReceiptId,
-        row.AccountGoUnappliedCents);
+        row.AccountGoUnappliedCents,
+        row.PosPaymentId,
+        row.MethodSummary,
+        row.RefundedCents);
 
     private static CateringDocumentInfo MapDocument(CateringDocumentRow row) => new(
         row.Id,

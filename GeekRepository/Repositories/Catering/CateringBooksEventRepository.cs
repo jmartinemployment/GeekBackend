@@ -78,8 +78,12 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
                     await db.SaveChangesAsync(ct);
                     return Result<CateringBooksEventResult>.Success(new(false, dispute.FulfillmentId is Guid f ? [f] : []));
                 }
+                case CateringPosEventTypes.PaymentCaptured:
+                    return Result<CateringBooksEventResult>.Success(new(false, await CapturedAsync(data, ct)));
+                case CateringPosEventTypes.PaymentRefunded:
+                    return Result<CateringBooksEventResult>.Success(new(false, await RefundedAsync(data, ct)));
                 default:
-                    // Payments are recorded; Track P3.5 marks installments Paid (settling) from them.
+                    // payment.failed changes nothing here: no money was taken.
                     return Result<CateringBooksEventResult>.Success(new(false, []));
             }
         }
@@ -177,8 +181,11 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
                 case CateringBooksEventTypes.ReceiptReversed:
                     return Result<CateringBooksEventResult>.Success(new(false, await ReverseReceiptAsync(data, ct)));
 
+                case CateringBooksEventTypes.ReceiptRecorded:
+                    // A receipt Geek-POS posted settles its payment; any other receipt counts once an allocation puts it on a job's invoice.
+                    return Result<CateringBooksEventResult>.Success(new(false, await SettledAsync(data, ct)));
+
                 default:
-                    // receipt.recorded is recorded; the allocation that puts a receipt on an invoice is what counts it against a booking.
                     return Result<CateringBooksEventResult>.Success(new(false, []));
             }
         }
@@ -309,6 +316,66 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
         foreach (var booking in payments.Where(p => p.FulfillmentId is null).Select(p => p.BookingId).Distinct())
             jobs.AddRange(await db.Fulfillments.AsNoTracking().Where(x => x.BookingId == booking).Select(x => x.Id).ToListAsync(ct));
         return jobs.Distinct().ToList();
+    }
+
+    /// <summary>
+    /// Track P3.5: money Geek-POS captured for a job is the booking's payment at once, Paid (settling): the schedule counts it, and a
+    /// draft job is confirmed. It is Settled in books when Geek-Accounting's receipt for it arrives. Answers the job whose screens change.
+    /// </summary>
+    private async Task<IReadOnlyList<Guid>> CapturedAsync(JsonElement data, CancellationToken ct)
+    {
+        var paymentId = Guid.Parse(Text(data, "paymentId", required: true)!);
+        if (await db.Payments.AsNoTracking().AnyAsync(x => x.PosPaymentId == paymentId, ct)) return [];
+        if (CateringPosEventTypes.JobOf(Text(data, "reference")) is not Guid jobId) return [];
+        var job = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == jobId, ct);
+        if (job?.BookingId is not Guid bookingId) return [];
+        var amount = checked((int)(data.TryGetProperty("amountMinor", out var a) && a.TryGetInt64(out var minor) ? minor : 0));
+        if (amount <= 0) return [];
+        var earlier = await db.Payments.AsNoTracking().AnyAsync(x => x.BookingId == bookingId && x.VoidedAt == null, ct);
+        var hasDeposit = await db.Installments.AsNoTracking().AnyAsync(x => x.BookingId == bookingId && x.Kind == CateringInstallmentKinds.Deposit, ct);
+        db.Payments.Add(new GeekRepository.Data.Entities.Catering.CateringPaymentRow
+        {
+            Id = Guid.NewGuid(), BookingId = bookingId, FulfillmentId = jobId, AmountCents = amount,
+            Purpose = !earlier && hasDeposit ? CateringPaymentPurposes.Deposit : CateringPaymentPurposes.Balance,
+            CreatedAt = DateTime.UtcNow, PosPaymentId = paymentId, MethodSummary = Text(data, "methodSummary"),
+        });
+        // Paying confirms a booking still waiting as a draft (a storefront order, a quote accepted with its deposit).
+        if (job.Status == CateringJobStatuses.Draft) job.Status = CateringJobStatuses.Confirmed;
+        await db.SaveChangesAsync(ct);
+        await new CateringJobRepository(db).RecalculateScheduleAsync(bookingId, ct);
+        return [jobId];
+    }
+
+    /// <summary>Track P3.6: a refund through Geek-POS; the payment counts for less from now on (refundedMinor is the total so far).</summary>
+    private async Task<IReadOnlyList<Guid>> RefundedAsync(JsonElement data, CancellationToken ct)
+    {
+        var paymentId = Guid.Parse(Text(data, "paymentId", required: true)!);
+        var payment = await db.Payments.FirstOrDefaultAsync(x => x.PosPaymentId == paymentId, ct);
+        if (payment is null) return [];
+        var refunded = checked((int)(data.TryGetProperty("refundedMinor", out var r) && r.TryGetInt64(out var minor) ? minor : 0));
+        payment.RefundedCents = Math.Clamp(Math.Max(payment.RefundedCents, refunded), 0, payment.AmountCents);
+        await db.SaveChangesAsync(ct);
+        await new CateringJobRepository(db).RecalculateScheduleAsync(payment.BookingId, ct);
+        return payment.FulfillmentId is Guid f ? [f] : [];
+    }
+
+    /// <summary>
+    /// Track P3.5: Geek-Accounting recorded the receipt Geek-POS posted for a payment (its reference is "pos:{payment id}"): the payment
+    /// is Settled in books. Geek-POS already applied it to the invoice when there was one.
+    /// </summary>
+    private async Task<IReadOnlyList<Guid>> SettledAsync(JsonElement data, CancellationToken ct)
+    {
+        var reference = Text(data, "referenceNo");
+        var receiptId = Text(data, "receiptId");
+        if (receiptId is null || reference is not { Length: > 4 } || !reference.StartsWith("pos:", StringComparison.Ordinal)
+            || !Guid.TryParse(reference[4..], out var paymentId)) return [];
+        var payment = await db.Payments.FirstOrDefaultAsync(x => x.PosPaymentId == paymentId, ct);
+        if (payment is null || payment.AccountGoReceiptId is not null) return [];
+        payment.AccountGoReceiptId = receiptId;
+        payment.AccountGoUnappliedCents = 0;
+        await db.SaveChangesAsync(ct);
+        await new CateringJobRepository(db).RecalculateScheduleAsync(payment.BookingId, ct);
+        return payment.FulfillmentId is Guid f ? [f] : [];
     }
 
     private static DateOnly? Day(JsonElement data, string name) =>

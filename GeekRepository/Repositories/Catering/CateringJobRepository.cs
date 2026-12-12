@@ -88,7 +88,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var paid = await db.Payments.AsNoTracking()
             .Where(x => x.FulfillmentId != null && ids.Contains(x.FulfillmentId.Value) && x.VoidedAt == null)
             .GroupBy(x => x.FulfillmentId!.Value)
-            .Select(g => new { Id = g.Key, Cents = g.Sum(x => x.AmountCents) })
+            .Select(g => new { Id = g.Key, Cents = g.Sum(x => x.AmountCents - x.RefundedCents) })
             .ToDictionaryAsync(x => x.Id, x => x.Cents, ct);
         var customerIds = rows.Select(x => x.AccountGoCustomerId).Where(x => x != null).Distinct().ToList();
         var exempt = await db.CustomerSettings.AsNoTracking()
@@ -1389,7 +1389,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         if (booking is null) return Result<CateringBookingMoney>.Failure("That booking does not exist.", CateringFailureCodes.NotFound);
         var parts = await db.Fulfillments.AsNoTracking().Where(x => x.BookingId == bookingId).OrderBy(x => x.DeliverByAt).ToListAsync(ct);
         var money = await MoneyOfAsync(parts, ct);
-        var applied = await db.Payments.AsNoTracking().Where(x => x.BookingId == bookingId && x.VoidedAt == null).SumAsync(x => (int?)x.AmountCents, ct) ?? 0;
+        var applied = await db.Payments.AsNoTracking().Where(x => x.BookingId == bookingId && x.VoidedAt == null).SumAsync(x => (int?)(x.AmountCents - x.RefundedCents), ct) ?? 0;
         var list = parts.Select(x => new CateringPartMoney(x.Id, x.PartName, x.Status, x.Status == CateringJobStatuses.Cancelled ? 0 : money[x.Id].Total)).ToList();
         var total = list.Sum(x => x.TotalCents);
         return Result<CateringBookingMoney>.Success(new CateringBookingMoney(bookingId, list, total, applied, CateringBalances.Due(total, applied), booking.ShowPartSubtotals));
@@ -1511,7 +1511,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var parts = await db.Fulfillments.AsNoTracking().Where(x => x.BookingId == id).OrderBy(x => x.DeliverByAt).ToListAsync(ct);
         var live = parts.Where(x => x.Status != CateringJobStatuses.Cancelled).ToList();
         var stored = await db.Installments.Where(x => x.BookingId == id).OrderBy(x => x.Number).ToListAsync(ct);
-        var paid = await db.Payments.AsNoTracking().Where(x => x.BookingId == id && x.VoidedAt == null).SumAsync(x => (int?)x.AmountCents, ct) ?? 0;
+        var paid = await db.Payments.AsNoTracking().Where(x => x.BookingId == id && x.VoidedAt == null).SumAsync(x => (int?)(x.AmountCents - x.RefundedCents), ct) ?? 0;
         IReadOnlyList<CateringPlannedInstallment> plan;
         if (live.Count == 0 || live.All(x => x.Status == CateringJobStatuses.Draft))
         {
@@ -1586,8 +1586,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var money = await MoneyOfAsync(parts, ct);
         var total = live.Sum(x => money[x.Id].Total);
         var payments = await db.Payments.AsNoTracking().Where(x => x.BookingId == bookingId && x.VoidedAt == null).ToListAsync(ct);
-        var paid = payments.Sum(x => x.AmountCents);
-        var settled = payments.Where(x => x.AccountGoReceiptId != null).Sum(x => x.AmountCents);
+        var paid = payments.Sum(x => x.AmountCents - x.RefundedCents);
+        var settled = payments.Where(x => x.AccountGoReceiptId != null).Sum(x => x.AmountCents - x.RefundedCents);
         var stored = await db.Installments.AsNoTracking().Where(x => x.BookingId == bookingId).OrderBy(x => x.Number).ToListAsync(ct);
         var first = live.FirstOrDefault() ?? parts[0];
         var location = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == first.LocationId, ct);

@@ -73,6 +73,10 @@ public sealed class CateringPaymentRow : ICateringTenantRow
     public string? AccountGoReceiptId { get; set; }
     /// <summary>How much of that receipt is not applied to an invoice yet.</summary>
     public int? AccountGoUnappliedCents { get; set; }
+    /// <summary>Track P3.5: the payment's id in Geek-POS, the method ("Visa •••• 4242"), and what was refunded since (P3.6).</summary>
+    public Guid? PosPaymentId { get; set; }
+    public string? MethodSummary { get; set; }
+    public int RefundedCents { get; set; }
 }
 
 public sealed class CateringDocumentRow : ICateringTenantRow

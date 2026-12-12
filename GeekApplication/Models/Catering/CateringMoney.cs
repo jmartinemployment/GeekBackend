@@ -74,7 +74,12 @@ public sealed record CateringPayment(
     string? VoidReason,
     DateTime CreatedAt,
     string? AccountGoReceiptId = null,
-    int? AccountGoUnappliedCents = null);
+    int? AccountGoUnappliedCents = null,
+    /// <summary>Track P3.5: taken through Geek-POS (by card or PayPal); Paid (settling) until its Geek-Accounting receipt arrives.</summary>
+    Guid? PosPaymentId = null,
+    string? MethodSummary = null,
+    /// <summary>Track P3.6: refunded since; the payment counts for its amount less this.</summary>
+    int RefundedCents = 0);
 
 public sealed record RecordCateringPaymentCommand(int AmountCents, string Purpose);
 

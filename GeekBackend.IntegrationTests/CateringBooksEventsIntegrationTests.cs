@@ -209,4 +209,53 @@ public sealed class CateringBooksEventsIntegrationTests
         var after = await InBusinessAsync(business, (db, _) => new CateringJobRepository(db).ActionQueueAsync(null, null));
         Assert.DoesNotContain(after.Value!, r => r.Kind == CateringActionKinds.Dispute);
     }
+
+    [Fact]
+    public async Task A_Geek_POS_payment_is_paid_settling_then_settled_in_books_and_a_refund_moves_the_balance()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await CateringTestSchema.ApplyAsync();
+        var business = await BusinessAsync();
+        var job = Guid.NewGuid();
+        var booking = Guid.NewGuid();
+        await InBusinessAsync(business, async (db, _) =>
+        {
+            var location = new CateringLocationRow { Id = Guid.NewGuid(), Name = "Miami", CreatedAt = DateTime.UtcNow };
+            db.Locations.Add(location);
+            await db.SaveChangesAsync();
+            db.Bookings.Add(new CateringBookingRow { Id = booking, LocationId = location.Id, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+            var at = DateTime.UtcNow.AddDays(5);
+            db.Fulfillments.Add(new CateringFulfillmentRow
+            {
+                Id = job, BookingId = booking, LocationId = location.Id, Channel = "web", ServiceStyle = "drop_off", GuestCount = 40, Venue = "Office",
+                KitchenReadyAt = at, DriverPickupAt = at, DeliverByAt = at, ServeEndAt = at, Status = "draft", Revision = 1, CreatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+            return 0;
+        });
+
+        var paymentId = Guid.NewGuid();
+        var captured = await InBusinessAsync(business, (_, store) => store.ApplyPosEventAsync(new CateringPosEvent("pos-c", "payment.captured", JsonSerializer.SerializeToElement(new
+        {
+            paymentId, reference = $"job:{job}", amountMinor = 82724, currency = "USD", feeMinor = 2936, refundedMinor = 0, methodSummary = "Visa •••• 4242",
+        }))));
+        Assert.Equal([job], captured.Value!.JobIds);
+        var (payment, status) = await InBusinessAsync(business, async (db, _) =>
+            (await db.Payments.AsNoTracking().SingleAsync(x => x.PosPaymentId == paymentId), (await db.Fulfillments.AsNoTracking().SingleAsync(x => x.Id == job)).Status));
+        Assert.Equal((82724, "Visa •••• 4242", (string?)null, "confirmed"), (payment.AmountCents, payment.MethodSummary, payment.AccountGoReceiptId, status));
+
+        // Geek-Accounting recorded Geek-POS's receipt: Settled in books.
+        await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_40", 40, "receipt.recorded",
+            new { receiptId = "rcpt_9", customerId = "cus_1", amount = 827.24m, date = "2026-12-12", referenceNo = $"pos:{paymentId:N}" })));
+        Assert.Equal("rcpt_9", await InBusinessAsync(business, async (db, _) => (await db.Payments.AsNoTracking().SingleAsync(x => x.PosPaymentId == paymentId)).AccountGoReceiptId));
+
+        // A partial refund after a guest-count drop: the payment counts for less.
+        await InBusinessAsync(business, (_, store) => store.ApplyPosEventAsync(new CateringPosEvent("pos-r", "payment.refunded", JsonSerializer.SerializeToElement(new
+        {
+            paymentId, reference = $"job:{job}", amountMinor = 82724, refundedMinor = 20000, refund = new { amountMinor = 20000, reason = "Guest count dropped" },
+        }))));
+        var schedule = await InBusinessAsync(business, (db, _) => new CateringJobRepository(db).ScheduleAsync(booking));
+        Assert.Equal(62724, schedule.Value!.PaidCents);
+    }
 }
