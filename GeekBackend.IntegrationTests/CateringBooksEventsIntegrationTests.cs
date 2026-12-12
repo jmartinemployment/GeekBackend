@@ -228,7 +228,7 @@ public sealed class CateringBooksEventsIntegrationTests
             var at = DateTime.UtcNow.AddDays(5);
             db.Fulfillments.Add(new CateringFulfillmentRow
             {
-                Id = job, BookingId = booking, LocationId = location.Id, Channel = "web", ServiceStyle = "drop_off", GuestCount = 40, Venue = "Office",
+                Id = job, BookingId = booking, LocationId = location.Id, Channel = "storefront", ServiceStyle = "drop_off", GuestCount = 40, Venue = "Office",
                 KitchenReadyAt = at, DriverPickupAt = at, DeliverByAt = at, ServeEndAt = at, Status = "draft", Revision = 1, CreatedAt = DateTime.UtcNow,
             });
             await db.SaveChangesAsync();
