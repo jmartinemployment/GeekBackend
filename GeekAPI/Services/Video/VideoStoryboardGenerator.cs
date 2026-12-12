@@ -97,18 +97,26 @@ public sealed partial class VideoStoryboardGenerator(
     RepurposingRagAccess? ragAccess = null,
     VideoLiveEvents? liveEvents = null,
     VideoDemoRateLimiter? rateLimiter = null,
-    HttpGeekCrawlerRepository? crawlerRepo = null,
+    IGeekCrawlerRunReader? crawlRuns = null,
     SitePages? sitePages = null,
     TimeProvider? clock = null,
     ILogger<VideoStoryboardGenerator>? logger = null)
 {
     public const string SchemaName = "video_storyboard_v1";
-    private const int PageBatch = 50;
-    private const int MaxPageScan = 5_000;
+    private const int MaxCandidateRuns = 12;
+    private const int FallbackBlockBatch = 100;
+    private const int MaxFallbackBlockBatches = 2;
+    private const int MaxUrlSeeds = 32;
     private const int MaxSourceCharacters = 18_000;
     private const int MaxPassageCharacters = 1_500;
     private const int MaxSupportingPassages = 12;
     private const double WordsPerSecond = 2.4;
+
+    private static readonly string[] UrlSeedSchemes =
+    [
+        Uri.UriSchemeHttps,
+        Uri.UriSchemeHttp,
+    ];
 
     private static readonly string[] CanonicalBrandSlots =
     [
@@ -481,28 +489,39 @@ public sealed partial class VideoStoryboardGenerator(
                 VideoFailureCodes.InvalidRequest);
         }
 
-        if (crawlerRepo is null)
+        var uriResult = TryParseSourceUri(project.SourceUrl);
+        if (!uriResult.IsSuccess)
+            return Result<GroundedSource>.Failure(uriResult.Error!, uriResult.ErrorCode!);
+        var wantedUri = uriResult.Value;
+
+        if (crawlRuns is null)
         {
             return Result<GroundedSource>.Failure(
                 "Crawled site runs cannot be queried without crawler storage or a ragProjectId.",
                 VideoFailureCodes.NotConfigured);
         }
 
-        var runs = await crawlerRepo.ListRunsForUserAsync(
-            viewer.UserId.ToString("D"), CrawlTypes.ProjectSite, limit: 50, ct).ConfigureAwait(false);
+        var targetHost = wantedUri is null ? null : NormalizeHost(wantedUri.Host);
+        var ownerId = viewer.UserId.ToString("D");
+        var runs = await crawlRuns.ListRunsForUserAsync(
+            ownerId, CrawlTypes.ProjectSite, limit: 50, ct).ConfigureAwait(false);
         var ownedRuns = runs
-            .Where(r => string.Equals(r.OwnerUserId, viewer.UserId.ToString("D"), StringComparison.OrdinalIgnoreCase)
+            .Where(r => string.Equals(r.OwnerUserId, ownerId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(r.CrawlType, CrawlTypes.ProjectSite, StringComparison.Ordinal)
                 && string.Equals(r.Status, GeekCrawlerRunStatuses.Complete, StringComparison.Ordinal)
-                && r.ContentReadyAt is not null)
+                && r.ContentReadyAt is not null
+                && (targetHost is null || SiteCrawls.HostsOf(r.SeedUrlsJson).Contains(targetHost)))
             .OrderByDescending(r => r.CreatedAtUtc)
             .Select(r => r.Id)
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .Take(MaxCandidateRuns)
             .ToList();
 
         if (ownedRuns.Count == 0)
         {
             return Result<GroundedSource>.Failure(
-                "No finished crawl of your site was found, so the source page could not be verified.",
+                "No finished crawl of your site matching that host was found, so the source page could not be verified.",
                 VideoFailureCodes.NotFound);
         }
 
@@ -523,17 +542,21 @@ public sealed partial class VideoStoryboardGenerator(
 
     private async Task<List<Guid>> ResolveSiteRunsAsync(ProjectCorpora corpora, GccViewer viewer, CancellationToken ct)
     {
-        var runs = corpora.Of(ProjectCorpora.Site).Select(r => r.RunId).Distinct().ToList();
+        var runs = corpora.Of(ProjectCorpora.Site).Select(r => r.RunId).Where(id => id != Guid.Empty).Distinct().ToList();
         if (runs.Count == 0 || siteCrawls is null)
-            return runs;
+            return runs.Take(MaxCandidateRuns).ToList();
 
         var discovered = await siteCrawls.NewestFirstAsync(runs[0], viewer.UserId, ct).ConfigureAwait(false);
-        var ordered = new List<Guid>();
+        var ordered = new List<Guid>(MaxCandidateRuns);
         var seen = new HashSet<Guid>();
         foreach (var runId in discovered.Select(c => c.RunId).Concat(runs))
         {
             if (runId != Guid.Empty && seen.Add(runId))
+            {
                 ordered.Add(runId);
+                if (ordered.Count >= MaxCandidateRuns)
+                    break;
+            }
         }
 
         return ordered;
@@ -547,36 +570,27 @@ public sealed partial class VideoStoryboardGenerator(
         string? sourceUrl,
         CancellationToken ct)
     {
-        Uri? wantedUri = null;
-        if (!string.IsNullOrWhiteSpace(sourceUrl))
-        {
-            if (!Uri.TryCreate(sourceUrl.Trim(), UriKind.Absolute, out wantedUri)
-                || (wantedUri.Scheme != Uri.UriSchemeHttp && wantedUri.Scheme != Uri.UriSchemeHttps))
-            {
-                return Result<LoadedPage>.Failure(
-                    "sourceUrl must be an absolute http or https URL.",
-                    VideoFailureCodes.InvalidRequest);
-            }
-        }
+        var uriResult = TryParseSourceUri(sourceUrl);
+        if (!uriResult.IsSuccess)
+            return Result<LoadedPage>.Failure(uriResult.Error!, uriResult.ErrorCode!);
+        var wantedUri = uriResult.Value;
 
-        if (ragProjectId is { } pid && sitePages is not null && wantedUri is not null)
+        var boundedRuns = siteRuns
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .Take(MaxCandidateRuns)
+            .ToList();
+        if (boundedRuns.Count == 0)
         {
-            var readAddress = await sitePages.ReadAddressAsync(
-                viewer, pid, wantedUri.GetLeftPart(UriPartial.Path), maxCrawls: 12, ct, alsoRun: siteRuns[0]).ConfigureAwait(false);
-            if (readAddress.IsSuccess)
-            {
-                var found = readAddress.Value.Page;
-                return Result<LoadedPage>.Success(new LoadedPage(found.Title, found.Url, found.Text));
-            }
-
-            if (readAddress.ErrorCode == SocialFailureCodes.StoreUnavailable)
-                return Result<LoadedPage>.Failure(readAddress.Error!, VideoFailureCodes.StoreUnavailable);
+            return Result<LoadedPage>.Failure(
+                "No finished crawl runs were available to load the grounded source page.",
+                VideoFailureCodes.NotFound);
         }
 
         if (!string.IsNullOrWhiteSpace(sourcePageId) && rag is { IsEnabled: true })
         {
             var trimmedId = sourcePageId.Trim();
-            foreach (var runId in siteRuns)
+            foreach (var runId in boundedRuns)
             {
                 var ragPage = await rag.GetPageTextAsync(trimmedId, ct, runId.ToString("D")).ConfigureAwait(false);
                 if (ragPage is null || string.IsNullOrWhiteSpace(ragPage.Text))
@@ -598,32 +612,34 @@ public sealed partial class VideoStoryboardGenerator(
             var seeds = BuildUrlSeeds(wantedUri);
             var wantedKey = CanonicalUrlKey(wantedUri.GetLeftPart(UriPartial.Path));
 
-            foreach (var runId in siteRuns)
+            foreach (var runId in boundedRuns)
             {
-                var crawled = await FindCrawledPageByUrlAsync(runId, seeds, wantedKey, ct).ConfigureAwait(false);
-                if (crawled is null)
-                    continue;
-
-                var address = string.IsNullOrWhiteSpace(crawled.FinalUrl) ? crawled.Url : crawled.FinalUrl;
-                if (rag is { IsEnabled: true })
+                var bySeeds = await crawlPages.ListPagesBySeedsAsync(runId, seeds, ct).ConfigureAwait(false);
+                foreach (var hit in bySeeds.Where(p => IsUsablePage(p, wantedKey)))
                 {
-                    var ragPage = await rag.GetPageTextAsync(crawled.Id.ToString("D"), ct, runId.ToString("D")).ConfigureAwait(false);
-                    if (ragPage is not null && !string.IsNullOrWhiteSpace(ragPage.Text))
-                    {
-                        var title = string.IsNullOrWhiteSpace(ragPage.Title) ? crawled.Title ?? SitePages.TitleOf(wantedUri.AbsolutePath) : ragPage.Title.Trim();
-                        return Result<LoadedPage>.Success(new LoadedPage(title, address, ragPage.Text));
-                    }
-                }
-
-                var blockText = ExtractPageTextFromBlocks(crawled, address);
-                if (!string.IsNullOrWhiteSpace(blockText))
-                {
-                    var title = string.IsNullOrWhiteSpace(crawled.Title)
-                        ? GccPublishedAddresses.FirstHeading(crawled.Blocks) ?? SitePages.TitleOf(wantedUri.AbsolutePath)
-                        : crawled.Title.Trim();
-                    return Result<LoadedPage>.Success(new LoadedPage(title, address, blockText));
+                    if (await TryMaterializeCrawledPageAsync(runId, hit, wantedUri, ct).ConfigureAwait(false) is { } loaded)
+                        return Result<LoadedPage>.Success(loaded);
                 }
             }
+
+            // Bounded single-run fallback (max 200 blocks) catches URL query/encoding differences without scanning 5,000 pages per run.
+            var newestRun = boundedRuns[0];
+            var fallbackHit = await FindCrawledPageByBoundedBlockScanAsync(newestRun, wantedKey, ct).ConfigureAwait(false);
+            if (fallbackHit is not null && await TryMaterializeCrawledPageAsync(newestRun, fallbackHit, wantedUri, ct).ConfigureAwait(false) is { } fallbackLoaded)
+                return Result<LoadedPage>.Success(fallbackLoaded);
+        }
+        else if (ragProjectId is { } pid && sitePages is not null && wantedUri is not null)
+        {
+            var readAddress = await sitePages.ReadAddressAsync(
+                viewer, pid, wantedUri.GetLeftPart(UriPartial.Path), maxCrawls: MaxCandidateRuns, ct, alsoRun: boundedRuns[0]).ConfigureAwait(false);
+            if (readAddress.IsSuccess)
+            {
+                var found = readAddress.Value.Page;
+                return Result<LoadedPage>.Success(new LoadedPage(found.Title, found.Url, found.Text));
+            }
+
+            if (readAddress.ErrorCode == SocialFailureCodes.StoreUnavailable)
+                return Result<LoadedPage>.Failure(readAddress.Error!, VideoFailureCodes.StoreUnavailable);
         }
 
         var descriptor = sourceUrl ?? sourcePageId ?? "requested page";
@@ -632,24 +648,48 @@ public sealed partial class VideoStoryboardGenerator(
             VideoFailureCodes.NotFound);
     }
 
-    private async Task<GeekCrawlerPageDto?> FindCrawledPageByUrlAsync(
+    private async Task<LoadedPage?> TryMaterializeCrawledPageAsync(
         Guid runId,
-        IReadOnlyList<string> seeds,
+        GeekCrawlerPageDto crawled,
+        Uri wantedUri,
+        CancellationToken ct)
+    {
+        var address = string.IsNullOrWhiteSpace(crawled.FinalUrl) ? crawled.Url : crawled.FinalUrl;
+        if (rag is { IsEnabled: true })
+        {
+            var ragPage = await rag.GetPageTextAsync(crawled.Id.ToString("D"), ct, runId.ToString("D")).ConfigureAwait(false);
+            if (ragPage is not null && !string.IsNullOrWhiteSpace(ragPage.Text))
+            {
+                var title = string.IsNullOrWhiteSpace(ragPage.Title) ? crawled.Title ?? SitePages.TitleOf(wantedUri.AbsolutePath) : ragPage.Title.Trim();
+                return new LoadedPage(title, address, ragPage.Text);
+            }
+        }
+
+        var blockText = ExtractPageTextFromBlocks(crawled, address);
+        if (!string.IsNullOrWhiteSpace(blockText))
+        {
+            var title = string.IsNullOrWhiteSpace(crawled.Title)
+                ? GccPublishedAddresses.FirstHeading(crawled.Blocks) ?? SitePages.TitleOf(wantedUri.AbsolutePath)
+                : crawled.Title.Trim();
+            return new LoadedPage(title, address, blockText);
+        }
+
+        return null;
+    }
+
+    private async Task<GeekCrawlerPageDto?> FindCrawledPageByBoundedBlockScanAsync(
+        Guid runId,
         string wantedKey,
         CancellationToken ct)
     {
-        var bySeeds = await crawlPages!.ListPagesBySeedsAsync(runId, seeds, ct).ConfigureAwait(false);
-        var hit = bySeeds.FirstOrDefault(p => IsUsablePage(p, wantedKey));
-        if (hit is not null)
-            return hit;
-
-        for (var offset = 0; offset < MaxPageScan; offset += PageBatch)
+        for (var batchIndex = 0; batchIndex < MaxFallbackBlockBatches; batchIndex++)
         {
-            var batch = await crawlPages.ListPageBlocksAsync(runId, PageBatch, offset, ct).ConfigureAwait(false);
-            hit = batch.FirstOrDefault(p => IsUsablePage(p, wantedKey));
+            var offset = batchIndex * FallbackBlockBatch;
+            var batch = await crawlPages!.ListPageBlocksAsync(runId, FallbackBlockBatch, offset, ct).ConfigureAwait(false);
+            var hit = batch.FirstOrDefault(p => IsUsablePage(p, wantedKey));
             if (hit is not null)
                 return hit;
-            if (batch.Count < PageBatch)
+            if (batch.Count < FallbackBlockBatch)
                 break;
         }
 
@@ -1199,13 +1239,65 @@ public sealed partial class VideoStoryboardGenerator(
             == CanonicalUrlKey(wantedUri.GetLeftPart(UriPartial.Path));
     }
 
+    private static Result<Uri?> TryParseSourceUri(string? sourceUrl)
+    {
+        if (string.IsNullOrWhiteSpace(sourceUrl))
+            return Result<Uri?>.Success(null);
+
+        if (!Uri.TryCreate(sourceUrl.Trim(), UriKind.Absolute, out var wantedUri)
+            || (wantedUri.Scheme != Uri.UriSchemeHttp && wantedUri.Scheme != Uri.UriSchemeHttps))
+        {
+            return Result<Uri?>.Failure(
+                "sourceUrl must be an absolute http or https URL.",
+                VideoFailureCodes.InvalidRequest);
+        }
+
+        return Result<Uri?>.Success(wantedUri);
+    }
+
+    private static string NormalizeHost(string host) =>
+        host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host;
+
     private static IReadOnlyList<string> BuildUrlSeeds(Uri wantedUri)
     {
-        var basePath = wantedUri.GetLeftPart(UriPartial.Path);
-        var trimmed = basePath.TrimEnd('/');
-        return new[] { wantedUri.AbsoluteUri, basePath, trimmed, trimmed + "/" }
+        var trimmedPath = wantedUri.AbsolutePath.TrimEnd('/');
+        var port = wantedUri.IsDefaultPort ? -1 : wantedUri.Port;
+
+        var hosts = new List<string> { wantedUri.Host };
+        if (wantedUri.HostNameType == UriHostNameType.Dns)
+        {
+            var bareHost = NormalizeHost(wantedUri.Host);
+            hosts.Add(bareHost);
+            hosts.Add("www." + bareHost);
+        }
+
+        var seeds = new List<string> { wantedUri.AbsoluteUri };
+        var rootOrPath = trimmedPath.Length == 0 ? "/" : trimmedPath;
+
+        foreach (var scheme in UrlSeedSchemes)
+        {
+            foreach (var host in hosts.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var builder = new UriBuilder(scheme, host, port, rootOrPath);
+                var normalized = builder.Uri.GetLeftPart(UriPartial.Path);
+                var withoutSlash = normalized.TrimEnd('/');
+                if (withoutSlash.Length > 0)
+                    seeds.Add(withoutSlash);
+                seeds.Add(withoutSlash + "/");
+            }
+        }
+
+        if (!string.IsNullOrEmpty(wantedUri.Query))
+        {
+            var baseNoSlash = wantedUri.GetLeftPart(UriPartial.Path).TrimEnd('/');
+            seeds.Add(baseNoSlash + wantedUri.Query);
+            seeds.Add(baseNoSlash + "/" + wantedUri.Query);
+        }
+
+        return seeds
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(MaxUrlSeeds)
             .ToList();
     }
 

@@ -44,7 +44,7 @@ public static class VideoServiceRegistration
             sp.GetService<RepurposingRagAccess>(),
             sp.GetService<VideoLiveEvents>(),
             sp.GetService<VideoDemoRateLimiter>(),
-            sp.GetService<HttpGeekCrawlerRepository>(),
+            sp.GetService<IGeekCrawlerRunReader>() ?? sp.GetService<HttpGeekCrawlerRepository>(),
             sp.GetService<SitePages>(),
             sp.GetService<TimeProvider>(),
             sp.GetService<ILogger<VideoStoryboardGenerator>>()));

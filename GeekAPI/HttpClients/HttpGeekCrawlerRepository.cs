@@ -4,7 +4,7 @@ using GeekApplication.Models.GeekCrawler;
 
 namespace GeekAPI.HttpClients;
 
-public sealed class HttpGeekCrawlerRepository : IGeekCrawlerResumeRepository, IGccCrawlPageReader
+public sealed class HttpGeekCrawlerRepository : IGeekCrawlerResumeRepository, IGccCrawlPageReader, IGeekCrawlerRunReader
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {

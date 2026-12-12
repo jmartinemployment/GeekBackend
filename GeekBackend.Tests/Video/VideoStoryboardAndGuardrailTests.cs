@@ -716,9 +716,12 @@ public sealed class VideoStoryboardAndGuardrailTests
     private sealed class FakeCrawlPages : IGccCrawlPageReader
     {
         public Dictionary<Guid, List<GeekCrawlerPageDto>> PagesByRun { get; } = new();
+        public List<(Guid RunId, IReadOnlyList<string> Seeds)> SeedQueries { get; } = [];
+        public List<(Guid RunId, int Limit, int Offset)> BlockScans { get; } = [];
 
         public Task<IReadOnlyList<GeekCrawlerPageDto>> ListPagesBySeedsAsync(Guid runId, IReadOnlyList<string> seedUrls, CancellationToken ct = default)
         {
+            SeedQueries.Add((runId, seedUrls));
             if (!PagesByRun.TryGetValue(runId, out var list))
                 return Task.FromResult<IReadOnlyList<GeekCrawlerPageDto>>([]);
             var wanted = seedUrls.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -728,9 +731,29 @@ public sealed class VideoStoryboardAndGuardrailTests
 
         public Task<IReadOnlyList<GeekCrawlerPageDto>> ListPageBlocksAsync(Guid runId, int limit = 100, int offset = 0, CancellationToken ct = default)
         {
+            BlockScans.Add((runId, limit, offset));
             if (!PagesByRun.TryGetValue(runId, out var list))
                 return Task.FromResult<IReadOnlyList<GeekCrawlerPageDto>>([]);
             return Task.FromResult<IReadOnlyList<GeekCrawlerPageDto>>(list.Skip(offset).Take(limit).ToList());
+        }
+    }
+
+    private sealed class FakeCrawlRuns : IGeekCrawlerRunReader
+    {
+        public List<GeekCrawlerRunDto> Runs { get; } = [];
+
+        public Task<IReadOnlyList<GeekCrawlerRunDto>> ListRunsForUserAsync(
+            string ownerUserId,
+            string? crawlType = null,
+            int limit = 50,
+            CancellationToken ct = default)
+        {
+            var matched = Runs
+                .Where(r => string.Equals(r.OwnerUserId, ownerUserId, StringComparison.OrdinalIgnoreCase)
+                    && (string.IsNullOrWhiteSpace(crawlType) || string.Equals(r.CrawlType, crawlType, StringComparison.Ordinal)))
+                .Take(limit)
+                .ToList();
+            return Task.FromResult<IReadOnlyList<GeekCrawlerRunDto>>(matched);
         }
     }
 
@@ -1272,5 +1295,141 @@ public sealed class VideoStoryboardAndGuardrailTests
         using var scope = sp.CreateScope();
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<VideoStoryboardGenerator>());
         Assert.Same(sp.GetRequiredService<VideoDemoRateLimiter>(), scope.ServiceProvider.GetRequiredService<VideoDemoRateLimiter>());
+    }
+
+    [Fact]
+    public async Task Generate_storyboard_standalone_site_page_filters_runs_by_host_and_uses_expanded_url_seeds()
+    {
+        var repo = new InMemoryVideoRepository();
+        var workspaces = new StubWorkspaceStore();
+        var brandStore = new StubBrandBrainStore();
+        var crawlPages = new FakeCrawlPages();
+        var crawlRuns = new FakeCrawlRuns();
+        var rag = new FakeRagClient();
+        var clock = new MutableClock(new DateTimeOffset(2026, 12, 12, 18, 0, 0, TimeSpan.Zero));
+        var llm = new FakeLlmProvider(_ => ValidGeneratedStoryboardJson());
+
+        var otherHostRunId = Guid.NewGuid();
+        var incompleteRunId = Guid.NewGuid();
+        var matchingHostRunId = Guid.NewGuid();
+        var pageId = Guid.NewGuid();
+        const string sourceUrl = "https://geekatyourspot.com/tools/marketing/zapier";
+        const string crawledUrl = "http://www.geekatyourspot.com/tools/marketing/zapier/";
+        var ownerIdString = OwnerUser.ToString("D");
+
+        crawlRuns.Runs.AddRange(
+        [
+            new GeekCrawlerRunDto(
+                otherHostRunId, ownerIdString, CrawlTypes.ProjectSite, GeekCrawlerRunStatuses.Complete,
+                """["https://unrelated-client.example"]""", null, null, null,
+                DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddMinutes(-55),
+                ContentReadyAt: DateTimeOffset.UtcNow.AddMinutes(-50)),
+            new GeekCrawlerRunDto(
+                incompleteRunId, ownerIdString, CrawlTypes.ProjectSite, GeekCrawlerRunStatuses.Running,
+                """["https://geekatyourspot.com"]""", null, null, null,
+                DateTimeOffset.UtcNow.AddMinutes(-30), DateTimeOffset.UtcNow.AddMinutes(-30), null,
+                ContentReadyAt: null),
+            new GeekCrawlerRunDto(
+                matchingHostRunId, ownerIdString, CrawlTypes.ProjectSite, GeekCrawlerRunStatuses.Complete,
+                """["https://www.geekatyourspot.com"]""", null, null, null,
+                DateTimeOffset.UtcNow.AddHours(-3), DateTimeOffset.UtcNow.AddHours(-3), DateTimeOffset.UtcNow.AddHours(-2),
+                ContentReadyAt: DateTimeOffset.UtcNow.AddHours(-2)),
+        ]);
+
+        // Unrelated host even has a decoy page under its run; host filter must skip that run entirely.
+        crawlPages.PagesByRun[otherHostRunId] =
+        [
+            new GeekCrawlerPageDto(Guid.NewGuid(), otherHostRunId, "https://unrelated-client.example", crawledUrl, crawledUrl, 200, true, null, null, DateTimeOffset.UtcNow, "Decoy"),
+        ];
+        crawlPages.PagesByRun[matchingHostRunId] =
+        [
+            new GeekCrawlerPageDto(pageId, matchingHostRunId, "https://www.geekatyourspot.com", crawledUrl, crawledUrl, 200, true, null, null, DateTimeOffset.UtcNow, "Zapier Tool Guide"),
+        ];
+        rag.PageTexts[(matchingHostRunId.ToString("D"), pageId.ToString("D"))] = new GeekCrawlerRagPageText
+        {
+            PageId = pageId.ToString("D"),
+            RunId = matchingHostRunId.ToString("D"),
+            Url = crawledUrl,
+            Title = "Zapier Tool Guide",
+            Text = "Zapier automates standalone site-page workflows for small businesses without manual handoffs.",
+        };
+
+        // Standalone site_page project with RagProjectId == null.
+        var project = (await repo.CreateProjectAsync(WorkspaceA, new CreateVideoProjectCommand(
+            VideoSourceTypes.SitePage, "Zapier Standalone", SourceUrl: sourceUrl))).Value!;
+
+        var generator = new VideoStoryboardGenerator(
+            repo, new VideoGuardrailValidator(brandStore), brandStore, ownProjects: null, rag, crawlPages,
+            siteCrawls: null, new GccSchemaConstrainedGenerator(), llm, workspaces,
+            crawlRuns: crawlRuns, clock: clock);
+
+        var result = await generator.GenerateAsync(WorkspaceA, project.Id, isDemo: false, CancellationToken.None);
+        Assert.True(result.IsSuccess);
+        Assert.Single(llm.Requests);
+        Assert.Contains("standalone site-page workflows", llm.Requests[0].Messages[^1].Content, StringComparison.Ordinal);
+
+        // Must only query the host-matched run, never unrelated-client.example or incomplete runs.
+        var seedCall = Assert.Single(crawlPages.SeedQueries);
+        Assert.Equal(matchingHostRunId, seedCall.RunId);
+        Assert.Contains(crawledUrl, seedCall.Seeds, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("https://www.geekatyourspot.com/tools/marketing/zapier", seedCall.Seeds, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("http://geekatyourspot.com/tools/marketing/zapier/", seedCall.Seeds, StringComparer.OrdinalIgnoreCase);
+        Assert.True(seedCall.Seeds.Count <= 32);
+
+        // Matched via ListPagesBySeedsAsync -> zero ListPageBlocksAsync pagination scans!
+        Assert.Empty(crawlPages.BlockScans);
+    }
+
+    [Fact]
+    public async Task Generate_storyboard_bounds_multi_run_scans_when_host_matched_runs_miss()
+    {
+        var repo = new InMemoryVideoRepository();
+        var workspaces = new StubWorkspaceStore();
+        var brandStore = new StubBrandBrainStore();
+        var crawlPages = new FakeCrawlPages();
+        var crawlRuns = new FakeCrawlRuns();
+        var rag = new FakeRagClient();
+        var llm = new FakeLlmProvider(_ => ValidGeneratedStoryboardJson());
+        var ownerIdString = OwnerUser.ToString("D");
+
+        // 15 host-matched completed runs, each populated with 250 non-matching pages (would exceed PageBatch = 50 -> 5 calls * 15 runs if unbounded).
+        for (var i = 0; i < 15; i++)
+        {
+            var runId = Guid.NewGuid();
+            crawlRuns.Runs.Add(new GeekCrawlerRunDto(
+                runId, ownerIdString, CrawlTypes.ProjectSite, GeekCrawlerRunStatuses.Complete,
+                """["https://geekatyourspot.com"]""", null, null, null,
+                DateTimeOffset.UtcNow.AddDays(-i), DateTimeOffset.UtcNow.AddDays(-i), DateTimeOffset.UtcNow.AddDays(-i).AddMinutes(10),
+                ContentReadyAt: DateTimeOffset.UtcNow.AddDays(-i).AddMinutes(12)));
+
+            var nonMatching = new List<GeekCrawlerPageDto>(250);
+            for (var p = 0; p < 250; p++)
+            {
+                var otherUrl = $"https://geekatyourspot.com/blog/post-{i}-{p}";
+                nonMatching.Add(new GeekCrawlerPageDto(
+                    Guid.NewGuid(), runId, "https://geekatyourspot.com", otherUrl, otherUrl,
+                    200, true, null, null, DateTimeOffset.UtcNow, $"Post {p}"));
+            }
+            crawlPages.PagesByRun[runId] = nonMatching;
+        }
+
+        var missingProject = (await repo.CreateProjectAsync(WorkspaceA, new CreateVideoProjectCommand(
+            VideoSourceTypes.SitePage, "Missing Standalone Page", SourceUrl: "https://geekatyourspot.com/tools/does-not-exist"))).Value!;
+
+        var generator = new VideoStoryboardGenerator(
+            repo, new VideoGuardrailValidator(brandStore), brandStore, ownProjects: null, rag, crawlPages,
+            siteCrawls: null, new GccSchemaConstrainedGenerator(), llm, workspaces,
+            crawlRuns: crawlRuns);
+
+        var result = await generator.GenerateAsync(WorkspaceA, missingProject.Id, isDemo: false, CancellationToken.None);
+        Assert.False(result.IsSuccess);
+        Assert.Equal(VideoFailureCodes.NotFound, result.ErrorCode);
+        Assert.Empty(llm.Requests);
+        Assert.False(repo.Storyboards.ContainsKey(missingProject.Id));
+
+        // Seed queries are bounded across recent host-matched runs, and fallback block scans never sweep across all 15 runs up to 5,000 pages each.
+        Assert.InRange(crawlPages.SeedQueries.Count, 1, 12);
+        Assert.InRange(crawlPages.BlockScans.Count, 0, 2);
+        Assert.Single(crawlPages.BlockScans.Select(b => b.RunId).Distinct());
     }
 }
