@@ -67,8 +67,11 @@ public sealed class CateringCompletionIntegrationTests
             var location = new CateringLocationRow { Id = Guid.NewGuid(), Name = "Miami", TimeZone = "America/New_York", CreatedAt = DateTime.UtcNow };
             var booking = new CateringBookingRow { Id = Guid.NewGuid(), LocationId = location.Id, CreatedAt = DateTime.UtcNow };
             var at = DateTime.UtcNow;
+            // No navigations tie these rows together, so each parent is saved before the row that refers to it.
             db.Locations.Add(location);
+            await db.SaveChangesAsync();
             db.Bookings.Add(booking);
+            await db.SaveChangesAsync();
             db.Fulfillments.Add(new CateringFulfillmentRow
             {
                 Id = job,
