@@ -1006,7 +1006,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             : await db.BooksCustomers.AsNoTracking().Where(x => customers.Contains(x.CustomerId)).ToDictionaryAsync(x => x.CustomerId, x => x.Name, ct);
         var contactNames = contacts.Length == 0
             ? new Dictionary<string, string>()
-            : await db.BooksContacts.AsNoTracking().Where(x => contacts.Contains(x.ContactId)).ToDictionaryAsync(x => x.ContactId, x => x.Name, ct);
+            // One person can belong to several customers (0167): one row per customer, the same name.
+            : (await db.BooksContacts.AsNoTracking().Where(x => contacts.Contains(x.ContactId)).Select(x => new { x.ContactId, x.Name }).ToListAsync(ct))
+                .GroupBy(x => x.ContactId).ToDictionary(g => g.Key, g => g.First().Name);
         return (customerNames, contactNames);
     }
 

@@ -24,6 +24,12 @@ public interface IAccountGoBooks
     /// <summary>Creates (no id) or changes one of the customer's contacts through ClientContact, and answers the customer.</summary>
     Task<Result<SeedBooksCustomerCommand>> SaveContactAsync(string customerId, SaveCateringContactCommand contact, CancellationToken ct = default);
 
+    /// <summary>Adds a contact another customer has to this customer, with its role here (Sprint 2.2), and answers the customer.</summary>
+    Task<Result<SeedBooksCustomerCommand>> LinkContactAsync(string customerId, LinkCateringContactCommand link, CancellationToken ct = default);
+
+    /// <summary>Removes the contact from this customer only; it stays on any other customer. Answers the customer.</summary>
+    Task<Result<SeedBooksCustomerCommand>> RemoveContactAsync(string customerId, string contactId, CancellationToken ct = default);
+
     /// <summary>Records a receipt credited to the customer's advances (P2.4) and answers its id (rcpt_...).</summary>
     Task<Result<string>> SaveReceiptAsync(AccountGoReceiptDraft receipt, CancellationToken ct = default);
 

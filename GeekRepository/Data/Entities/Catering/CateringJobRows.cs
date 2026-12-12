@@ -299,6 +299,8 @@ public sealed class CateringBooksContactRow : ICateringTenantRow
     public string? Phone { get; set; }
     public bool IsPrimary { get; set; }
     public bool IsBillTo { get; set; }
+    /// <summary>What the person does for this customer (0167); the same person can hold another role at another customer.</summary>
+    public string? Role { get; set; }
     public bool Deleted { get; set; }
     public long Sequence { get; set; }
     public DateTime UpdatedAt { get; set; }

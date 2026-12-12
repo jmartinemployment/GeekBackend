@@ -160,6 +160,24 @@ public partial class CateringCustomersTests
         Assert.True(saved.Value!.Settings.PayLater);
     }
 
+    [Fact]
+    public async Task One_contact_linked_to_two_customers_appears_on_both_and_leaves_only_the_one_it_is_removed_from()
+    {
+        var world = new World();
+        var acme = (await world.Customers.ResolveAsync(new CateringCustomerChoice(null, null, "Acme Corp", "Dana Ruiz", null, "305-555-0100"))).Value;
+        var beta = (await world.Customers.ResolveAsync(new CateringCustomerChoice(null, null, "Beta Bank", "Ben Ito", null, null))).Value;
+
+        var linked = await world.Customers.LinkContactAsync(beta.CustomerId, new LinkCateringContactCommand(acme.ContactId!, "Board member"));
+        Assert.True(linked.IsSuccess, linked.Error);
+        var onBeta = linked.Value!.Contacts.Single(c => c.Id == acme.ContactId);
+        Assert.Equal(("Dana Ruiz", "Board member"), (onBeta.Name, onBeta.Role));
+        Assert.Contains((await world.Ledger.GetCustomerAsync(acme.CustomerId)).Value!.Contacts, c => c.Id == acme.ContactId);
+
+        var removed = await world.Customers.RemoveContactAsync(beta.CustomerId, acme.ContactId!);
+        Assert.DoesNotContain(removed.Value!.Contacts, c => c.Id == acme.ContactId);
+        Assert.Contains((await world.Ledger.GetCustomerAsync(acme.CustomerId)).Value!.Contacts, c => c.Id == acme.ContactId);
+    }
+
     private static CateringEventCommand Event(Guid location, string? customerId) => new(
         location, null, null, null, null, null, null, "drop_off", 20, "1 Main St", null,
         new DateTime(2027, 3, 4, 15, 0, 0, DateTimeKind.Utc), new DateTime(2027, 3, 4, 15, 30, 0, DateTimeKind.Utc),
@@ -251,6 +269,27 @@ public partial class CateringCustomersTests
             return Task.FromResult(Result<SeedBooksCustomerCommand>.Success(customers[customerId]));
         }
 
+        public Task<Result<SeedBooksCustomerCommand>> LinkContactAsync(string customerId, LinkCateringContactCommand link, CancellationToken ct = default)
+        {
+            Calls.Add($"link {link.ContactId} to {customerId} as {link.Role}");
+            var person = customers.Values.SelectMany(c => c.Contacts).First(c => c.Id == link.ContactId);
+            var customer = customers[customerId];
+            customers[customerId] = customer with
+            {
+                Contacts = customer.Contacts.Where(c => c.Id != person.Id).Append(person with { IsPrimary = false, IsBillTo = false, Role = link.Role }).ToList(),
+                ContactsComplete = true,
+            };
+            return Task.FromResult(Result<SeedBooksCustomerCommand>.Success(customers[customerId]));
+        }
+
+        public Task<Result<SeedBooksCustomerCommand>> RemoveContactAsync(string customerId, string contactId, CancellationToken ct = default)
+        {
+            Calls.Add($"remove {contactId} from {customerId}");
+            var customer = customers[customerId];
+            customers[customerId] = customer with { Contacts = customer.Contacts.Where(c => c.Id != contactId).ToList(), ContactsComplete = true };
+            return Task.FromResult(Result<SeedBooksCustomerCommand>.Success(customers[customerId]));
+        }
+
         public Task<Result<IReadOnlyList<AccountGoTax>>> ListTaxesAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default) => throw new NotSupportedException();
     }
@@ -269,14 +308,21 @@ public partial class CateringCustomersTests
             row.Phone = command.Phone;
             foreach (var contact in command.Contacts)
             {
-                var c = await db.BooksContacts.FirstOrDefaultAsync(x => x.ContactId == contact.Id, ct);
-                if (c is null) db.BooksContacts.Add(c = new CateringBooksContactRow { ContactId = contact.Id });
-                c.CustomerId = command.CustomerId;
+                var c = await db.BooksContacts.FirstOrDefaultAsync(x => x.ContactId == contact.Id && x.CustomerId == command.CustomerId, ct);
+                if (c is null) db.BooksContacts.Add(c = new CateringBooksContactRow { ContactId = contact.Id, CustomerId = command.CustomerId });
+                c.Deleted = false;
+                c.Role = contact.Role;
                 c.Name = contact.Name;
                 c.Email = contact.Email;
                 c.Phone = contact.Phone;
                 c.IsPrimary = contact.IsPrimary;
                 c.IsBillTo = contact.IsBillTo;
+            }
+            if (command.ContactsComplete)
+            {
+                var kept = command.Contacts.Select(c => c.Id).ToHashSet();
+                foreach (var gone in await db.BooksContacts.Where(x => x.CustomerId == command.CustomerId).ToListAsync(ct))
+                    if (!kept.Contains(gone.ContactId)) gone.Deleted = true;
             }
             await db.SaveChangesAsync(ct);
             return Result<bool>.Success(true);

@@ -178,7 +178,7 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             .GroupBy(x => x.CustomerId)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<CateringCustomerContact>)g
                 .OrderByDescending(c => c.IsPrimary).ThenBy(c => c.Name)
-                .Select(c => new CateringCustomerContact(c.ContactId, c.Name, c.Email, c.Phone, c.IsPrimary, c.IsBillTo))
+                .Select(c => new CateringCustomerContact(c.ContactId, c.Name, c.Email, c.Phone, c.IsPrimary, c.IsBillTo, c.Role))
                 .ToList());
         return rows.Select(row => new CateringCustomer(
             row.CustomerId,

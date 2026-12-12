@@ -66,6 +66,21 @@ public sealed class CateringCustomersController(ICateringLedgerStore ledger, Cat
         return ToAction(await customers.SaveContactAsync(id, command, ct));
     }
 
+    /// <summary>Adds a contact another customer already has, with its role here (Sprint 2.2).</summary>
+    [PublishCateringChange("BooksChanged", JobIdFrom.None, CateringLiveEvents.Today)]
+    [HttpPost("customers/{id}/contacts/link")]
+    public async Task<IActionResult> LinkContact(string id, [FromBody] LinkCateringContactCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A contact is required.");
+        return ToAction(await customers.LinkContactAsync(id, command, ct));
+    }
+
+    /// <summary>Removes the contact from this customer only.</summary>
+    [PublishCateringChange("BooksChanged", JobIdFrom.None, CateringLiveEvents.Today)]
+    [HttpDelete("customers/{id}/contacts/{contactId}")]
+    public async Task<IActionResult> RemoveContact(string id, string contactId, CancellationToken ct) =>
+        ToAction(await customers.RemoveContactAsync(id, contactId, ct));
+
     private IActionResult ToAction<T>(Result<T> result)
     {
         if (result.IsSuccess) return Ok(result.Value);

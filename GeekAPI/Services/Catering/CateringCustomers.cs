@@ -119,6 +119,24 @@ public sealed class CateringCustomers(
         return saved.IsSuccess ? await ledger.GetCustomerAsync(customerId, ct) : Fail<CateringCustomer>(saved.Error, saved.ErrorCode);
     }
 
+    public async Task<Result<CateringCustomer>> LinkContactAsync(string customerId, LinkCateringContactCommand command, CancellationToken ct = default)
+    {
+        var connected = await RequireConnectedAsync(ct);
+        if (!connected.IsSuccess) return Fail<CateringCustomer>(connected.Error, connected.ErrorCode);
+        if (Blank(command.ContactId) is null)
+            return Result<CateringCustomer>.Failure("Choose the contact to add.", CateringFailureCodes.InvalidRequest);
+        var saved = await SaveAndCopyAsync(books.LinkContactAsync(customerId, command, ct), ct);
+        return saved.IsSuccess ? await ledger.GetCustomerAsync(customerId, ct) : Fail<CateringCustomer>(saved.Error, saved.ErrorCode);
+    }
+
+    public async Task<Result<CateringCustomer>> RemoveContactAsync(string customerId, string contactId, CancellationToken ct = default)
+    {
+        var connected = await RequireConnectedAsync(ct);
+        if (!connected.IsSuccess) return Fail<CateringCustomer>(connected.Error, connected.ErrorCode);
+        var saved = await SaveAndCopyAsync(books.RemoveContactAsync(customerId, contactId, ct), ct);
+        return saved.IsSuccess ? await ledger.GetCustomerAsync(customerId, ct) : Fail<CateringCustomer>(saved.Error, saved.ErrorCode);
+    }
+
     /// <summary>
     /// Creates the business's earlier accounts and contacts (from before P2.3) in its Geek-Accounting workspace and points their jobs
     /// at them. Each account is linked as soon as it is created, so a later run picks up where an interrupted one stopped.

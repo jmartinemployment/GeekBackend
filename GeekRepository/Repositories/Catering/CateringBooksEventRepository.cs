@@ -50,11 +50,12 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
 
                 case CateringBooksEventTypes.ContactChanged:
                     await db.Database.ExecuteSqlInterpolatedAsync($"""
-                        INSERT INTO geek_catering.books_contacts (business_id, contact_id, customer_id, name, email, phone, is_primary, is_bill_to, deleted, sequence)
+                        INSERT INTO geek_catering.books_contacts (business_id, contact_id, customer_id, name, email, phone, role, is_primary, is_bill_to, deleted, sequence)
                         VALUES ({business}, {Text(data, "contactId", required: true)}, {Text(data, "customerId", required: true)}, {Text(data, "name") ?? ""},
-                                {Text(data, "email")}, {Text(data, "phone")}, {Flag(data, "isPrimary")}, {Flag(data, "isBillTo")}, {Flag(data, "deleted")}, {e.Sequence})
-                        ON CONFLICT (business_id, contact_id) DO UPDATE SET
-                            customer_id = EXCLUDED.customer_id, name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone,
+                                {Text(data, "email")}, {Text(data, "phone")}, {Text(data, "role")}, {Flag(data, "isPrimary")}, {Flag(data, "isBillTo")},
+                                {Flag(data, "deleted")}, {e.Sequence})
+                        ON CONFLICT (business_id, contact_id, customer_id) DO UPDATE SET
+                            name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone, role = EXCLUDED.role,
                             is_primary = EXCLUDED.is_primary, is_bill_to = EXCLUDED.is_bill_to, deleted = EXCLUDED.deleted,
                             sequence = EXCLUDED.sequence, updated_at = now()
                         WHERE geek_catering.books_contacts.sequence < EXCLUDED.sequence
@@ -132,11 +133,20 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
         foreach (var contact in command.Contacts)
         {
             await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO geek_catering.books_contacts (business_id, contact_id, customer_id, name, email, phone, is_primary, is_bill_to, sequence)
-                VALUES ({business}, {contact.Id}, {customerId}, {contact.Name}, {contact.Email}, {contact.Phone}, {contact.IsPrimary}, {contact.IsBillTo}, 0)
-                ON CONFLICT (business_id, contact_id) DO UPDATE SET
-                    customer_id = EXCLUDED.customer_id, name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone,
+                INSERT INTO geek_catering.books_contacts (business_id, contact_id, customer_id, name, email, phone, role, is_primary, is_bill_to, sequence)
+                VALUES ({business}, {contact.Id}, {customerId}, {contact.Name}, {contact.Email}, {contact.Phone}, {contact.Role}, {contact.IsPrimary}, {contact.IsBillTo}, 0)
+                ON CONFLICT (business_id, contact_id, customer_id) DO UPDATE SET
+                    name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone, role = EXCLUDED.role,
                     is_primary = EXCLUDED.is_primary, is_bill_to = EXCLUDED.is_bill_to, deleted = false, updated_at = now()
+                """, ct);
+        }
+        // Geek-Accounting answered every contact the customer has: one it no longer lists was removed from this customer only.
+        if (command.ContactsComplete)
+        {
+            var kept = command.Contacts.Select(c => c.Id).ToArray();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE geek_catering.books_contacts SET deleted = true, is_primary = false, is_bill_to = false, updated_at = now()
+                WHERE business_id = {business} AND customer_id = {customerId} AND NOT (contact_id = ANY({kept}))
                 """, ct);
         }
         return Result<bool>.Success(true);

@@ -131,7 +131,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         modelBuilder.Entity<CateringBooksContactRow>(e =>
         {
             e.ToTable("books_contacts", Schema);
-            e.HasKey(x => new { x.BusinessId, x.ContactId });
+            e.HasKey(x => new { x.BusinessId, x.ContactId, x.CustomerId });
         });
         modelBuilder.Entity<CateringContactRow>(e =>
         {

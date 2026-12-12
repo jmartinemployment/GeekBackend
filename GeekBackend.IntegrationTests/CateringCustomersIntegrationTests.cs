@@ -93,4 +93,25 @@ public sealed class CateringCustomersIntegrationTests
         Assert.Equal(2, (await InBusinessAsync(business, (_, ledger) => ledger.ListCustomersAsync(null))).Value!.Count);
         Assert.Empty((await InBusinessAsync(business, (_, ledger) => ledger.ListCustomersAsync("100%"))).Value!);
     }
+
+    [Fact]
+    public async Task One_person_on_two_customers_shows_on_both_and_leaving_one_keeps_the_other()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await CateringTestSchema.ApplyAsync();
+        var business = await BusinessAsync();
+        await InBusinessAsync(business, (copy, _) => copy.SeedCustomerAsync(Acme));
+        await InBusinessAsync(business, (copy, _) => copy.SeedCustomerAsync(new SeedBooksCustomerCommand("cus_2", "Beta Bank", null, null, [])));
+
+        await InBusinessAsync(business, (copy, _) => copy.ApplyAsync(new CateringBooksEvent("evt_b1", 8, "contact.changed",
+            JsonSerializer.SerializeToElement(new { contactId = "cont_1", customerId = "cus_2", name = "Ana Ruiz", phone = "305-555-0100", role = "Board member" }))));
+        var beta = (await InBusinessAsync(business, (_, ledger) => ledger.GetCustomerAsync("cus_2"))).Value!;
+        Assert.Equal("Board member", Assert.Single(beta.Contacts).Role);
+        Assert.Single((await InBusinessAsync(business, (_, ledger) => ledger.GetCustomerAsync("cus_1"))).Value!.Contacts);
+
+        await InBusinessAsync(business, (copy, _) => copy.ApplyAsync(new CateringBooksEvent("evt_b2", 9, "contact.changed",
+            JsonSerializer.SerializeToElement(new { contactId = "cont_1", customerId = "cus_2", name = "Ana Ruiz", deleted = true }))));
+        Assert.Empty((await InBusinessAsync(business, (_, ledger) => ledger.GetCustomerAsync("cus_2"))).Value!.Contacts);
+        Assert.Single((await InBusinessAsync(business, (_, ledger) => ledger.GetCustomerAsync("cus_1"))).Value!.Contacts);
+    }
 }

@@ -69,6 +69,8 @@ public class CateringGuestHostTests
         public Task<GeekApplication.Results.Result<SeedBooksCustomerCommand>> SaveCustomerAsync(SaveCateringCustomerCommand customer, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<SeedBooksCustomerCommand>> SaveContactAsync(string customerId, SaveCateringContactCommand contact, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<SeedBooksCustomerCommand>> LinkContactAsync(string customerId, LinkCateringContactCommand link, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<SeedBooksCustomerCommand>> RemoveContactAsync(string customerId, string contactId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<string>> SaveReceiptAsync(AccountGoReceiptDraft receipt, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<AccountGoAllocation>> ApplyReceiptAsync(string customerId, string receiptId, string invoiceId, DateOnly date, CancellationToken ct = default) => throw new NotSupportedException();
     }

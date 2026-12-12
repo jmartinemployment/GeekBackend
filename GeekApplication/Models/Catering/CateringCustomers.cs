@@ -28,13 +28,17 @@ public sealed record CateringCustomerSettings(
     public static readonly CateringCustomerSettings None = new(false, null, null, false, false, false, null);
 }
 
-public sealed record CateringCustomerContact(string Id, string Name, string? Email, string? Phone, bool IsPrimary, bool IsBillTo);
+/// <summary>Role is what the person does for this customer; one person can belong to several customers (Sprint 2.2).</summary>
+public sealed record CateringCustomerContact(string Id, string Name, string? Email, string? Phone, bool IsPrimary, bool IsBillTo, string? Role = null);
 
 /// <summary>A new or changed customer, sent to Geek-Accounting through SaveClient. Id is null for a new one.</summary>
 public sealed record SaveCateringCustomerCommand(string? Id, string? Name, string? Email, string? Phone);
 
 /// <summary>A new or changed contact, sent to Geek-Accounting through ClientContact. Id is null for a new one.</summary>
-public sealed record SaveCateringContactCommand(string? Id, string? Name, string? Email, string? Phone, bool IsPrimary, bool IsBillTo);
+public sealed record SaveCateringContactCommand(string? Id, string? Name, string? Email, string? Phone, bool IsPrimary, bool IsBillTo, string? Role = null);
+
+/// <summary>Adds a contact another customer already has to this customer, with its role here (Sprint 2.2).</summary>
+public sealed record LinkCateringContactCommand(string ContactId, string? Role);
 
 /// <summary>
 /// The customer and contact a job or quote is for. Either the Geek-Accounting ids of ones that exist, or the words for new ones:
@@ -60,7 +64,8 @@ public sealed record SeedBooksCustomerCommand(
     string Name,
     string? Email,
     string? Phone,
-    IReadOnlyList<CateringCustomerContact> Contacts);
+    IReadOnlyList<CateringCustomerContact> Contacts,
+    bool ContactsComplete = false);
 
 /// <summary>An account and its contacts from before P2.3, waiting to be created in the business's Geek-Accounting workspace.</summary>
 public sealed record CateringLegacyAccount(

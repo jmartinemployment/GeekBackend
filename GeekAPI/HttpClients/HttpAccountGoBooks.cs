@@ -152,6 +152,8 @@ public sealed class HttpAccountGoBooks(
             ["phone"] = Blank(contact.Phone),
             ["isPrimary"] = contact.IsPrimary,
             ["isBillTo"] = contact.IsBillTo,
+            // Null keeps the role Geek-Accounting has; "" clears it.
+            ["role"] = contact.Role,
         };
         if (!string.IsNullOrWhiteSpace(contact.Id))
             body["id"] = contact.Id.Trim();
@@ -159,6 +161,26 @@ public sealed class HttpAccountGoBooks(
         return saved.IsSuccess
             ? ReadCustomer(saved.Value!)
             : Result<SeedBooksCustomerCommand>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
+
+    public async Task<Result<SeedBooksCustomerCommand>> LinkContactAsync(string customerId, LinkCateringContactCommand link, CancellationToken ct = default)
+    {
+        var body = new JsonObject { ["contactId"] = link.ContactId, ["role"] = link.Role };
+        var saved = await PostAsync($"api/Sales/LinkClientContact?clientId={Uri.EscapeDataString(customerId)}", body, ct).ConfigureAwait(false);
+        return saved.IsSuccess
+            ? ReadCustomer(saved.Value!)
+            : Result<SeedBooksCustomerCommand>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
+
+    public async Task<Result<SeedBooksCustomerCommand>> RemoveContactAsync(string customerId, string contactId, CancellationToken ct = default)
+    {
+        var removed = await SendJsonAsync(HttpMethod.Delete,
+            $"api/Sales/DeleteClientContact?clientId={Uri.EscapeDataString(customerId)}&contactId={Uri.EscapeDataString(contactId)}", null, ct).ConfigureAwait(false);
+        if (!removed.IsSuccess)
+            return Result<SeedBooksCustomerCommand>.Failure(removed.Error!, removed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        return removed.Value is JsonObject client
+            ? ReadCustomer(client)
+            : Result<SeedBooksCustomerCommand>.Failure("Geek-Accounting answered a body that is not a client.", CateringFailureCodes.StoreUnavailable);
     }
 
     /// <summary>Geek-Accounting's Client answer: id, name, email, phone, billToContactId, and contacts with their own flags.</summary>
@@ -183,10 +205,12 @@ public sealed class HttpAccountGoBooks(
                     Str(item["email"]),
                     Str(item["phone"]),
                     item["isPrimary"] is JsonValue p && p.TryGetValue<bool>(out var primary) && primary,
-                    (item["isBillTo"] is JsonValue b && b.TryGetValue<bool>(out var bill) && bill) || (billTo is not null && billTo == contactId)));
+                    (item["isBillTo"] is JsonValue b && b.TryGetValue<bool>(out var bill) && bill) || (billTo is not null && billTo == contactId),
+                    Str(item["role"])));
             }
         }
-        return Result<SeedBooksCustomerCommand>.Success(new SeedBooksCustomerCommand(id, name, Str(client["email"]), Str(client["phone"]), contacts));
+        // A client answer lists every contact the client has.
+        return Result<SeedBooksCustomerCommand>.Success(new SeedBooksCustomerCommand(id, name, Str(client["email"]), Str(client["phone"]), contacts, ContactsComplete: true));
     }
 
     private static string? Str(JsonNode? node) =>
