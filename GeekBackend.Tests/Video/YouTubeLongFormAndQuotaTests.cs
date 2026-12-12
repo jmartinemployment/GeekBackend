@@ -3,16 +3,23 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
+using GeekAPI.Services.Publishing.Accounts;
 using GeekAPI.Services.Publishing.Sending;
+using GeekAPI.Services.Scheduling;
+using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Meta;
 using GeekAPI.Services.Social.YouTube;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Publishing;
 using GeekApplication.Interfaces.Video;
+using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Video;
 using GeekApplication.Results;
 using GeekBackend.Tests.Repurposing;
+using GeekBackend.Tests.Scheduling;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -135,6 +142,104 @@ public sealed class YouTubeLongFormAndQuotaTests
     }
 
     [Fact]
+    public async Task AddPublishingSenders_binds_YouTubeQuotaOptions_from_IConfiguration_including_WorkspaceOverrides()
+    {
+        var primaryWorkspace = Guid.Parse("33333333-3333-3333-3333-333333333333");
+        var disabledWorkspace = Guid.Parse("88888888-8888-8888-8888-888888888888");
+        var otherWorkspace = Guid.Parse("44444444-4444-4444-4444-444444444444");
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"{YouTubeQuotaOptions.SectionName}:ProjectMaxUnitsPerDay"] = "12000",
+                [$"{YouTubeQuotaOptions.SectionName}:WorkspaceMaxUnitsPerDay"] = "3200",
+                [$"{YouTubeQuotaOptions.SectionName}:WorkspaceOverrides:{primaryWorkspace:D}"] = "8000",
+                [$"{YouTubeQuotaOptions.SectionName}:WorkspaceOverrides:{disabledWorkspace:D}"] = "0",
+            })
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(PublisherTestKit.Media());
+        services.AddSingleton<MediaUploadTokenSigner>();
+        services.AddHttpClient<MetaGraphClient>(client => client.BaseAddress = new Uri("https://graph.facebook.com/"));
+        services.AddHttpClient<LinkedInClient>(client => client.BaseAddress = new Uri("https://api.linkedin.com/"));
+        services.AddHttpClient<YouTubeClient>(client => client.BaseAddress = new Uri("https://www.googleapis.com/"));
+        services.AddScoped<ISocialAccountStore>(_ => new PlatformTestKit.AccountStore(TimeProvider.System));
+        services.AddScoped<IConnectChoiceStore>(_ => new PlatformTestKit.ChoiceStore(TimeProvider.System));
+        PublishingAccountsRegistration.AddPublishingAccounts(services, PlatformTestKit.Env(PlatformTestKit.Everything()));
+        services.AddHttpClient<IVpsMediaClient, VpsMediaClient>();
+        services.AddHttpClient<VpsMediaPushClient>();
+        services.AddSingleton<IStopGeekApi, Stops>();
+        services.AddScheduler(_ => new SchedulerSettings(TimeSpan.FromMinutes(4)));
+        var quotaLedger = new InMemoryQuotaStore();
+        services.AddScoped<IYouTubeQuotaStore>(_ => quotaLedger);
+        services.AddPublishingSenders();
+
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+        var bound = provider.GetRequiredService<IOptions<YouTubeQuotaOptions>>().Value;
+
+        Assert.Equal(12_000, bound.ProjectMaxUnitsPerDay);
+        Assert.Equal(8_000, bound.WorkspaceOverrides[primaryWorkspace]);
+        Assert.Equal(0, bound.WorkspaceOverrides[disabledWorkspace]);
+        Assert.Equal(8_000, bound.WorkspaceMaxUnitsFor(primaryWorkspace));
+        Assert.Equal(0, bound.WorkspaceMaxUnitsFor(disabledWorkspace));
+        Assert.Equal(3_200, bound.WorkspaceMaxUnitsFor(otherWorkspace));
+        Assert.Equal(Timeout.InfiniteTimeSpan, provider.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(VpsMediaStreamClient)).Timeout);
+
+        using var scope = provider.CreateScope();
+        var guard = scope.ServiceProvider.GetRequiredService<YouTubeQuotaGuard>();
+        for (var i = 0; i < 5; i++)
+            Assert.True((await guard.ReserveUploadAsync(primaryWorkspace)).IsSuccess);
+        Assert.False((await guard.ReserveUploadAsync(primaryWorkspace)).IsSuccess);
+        Assert.False((await guard.ReserveUploadAsync(disabledWorkspace)).IsSuccess);
+    }
+
+    [Fact]
+    public async Task YouTubeQuotaOptions_clamps_non_positive_and_over_project_workspace_overrides()
+    {
+        var zeroWorkspace = Guid.Parse("55555555-5555-5555-5555-555555555555");
+        var negativeWorkspace = Guid.Parse("66666666-6666-6666-6666-666666666666");
+        var hugeWorkspace = Guid.Parse("77777777-7777-7777-7777-777777777777");
+        var options = Options.Create(new YouTubeQuotaOptions
+        {
+            ProjectMaxUploadsPerDay = 100,
+            ProjectMaxUnitsPerDay = 10_000,
+            WorkspaceMaxUploadsPerDay = 20,
+            WorkspaceMaxUnitsPerDay = 3_200,
+            UploadUnitCost = 1_600,
+            WorkspaceOverrides = new Dictionary<Guid, int>
+            {
+                [zeroWorkspace] = 0,
+                [negativeWorkspace] = -500,
+                [hugeWorkspace] = 25_000,
+            },
+        });
+
+        Assert.Equal(0, options.Value.WorkspaceMaxUnitsFor(zeroWorkspace));
+        Assert.Equal(0, options.Value.WorkspaceMaxUnitsFor(negativeWorkspace));
+        Assert.Equal(10_000, options.Value.WorkspaceMaxUnitsFor(hugeWorkspace));
+
+        var ledger = new InMemoryQuotaStore();
+        var guard = new YouTubeQuotaGuard(ledger, options, new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 16, 0, 0, TimeSpan.Zero)));
+
+        var zeroUpload = await guard.ReserveUploadAsync(zeroWorkspace);
+        Assert.False(zeroUpload.IsSuccess);
+        Assert.Equal(PublishingFailureCodes.PlatformDailyQuotaReached, zeroUpload.ErrorCode);
+        Assert.Null(ledger.LastCommand);
+
+        var negativeUnits = await guard.ReserveUnitsAsync(negativeWorkspace, 50, "thumbnails.set");
+        Assert.False(negativeUnits.IsSuccess);
+        Assert.Equal(PublishingFailureCodes.PlatformDailyQuotaReached, negativeUnits.ErrorCode);
+        Assert.Null(ledger.LastCommand);
+
+        var hugeUpload = await guard.ReserveUploadAsync(hugeWorkspace);
+        Assert.True(hugeUpload.IsSuccess);
+        Assert.Equal(10_000, ledger.LastCommand!.WorkspaceMaxUnits);
+    }
+
+    [Fact]
     public async Task YouTubeLongFormPublisher_reserves_1600_units_uploads_16x9_mp4_sets_thumbnail_and_invokes_publish_hook()
     {
         var quotaStore = new InMemoryQuotaStore();
@@ -225,6 +330,36 @@ public sealed class YouTubeLongFormAndQuotaTests
         Assert.Equal(PublishOutcome.Done(VideoId), outcome);
         Assert.Single(hook.Calls);
         setup.Rig.AssertNothingCarries([], UploadUrl, UploadId, ThumbUploadUrl, ThumbUploadId);
+    }
+
+    [Fact]
+    public async Task YouTubeLongFormPublisher_never_fails_published_video_when_thumbnail_or_hook_throws_or_times_out()
+    {
+        var hookTimeoutSetup = new Setup(
+            quotaStore: new InMemoryQuotaStore(),
+            publishHook: new ThrowingPublishHook(() => new TaskCanceledException("Hook HTTP request timed out.")),
+            videoProjects: new StubVideoProjects(VideoProjectId, ThumbMediaId),
+            thumbnailOpen: _ => throw new TaskCanceledException("Thumbnail HTTP open timed out."));
+
+        var timeoutOutcome = await hookTimeoutSetup.Publisher().PublishAsync(hookTimeoutSetup.LongFormPost(), CancellationToken.None);
+        Assert.Equal(PublishOutcome.Done(VideoId), timeoutOutcome);
+
+        var hookErrorSetup = new Setup(
+            quotaStore: new InMemoryQuotaStore(),
+            publishHook: new ThrowingPublishHook(() => new InvalidOperationException("Hook downstream bug.")),
+            videoProjects: new StubVideoProjects(VideoProjectId, ThumbMediaId));
+
+        var errorOutcome = await hookErrorSetup.Publisher().PublishAsync(hookErrorSetup.LongFormPost(), CancellationToken.None);
+        Assert.Equal(PublishOutcome.Done(VideoId), errorOutcome);
+
+        using var callerCts = new CancellationTokenSource();
+        callerCts.Cancel();
+        var cancelledSetup = new Setup(
+            quotaStore: new InMemoryQuotaStore(),
+            publishHook: new ThrowingPublishHook(() => new OperationCanceledException(callerCts.Token)));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => cancelledSetup.Publisher().PublishAsync(cancelledSetup.LongFormPost(), callerCts.Token));
     }
 
     [Fact]
@@ -417,6 +552,13 @@ public sealed class YouTubeLongFormAndQuotaTests
             Calls.Add((workspaceId, postId, draftId, platformPostId, watchUrl));
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class ThrowingPublishHook(Func<Exception> createException) : IYouTubePublishHook
+    {
+        public Task OnYouTubeVideoPublishedAsync(
+            Guid workspaceId, Guid postId, Guid? draftId, string platformPostId, string watchUrl, CancellationToken ct = default) =>
+            throw createException();
     }
 
     private sealed class RecordingStepFailures : IPublishingStepFailureStore

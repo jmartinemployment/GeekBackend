@@ -1,9 +1,11 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GeekAPI.Services.Social.Media;
 using GeekApplication.Models.Social;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 
 namespace GeekAPI.Services.Social.LinkedIn;
@@ -27,6 +29,8 @@ namespace GeekAPI.Services.Social.LinkedIn;
 /// </remarks>
 public sealed class LinkedInMediaUploader
 {
+    public const int MaxPartBytes = 4 * 1024 * 1024;
+
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     private readonly LinkedInClient _api;
@@ -71,12 +75,35 @@ public sealed class LinkedInMediaUploader
     /// <summary>Uploads a video owned by <paramref name="ownerUrn"/>, part by part. Success carries its <c>urn:li:video:</c> URN.</summary>
     public async Task<Result<string>> UploadVideoAsync(string ownerUrn, MediaBytes video, SocialToken token, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(video);
+        await using var stream = video.OpenAll();
+        return await UploadVideoAsync(ownerUrn, stream, video.Length, video.ContentType, token, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Streams a video owned by <paramref name="ownerUrn"/> directly from <paramref name="videoStream"/> in bounded 4 MB
+    /// chunks into LinkedIn's multipart upload endpoints without buffering the full file into memory.
+    /// </summary>
+    public async Task<Result<string>> UploadVideoAsync(
+        string ownerUrn,
+        Stream videoStream,
+        long totalBytes,
+        string contentType,
+        SocialToken token,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ownerUrn);
+        ArgumentNullException.ThrowIfNull(videoStream);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(totalBytes);
+        ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
+        ArgumentNullException.ThrowIfNull(token);
+
         var body = JsonSerializer.Serialize(new
         {
             initializeUploadRequest = new
             {
                 owner = ownerUrn,
-                fileSizeBytes = video.Length,
+                fileSizeBytes = totalBytes,
                 uploadCaptions = false,
                 uploadThumbnail = false,
             },
@@ -96,25 +123,49 @@ public sealed class LinkedInMediaUploader
             ? tokenElement.GetString()!
             : string.Empty;
 
-        var parts = Parts(value, video.Length);
+        var parts = Parts(value, totalBytes);
         if (!parts.IsSuccess)
             return Result<string>.Failure(parts.Error!, parts.ErrorCode!);
 
         var etags = new List<string>(parts.Value!.Count);
-        for (var i = 0; i < parts.Value.Count; i++)
+        var bufferSize = (int)Math.Min(MaxPartBytes, totalBytes);
+        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+        try
         {
-            var part = parts.Value[i];
-            var content = new StreamContent(video.OpenRange(part.FirstByte, part.LastByte));
-            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-            content.Headers.ContentLength = part.LastByte - part.FirstByte + 1;
-            using var request = new HttpRequestMessage(HttpMethod.Put, part.Address) { Content = content };
-            var what = parts.Value.Count == 1 ? "the video" : $"part {i + 1} of {parts.Value.Count} of the video";
-            var sent = await SendPartAsync(request, what, ct).ConfigureAwait(false);
-            if (!sent.IsSuccess)
-                return Result<string>.Failure(sent.Error!, sent.ErrorCode!);
-            if (string.IsNullOrWhiteSpace(sent.Value))
-                return Result<string>.Failure($"LinkedIn took {what} but returned no ETag, which the finalize step needs.", SocialFailureCodes.PlatformRejected);
-            etags.Add(sent.Value);
+            for (var i = 0; i < parts.Value.Count; i++)
+            {
+                var part = parts.Value[i];
+                var partLength = part.LastByte - part.FirstByte + 1;
+                var what = parts.Value.Count == 1 ? "the video" : $"part {i + 1} of {parts.Value.Count} of the video";
+
+                HttpContent content;
+                if (partLength <= MaxPartBytes)
+                {
+                    var read = await ReadPartExactAsync(videoStream, buffer, (int)partLength, what, ct).ConfigureAwait(false);
+                    if (!read.IsSuccess)
+                        return Result<string>.Failure(read.Error!, read.ErrorCode!);
+
+                    content = new ByteArrayContent(buffer, 0, (int)partLength);
+                }
+                else
+                {
+                    content = new BoundedStreamPartContent(videoStream, partLength, buffer);
+                }
+
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                content.Headers.ContentLength = partLength;
+                using var request = new HttpRequestMessage(HttpMethod.Put, part.Address) { Content = content };
+                var sent = await SendPartAsync(request, what, ct).ConfigureAwait(false);
+                if (!sent.IsSuccess)
+                    return Result<string>.Failure(sent.Error!, sent.ErrorCode!);
+                if (string.IsNullOrWhiteSpace(sent.Value))
+                    return Result<string>.Failure($"LinkedIn took {what} but returned no ETag, which the finalize step needs.", SocialFailureCodes.PlatformRejected);
+                etags.Add(sent.Value);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         var finalize = JsonSerializer.Serialize(new
@@ -125,6 +176,68 @@ public sealed class LinkedInMediaUploader
         return finished.IsSuccess
             ? Result<string>.Success(videoUrn)
             : Result<string>.Failure($"LinkedIn did not finish the video's upload. {finished.Error}", finished.ErrorCode!);
+    }
+
+    private static async Task<Result<bool>> ReadPartExactAsync(
+        Stream source,
+        byte[] buffer,
+        int expectedBytes,
+        string what,
+        CancellationToken ct)
+    {
+        var totalRead = 0;
+        while (totalRead < expectedBytes)
+        {
+            int n;
+            try
+            {
+                n = await source.ReadAsync(buffer.AsMemory(totalRead, expectedBytes - totalRead), ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException
+                                       || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+            {
+                return Result<bool>.Failure(
+                    $"Reading {what} from the media stream failed before upload completed. Nothing was posted.",
+                    StoreFailureCodes.MediaUnavailable);
+            }
+
+            if (n == 0)
+            {
+                return Result<bool>.Failure(
+                    $"The media stream ended before {what} could be read. Nothing was posted.",
+                    StoreFailureCodes.MediaUnavailable);
+            }
+
+            totalRead += n;
+        }
+
+        return Result<bool>.Success(true);
+    }
+
+    private sealed class BoundedStreamPartContent(Stream source, long length, byte[] sharedBuffer) : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream target, TransportContext? context) =>
+            await SerializeToStreamAsync(target, context, CancellationToken.None).ConfigureAwait(false);
+
+        protected override async Task SerializeToStreamAsync(Stream target, TransportContext? context, CancellationToken cancellationToken)
+        {
+            var remaining = length;
+            while (remaining > 0)
+            {
+                var toRead = (int)Math.Min(sharedBuffer.Length, remaining);
+                var read = await source.ReadAsync(sharedBuffer.AsMemory(0, toRead), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                    throw new EndOfStreamException("The media stream ended before the requested part length was read.");
+                await target.WriteAsync(sharedBuffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                remaining -= read;
+            }
+        }
+
+        protected override bool TryComputeLength(out long computedLength)
+        {
+            computedLength = length;
+            return true;
+        }
     }
 
     private readonly record struct Part(Uri Address, long FirstByte, long LastByte);
@@ -179,6 +292,10 @@ public sealed class LinkedInMediaUploader
         try
         {
             response = await _uploads.SendAsync(request, ct).ConfigureAwait(false);
+        }
+        catch (EndOfStreamException)
+        {
+            return Result<string?>.Failure($"The media stream ended before {what} could be uploaded. Nothing was posted.", StoreFailureCodes.MediaUnavailable);
         }
         catch (HttpRequestException)
         {

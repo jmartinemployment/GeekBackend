@@ -82,7 +82,7 @@ public sealed partial class YouTubeLongFormPublisher(IServiceScopeFactory scopes
             {
                 await hook.OnYouTubeVideoPublishedAsync(post.WorkspaceId, post.Id, post.DraftId, videoId, watchUrl, ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 if (logger is not null)
                     LogHookFailed(logger, post.Id, videoId, ex);
@@ -145,7 +145,7 @@ public sealed partial class YouTubeLongFormPublisher(IServiceScopeFactory scopes
             if (!set.IsSuccess && logger is not null)
                 LogThumbnailSkipped(logger, videoId, set.Error ?? "YouTube refused thumbnail upload.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             if (logger is not null) LogThumbnailException(logger, videoId, ex);
         }
@@ -166,7 +166,7 @@ public sealed partial class YouTubeLongFormPublisher(IServiceScopeFactory scopes
                     && provided != Guid.Empty)
                     return provided;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 if (logger is not null) LogThumbnailException(logger, post.Id.ToString("D"), ex);
             }
@@ -206,7 +206,7 @@ public sealed partial class YouTubeLongFormPublisher(IServiceScopeFactory scopes
                     return matchedThumb;
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             if (logger is not null) LogThumbnailException(logger, post.Id.ToString("D"), ex);
         }
@@ -251,7 +251,7 @@ internal static partial class YouTubeVideoPublishing
                     PublishingFailureCodes.PlatformDailyQuotaReached,
                     DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
             }

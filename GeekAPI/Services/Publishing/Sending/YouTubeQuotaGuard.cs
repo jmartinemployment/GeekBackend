@@ -33,13 +33,17 @@ public sealed class YouTubeQuotaOptions
     /// </summary>
     public Dictionary<Guid, int> WorkspaceOverrides { get; set; } = new();
 
-    /// <summary>Effective daily unit cap for <paramref name="workspaceId"/>, clamped to <see cref="ProjectMaxUnitsPerDay"/>.</summary>
+    /// <summary>
+    /// Effective daily unit cap for <paramref name="workspaceId"/>, clamped to <see cref="ProjectMaxUnitsPerDay"/>.
+    /// Explicit overrides of <c>&lt;= 0</c> clamp to <c>0</c> to disable YouTube uploads/units for that workspace.
+    /// </summary>
     public int WorkspaceMaxUnitsFor(Guid workspaceId)
     {
-        var configured = WorkspaceOverrides is not null && WorkspaceOverrides.TryGetValue(workspaceId, out var overrideUnits) && overrideUnits > 0
-            ? overrideUnits
-            : WorkspaceMaxUnitsPerDay;
-        return Math.Max(1, Math.Min(configured, Math.Max(1, ProjectMaxUnitsPerDay)));
+        var projectCap = Math.Max(1, ProjectMaxUnitsPerDay);
+        if (WorkspaceOverrides is not null && WorkspaceOverrides.TryGetValue(workspaceId, out var overrideUnits))
+            return Math.Clamp(overrideUnits, 0, projectCap);
+
+        return Math.Clamp(WorkspaceMaxUnitsPerDay, 1, projectCap);
     }
 }
 
@@ -62,38 +66,8 @@ public sealed class YouTubeQuotaGuard(
         return DateOnly.FromDateTime(pacific.DateTime);
     }
 
-    public async Task<Result<YouTubeQuotaReservation>> ReserveUploadAsync(Guid workspaceId, CancellationToken ct = default)
-    {
-        var cfg = options.Value;
-        var day = QuotaDayFor((clock ?? TimeProvider.System).GetUtcNow());
-
-        var command = new ReserveYouTubeQuotaCommand(
-            QuotaDay: day,
-            WorkspaceId: workspaceId,
-            UploadsRequested: 1,
-            UnitsRequested: Math.Max(1, cfg.UploadUnitCost),
-            ProjectMaxUploads: Math.Max(1, cfg.ProjectMaxUploadsPerDay),
-            ProjectMaxUnits: Math.Max(1, cfg.ProjectMaxUnitsPerDay),
-            WorkspaceMaxUploads: Math.Max(1, Math.Min(cfg.WorkspaceMaxUploadsPerDay, cfg.ProjectMaxUploadsPerDay)),
-            WorkspaceMaxUnits: cfg.WorkspaceMaxUnitsFor(workspaceId));
-
-        var reserved = await store.ReserveAsync(command, ct).ConfigureAwait(false);
-        if (!reserved.IsSuccess)
-        {
-            return Result<YouTubeQuotaReservation>.Failure(
-                $"YouTube daily quota ledger could not be checked, so upload was refused (fail-closed): {reserved.Error}",
-                PublishingFailureCodes.PlatformDailyQuotaReached);
-        }
-
-        if (!reserved.Value!.Reserved)
-        {
-            return Result<YouTubeQuotaReservation>.Failure(
-                $"{PublishingFailureCodes.PlatformDailyQuotaReached}: {reserved.Value.Reason ?? "Shared YouTube daily quota has been reached."}",
-                PublishingFailureCodes.PlatformDailyQuotaReached);
-        }
-
-        return reserved;
-    }
+    public Task<Result<YouTubeQuotaReservation>> ReserveUploadAsync(Guid workspaceId, CancellationToken ct = default) =>
+        ReserveCoreAsync(workspaceId, uploadsRequested: 1, unitsRequested: Math.Max(1, options.Value.UploadUnitCost), operationName: "upload", ct);
 
     /// <summary>
     /// Atomically reserves API read units (default 1 unit for <c>videos.list?part=statistics</c>) against
@@ -108,21 +82,33 @@ public sealed class YouTubeQuotaGuard(
     /// or 50 units for <c>comments.insert</c>) against the shared Pacific Time daily quota ledger without
     /// consuming upload slots. Fails closed with <see cref="PublishingFailureCodes.PlatformDailyQuotaReached"/>.
     /// </summary>
-    public async Task<Result<YouTubeQuotaReservation>> ReserveUnitsAsync(
-        Guid workspaceId, int units, string operationName = "API call", CancellationToken ct = default)
+    public Task<Result<YouTubeQuotaReservation>> ReserveUnitsAsync(
+        Guid workspaceId, int units, string operationName = "API call", CancellationToken ct = default) =>
+        ReserveCoreAsync(workspaceId, uploadsRequested: 0, unitsRequested: Math.Max(1, units), operationName: operationName, ct);
+
+    private async Task<Result<YouTubeQuotaReservation>> ReserveCoreAsync(
+        Guid workspaceId, int uploadsRequested, int unitsRequested, string operationName, CancellationToken ct)
     {
         var cfg = options.Value;
+        var workspaceMaxUnits = cfg.WorkspaceMaxUnitsFor(workspaceId);
+        if (workspaceMaxUnits <= 0)
+        {
+            return Result<YouTubeQuotaReservation>.Failure(
+                $"{PublishingFailureCodes.PlatformDailyQuotaReached}: Workspace YouTube daily API unit quota override is disabled (0 units).",
+                PublishingFailureCodes.PlatformDailyQuotaReached);
+        }
+
         var day = QuotaDayFor((clock ?? TimeProvider.System).GetUtcNow());
 
         var command = new ReserveYouTubeQuotaCommand(
             QuotaDay: day,
             WorkspaceId: workspaceId,
-            UploadsRequested: 0,
-            UnitsRequested: Math.Max(1, units),
+            UploadsRequested: uploadsRequested,
+            UnitsRequested: unitsRequested,
             ProjectMaxUploads: Math.Max(1, cfg.ProjectMaxUploadsPerDay),
             ProjectMaxUnits: Math.Max(1, cfg.ProjectMaxUnitsPerDay),
             WorkspaceMaxUploads: Math.Max(1, Math.Min(cfg.WorkspaceMaxUploadsPerDay, cfg.ProjectMaxUploadsPerDay)),
-            WorkspaceMaxUnits: cfg.WorkspaceMaxUnitsFor(workspaceId));
+            WorkspaceMaxUnits: workspaceMaxUnits);
 
         var reserved = await store.ReserveAsync(command, ct).ConfigureAwait(false);
         if (!reserved.IsSuccess)

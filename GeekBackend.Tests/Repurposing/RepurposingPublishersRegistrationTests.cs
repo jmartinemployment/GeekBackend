@@ -108,6 +108,7 @@ public sealed class RepurposingPublishersRegistrationTests
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<LinkedInDocumentUploader>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<LinkedInMediaUploader>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<VpsMediaPushClient>());
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<VpsMediaStreamClient>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<IVpsMediaClient>());
     }
 

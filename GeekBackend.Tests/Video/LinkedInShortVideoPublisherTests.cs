@@ -4,8 +4,10 @@ using System.Text.Json;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Publishing.Sending;
 using GeekAPI.Services.Social.LinkedIn;
+using GeekAPI.Services.Social.Media;
 using GeekApplication.Interfaces.Publishing;
 using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Social;
 using GeekApplication.Results;
 using GeekBackend.Tests.Repurposing;
 using Microsoft.Extensions.DependencyInjection;
@@ -189,6 +191,98 @@ public sealed class LinkedInShortVideoPublisherTests
         Assert.DoesNotContain(rejectedSetup.LinkedIn.Calls, c => c.Address.EndsWith("/rest/posts", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Refuses_non_mp4_or_undersized_or_oversized_video_before_any_linkedin_call()
+    {
+        var wrongTypeSetup = new Setup(
+            linkedIn: _ => throw new InvalidOperationException("No LinkedIn call expected."),
+            mediaContentType: "video/quicktime",
+            mediaBytesReported: NineMbVideo.LongLength);
+        var wrongTypeAccount = wrongTypeSetup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
+        var wrongTypeOutcome = await wrongTypeSetup.Publisher().PublishAsync(Sending(ShortVideoPost(), wrongTypeAccount), CancellationToken.None);
+
+        Assert.False(wrongTypeOutcome.Published);
+        Assert.Contains("MP4", wrongTypeOutcome.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(wrongTypeSetup.LinkedIn.Calls);
+        Assert.Empty(wrongTypeSetup.FetchTokens());
+
+        var tinySetup = new Setup(
+            linkedIn: _ => throw new InvalidOperationException("No LinkedIn call expected."),
+            mediaContentType: "video/mp4",
+            mediaBytesReported: MediaRules.Video.MinBytes - 1);
+        var tinyAccount = tinySetup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
+        var tinyOutcome = await tinySetup.Publisher().PublishAsync(Sending(ShortVideoPost(), tinyAccount), CancellationToken.None);
+
+        Assert.False(tinyOutcome.Published);
+        Assert.Contains("75", tinyOutcome.Error, StringComparison.Ordinal);
+        Assert.Empty(tinySetup.LinkedIn.Calls);
+        Assert.Empty(tinySetup.FetchTokens());
+
+        var hugeSetup = new Setup(
+            linkedIn: _ => throw new InvalidOperationException("No LinkedIn call expected."),
+            mediaContentType: "video/mp4",
+            mediaBytesReported: LinkedInShortVideoPublisher.LargestVideoBytes + 1);
+        var hugeAccount = hugeSetup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
+        var hugeOutcome = await hugeSetup.Publisher().PublishAsync(Sending(ShortVideoPost(), hugeAccount), CancellationToken.None);
+
+        Assert.False(hugeOutcome.Published);
+        Assert.Contains("Nothing was published.", hugeOutcome.Error, StringComparison.Ordinal);
+        Assert.Empty(hugeSetup.LinkedIn.Calls);
+        Assert.Empty(hugeSetup.FetchTokens());
+    }
+
+    [Fact]
+    public async Task Streams_multipart_video_from_non_seekable_response_stream_without_calling_FetchAsync()
+    {
+        var uploadedParts = new List<byte[]>();
+        var setup = new Setup(
+            linkedIn: seen => HandleLinkedIn(seen, commentUrn: CommentUrn),
+            uploads: (req, bytes) =>
+            {
+                uploadedParts.Add(bytes);
+                var partNumber = req.RequestUri!.Query.Split("part=")[1];
+                var ok = new HttpResponseMessage(HttpStatusCode.OK);
+                ok.Headers.TryAddWithoutValidation("ETag", $"\"etag-part-{partNumber}\"");
+                return ok;
+            },
+            streamingReadChunkSize: 64 * 1024);
+
+        var page = setup.Rig.Seed(SocialAccountPlatforms.LinkedInOrganization, PageId);
+        var outcome = await setup.Publisher().PublishAsync(Sending(ShortVideoPost(), page), CancellationToken.None);
+
+        Assert.Equal(PublishOutcome.Done(PostUrn), outcome);
+        Assert.Equal(0, setup.BufferedFetchCalls);
+        Assert.Equal(3, uploadedParts.Count);
+        Assert.Equal(NineMbVideo, uploadedParts.SelectMany(p => p).ToArray());
+
+        // Direct unit proof of LinkedInMediaUploader streaming overload on a non-seekable stream with small incremental reads.
+        await using var nonSeekable = new TrickleNonSeekableStream(NineMbVideo, chunkLimit: 32 * 1024);
+        var uploaderParts = new List<byte[]>();
+        var client = new LinkedInClient(new HttpClient(new Network(seen => HandleLinkedIn(seen, commentUrn: CommentUrn)))
+        {
+            BaseAddress = new Uri("https://api.linkedin.com/"),
+        });
+        var uploader = new LinkedInMediaUploader(client, new HttpClient(new ByteHandler((req, bytes) =>
+        {
+            uploaderParts.Add(bytes);
+            var partNumber = req.RequestUri!.Query.Split("part=")[1];
+            var ok = new HttpResponseMessage(HttpStatusCode.OK);
+            ok.Headers.TryAddWithoutValidation("ETag", $"\"etag-part-{partNumber}\"");
+            return ok;
+        })));
+        var direct = await uploader.UploadVideoAsync(
+            $"urn:li:organization:{PageId}",
+            nonSeekable,
+            NineMbVideo.LongLength,
+            "video/mp4",
+            new SocialToken(AccessToken),
+            CancellationToken.None);
+
+        Assert.True(direct.IsSuccess, direct.Error);
+        Assert.Equal(VideoUrn, direct.Value);
+        Assert.Equal(NineMbVideo, uploaderParts.SelectMany(p => p).ToArray());
+    }
+
     private static HttpResponseMessage HandleLinkedIn(Seen seen, string commentUrn)
     {
         if (seen.Address == "https://api.linkedin.com/rest/videos?action=initializeUpload")
@@ -240,37 +334,79 @@ public sealed class LinkedInShortVideoPublisherTests
 
     private sealed class Setup
     {
+        private readonly SpyVpsMediaClient _mediaClient;
+
         public Rig Rig { get; } = new();
         public Network LinkedIn { get; }
         public Network Media { get; }
         public ServiceProvider Provider { get; }
 
+        public int BufferedFetchCalls => _mediaClient.FetchCalls;
+
         public Setup(
             Func<Seen, HttpResponseMessage> linkedIn,
             Func<HttpRequestMessage, byte[], HttpResponseMessage>? uploads = null,
-            RecordingStepFailures? stepFailures = null)
+            RecordingStepFailures? stepFailures = null,
+            string mediaContentType = "video/mp4",
+            long? mediaBytesReported = null,
+            int? streamingReadChunkSize = null)
         {
+            var reportedLength = mediaBytesReported ?? NineMbVideo.LongLength;
             LinkedIn = new Network(linkedIn);
             Media = new Network(seen =>
             {
-                if (seen.Method != HttpMethod.Get || !seen.Address.StartsWith(MediaServer + "m/", StringComparison.Ordinal))
-                    throw new InvalidOperationException($"No media call expected: {seen.Method} {seen.Address}");
-                var content = new ByteArrayContent(NineMbVideo);
-                content.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                if (seen.Method == HttpMethod.Get && seen.Address == $"{MediaServer}internal/media/{WorkspaceId:D}")
+                {
+                    return Answer(HttpStatusCode.OK, new
+                    {
+                        media = new[]
+                        {
+                            new { mediaId = VideoFileId, kind = "derived", contentType = mediaContentType, bytes = reportedLength, name = "short-916.mp4", createdAt = Now },
+                        },
+                        usedBytes = reportedLength,
+                    });
+                }
+
+                if (seen.Method == HttpMethod.Get && seen.Address.StartsWith(MediaServer + "m/", StringComparison.Ordinal))
+                {
+                    if (streamingReadChunkSize is { } limit)
+                    {
+                        var stream = new TrickleNonSeekableStream(NineMbVideo, limit);
+                        var content = new StreamContent(stream);
+                        content.Headers.ContentType = new MediaTypeHeaderValue(mediaContentType);
+                        content.Headers.ContentLength = NineMbVideo.LongLength;
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                    }
+                    else
+                    {
+                        var content = new ByteArrayContent(NineMbVideo);
+                        content.Headers.ContentType = new MediaTypeHeaderValue(mediaContentType);
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                    }
+                }
+
+                throw new InvalidOperationException($"No media call expected: {seen.Method} {seen.Address}");
             });
 
             var settings = PublisherTestKit.Media();
+            var signer = new MediaUploadTokenSigner(settings, Rig.Clock);
             var uploadHandler = new ByteHandler(uploads ?? ((req, _) => throw new InvalidOperationException($"No upload expected: {req.RequestUri}")));
+            _mediaClient = new SpyVpsMediaClient(new VpsMediaClient(
+                new HttpClient(Media) { BaseAddress = settings.BaseUrl },
+                settings,
+                signer,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<VpsMediaClient>.Instance));
+
             Provider = Rig.Services(services =>
             {
                 services.AddTransient(_ => new LinkedInClient(new HttpClient(LinkedIn) { BaseAddress = new Uri("https://api.linkedin.com/") }));
                 services.AddTransient(sp => new LinkedInMediaUploader(sp.GetRequiredService<LinkedInClient>(), new HttpClient(uploadHandler)));
-                services.AddTransient<IVpsMediaClient>(sp => new VpsMediaClient(
-                    new HttpClient(Media) { BaseAddress = settings.BaseUrl },
+                services.AddSingleton<IVpsMediaClient>(_mediaClient);
+                services.AddTransient(sp => new VpsMediaStreamClient(
+                    new HttpClient(Media) { BaseAddress = settings.BaseUrl, Timeout = Timeout.InfiniteTimeSpan },
                     settings,
-                    new MediaUploadTokenSigner(settings, Rig.Clock),
-                    sp.GetRequiredService<ILogger<VpsMediaClient>>()));
+                    signer,
+                    sp.GetRequiredService<ILogger<VpsMediaStreamClient>>()));
                 if (stepFailures is not null) services.AddSingleton<IPublishingStepFailureStore>(stepFailures);
             });
         }
@@ -278,8 +414,64 @@ public sealed class LinkedInShortVideoPublisherTests
         public LinkedInShortVideoPublisher Publisher() => new(Provider.GetRequiredService<IServiceScopeFactory>());
 
         public string[] FetchTokens() => Media.Calls
+            .Where(c => c.Address.StartsWith(MediaServer + "m/", StringComparison.Ordinal))
             .Select(c => c.Address[(MediaServer.Length + 2)..])
             .ToArray();
+    }
+
+    private sealed class SpyVpsMediaClient(IVpsMediaClient inner) : IVpsMediaClient
+    {
+        public int FetchCalls { get; private set; }
+
+        public Task<Result<WorkspaceMedia>> ListAsync(Guid workspaceId, CancellationToken ct) => inner.ListAsync(workspaceId, ct);
+        public Task<Result<bool>> DeleteAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) => inner.DeleteAsync(workspaceId, mediaId, ct);
+        public Task<Result<bool>> QueueTranscriptionAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, CancellationToken ct) => inner.QueueTranscriptionAsync(workspaceId, runId, stepLogId, mediaId, ct);
+        public Task<Result<bool>> QueueSliceAsync(Guid workspaceId, Guid runId, Guid stepLogId, Guid mediaId, IReadOnlyList<ClipCut> cuts, CancellationToken ct) => inner.QueueSliceAsync(workspaceId, runId, stepLogId, mediaId, cuts, ct);
+        public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => inner.AnnounceReadyAsync(ct);
+        public Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct) => inner.UploadAsync(workspaceId, mediaId, contentType, bytes, quotaBytes, name, ct);
+
+        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct)
+        {
+            FetchCalls++;
+            throw new InvalidOperationException("FetchAsync buffers the full file in RAM and must not be called by LinkedInShortVideoPublisher.");
+        }
+    }
+
+    private sealed class TrickleNonSeekableStream(byte[] source, int chunkLimit) : Stream
+    {
+        private int _offset;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var remaining = source.Length - _offset;
+            if (remaining <= 0) return 0;
+            var toCopy = Math.Min(Math.Min(count, chunkLimit), remaining);
+            Buffer.BlockCopy(source, _offset, buffer, offset, toCopy);
+            _offset += toCopy;
+            return toCopy;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var remaining = source.Length - _offset;
+            if (remaining <= 0) return ValueTask.FromResult(0);
+            var toCopy = Math.Min(Math.Min(buffer.Length, chunkLimit), remaining);
+            source.AsSpan(_offset, toCopy).CopyTo(buffer.Span);
+            _offset += toCopy;
+            return ValueTask.FromResult(toCopy);
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class ByteHandler(Func<HttpRequestMessage, byte[], HttpResponseMessage> respond) : HttpMessageHandler

@@ -1,3 +1,4 @@
+using System.Globalization;
 using GeekAPI.Services.Scheduling;
 using GeekAPI.Services.Social.LinkedIn;
 
@@ -19,13 +20,29 @@ public static class PublishingSendingRegistration
     /// </summary>
     internal static IServiceCollection AddPublishingSenders(this IServiceCollection services)
     {
-        services.AddOptions<YouTubeQuotaOptions>();
+        services.AddOptions<YouTubeQuotaOptions>()
+            .BindConfiguration(YouTubeQuotaOptions.SectionName)
+            .Configure<IServiceProvider>((options, sp) =>
+            {
+                var section = sp.GetService<IConfiguration>()
+                    ?.GetSection($"{YouTubeQuotaOptions.SectionName}:{nameof(YouTubeQuotaOptions.WorkspaceOverrides)}");
+                if (section is null) return;
+                foreach (var child in section.GetChildren())
+                {
+                    if (Guid.TryParse(child.Key, out var workspaceId)
+                        && int.TryParse(child.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var units))
+                    {
+                        options.WorkspaceOverrides[workspaceId] = units;
+                    }
+                }
+            });
         services.AddScoped<YouTubeQuotaGuard>();
         services.AddHttpClient<LinkedInDocumentUploader>(client => client.Timeout = LinkedInDocumentUploader.Timeout).RemoveAllLoggers();
         if (!services.Any(d => d.ServiceType == typeof(LinkedInMediaUploader)))
         {
             services.AddHttpClient<LinkedInMediaUploader>(client => client.Timeout = TimeSpan.FromMinutes(5)).RemoveAllLoggers();
         }
+        services.AddHttpClient<VpsMediaStreamClient>(client => client.Timeout = Timeout.InfiniteTimeSpan).RemoveAllLoggers();
         services.AddSingleton<IPostPublisher, LinkedInPostPublisher>();
         services.AddSingleton<IPostPublisher, LinkedInCarouselPublisher>();
         services.AddSingleton<IPostPublisher, LinkedInShortVideoPublisher>();
