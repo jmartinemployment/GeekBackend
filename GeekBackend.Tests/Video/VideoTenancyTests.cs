@@ -1,0 +1,520 @@
+using GeekApplication.Models.Video;
+using GeekRepository.Controllers.Video;
+using GeekRepository.Data;
+using GeekRepository.Data.Entities.Video;
+using GeekRepository.Infrastructure.Video;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace GeekBackend.Tests.Video;
+
+/// <summary>
+/// P1.1: EF Core tenant isolation, middleware workspace-header enforcement,
+/// and optimistic concurrency on project/storyboard updates.
+/// </summary>
+public sealed class VideoTenancyTests
+{
+    private static DbContextOptions<VideoDbContext> Options(string dbName) =>
+        new DbContextOptionsBuilder<VideoDbContext>()
+            .UseInMemoryDatabase(dbName)
+            .Options;
+
+    [Fact]
+    public async Task Every_tenant_entity_filters_by_workspace_id_and_cross_tenant_ids_return_null_or_empty()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var workspaceA = Guid.NewGuid();
+        var workspaceB = Guid.NewGuid();
+
+        var projectBId = Guid.NewGuid();
+        var storyboardBId = Guid.NewGuid();
+        var shortBId = Guid.NewGuid();
+        var jobBId = Guid.NewGuid();
+
+        await using (var seedA = new VideoDbContext(Options(dbName), VideoTenant.For(workspaceA)))
+        {
+            var projectAId = Guid.NewGuid();
+            seedA.TenantBrands.Add(new TenantBrandRow
+            {
+                Slug = "alpha-brand",
+                AppName = "Alpha Studio",
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seedA.VideoProjects.Add(new VideoProjectRow
+            {
+                Id = projectAId,
+                SourceType = VideoSourceTypes.SitePage,
+                SourceTitle = "Alpha Zapier Tool",
+                ContentAngle = VideoContentAngles.ToolOverview,
+                Status = VideoProjectStatuses.Draft,
+                Version = 1,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seedA.VideoStoryboards.Add(new VideoStoryboardRow
+            {
+                Id = Guid.NewGuid(),
+                VideoProjectId = projectAId,
+                Title = "Alpha Storyboard",
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seedA.VideoShorts.Add(new VideoShortRow
+            {
+                Id = Guid.NewGuid(),
+                VideoProjectId = projectAId,
+                Title = "Alpha Short",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seedA.RenderJobs.Add(new RenderJobRow
+            {
+                Id = Guid.NewGuid(),
+                VideoProjectId = projectAId,
+                JobType = RenderJobTypes.LongForm,
+                RenderSpecJson = "{}",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            await seedA.SaveChangesAsync();
+        }
+
+        await using (var seedB = new VideoDbContext(Options(dbName), VideoTenant.For(workspaceB)))
+        {
+            seedB.TenantBrands.Add(new TenantBrandRow
+            {
+                Slug = "beta-brand",
+                AppName = "Beta Studio",
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seedB.VideoProjects.Add(new VideoProjectRow
+            {
+                Id = projectBId,
+                SourceType = VideoSourceTypes.SitePage,
+                SourceTitle = "Beta Secret Tool",
+                ContentAngle = VideoContentAngles.Problem,
+                Status = VideoProjectStatuses.Draft,
+                Version = 1,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seedB.VideoStoryboards.Add(new VideoStoryboardRow
+            {
+                Id = storyboardBId,
+                VideoProjectId = projectBId,
+                Title = "Beta Storyboard",
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seedB.VideoShorts.Add(new VideoShortRow
+            {
+                Id = shortBId,
+                VideoProjectId = projectBId,
+                Title = "Beta Short",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seedB.RenderJobs.Add(new RenderJobRow
+            {
+                Id = jobBId,
+                VideoProjectId = projectBId,
+                JobType = RenderJobTypes.LongForm,
+                RenderSpecJson = "{}",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            await seedB.SaveChangesAsync();
+        }
+
+        await using var asA = new VideoDbContext(Options(dbName), VideoTenant.For(workspaceA));
+        Assert.Equal(["Alpha Studio"], await asA.TenantBrands.Select(x => x.AppName).ToListAsync());
+        Assert.Null(await asA.TenantBrands.FirstOrDefaultAsync(x => x.WorkspaceId == workspaceB));
+
+        Assert.Equal(["Alpha Zapier Tool"], await asA.VideoProjects.Select(x => x.SourceTitle).ToListAsync());
+        Assert.Null(await asA.VideoProjects.FirstOrDefaultAsync(x => x.Id == projectBId));
+
+        Assert.Equal(["Alpha Storyboard"], await asA.VideoStoryboards.Select(x => x.Title).ToListAsync());
+        Assert.Null(await asA.VideoStoryboards.FirstOrDefaultAsync(x => x.Id == storyboardBId));
+
+        Assert.Equal(["Alpha Short"], await asA.VideoShorts.Select(x => x.Title).ToListAsync());
+        Assert.Null(await asA.VideoShorts.FirstOrDefaultAsync(x => x.Id == shortBId));
+
+        Assert.Single(await asA.RenderJobs.ToListAsync());
+        Assert.Null(await asA.RenderJobs.FirstOrDefaultAsync(x => x.Id == jobBId));
+    }
+
+    [Fact]
+    public async Task With_no_active_workspace_nothing_is_readable_and_nothing_can_be_saved()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var workspace = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+
+        await using (var seed = new VideoDbContext(Options(dbName), VideoTenant.For(workspace)))
+        {
+            seed.TenantBrands.Add(new TenantBrandRow { Slug = "brand-one", AppName = "Brand One", UpdatedAt = DateTime.UtcNow });
+            seed.VideoProjects.Add(new VideoProjectRow
+            {
+                Id = projectId,
+                SourceType = VideoSourceTypes.Script,
+                SourceTitle = "Private Script",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seed.VideoStoryboards.Add(new VideoStoryboardRow
+            {
+                Id = Guid.NewGuid(),
+                VideoProjectId = projectId,
+                Title = "Private Board",
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seed.VideoShorts.Add(new VideoShortRow
+            {
+                Id = Guid.NewGuid(),
+                VideoProjectId = projectId,
+                Title = "Private Short",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            seed.RenderJobs.Add(new RenderJobRow
+            {
+                Id = Guid.NewGuid(),
+                VideoProjectId = projectId,
+                JobType = RenderJobTypes.LongForm,
+                RenderSpecJson = "{}",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var none = new VideoDbContext(Options(dbName), new VideoTenant());
+        Assert.Empty(await none.TenantBrands.ToListAsync());
+        Assert.Empty(await none.VideoProjects.ToListAsync());
+        Assert.Empty(await none.VideoStoryboards.ToListAsync());
+        Assert.Empty(await none.VideoShorts.ToListAsync());
+        Assert.Empty(await none.RenderJobs.ToListAsync());
+
+        none.VideoProjects.Add(new VideoProjectRow
+        {
+            Id = Guid.NewGuid(),
+            SourceType = VideoSourceTypes.Script,
+            SourceTitle = "Orphan",
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => none.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task New_row_takes_active_workspace_and_refuses_smuggling_another_workspace()
+    {
+        var active = Guid.NewGuid();
+        await using var db = new VideoDbContext(Options(Guid.NewGuid().ToString("N")), VideoTenant.For(active));
+        var row = new VideoProjectRow
+        {
+            Id = Guid.NewGuid(),
+            SourceType = VideoSourceTypes.SitePage,
+            SourceTitle = "Valid Project",
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        };
+        db.VideoProjects.Add(row);
+        await db.SaveChangesAsync();
+        Assert.Equal(active, row.WorkspaceId);
+
+        db.VideoProjects.Add(new VideoProjectRow
+        {
+            Id = Guid.NewGuid(),
+            WorkspaceId = Guid.NewGuid(),
+            SourceType = VideoSourceTypes.SitePage,
+            SourceTitle = "Smuggled Project",
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
+    }
+
+    [Theory]
+    [InlineData("/repo/video/projects", null, StatusCodes.Status400BadRequest, false)]
+    [InlineData("/repo/video/projects", "", StatusCodes.Status400BadRequest, false)]
+    [InlineData("/repo/video/projects", "not-a-guid", StatusCodes.Status400BadRequest, false)]
+    [InlineData("/repo/video/projects", "00000000-0000-0000-0000-000000000000", StatusCodes.Status400BadRequest, false)]
+    [InlineData("/repo/video/brand", null, StatusCodes.Status400BadRequest, false)]
+    [InlineData("/repo/video/jobs", null, StatusCodes.Status400BadRequest, false)]
+    [InlineData("/repo/video/public/brand-by-host", null, StatusCodes.Status200OK, true)]
+    [InlineData("/repo/video/worker/claim-next", null, StatusCodes.Status200OK, true)]
+    [InlineData("/repo/video/worker/jobs/00000000-0000-0000-0000-000000000001/complete", null, StatusCodes.Status200OK, true)]
+    public async Task Middleware_enforces_workspace_header_except_public_and_worker_paths(
+        string path,
+        string? headerValue,
+        int expectedStatus,
+        bool shouldInvokeNext)
+    {
+        var nextCalled = false;
+        var middleware = new VideoTenantMiddleware(ctx =>
+        {
+            nextCalled = true;
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            return Task.CompletedTask;
+        });
+
+        var context = new DefaultHttpContext();
+        context.Request.Path = path;
+        if (headerValue is not null)
+        {
+            context.Request.Headers[VideoTenantMiddleware.Header] = headerValue;
+        }
+
+        var tenant = new VideoTenant();
+        await using var db = new VideoDbContext(Options(Guid.NewGuid().ToString("N")), tenant);
+
+        await middleware.InvokeAsync(context, tenant, db);
+
+        Assert.Equal(expectedStatus, context.Response.StatusCode);
+        Assert.Equal(shouldInvokeNext, nextCalled);
+        if (shouldInvokeNext)
+        {
+            Assert.Null(tenant.WorkspaceId);
+        }
+    }
+
+    [Fact]
+    public async Task Middleware_populates_tenant_when_valid_workspace_header_is_present()
+    {
+        var workspaceId = Guid.NewGuid();
+        Guid? observed = null;
+        var middleware = new VideoTenantMiddleware(ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            return Task.CompletedTask;
+        });
+
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/repo/video/projects";
+        context.Request.Headers[VideoTenantMiddleware.Header] = workspaceId.ToString();
+
+        var tenant = new VideoTenant();
+        await using var db = new VideoDbContext(Options(Guid.NewGuid().ToString("N")), tenant);
+
+        await middleware.InvokeAsync(context, tenant, db);
+        observed = tenant.WorkspaceId;
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Equal(workspaceId, observed);
+    }
+
+    [Fact]
+    public async Task Projects_controller_enforces_optimistic_concurrency_and_tenant_isolation()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var workspaceA = Guid.NewGuid();
+        var workspaceB = Guid.NewGuid();
+
+        Guid projectId;
+        await using (var dbA = new VideoDbContext(Options(dbName), VideoTenant.For(workspaceA)))
+        {
+            var controller = new VideoProjectsRepoController(dbA, VideoTenant.For(workspaceA));
+            var created = Assert.IsType<CreatedResult>(await controller.CreateProject(
+                new CreateVideoProjectCommand(VideoSourceTypes.SitePage, "Zapier Integration"),
+                CancellationToken.None));
+            var project = Assert.IsType<VideoProjectDto>(created.Value);
+            projectId = project.Id;
+            Assert.Equal(1, project.Version);
+
+            // Stale expectedVersion -> 409 Conflict without modifying version
+            var staleProjectUpdate = await controller.UpdateProject(
+                projectId,
+                new UpdateVideoProjectCommand(ExpectedVersion: 99, SourceTitle: "Stale Title"),
+                CancellationToken.None);
+            Assert.IsType<ConflictObjectResult>(staleProjectUpdate);
+
+            // Matching expectedVersion -> 200 OK and version increments to 2
+            var validProjectUpdate = Assert.IsType<OkObjectResult>(await controller.UpdateProject(
+                projectId,
+                new UpdateVideoProjectCommand(ExpectedVersion: 1, SourceTitle: "Updated Title"),
+                CancellationToken.None));
+            Assert.Equal(2, Assert.IsType<VideoProjectDto>(validProjectUpdate.Value).Version);
+
+            // Initial storyboard save -> version 1
+            var createdBoard = Assert.IsType<OkObjectResult>(await controller.UpsertStoryboard(
+                projectId,
+                new UpsertVideoStoryboardCommand(ExpectedVersion: 0, Title: "Zapier Overview", Description: "How Zapier helps."),
+                CancellationToken.None));
+            Assert.Equal(1, Assert.IsType<VideoStoryboardDto>(createdBoard.Value).Version);
+
+            // Stale storyboard save -> 409 Conflict
+            var staleBoard = await controller.UpsertStoryboard(
+                projectId,
+                new UpsertVideoStoryboardCommand(ExpectedVersion: 0, Title: "Stale Board", Description: "Should fail."),
+                CancellationToken.None);
+            Assert.IsType<ConflictObjectResult>(staleBoard);
+
+            // Matching storyboard save -> 200 OK and version increments to 2
+            var validBoard = Assert.IsType<OkObjectResult>(await controller.UpsertStoryboard(
+                projectId,
+                new UpsertVideoStoryboardCommand(ExpectedVersion: 1, Title: "Zapier Overview v2", Description: "Updated."),
+                CancellationToken.None));
+            Assert.Equal(2, Assert.IsType<VideoStoryboardDto>(validBoard.Value).Version);
+        }
+
+        // Cross-tenant access returns 404 NotFound
+        await using var dbB = new VideoDbContext(Options(dbName), VideoTenant.For(workspaceB));
+        var controllerB = new VideoProjectsRepoController(dbB, VideoTenant.For(workspaceB));
+        Assert.IsType<NotFoundObjectResult>(await controllerB.GetProject(projectId, CancellationToken.None));
+        Assert.IsType<NotFoundObjectResult>(await controllerB.GetStoryboard(projectId, CancellationToken.None));
+        Assert.IsType<NotFoundObjectResult>(await controllerB.ListShorts(projectId, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("demo", true)]
+    [InlineData("acme-video-1", true)]
+    [InlineData("a", false)]
+    [InlineData("-bad", false)]
+    [InlineData("bad-", false)]
+    [InlineData("Upper", false)]
+    [InlineData("has space", false)]
+    [InlineData("", false)]
+    public void Slug_validation_matches_sql_check_constraint(string slug, bool expectedValid) =>
+        Assert.Equal(expectedValid, VideoBrandRules.IsValidSlug(slug));
+
+    [Theory]
+    [InlineData("Studio.Client.com:443.", "studio.client.com")]
+    [InlineData("  DEMO.geek-video.geekatyourspot.com ", "demo.geek-video.geekatyourspot.com")]
+    [InlineData("bad host/path", null)]
+    [InlineData("", null)]
+    public void Canonical_host_normalizes_and_rejects_invalid_hosts(string? rawHost, string? expected) =>
+        Assert.Equal(expected, VideoBrandRules.CanonicalHost(rawHost));
+
+    [Fact]
+    public async Task Brand_controller_upserts_resolves_public_theme_and_isolates_tenants()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var workspaceA = Guid.NewGuid();
+        var workspaceB = Guid.NewGuid();
+        var logoId = Guid.NewGuid();
+        var watermarkId = Guid.NewGuid();
+
+        await using (var dbA = new VideoDbContext(Options(dbName), VideoTenant.For(workspaceA)))
+        {
+            var controllerA = new VideoBrandRepoController(dbA, VideoTenant.For(workspaceA));
+            Assert.IsType<NotFoundObjectResult>(await controllerA.GetBrand(CancellationToken.None));
+
+            Assert.IsType<BadRequestObjectResult>(await controllerA.UpsertBrand(
+                new UpsertTenantBrandCommand("Bad Slug!", "Studio A"),
+                CancellationToken.None));
+
+            var upserted = Assert.IsType<OkObjectResult>(await controllerA.UpsertBrand(
+                new UpsertTenantBrandCommand(
+                    Slug: "studio-a",
+                    AppName: "Studio A",
+                    CustomDomain: "Video.ClientA.com:443",
+                    LogoMediaId: logoId,
+                    WatermarkMediaId: watermarkId,
+                    ThemeTokens: new ThemeTokensDto("#0b162a", "#c83803")),
+                CancellationToken.None));
+            var dto = Assert.IsType<TenantBrandDto>(upserted.Value);
+            Assert.Equal("video.clienta.com", dto.CustomDomain);
+            Assert.Equal(workspaceA, dto.WorkspaceId);
+
+            // Public host lookup works even with no active tenant (pre-login)
+            await using var anonDb = new VideoDbContext(Options(dbName), new VideoTenant());
+            var anonController = new VideoBrandRepoController(anonDb, new VideoTenant());
+
+            var resolved = Assert.IsType<OkObjectResult>(
+                await anonController.ResolveByHost("VIDEO.CLIENTA.COM", CancellationToken.None));
+            var publicTheme = Assert.IsType<PublicTenantThemeDto>(resolved.Value);
+            Assert.Equal(workspaceA, publicTheme.WorkspaceId);
+            Assert.Equal("Studio A", publicTheme.AppName);
+            Assert.Equal(logoId, publicTheme.LogoMediaId);
+
+            var resolvedBySubdomain = Assert.IsType<OkObjectResult>(
+                await anonController.ResolveByHost("studio-a.geek-video.geekatyourspot.com", CancellationToken.None));
+            Assert.Equal(workspaceA, Assert.IsType<PublicTenantThemeDto>(resolvedBySubdomain.Value).WorkspaceId);
+
+            Assert.IsType<NotFoundObjectResult>(
+                await anonController.ResolveByHost("unknown.example.com", CancellationToken.None));
+        }
+
+        // Workspace B cannot read Workspace A's brand
+        await using var dbB = new VideoDbContext(Options(dbName), VideoTenant.For(workspaceB));
+        var controllerB = new VideoBrandRepoController(dbB, VideoTenant.For(workspaceB));
+        Assert.IsType<NotFoundObjectResult>(await controllerB.GetBrand(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Shorts_and_jobs_controllers_enforce_workspace_scoping_and_lifecycle()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var workspaceA = Guid.NewGuid();
+        var workspaceB = Guid.NewGuid();
+
+        Guid projectId;
+        Guid shortId;
+        Guid jobId;
+
+        await using (var dbA = new VideoDbContext(Options(dbName), VideoTenant.For(workspaceA)))
+        {
+            var tenantA = VideoTenant.For(workspaceA);
+            var projects = new VideoProjectsRepoController(dbA, tenantA);
+            var jobs = new VideoJobsRepoController(dbA, tenantA);
+
+            var createdProject = Assert.IsType<CreatedResult>(await projects.CreateProject(
+                new CreateVideoProjectCommand(VideoSourceTypes.SitePage, "Zapier Guide"),
+                CancellationToken.None));
+            projectId = Assert.IsType<VideoProjectDto>(createdProject.Value).Id;
+
+            var createdShort = Assert.IsType<CreatedResult>(await projects.CreateShort(
+                projectId,
+                new CreateVideoShortCommand("Quick Zapier Tip", "Stop manual copy-paste", SceneIds: ["scene-1", "scene-2"]),
+                CancellationToken.None));
+            var shortDto = Assert.IsType<VideoShortDto>(createdShort.Value);
+            shortId = shortDto.Id;
+            Assert.Equal(VideoShortStatuses.Planned, shortDto.Status);
+
+            var enqueued = Assert.IsType<CreatedResult>(await jobs.EnqueueJob(
+                new EnqueueRenderJobCommand(
+                    projectId,
+                    RenderJobTypes.ShortRepurpose,
+                    new RenderSpecDto(Guid.Empty, Guid.Empty, projectId, shortId, RenderJobTypes.ShortRepurpose, ScenePadMs: 0),
+                    VideoShortId: shortId),
+                CancellationToken.None));
+            var jobDto = Assert.IsType<RenderJobDto>(enqueued.Value);
+            jobId = jobDto.Id;
+            Assert.Equal(VideoBrandRules.DefaultScenePadMs, jobDto.RenderSpec.ScenePadMs);
+            Assert.Equal(RenderJobStatuses.Queued, jobDto.Status);
+
+            // Short transitioned to queued
+            var shortAfterQueue = Assert.IsType<OkObjectResult>(
+                await projects.GetShort(projectId, shortId, CancellationToken.None));
+            Assert.Equal(VideoShortStatuses.Queued, Assert.IsType<VideoShortDto>(shortAfterQueue.Value).Status);
+
+            // Cancel transitions job to cancelled and reverts Short back to planned
+            var cancelled = Assert.IsType<OkObjectResult>(await jobs.CancelJob(jobId, CancellationToken.None));
+            Assert.Equal(RenderJobStatuses.Cancelled, Assert.IsType<RenderJobDto>(cancelled.Value).Status);
+
+            var shortAfterCancel = Assert.IsType<OkObjectResult>(
+                await projects.GetShort(projectId, shortId, CancellationToken.None));
+            Assert.Equal(VideoShortStatuses.Planned, Assert.IsType<VideoShortDto>(shortAfterCancel.Value).Status);
+
+            // Double cancel returns 409 Conflict
+            Assert.IsType<ConflictObjectResult>(await jobs.CancelJob(jobId, CancellationToken.None));
+
+            // Set YouTube URL stamps project
+            var yt = Assert.IsType<OkObjectResult>(await projects.SetProjectYouTube(
+                projectId,
+                new SetVideoProjectYouTubeCommand(YouTubeUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+                CancellationToken.None));
+            Assert.Equal("https://www.youtube.com/watch?v=dQw4w9WgXcQ", Assert.IsType<VideoProjectDto>(yt.Value).YouTubeUrl);
+        }
+
+        // Cross-workspace access is strictly refused with 404
+        await using var dbB = new VideoDbContext(Options(dbName), VideoTenant.For(workspaceB));
+        var tenantB = VideoTenant.For(workspaceB);
+        var projectsB = new VideoProjectsRepoController(dbB, tenantB);
+        var jobsB = new VideoJobsRepoController(dbB, tenantB);
+
+        Assert.IsType<NotFoundObjectResult>(await projectsB.GetShort(projectId, shortId, CancellationToken.None));
+        Assert.IsType<NotFoundObjectResult>(await jobsB.GetJob(jobId, CancellationToken.None));
+        Assert.IsType<NotFoundObjectResult>(await jobsB.CancelJob(jobId, CancellationToken.None));
+    }
+}

@@ -1,0 +1,476 @@
+using System.Text.Json;
+
+namespace GeekApplication.Models.Video;
+
+// ----- Brand & Public White-Label Theme DTOs -----
+
+public sealed record ThemeTokensDto(
+    string? CanvasColor = VideoBrandRules.DefaultCanvasColor,
+    string? AccentColor = VideoBrandRules.DefaultAccentColor,
+    string? AccentHoverColor = null,
+    string? HeadingFont = null,
+    string? BodyFont = null,
+    string? FooterText = null);
+
+public sealed record TenantBrandDto(
+    Guid WorkspaceId,
+    string Slug,
+    string? CustomDomain,
+    string AppName,
+    Guid? LogoMediaId,
+    Guid? FaviconMediaId,
+    Guid? WatermarkMediaId,
+    ThemeTokensDto ThemeTokens,
+    string DefaultVoiceId,
+    int DefaultFps,
+    string DefaultResolution,
+    IReadOnlyDictionary<string, string> BrandAssets,
+    DateTimeOffset UpdatedAt);
+
+public sealed record PublicTenantThemeDto(
+    Guid WorkspaceId,
+    string Slug,
+    string AppName,
+    Guid? LogoMediaId,
+    Guid? FaviconMediaId,
+    ThemeTokensDto ThemeTokens);
+
+public sealed record UpsertTenantBrandCommand(
+    string Slug,
+    string AppName,
+    string? CustomDomain = null,
+    Guid? LogoMediaId = null,
+    Guid? FaviconMediaId = null,
+    Guid? WatermarkMediaId = null,
+    ThemeTokensDto? ThemeTokens = null,
+    string? DefaultVoiceId = null,
+    int? DefaultFps = null,
+    string? DefaultResolution = null,
+    IReadOnlyDictionary<string, string>? BrandAssets = null);
+
+// ----- Video Projects -----
+
+public sealed record VideoProjectDto(
+    Guid Id,
+    Guid WorkspaceId,
+    string SourceType,
+    Guid? RagProjectId,
+    string? SourcePageId,
+    string? SourceUrl,
+    string SourceTitle,
+    string ContentAngle,
+    string Status,
+    int Version,
+    Guid? LongFormMediaId,
+    Guid? ThumbnailMediaId,
+    int? DurationMs,
+    string? LocalProjectPath,
+    Guid? YouTubeDraftId,
+    Guid? YouTubePostId,
+    string? YouTubeUrl,
+    Guid? CreatedByUserId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record CreateVideoProjectCommand(
+    string SourceType,
+    string SourceTitle,
+    string ContentAngle = VideoContentAngles.ToolOverview,
+    Guid? RagProjectId = null,
+    string? SourcePageId = null,
+    string? SourceUrl = null,
+    Guid? CreatedByUserId = null,
+    Guid? LongFormMediaId = null,
+    int? DurationMs = null);
+
+public sealed record UpdateVideoProjectCommand(
+    int ExpectedVersion,
+    string? SourceTitle = null,
+    string? SourceUrl = null,
+    string? ContentAngle = null,
+    string? Status = null,
+    Guid? LongFormMediaId = null,
+    Guid? ThumbnailMediaId = null,
+    int? DurationMs = null,
+    string? LocalProjectPath = null,
+    Guid? YouTubeDraftId = null,
+    Guid? YouTubePostId = null,
+    string? YouTubeUrl = null);
+
+public sealed record SetVideoProjectYouTubeCommand(
+    Guid? YouTubeDraftId = null,
+    Guid? YouTubePostId = null,
+    string? YouTubeUrl = null);
+
+// ----- Storyboards & Guardrails -----
+
+public sealed record GuardrailIssueDto(
+    string Field,
+    string Severity,
+    string Code,
+    string Message,
+    Guid? RuleId = null,
+    string? Suggestion = null);
+
+public sealed record GuardrailReportDto(
+    bool Passed,
+    int ErrorCount,
+    int WarningCount,
+    IReadOnlyList<GuardrailIssueDto> Issues)
+{
+    public static GuardrailReportDto Empty { get; } = new(true, 0, 0, []);
+}
+
+public sealed record VideoSceneLayerDto(
+    string Kind,
+    string? AssetSlot = null,
+    Guid? MediaId = null,
+    string? Text = null,
+    JsonElement? Props = null);
+
+public sealed record VideoSceneDto(
+    string SceneId,
+    string ChapterTitle,
+    string NarrationText,
+    string VisualPreset,
+    IReadOnlyList<VideoSceneLayerDto>? Layers = null,
+    string? TitleOverlay = null,
+    Guid? GeneratedVisualMediaId = null,
+    bool ShortCandidate = false,
+    string? ShortHookHint = null,
+    int? EstimatedDurationMs = null);
+
+public sealed record VideoStoryboardDto(
+    Guid Id,
+    Guid WorkspaceId,
+    Guid VideoProjectId,
+    string Title,
+    string Description,
+    IReadOnlyList<string> Tags,
+    string VoiceId,
+    string CanvasColor,
+    string AspectRatio,
+    int Fps,
+    IReadOnlyList<VideoSceneDto> Scenes,
+    GuardrailReportDto GuardrailReport,
+    int Version,
+    DateTimeOffset UpdatedAt);
+
+public sealed record UpsertVideoStoryboardCommand(
+    int ExpectedVersion,
+    string Title,
+    string Description,
+    IReadOnlyList<string>? Tags = null,
+    string? VoiceId = null,
+    string? CanvasColor = null,
+    string? AspectRatio = null,
+    int? Fps = null,
+    IReadOnlyList<VideoSceneDto>? Scenes = null,
+    GuardrailReportDto? GuardrailReport = null,
+    string? ProjectStatus = null);
+
+// ----- Shorts -----
+
+public sealed record VideoShortDto(
+    Guid Id,
+    Guid WorkspaceId,
+    Guid VideoProjectId,
+    string Title,
+    string HookText,
+    string SourceMode,
+    IReadOnlyList<string> SceneIds,
+    int? StartMs,
+    int? EndMs,
+    string CropMode,
+    string CaptionStyle,
+    string? CtaText,
+    string? LocalProjectPath,
+    Guid? OutputMediaId,
+    Guid? ThumbnailMediaId,
+    string Status,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record CreateVideoShortCommand(
+    string Title,
+    string HookText = "",
+    string SourceMode = VideoShortSourceModes.NativeScenes,
+    IReadOnlyList<string>? SceneIds = null,
+    int? StartMs = null,
+    int? EndMs = null,
+    string CropMode = VideoShortCropModes.NativeVertical,
+    string CaptionStyle = "word_highlight",
+    string? CtaText = null);
+
+public sealed record UpdateVideoShortCommand(
+    string? Title = null,
+    string? HookText = null,
+    IReadOnlyList<string>? SceneIds = null,
+    int? StartMs = null,
+    int? EndMs = null,
+    string? CropMode = null,
+    string? CaptionStyle = null,
+    string? CtaText = null,
+    string? Status = null);
+
+// ----- Render Spec & Render Jobs -----
+
+public sealed record RenderSpecDto(
+    Guid JobId,
+    Guid WorkspaceId,
+    Guid VideoProjectId,
+    Guid? VideoShortId,
+    string JobType,
+    string VoiceId = VideoBrandRules.DefaultVoiceId,
+    string CanvasColor = VideoBrandRules.DefaultCanvasColor,
+    string AspectRatio = VideoAspectRatios.Landscape16x9,
+    int Fps = VideoBrandRules.DefaultFps,
+    string Resolution = VideoBrandRules.DefaultResolution,
+    int ScenePadMs = VideoBrandRules.DefaultScenePadMs,
+    IReadOnlyList<VideoSceneDto>? Scenes = null,
+    IReadOnlyDictionary<string, string>? BrandAssets = null,
+    string? CaptionStyle = null,
+    string? CtaText = null,
+    string? HookText = null,
+    string? LocalProjectPath = null,
+    Guid? SourceMediaId = null,
+    int? StartMs = null,
+    int? EndMs = null,
+    string? CropMode = null,
+    string? AppName = null,
+    Guid? LogoMediaId = null,
+    Guid? WatermarkMediaId = null);
+
+public sealed record RenderJobDto(
+    Guid Id,
+    Guid WorkspaceId,
+    Guid VideoProjectId,
+    Guid? VideoShortId,
+    string JobType,
+    RenderSpecDto RenderSpec,
+    string Status,
+    int ProgressPct,
+    string? WorkerId,
+    DateTimeOffset? LeaseExpiresAt,
+    string? LocalProjectPath,
+    Guid? OutputMediaId,
+    Guid? ThumbnailMediaId,
+    string? ErrorMessage,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? CompletedAt);
+
+public sealed record EnqueueRenderJobCommand(
+    Guid VideoProjectId,
+    string JobType,
+    RenderSpecDto RenderSpec,
+    Guid? VideoShortId = null,
+    Guid? JobId = null,
+    string? LocalProjectPath = null);
+
+public sealed record ClaimNextRenderJobCommand(string WorkerId, int LeaseSeconds = VideoBrandRules.DefaultLeaseSeconds);
+
+public sealed record ClaimRenderJobCommand(string WorkerId, int LeaseSeconds = VideoBrandRules.DefaultLeaseSeconds);
+
+public sealed record ClaimNextRenderJobResponse(RenderJobDto? Job);
+
+public sealed record ExtendRenderJobLeaseCommand(
+    string WorkerId,
+    int ExtendSeconds = VideoBrandRules.DefaultLeaseSeconds,
+    string? Status = null,
+    int? ProgressPct = null);
+
+public sealed record CompleteRenderJobCommand(
+    string WorkerId,
+    Guid? OutputMediaId,
+    Guid? ThumbnailMediaId = null,
+    int? DurationMs = null,
+    string? LocalProjectPath = null);
+
+public sealed record FailRenderJobCommand(string WorkerId, string ErrorMessage);
+
+// ----- Vocabularies, Failure Codes & Brand Rules -----
+
+public static class VideoFailureCodes
+{
+    public const string NotFound = "not_found";
+    public const string InvalidRequest = "invalid_request";
+    public const string Conflict = "conflict";
+    public const string LockLost = "lock_lost";
+    public const string StoreUnavailable = "store_unavailable";
+}
+
+public static class VideoSourceTypes
+{
+    public const string SitePage = "site_page";
+    public const string RagProject = "rag_project";
+    public const string Script = "script";
+    public const string UploadedVideo = "uploaded_video";
+    public const string NewsArticle = "news_article";
+
+    public static readonly IReadOnlyList<string> All = [SitePage, RagProject, Script, UploadedVideo, NewsArticle];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public static class VideoContentAngles
+{
+    public const string ToolOverview = "tool_overview";
+    public const string Problem = "problem";
+    public const string Prize = "prize";
+    public const string News = "news";
+
+    public static readonly IReadOnlyList<string> All = [ToolOverview, Problem, Prize, News];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public static class VideoProjectStatuses
+{
+    public const string Draft = "draft";
+    public const string Scripting = "scripting";
+    public const string StoryboardReady = "storyboard_ready";
+    public const string Queued = "queued";
+    public const string Rendering = "rendering";
+    public const string Rendered = "rendered";
+    public const string Failed = "failed";
+    public const string DemoPreviewOnly = "demo_preview_only";
+
+    public static readonly IReadOnlyList<string> All =
+        [Draft, Scripting, StoryboardReady, Queued, Rendering, Rendered, Failed, DemoPreviewOnly];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public static class VideoAspectRatios
+{
+    public const string Landscape16x9 = "16:9";
+    public const string Vertical9x16 = "9:16";
+    public const string Square1x1 = "1:1";
+    public const string Portrait4x5 = "4:5";
+
+    public static readonly IReadOnlyList<string> All = [Landscape16x9, Vertical9x16, Square1x1, Portrait4x5];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public static class VideoVisualPresets
+{
+    public const string LogoIntro = "logo_intro";
+    public const string MascotExplainer = "mascot_explainer";
+    public const string FeatureCallout = "feature_callout";
+    public const string ComparisonCard = "comparison_card";
+    public const string CtaOutro = "cta_outro";
+
+    public static readonly IReadOnlyList<string> All =
+        [LogoIntro, MascotExplainer, FeatureCallout, ComparisonCard, CtaOutro];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public static class VideoShortSourceModes
+{
+    public const string NativeScenes = "native_scenes";
+    public const string VideoCrop = "video_crop";
+
+    public static readonly IReadOnlyList<string> All = [NativeScenes, VideoCrop];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public static class VideoShortCropModes
+{
+    public const string NativeVertical = "native_vertical";
+    public const string CenterReframe = "center_reframe";
+    public const string BrandedSplit = "branded_split";
+
+    public static readonly IReadOnlyList<string> All = [NativeVertical, CenterReframe, BrandedSplit];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public static class VideoShortStatuses
+{
+    public const string Planned = "planned";
+    public const string Queued = "queued";
+    public const string Rendering = "rendering";
+    public const string Rendered = "rendered";
+    public const string SourceChanged = "source_changed";
+    public const string Failed = "failed";
+
+    public static readonly IReadOnlyList<string> All = [Planned, Queued, Rendering, Rendered, SourceChanged, Failed];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public static class RenderJobTypes
+{
+    public const string LongForm = "long_form";
+    public const string ShortRepurpose = "short_repurpose";
+    public const string ReExport = "re_export";
+    public const string PreviewFrame = "preview_frame";
+
+    public static readonly IReadOnlyList<string> All = [LongForm, ShortRepurpose, ReExport, PreviewFrame];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public static class RenderJobStatuses
+{
+    public const string Queued = "queued";
+    public const string Claimed = "claimed";
+    public const string GeneratingSpeech = "generating_speech";
+    public const string Assembling = "assembling";
+    public const string Exporting = "exporting";
+    public const string Uploading = "uploading";
+    public const string Ready = "ready";
+    public const string Failed = "failed";
+    public const string Cancelled = "cancelled";
+
+    public static readonly IReadOnlyList<string> All =
+        [Queued, Claimed, GeneratingSpeech, Assembling, Exporting, Uploading, Ready, Failed, Cancelled];
+
+    public static readonly IReadOnlyList<string> Active =
+        [Claimed, GeneratingSpeech, Assembling, Exporting, Uploading];
+
+    public static readonly IReadOnlyList<string> Terminal = [Ready, Failed, Cancelled];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+
+    public static bool IsActive(string? value) => value is not null && Active.Contains(value);
+
+    public static bool IsTerminal(string? value) => value is not null && Terminal.Contains(value);
+}
+
+public static class VideoBrandRules
+{
+    public const string PlatformHostSuffix = "geek-video.geekatyourspot.com";
+    public const string DefaultVoiceId = "am_mark";
+    public const string DefaultCanvasColor = "#0b162a";
+    public const string DefaultAccentColor = "#c83803";
+    public const int DefaultFps = 24;
+    public const string DefaultResolution = "1920x1080";
+    public const int DefaultScenePadMs = 300;
+    public const int DefaultLeaseSeconds = 180;
+
+    public static string PlatformHost(string slug) => $"{slug}.{PlatformHostSuffix}";
+
+    public static string? CanonicalHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return null;
+        var h = host.Trim().ToLowerInvariant();
+        var colon = h.IndexOf(':', StringComparison.Ordinal);
+        if (colon >= 0) h = h[..colon];
+        h = h.TrimEnd('.');
+        return h.Length is > 0 and <= 253 && h.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or '.')
+            ? h
+            : null;
+    }
+
+    public static bool IsValidSlug(string? slug) =>
+        !string.IsNullOrEmpty(slug)
+        && slug.Length is >= 2 and <= 42
+        && slug.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')
+        && slug[0] != '-'
+        && slug[^1] != '-';
+}

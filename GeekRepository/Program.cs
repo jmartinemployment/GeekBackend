@@ -138,6 +138,17 @@ builder.Services.AddDbContext<GeekRepository.Data.CateringDbContext>(options => 
     .UseNpgsql(connectionString)
     .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
 
+// Geek-Video (geek_video): white-label video brands, projects, storyboards, shorts, and render jobs, served to GeekAPI
+// through repo/video/*. Created by Migrations/Sql/0152_geek_video_schema.sql. No EF migrations.
+// Tenant-scoped (0152): VideoTenantMiddleware reads X-Video-Workspace, runs SET LOCAL ROLE geek_video_app and
+// set_config('app.workspace_id', .., true), and permits public host lookup + worker SECURITY DEFINER routes.
+builder.Services.AddScoped<GeekRepository.Infrastructure.Video.VideoTenant>();
+builder.Services.AddScoped<GeekRepository.Infrastructure.Video.IVideoTenant>(sp =>
+    sp.GetRequiredService<GeekRepository.Infrastructure.Video.VideoTenant>());
+builder.Services.AddDbContext<GeekRepository.Data.VideoDbContext>(options => options
+    .UseNpgsql(connectionString)
+    .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
+
 // News (news): the aggregator's discovery and delivery state, served to GeekAPI's api/news proxy through repo/news/*.
 // Created by Migrations/Sql/0118_news_schema.sql. No EF migrations and no MigrationsHistoryTable, the same as geek_gtm.
 builder.Services.AddDbContext<GeekRepository.Data.NewsDbContext>(options => options
@@ -184,6 +195,7 @@ app.Use(async (context, next) =>
 app.UseMiddleware<GeekRepository.Middleware.LegacyAuthRetiredMiddleware>();
 app.UseGeekRepositoryAuth();
 app.UseMiddleware<GeekRepository.Infrastructure.Catering.CateringTenantMiddleware>();
+app.UseMiddleware<GeekRepository.Infrastructure.Video.VideoTenantMiddleware>();
 app.MapControllers()
     .RequireAuthorization(RepositoryAuthConstants.InternalServicePolicy);
 
