@@ -1,4 +1,6 @@
 using GeekAPI.Auth;
+using GeekAPI.Controllers.Workspaces;
+using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.Video;
 using GeekApplication.Interfaces.Video;
 using GeekApplication.Interfaces.Workspaces;
@@ -23,7 +25,8 @@ public sealed class VideoProjectsController(
     IWorkspaceStore workspaces,
     IBrandBrainStore? brand = null,
     IWorkspaceMemberStore? members = null,
-    VideoLiveEvents? liveEvents = null) : ControllerBase
+    VideoLiveEvents? liveEvents = null,
+    VideoStoryboardGenerator? storyboardGenerator = null) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> ListProjects([FromQuery] string? status, CancellationToken ct)
@@ -201,4 +204,40 @@ public sealed class VideoProjectsController(
 
         return Ok(saved.Value);
     }
+
+    [HttpPost("{id:guid}/storyboard/generate")]
+    public async Task<IActionResult> GenerateStoryboard(Guid id, CancellationToken ct)
+    {
+        var (workspace, _, userId, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.StartRuns, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty)
+            return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        if (storyboardGenerator is null)
+            return VideoFailure(this, "Storyboard generator is not configured.", VideoFailureCodes.NotConfigured);
+
+        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
+        var ragOwnerId = workspace.OwnerUserId != Guid.Empty ? workspace.OwnerUserId : userId;
+        var isOperator = workspace.OperatorSince is not null || RepurposingRagAccess.HoldsOperatorRole(User);
+        var viewer = RepurposingRagAccess.ViewerOf(ragOwnerId, isOperator);
+
+        var generated = await storyboardGenerator.GenerateAsync(workspace.Id, id, isDemo, viewer, ct);
+        return generated.IsSuccess
+            ? Ok(generated.Value)
+            : VideoFailure(this, generated.Error, generated.ErrorCode);
+    }
+
+    private static ObjectResult VideoFailure(ControllerBase controller, string? error, string? code) =>
+        controller.StatusCode(StatusFor(code), new
+        {
+            error = string.IsNullOrWhiteSpace(error) ? "The request failed without saying why." : error,
+            code,
+        });
+
+    private static int StatusFor(string? code) => code switch
+    {
+        VideoFailureCodes.RateLimited => StatusCodes.Status429TooManyRequests,
+        _ => StoreAnswers.StatusFor(code),
+    };
 }

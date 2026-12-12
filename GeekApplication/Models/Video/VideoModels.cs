@@ -298,6 +298,9 @@ public static class VideoFailureCodes
     public const string Conflict = "conflict";
     public const string LockLost = "lock_lost";
     public const string StoreUnavailable = "store_unavailable";
+    public const string Forbidden = "forbidden";
+    public const string NotConfigured = "not_configured";
+    public const string RateLimited = "rate_limited";
 }
 
 public static class VideoSourceTypes

@@ -1,5 +1,12 @@
 using GeekAPI.HttpClients;
+using GeekAPI.Services.ContentCreator.Generation;
+using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.GeekCrawler;
+using GeekAPI.Services.Social.Content;
+using GeekAPI.Services.Workflow.Providers;
+using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.Video;
+using GeekApplication.Interfaces.Workspaces;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace GeekAPI.Services.Video;
@@ -8,7 +15,8 @@ public static class VideoServiceRegistration
 {
     /// <summary>
     /// Registers Geek-Video's GeekRepository HTTP client, storyboard copy guardrail validator,
-    /// single-use SignalR live tickets, and workspace/worker live event broadcaster.
+    /// grounded storyboard generator, demo rate limiter, single-use SignalR live tickets, and
+    /// workspace/worker live event broadcaster.
     /// </summary>
     public static IServiceCollection AddVideoServices(this IServiceCollection services)
     {
@@ -21,6 +29,25 @@ public static class VideoServiceRegistration
         services.AddScoped<IVideoRepositoryClient>(sp => sp.GetRequiredService<HttpVideoRepository>());
 
         services.AddScoped<VideoGuardrailValidator>();
+        services.AddSingleton<VideoDemoRateLimiter>();
+        services.AddScoped(sp => new VideoStoryboardGenerator(
+            sp.GetRequiredService<IVideoRepositoryClient>(),
+            sp.GetRequiredService<VideoGuardrailValidator>(),
+            sp.GetService<IBrandBrainStore>(),
+            sp.GetService<IGccOwnProjectRepository>(),
+            sp.GetService<IGeekCrawlerRagClient>(),
+            sp.GetService<IGccCrawlPageReader>(),
+            sp.GetService<ISiteCrawls>(),
+            sp.GetService<IGccSchemaConstrainedGenerator>(),
+            sp.GetService<IContentProviderFactory>(),
+            sp.GetService<IWorkspaceStore>(),
+            sp.GetService<RepurposingRagAccess>(),
+            sp.GetService<VideoLiveEvents>(),
+            sp.GetService<VideoDemoRateLimiter>(),
+            sp.GetService<HttpGeekCrawlerRepository>(),
+            sp.GetService<SitePages>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<VideoStoryboardGenerator>>()));
         services.AddSingleton<VideoLiveTickets>();
         services.AddSingleton<VideoLiveEvents>();
         return services;
