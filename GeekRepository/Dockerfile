@@ -7,6 +7,8 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 # Nothing is fetched from outside the build context: GeekRepository's project graph is
 # GeekApplication and itself.
+# Package versions are central (Directory.Packages.props at the repo root); restore needs it beside the projects.
+COPY Directory.Packages.props GeekBackend/
 COPY GeekApplication/ GeekBackend/GeekApplication/
 COPY GeekRepository/ GeekBackend/GeekRepository/
 RUN dotnet restore GeekBackend/GeekRepository/GeekRepository.csproj \
