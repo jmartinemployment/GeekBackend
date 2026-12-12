@@ -108,6 +108,8 @@ public sealed class CateringBusinessRow
 
     /// <summary>The workspace tax a taxed job's lines carry (0162). Null until an admin chooses one; cleared with the connection.</summary>
     public string? AccountGoDefaultTaxId { get; set; }
+    /// <summary>jsonb CateringCharges (0178, Sprint 4.6): new jobs' starting charges; null until set.</summary>
+    public string? DefaultCharges { get; set; }
 
     /// <summary>The workspace's event subscription and its signing secret, sealed by GeekAPI (0163). Cleared with the connection.</summary>
     public string? AccountGoSubscriptionId { get; set; }

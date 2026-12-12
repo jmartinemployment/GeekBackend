@@ -186,7 +186,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             DriverNote = notes.Driver,
             InternalNote = notes.Internal,
             DietaryNeeds = CateringEventNotes.NeedsJson(notes.DietaryNeeds),
-            Charges = CateringCharges.ToJson(command.Charges),
+            Charges = CateringCharges.ToJson(command.Charges ?? await DefaultChargesAsync(ct)),
             ChargeTaxes = await ChargeTaxesAsync(command.LocationId, command.DeliverByAt, ct),
             KitchenReadyAt = Utc(command.KitchenReadyAt),
             DriverPickupAt = Utc(command.DriverPickupAt),
@@ -489,7 +489,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             RequesterCompany = customerId is null ? BlankToNull(command.AccountName) : null,
             CreatedAt = now,
         };
-        var proposal = NewProposal(booking.Id, 1, command, notes, CateringProposalStatuses.Draft, now, await ChargeTaxesAsync(command.LocationId, command.DeliverByAt, ct));
+        var proposal = NewProposal(booking.Id, 1, command, notes, CateringProposalStatuses.Draft, now, await ChargeTaxesAsync(command.LocationId, command.DeliverByAt, ct),
+            CateringCharges.ToJson(await DefaultChargesAsync(ct)));
         db.Bookings.Add(booking);
         db.Leads.Add(lead);
         db.ProposalVersions.Add(proposal);
@@ -1685,6 +1686,14 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var mapping = await db.TaxCategories.AsNoTracking().ToDictionaryAsync(x => x.Category, x => x.AccountGoTaxId, ct);
         var fallback = await db.Businesses.AsNoTracking().Where(x => x.Id == business).Select(x => x.AccountGoDefaultTaxId).FirstOrDefaultAsync(ct);
         return new CateringTaxResolver(taxes, mapping, fallback);
+    }
+
+    /// <summary>The business's default charges (Sprint 4.6), which new jobs and quotes start with; none when unset.</summary>
+    private async Task<CateringCharges?> DefaultChargesAsync(CancellationToken ct)
+    {
+        if (db.ActiveBusinessId is not Guid business) return null;
+        var json = await db.Businesses.AsNoTracking().Where(x => x.Id == business).Select(x => x.DefaultCharges).FirstOrDefaultAsync(ct);
+        return json is null ? null : CateringCharges.Of(json);
     }
 
     /// <summary>The tax point (Sprint 4.2): the event's deliver-by as a date at its location.</summary>

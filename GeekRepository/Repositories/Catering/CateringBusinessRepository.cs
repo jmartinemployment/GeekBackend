@@ -138,6 +138,12 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
                 return Result<CateringBusiness>.Failure("The allergen list is \"us\" (nine major allergens) or \"uk_eu\" (14).", CateringFailureCodes.InvalidRequest);
             row.AllergenList = command.AllergenList;
         }
+        if (command.DefaultCharges is not null)
+        {
+            if (CateringCharges.Check(command.DefaultCharges) is { } refusal)
+                return Result<CateringBusiness>.Failure(refusal, CateringFailureCodes.InvalidRequest);
+            row.DefaultCharges = CateringCharges.ToJson(command.DefaultCharges);
+        }
         if (command.ProposalTerms is not null)
         {
             var terms = command.ProposalTerms.Trim();
@@ -200,5 +206,6 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
                 ? new CateringAccountingLink(company, row.AccountGoOrgSlug!, row.AccountGoOrgName!, row.AccountGoConnectedAt!.Value, row.AccountGoConnectedBy!,
                     row.AccountGoDefaultTaxId, row.AccountGoSubscriptionId, row.AccountGoWebhookSecret)
                 : null,
-            row.AllergenList);
+            row.AllergenList,
+            row.DefaultCharges is null ? null : CateringCharges.Of(row.DefaultCharges));
 }

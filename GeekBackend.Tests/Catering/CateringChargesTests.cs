@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using GeekApplication.Models.Catering;
 
 namespace GeekBackend.Tests.Catering;
@@ -112,5 +113,37 @@ public class CateringMarginTests
     {
         var line = new CateringLine(Guid.NewGuid(), Guid.NewGuid(), "Tray", CateringPricingModes.Fixed, null, 1, 8_500, UnitCostCents: 3_000);
         Assert.Null(Assert.Single(CateringLineStatuses.ForClient([line])).UnitCostCents);
+    }
+}
+
+/// <summary>Sprint 4.6: a new job starts from the business's default charges unless it names its own.</summary>
+public class CateringDefaultChargesTests
+{
+    [Fact]
+    public async Task A_new_job_takes_the_business_default_charges()
+    {
+        var business = Guid.NewGuid();
+        var db = new GeekRepository.Data.CateringDbContext(
+            new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<GeekRepository.Data.CateringDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options,
+            GeekRepository.Infrastructure.Catering.CateringTenant.For(business));
+        db.Businesses.Add(new GeekRepository.Data.Entities.Catering.CateringBusinessRow
+        {
+            Id = business, Name = "Sabor", Slug = "sabor",
+            DefaultCharges = CateringCharges.ToJson(new CateringCharges(new CateringServiceCharge("Service charge", 180_000))),
+        });
+        var location = new GeekRepository.Data.Entities.Catering.CateringLocationRow { Id = Guid.NewGuid(), Name = "Miami", TimeZone = "America/New_York" };
+        var item = new GeekRepository.Data.Entities.Catering.CateringItemRow { Id = Guid.NewGuid(), LocationId = location.Id, Name = "Tray", PricingMode = "fixed", UnitPriceCents = 10_000 };
+        db.AddRange(location, item);
+        db.SaveChanges();
+        var store = new GeekRepository.Repositories.Catering.CateringJobRepository(db);
+        var at = DateTime.UtcNow.AddDays(10);
+        CateringEventCommand Order(CateringCharges? charges) => new(location.Id, null, "Ana", null, null, null, null, CateringServiceStyles.Pickup, 10,
+            "Counter", null, at, at, at, at, [new CateringLineInput(item.Id, 1)], null, "cus_acme", Charges: charges);
+
+        var defaulted = (await store.CreatePhoneJobAsync(Order(null))).Value!;
+        Assert.Equal(180_000, defaulted.Charges!.ServiceCharge!.RatePpm);
+        var own = (await store.CreatePhoneJobAsync(Order(CateringCharges.None))).Value!;
+        Assert.Null(own.Charges!.ServiceCharge);
     }
 }

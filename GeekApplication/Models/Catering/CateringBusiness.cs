@@ -5,7 +5,9 @@ public sealed record CateringBusiness(
     Guid Id, string Name, string Slug, string? LogoKey, string? ReplyToEmail, string Brand, DateTime CreatedAt, int? FileRetentionDays = null,
     string? ProposalTerms = null,
     CateringAccountingLink? Accounting = null,
-    string AllergenList = CateringMenuLists.Us);
+    string AllergenList = CateringMenuLists.Us,
+    /// <summary>Sprint 4.6: the charges new jobs and quotes start with; null until the business sets them.</summary>
+    CateringCharges? DefaultCharges = null);
 
 /// <summary>The Geek-Accounting workspace a business admin connected (P2.1). Geek-Accounting holds the grant and enforces it.</summary>
 /// <summary>
@@ -27,7 +29,18 @@ public sealed record AccountGoTax(string Id, string? Code, string Name, decimal 
 /// A null field is left as it is; an empty logo or terms clears it. A name cannot be cleared. A logo key must be a logo this business uploaded.
 /// </summary>
 /// <summary>Null leaves a field as it is. AllergenList (Sprint 2.3) is "us" or "uk_eu".</summary>
-public sealed record UpdateCateringBusinessCommand(string? Name, string? LogoKey, string? ProposalTerms, string? AllergenList = null);
+public sealed record UpdateCateringBusinessCommand(string? Name, string? LogoKey, string? ProposalTerms, string? AllergenList = null,
+    /// <summary>Sprint 4.6: null keeps them; an empty set means "no charges".</summary>
+    CateringCharges? DefaultCharges = null);
+
+/// <summary>One step of the first sign-in checklist (Sprint 4.6): done or not, and the page that does it.</summary>
+public sealed record CateringSetupStep(string Key, string Label, bool Done, string Href);
+
+public sealed record CateringSetup(IReadOnlyList<CateringSetupStep> Steps)
+{
+    public int Done => Steps.Count(s => s.Done);
+    public bool Complete => Steps.All(s => s.Done);
+}
 
 /// <summary>How long the business keeps delivery proof photos and signatures (P1.5). Null keeps them forever.</summary>
 public sealed record CateringFileRetention(int? Days);

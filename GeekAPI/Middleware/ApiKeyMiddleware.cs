@@ -260,10 +260,28 @@ public class ApiKeyMiddleware
     private static bool IsPublicPublishingReview(string path) =>
         path.StartsWith("/api/publishing/review/", StringComparison.OrdinalIgnoreCase);
 
-    // Pre-login white-label tenant theme lookup: returns only safe PublicTenantThemeDto fields via SECURITY DEFINER SQL function.
-    private static bool IsPublicVideoTheme(HttpContext context, string path) =>
-        HttpMethods.IsGet(context.Request.Method)
-        && path.Equals("/api/geek-video/public/theme", StringComparison.OrdinalIgnoreCase);
+    // Pre-login white-label tenant theme and public logo/favicon lookup:
+    // - GET /api/geek-video/public/theme returns only safe PublicTenantThemeDto fields via SECURITY DEFINER SQL function.
+    // - GET /api/geek-video/public/media/{mediaId} mints a signed fetch URL strictly for that host's logoMediaId or faviconMediaId.
+    private static bool IsPublicVideoTheme(HttpContext context, string path)
+    {
+        if (!HttpMethods.IsGet(context.Request.Method))
+            return false;
+
+        if (path.Equals("/api/geek-video/public/theme", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        const string publicMediaPrefix = "/api/geek-video/public/media/";
+        if (path.StartsWith(publicMediaPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var remainder = path[publicMediaPrefix.Length..];
+            return remainder.Length > 0
+                && !remainder.Contains('/')
+                && Guid.TryParse(remainder, out _);
+        }
+
+        return false;
+    }
 
     private static bool IsPublicBlogRead(HttpContext context)
     {
