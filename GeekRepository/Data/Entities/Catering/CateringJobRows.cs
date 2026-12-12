@@ -152,6 +152,16 @@ public sealed class CateringProposalVersionRow : ICateringTenantRow
     public DateTime? ServeEndAt { get; set; }
     public string? Venue { get; set; }
     public string? DietaryNotes { get; set; }
+
+    /// <summary>The delivery zone the version quotes (0159). A pickup has none.</summary>
+    public Guid? DeliveryZoneId { get; set; }
+
+    // Frozen the first time the version is sent (0159): what the client sees and accepts. Null until then.
+    public int? DeliveryFeeCents { get; set; }
+    public int? TaxRatePpm { get; set; }
+    public string? Terms { get; set; }
+    public DateTime? SentAt { get; set; }
+
     public string Status { get; set; } = "";
     public DateTime CreatedAt { get; set; }
     public uint Version { get; set; }

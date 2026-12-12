@@ -81,6 +81,9 @@ public sealed class CateringBusinessRow
     /// <summary>Days a delivery proof photo or signature is kept (0151). Null keeps every file forever.</summary>
     public int? FileRetentionDays { get; set; }
 
+    /// <summary>The terms and cancellation text a proposal shows (0159, Settings › Papers). Frozen onto each version at Send.</summary>
+    public string? ProposalTerms { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }
 

@@ -21,7 +21,9 @@ public sealed record CateringPdfDocument(
     int SubtotalCents,
     int AppliedCents,
     int BalanceDueCents,
-    string? TaxNote);
+    string? TaxNote,
+    CateringProposalMoney? ProposalMoney = null,
+    string? Terms = null);
 
 /// <summary>The catering document of record. QuestPDF draws it. The browser does not.</summary>
 public static class CateringPdf
@@ -53,8 +55,27 @@ public static class CateringPdf
                     column.Item().Text($"Serve end {Stamp(document.ServeEndAt)}");
                     if (!string.IsNullOrWhiteSpace(document.DietaryNotes))
                         column.Item().Text(document.DietaryNotes);
-                    foreach (var line in document.Lines)
-                        column.Item().Text($"{line.Quantity} × {line.Name} · {Money(line.UnitPriceCents)}");
+                    if (document.ProposalMoney is { } money)
+                    {
+                        // 1.6: what the client accepts, from the snapshot frozen at Send.
+                        foreach (var line in document.Lines)
+                            column.Item().Text($"{line.Name} · {line.Quantity} × {Money(line.UnitPriceCents)} · {Money(line.Quantity * line.UnitPriceCents)}");
+                        column.Item().Text($"Food {Money(money.SubtotalCents)}");
+                        column.Item().Text($"Delivery {Money(money.DeliveryFeeCents)}");
+                        column.Item().Text(money.TaxRatePpm is int ppm ? $"Tax {CateringBalances.FormatTaxPercent(ppm)} {Money(money.TaxCents)}" : "No tax");
+                        column.Item().Text($"Total {Money(money.TotalCents)}").SemiBold();
+                        column.Item().Text($"Per guest {Money(money.PerGuestCents)}");
+                        if (!string.IsNullOrWhiteSpace(document.Terms))
+                        {
+                            column.Item().PaddingTop(12).Text("Terms and cancellation policy").SemiBold();
+                            column.Item().Text(document.Terms);
+                        }
+                    }
+                    else
+                    {
+                        foreach (var line in document.Lines)
+                            column.Item().Text($"{line.Quantity} × {line.Name} · {Money(line.UnitPriceCents)}");
+                    }
                     if (document.Kind == CateringDocumentKinds.Invoice)
                     {
                         column.Item().Text($"Subtotal {Money(document.SubtotalCents)}");

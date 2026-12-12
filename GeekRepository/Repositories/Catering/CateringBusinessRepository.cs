@@ -108,6 +108,41 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
         return Result<Guid>.Success(id);
     }
 
+    public async Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default)
+    {
+        var row = await db.Businesses.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null) return Result<CateringBusiness>.Failure("That business does not exist.", CateringFailureCodes.NotFound);
+        if (command.Name is not null)
+        {
+            var name = command.Name.Trim();
+            if (name.Length is 0 or > 120)
+                return Result<CateringBusiness>.Failure("A business name is 1 to 120 characters.", CateringFailureCodes.InvalidRequest);
+            row.Name = name;
+            // TenantBrand reads displayName before the row's name, so the two never disagree after a rename.
+            var brand = System.Text.Json.Nodes.JsonNode.Parse(string.IsNullOrWhiteSpace(row.Brand) ? "{}" : row.Brand) as System.Text.Json.Nodes.JsonObject
+                ?? new System.Text.Json.Nodes.JsonObject();
+            brand["displayName"] = name;
+            row.Brand = brand.ToJsonString();
+        }
+        if (command.LogoKey is not null)
+        {
+            var key = command.LogoKey.Trim();
+            if (key.Length == 0) row.LogoKey = null;
+            else if (!GeekApplication.Storage.CateringFileKeys.Owns(id, key, out var purpose) || purpose != "logo")
+                return Result<CateringBusiness>.Failure("That logo is not one this business uploaded.", CateringFailureCodes.InvalidRequest);
+            else row.LogoKey = key;
+        }
+        if (command.ProposalTerms is not null)
+        {
+            var terms = command.ProposalTerms.Trim();
+            if (terms.Length > 20000)
+                return Result<CateringBusiness>.Failure("Terms are at most 20,000 characters.", CateringFailureCodes.InvalidRequest);
+            row.ProposalTerms = terms.Length == 0 ? null : terms;
+        }
+        await db.SaveChangesAsync(ct);
+        return Result<CateringBusiness>.Success(ToModel(row));
+    }
+
     private static CateringBusiness ToModel(CateringBusinessRow row) =>
-        new(row.Id, row.Name, row.Slug, row.LogoKey, row.ReplyToEmail, row.Brand, row.CreatedAt, row.FileRetentionDays);
+        new(row.Id, row.Name, row.Slug, row.LogoKey, row.ReplyToEmail, row.Brand, row.CreatedAt, row.FileRetentionDays, row.ProposalTerms);
 }

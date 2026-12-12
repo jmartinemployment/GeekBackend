@@ -273,6 +273,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var built = await BuildFreshLinesAsync(command, ct);
         if (built.Error is not null)
             return Result<CateringQuote>.Failure(built.Error, built.Code ?? CateringFailureCodes.InvalidRequest);
+        var zoneError = await ProposalZoneErrorAsync(command, ct);
+        if (zoneError is not null)
+            return Result<CateringQuote>.Failure(zoneError, CateringFailureCodes.InvalidRequest);
 
         var people = await AddPeopleAsync(command, ct);
         var now = DateTime.UtcNow;
@@ -379,6 +382,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var built = await BuildRevisedLinesAsync(command, previous, ct);
         if (built.Error is not null)
             return CateringQuoteWrite.Fail(built.Error, built.Code ?? CateringFailureCodes.InvalidRequest);
+        var zoneError = await ProposalZoneErrorAsync(command, ct);
+        if (zoneError is not null)
+            return CateringQuoteWrite.Fail(zoneError, CateringFailureCodes.InvalidRequest);
 
         db.Entry(draft).Property(x => x.Version).OriginalValue = version;
         draft.Status = CateringProposalStatuses.Superseded;
@@ -436,6 +442,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             DriverPickupAt = draft.DriverPickupAt!.Value,
             DeliverByAt = draft.DeliverByAt!.Value,
             ServeEndAt = draft.ServeEndAt!.Value,
+            DeliveryZoneId = draft.DeliveryZoneId,
+            DeliveryFeeCents = await FeeOfAsync(draft, ct),
             Status = CateringJobStatuses.Confirmed,
             Revision = 1,
             CreatedAt = now,
@@ -497,6 +505,17 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
         var token = CateringProposalLinks.NewToken();
         var now = DateTime.UtcNow;
+        if (draft.SentAt is null)
+        {
+            // 1.6: the first Send freezes the fee, tax rate and terms on this version; sending it again keeps what was frozen.
+            var tracked = await db.ProposalVersions.FirstAsync(x => x.Id == draft.Id, ct);
+            tracked.DeliveryFeeCents = draft.DeliveryZoneId is Guid zoneId
+                ? await db.DeliveryZones.AsNoTracking().Where(x => x.Id == zoneId).Select(x => (int?)x.FeeCents).FirstOrDefaultAsync(ct) ?? 0
+                : 0;
+            tracked.TaxRatePpm = await db.Locations.AsNoTracking().Where(x => x.Id == lead.LocationId).Select(x => x.TaxRatePpm).FirstOrDefaultAsync(ct);
+            tracked.Terms = await db.Businesses.AsNoTracking().Where(x => x.Id == draft.BusinessId).Select(x => x.ProposalTerms).FirstOrDefaultAsync(ct);
+            tracked.SentAt = now;
+        }
         var open = await db.ProposalLinks
             .Where(x => x.ProposalVersionId == draft.Id && x.RevokedAt == null)
             .ToListAsync(ct);
@@ -558,6 +577,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             DriverPickupAt = draft.DriverPickupAt!.Value,
             DeliverByAt = draft.DeliverByAt!.Value,
             ServeEndAt = draft.ServeEndAt!.Value,
+            DeliveryZoneId = draft.DeliveryZoneId,
+            DeliveryFeeCents = await FeeOfAsync(draft, ct),
             Status = CateringJobStatuses.Confirmed,
             Revision = 1,
             CreatedAt = now,
@@ -616,6 +637,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             .ToListAsync(ct);
         // Only a complete version is ever sent (1.5); an incomplete one behind a link is treated as no link at all.
         if (MissingOf(version, lines.Count).Count > 0) return null;
+        var mapped = lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList();
         return new CateringPublicProposal(
             version.Id,
             version.VersionNumber,
@@ -630,7 +652,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             version.DeliverByAt!.Value,
             version.ServeEndAt!.Value,
             booking.Version,
-            lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList());
+            mapped,
+            CateringProposalMoney.Of(mapped, version.DeliveryFeeCents ?? 0, version.TaxRatePpm, version.GuestCount!.Value),
+            version.Terms);
     }
 
     private async Task<CateringJob?> LoadJobAsync(Guid id, CancellationToken ct)
@@ -707,10 +731,31 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 current.ServeEndAt,
                 current.Status,
                 current.Version,
-                lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList()),
+                lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList(),
+                current.DeliveryZoneId,
+                current.DeliveryFeeCents,
+                current.TaxRatePpm,
+                current.Terms,
+                current.SentAt),
             lead.EventDate is null && lead.ApproximateGuests is null && lead.ServiceStyle is null && lead.Budget is null && lead.Message is null
                 ? null
                 : new CateringQuoteRequest(lead.EventDate, lead.ApproximateGuests, lead.ServiceStyle, lead.Budget, lead.Message));
+    }
+
+    /// <summary>A proposal's zone, when it has one, is a zone of its location and the style is not a pickup. Its minimum is not enforced on a quote.</summary>
+    private async Task<string?> ProposalZoneErrorAsync(CateringEventCommand command, CancellationToken ct)
+    {
+        if (command.DeliveryZoneId is not Guid zoneId || command.ServiceStyle == CateringServiceStyles.Pickup) return null;
+        var atLocation = await db.DeliveryZones.AsNoTracking().AnyAsync(x => x.Id == zoneId && x.LocationId == command.LocationId, ct);
+        return CateringZoneRules.Refusal(command.ServiceStyle, atLocation, 0, 0);
+    }
+
+    /// <summary>The fee a confirmed or accepted version carries to its job: the fee frozen at Send, or the zone's fee for one never sent.</summary>
+    private async Task<int> FeeOfAsync(CateringProposalVersionRow version, CancellationToken ct)
+    {
+        if (version.DeliveryFeeCents is int frozen) return frozen;
+        if (version.DeliveryZoneId is not Guid zoneId) return 0;
+        return await db.DeliveryZones.AsNoTracking().Where(x => x.Id == zoneId).Select(x => (int?)x.FeeCents).FirstOrDefaultAsync(ct) ?? 0;
     }
 
     private static IReadOnlyList<string> MissingOf(CateringProposalVersionRow v, int lineCount) =>
@@ -909,6 +954,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         ServeEndAt = Utc(command.ServeEndAt),
         Venue = command.Venue.Trim(),
         DietaryNotes = BlankToNull(command.DietaryNotes),
+        DeliveryZoneId = command.ServiceStyle == CateringServiceStyles.Pickup ? null : command.DeliveryZoneId,
         Status = status,
         CreatedAt = now,
     };

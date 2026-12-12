@@ -23,7 +23,8 @@ public sealed class CateringPublicController(
     ICateringMenuStore menu,
     ICateringJobStore jobs,
     CateringDocumentIssuer documents,
-    CateringBusinessContext active) : ControllerBase
+    CateringBusinessContext active,
+    CateringFileStorage? storage = null) : ControllerBase
 {
     public const string HostHeader = "X-Catering-Host";
 
@@ -131,7 +132,9 @@ public sealed class CateringPublicController(
         active.BusinessId = found.Value!.Id;
         var locations = await menu.ListLocationsAsync(ct);
         if (!locations.IsSuccess) return (null, ToAction(locations));
-        return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name, l.TimeZone, l.QuoteReplyTime)).ToList()), null);
+        // 1.6: the logo is private in the bucket; guests get a short-lived signed link to it with each page.
+        var logoUrl = found.Value.LogoKey is { } logoKey && storage is { IsConfigured: true } ? storage.View(found.Value.Id, logoKey)?.Url : null;
+        return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value, logoUrl), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name, l.TimeZone, l.QuoteReplyTime)).ToList()), null);
     }
 
     /// <summary>The business's only location, or the one the guest chose. With several and no choice, the guest is asked.</summary>
@@ -148,7 +151,7 @@ public sealed class CateringPublicController(
     }
 
     /// <summary>TenantBrand from the business row: its stored brand JSON where set, its name otherwise. Logos arrive with file storage (P1.5).</summary>
-    public static TenantBrand BrandOf(CateringBusiness business)
+    public static TenantBrand BrandOf(CateringBusiness business, string? logoUrl = null)
     {
         static string? Read(JsonElement root, string name) =>
             root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s ? s : null;
@@ -156,11 +159,11 @@ public sealed class CateringPublicController(
         {
             using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(business.Brand) ? "{}" : business.Brand);
             var root = doc.RootElement;
-            return new TenantBrand(Read(root, "displayName") ?? business.Name, null, Read(root, "accent"), business.ReplyToEmail, Read(root, "footerText"));
+            return new TenantBrand(Read(root, "displayName") ?? business.Name, logoUrl, Read(root, "accent"), business.ReplyToEmail, Read(root, "footerText"));
         }
         catch (JsonException)
         {
-            return new TenantBrand(business.Name, null, null, business.ReplyToEmail, null);
+            return new TenantBrand(business.Name, logoUrl, null, business.ReplyToEmail, null);
         }
     }
 

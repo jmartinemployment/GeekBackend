@@ -1,7 +1,15 @@
 namespace GeekApplication.Models.Catering;
 
 /// <summary>A tenant: one catering business. Brand is the default TenantBrand JSON (display name, accent, footer).</summary>
-public sealed record CateringBusiness(Guid Id, string Name, string Slug, string? LogoKey, string? ReplyToEmail, string Brand, DateTime CreatedAt, int? FileRetentionDays = null);
+public sealed record CateringBusiness(
+    Guid Id, string Name, string Slug, string? LogoKey, string? ReplyToEmail, string Brand, DateTime CreatedAt, int? FileRetentionDays = null,
+    string? ProposalTerms = null);
+
+/// <summary>
+/// The business's own settings (1.6): its name and logo (Settings › Location) and its terms and cancellation text (Settings › Papers).
+/// A null field is left as it is; an empty logo or terms clears it. A name cannot be cleared. A logo key must be a logo this business uploaded.
+/// </summary>
+public sealed record UpdateCateringBusinessCommand(string? Name, string? LogoKey, string? ProposalTerms);
 
 /// <summary>How long the business keeps delivery proof photos and signatures (P1.5). Null keeps them forever.</summary>
 public sealed record CateringFileRetention(int? Days);

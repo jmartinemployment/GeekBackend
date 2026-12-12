@@ -43,7 +43,25 @@ public sealed record CateringPublicProposal(
     DateTime DeliverByAt,
     DateTime ServeEndAt,
     uint BookingVersion,
-    IReadOnlyList<CateringLine> Lines);
+    IReadOnlyList<CateringLine> Lines,
+    CateringProposalMoney? Money = null,
+    string? Terms = null);
+
+/// <summary>
+/// A sent proposal's money (1.6), from what was frozen on the version at Send: the food subtotal from its line prices, the delivery
+/// fee, tax at the frozen rate on the food (null rate: no tax), the total, and the total per guest.
+/// </summary>
+public sealed record CateringProposalMoney(int SubtotalCents, int DeliveryFeeCents, int? TaxRatePpm, int TaxCents, int TotalCents, int PerGuestCents)
+{
+    public static CateringProposalMoney Of(IReadOnlyList<CateringLine> lines, int deliveryFeeCents, int? taxRatePpm, int guestCount)
+    {
+        var subtotal = CateringBalances.Subtotal(lines);
+        var tax = taxRatePpm is int ppm ? CateringBalances.TaxCents(subtotal, ppm) : 0;
+        var total = checked(subtotal + deliveryFeeCents + tax);
+        var perGuest = guestCount > 0 ? (int)Math.Round(total / (decimal)guestCount, MidpointRounding.AwayFromZero) : total;
+        return new(subtotal, deliveryFeeCents, taxRatePpm, tax, total, perGuest);
+    }
+}
 
 public sealed record CateringAcceptWrite(CateringJob? Job, CateringPublicProposal? Current, string? Error, string? ErrorCode)
 {

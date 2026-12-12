@@ -14,6 +14,9 @@ public interface ICateringBusinessStore
     /// <summary>The business a canonical guest host names (0149). <c>not_found</c> for an unknown host; never a guess.</summary>
     Task<Result<CateringBusiness>> FindByHostAsync(string host, CancellationToken ct = default);
 
+    /// <summary>Saves the business's name, logo and proposal terms (1.6).</summary>
+    Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default);
+
     Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default);
 
     /// <summary>

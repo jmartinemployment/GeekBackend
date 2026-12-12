@@ -25,6 +25,7 @@ public class CateringGuestHostTests
         public Task<Result<CateringBusiness>> GetAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     /// <summary>A menu store scoped the way GeekRepository scopes it: only the active business's locations and items exist.</summary>

@@ -39,6 +39,9 @@ public class CateringBusinessProvisioningTests
         public Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default) =>
             Task.FromResult(Result<IReadOnlyList<CateringBusiness>>.Success(ids.Where(Known.ContainsKey).Select(id => Known[id]).ToList()));
 
+        public Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
         public Task<Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default)
         {
             Deleted.Add(id);

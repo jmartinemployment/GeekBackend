@@ -29,6 +29,9 @@ public sealed class HttpCateringBusinessStore(HttpClient http, ILogger<HttpCater
             : Result<IReadOnlyList<CateringBusiness>>.Failure(result.Error ?? "The lookup failed.", result.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
     }
 
+    public Task<Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) =>
+        Send<CateringBusiness>(HttpMethod.Put, $"repo/catering/businesses/{id}/settings", command, ct);
+
     public Task<Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default) =>
         Send<Guid>(HttpMethod.Delete, $"repo/catering/businesses/{id}", null, ct);
 

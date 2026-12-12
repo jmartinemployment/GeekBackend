@@ -64,7 +64,12 @@ public sealed record CateringProposal(
     DateTime? ServeEndAt,
     string Status,
     uint Version,
-    IReadOnlyList<CateringLine> Lines);
+    IReadOnlyList<CateringLine> Lines,
+    Guid? DeliveryZoneId = null,
+    int? DeliveryFeeCents = null,
+    int? TaxRatePpm = null,
+    string? Terms = null,
+    DateTime? SentAt = null);
 
 public sealed record CateringQuoteSummary(
     Guid Id,

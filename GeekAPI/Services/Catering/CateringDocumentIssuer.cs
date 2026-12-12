@@ -45,14 +45,15 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
         if (!quote.IsSuccess || quote.Value is null)
             return Result<int>.Failure(quote.Error ?? "That quote does not exist.", quote.ErrorCode ?? CateringFailureCodes.NotFound);
         var current = quote.Value.Current;
-        // 1.5: a draft still missing its style, guests, clocks, venue or menu has no proposal PDF yet.
-        if (CateringProposalReadiness.Missing(current).Count > 0)
+        // 1.5 and 1.6: the proposal PDF is the snapshot frozen at Send, so an unsent or incomplete draft has none yet.
+        if (current.SentAt is not { } sentAt || CateringProposalReadiness.Missing(current).Count > 0)
             return Result<int>.Success(0);
         var listed = await ledger.ListProposalDocumentsAsync(current.Id, ct);
         if (!listed.IsSuccess || listed.Value is null)
             return Result<int>.Failure(listed.Error ?? "The proposal documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
-        if (listed.Value.Any(x => x.Kind == CateringDocumentKinds.Proposal && x.VoidedAt is null))
+        if (listed.Value.Any(x => x.Kind == CateringDocumentKinds.Proposal && x.VoidedAt is null && x.CreatedAt >= sentAt))
             return Result<int>.Success(0);
+        var money = CateringProposalMoney.Of(current.Lines, current.DeliveryFeeCents ?? 0, current.TaxRatePpm, current.GuestCount!.Value);
 
         var page = new CateringPdfDocument(
             CateringDocumentKinds.Proposal,
@@ -67,10 +68,12 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             current.DeliverByAt!.Value,
             current.ServeEndAt!.Value,
             current.Lines,
-            CateringBalances.Subtotal(current.Lines),
+            money.SubtotalCents,
             0,
-            CateringBalances.Subtotal(current.Lines),
-            null);
+            money.TotalCents,
+            null,
+            money,
+            current.Terms);
         var saved = await ledger.SaveDocumentAsync(new SaveCateringDocumentCommand(
             null, current.Id, current.VersionNumber, CateringDocumentKinds.Proposal, CateringPdf.Render(page)), ct);
         return saved.IsSuccess

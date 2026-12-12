@@ -27,6 +27,10 @@ public sealed class CateringBusinessesController(ICateringBusinessStore store) :
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct) => ToAction(await store.GetAsync(id, ct));
 
+    [HttpPut("{id:guid}/settings")]
+    public async Task<IActionResult> UpdateSettings(Guid id, [FromBody] UpdateCateringBusinessCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("Settings are required.") : ToAction(await store.UpdateSettingsAsync(id, command, ct));
+
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> DeleteUnused(Guid id, CancellationToken ct) => ToAction(await store.DeleteUnusedAsync(id, ct));
 
