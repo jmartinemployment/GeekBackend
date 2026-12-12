@@ -1,0 +1,402 @@
+import { inspect } from "node:util";
+
+import { DEFAULT_REQUEST_TIMEOUT_MS } from "./config.ts";
+import { GeekVideoMcpError, REDACTED_TOKEN, redactSecrets } from "./errors.ts";
+
+const TOKEN_INVALID_CHARS_RE = /[\s\u0000-\u001f\u007f]/;
+
+export interface GeekVideoApiClientOptions {
+  readonly baseUrl: string;
+  readonly bearerToken: string;
+  readonly requestTimeoutMs?: number;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface ListToolsPagesQuery {
+  readonly pathPrefix?: string;
+  readonly ragProjectId?: string;
+  readonly search?: string;
+}
+
+export interface RenderOptionsPayload {
+  readonly scenePadMs?: number;
+}
+
+function defaultCodeForStatus(status: number): string {
+  switch (status) {
+    case 400:
+      return "invalid_request";
+    case 401:
+      return "unauthorized";
+    case 403:
+      return "forbidden";
+    case 404:
+      return "not_found";
+    case 409:
+      return "conflict";
+    case 429:
+      return "rate_limited";
+    default:
+      return status >= 500 ? "upstream_error" : "request_failed";
+  }
+}
+
+function encodeSegment(label: string, value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw new GeekVideoMcpError(400, "invalid_request", `${label} is required.`);
+  }
+  return encodeURIComponent(trimmed);
+}
+
+function isAbortOrTimeout(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  return err.name === "TimeoutError" || err.name === "AbortError";
+}
+
+/**
+ * Stateless per-request GeekAPI client bound to exactly one caller's GeekOAuth Bearer JWT.
+ * Never sends X-API-Key, never falls back to a service credential, and redacts its token
+ * from all error messages, JSON serialization, and Node util.inspect output.
+ */
+export class GeekVideoApiClient {
+  readonly #baseUrl: string;
+  readonly #bearerToken: string;
+  readonly #requestTimeoutMs: number;
+  readonly #fetch: typeof fetch;
+
+  constructor(options: GeekVideoApiClientOptions) {
+    const baseUrl = options.baseUrl.trim();
+    if (!baseUrl || baseUrl.endsWith("/")) {
+      throw new GeekVideoMcpError(500, "invalid_configuration", "baseUrl must be a non-empty URL without a trailing slash.");
+    }
+
+    const token = options.bearerToken.trim();
+    if (!token || TOKEN_INVALID_CHARS_RE.test(token)) {
+      throw new GeekVideoMcpError(401, "unauthorized", "A valid non-empty Bearer token is required.");
+    }
+
+    this.#baseUrl = baseUrl;
+    this.#bearerToken = token;
+    this.#requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.#fetch = options.fetchImpl ?? globalThis.fetch;
+  }
+
+  [inspect.custom](): string {
+    return `GeekVideoApiClient { baseUrl: ${JSON.stringify(this.#baseUrl)}, bearerToken: ${JSON.stringify(REDACTED_TOKEN)} }`;
+  }
+
+  toJSON(): { baseUrl: string; bearerToken: string } {
+    return { baseUrl: this.#baseUrl, bearerToken: REDACTED_TOKEN };
+  }
+
+  async requestJson<TResponse = unknown>(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<TResponse> {
+    const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+    const url = `${this.#baseUrl}${normalizedPath}`;
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.#bearerToken}`,
+      Accept: "application/json",
+    };
+
+    let serializedBody: string | undefined;
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(body);
+    }
+
+    const timeoutSignal = AbortSignal.timeout(this.#requestTimeoutMs);
+    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+
+    let response: Response;
+    try {
+      response = await this.#fetch(url, {
+        method,
+        headers,
+        body: serializedBody,
+        signal: combinedSignal,
+      });
+    } catch (err) {
+      if (signal?.aborted) {
+        throw new GeekVideoMcpError(
+          499,
+          "request_aborted",
+          "The request to GeekAPI was cancelled by the caller.",
+          undefined,
+          [this.#bearerToken],
+        );
+      }
+      if (timeoutSignal.aborted || isAbortOrTimeout(err)) {
+        throw new GeekVideoMcpError(
+          504,
+          "upstream_timeout",
+          `GeekAPI request timed out after ${this.#requestTimeoutMs}ms.`,
+          undefined,
+          [this.#bearerToken],
+        );
+      }
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      throw new GeekVideoMcpError(
+        502,
+        "upstream_unreachable",
+        `Failed to reach GeekAPI: ${redactSecrets(rawMessage, [this.#bearerToken])}`,
+        undefined,
+        [this.#bearerToken],
+      );
+    }
+
+    const rawText = await response.text();
+
+    if (!response.ok) {
+      let errorMessage = response.statusText || `GeekAPI returned HTTP ${response.status}.`;
+      let errorCode = defaultCodeForStatus(response.status);
+      let details: unknown;
+
+      if (rawText.trim().length > 0) {
+        try {
+          const parsed = JSON.parse(rawText) as Record<string, unknown>;
+          if (typeof parsed["error"] === "string" && parsed["error"].trim().length > 0) {
+            errorMessage = parsed["error"];
+          } else if (typeof parsed["message"] === "string" && parsed["message"].trim().length > 0) {
+            errorMessage = parsed["message"];
+          } else if (typeof parsed["title"] === "string" && parsed["title"].trim().length > 0) {
+            errorMessage = parsed["title"];
+          }
+          if (typeof parsed["code"] === "string" && parsed["code"].trim().length > 0) {
+            errorCode = parsed["code"].trim();
+          }
+          if (parsed["details"] !== undefined) {
+            details = parsed["details"];
+          }
+        } catch {
+          errorMessage = rawText.trim().slice(0, 500);
+        }
+      }
+
+      throw new GeekVideoMcpError(response.status, errorCode, errorMessage, details, [this.#bearerToken]);
+    }
+
+    if (response.status === 204 || rawText.trim().length === 0) {
+      return undefined as TResponse;
+    }
+
+    try {
+      return JSON.parse(rawText) as TResponse;
+    } catch {
+      throw new GeekVideoMcpError(
+        502,
+        "invalid_upstream_response",
+        "GeekAPI returned a non-JSON response payload.",
+        undefined,
+        [this.#bearerToken],
+      );
+    }
+  }
+
+  // ----- Brand -----
+
+  getBrand<T = unknown>(signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>("GET", "/api/geek-video/brand", undefined, signal);
+  }
+
+  updateBrand<T = unknown>(payload: unknown, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>("PUT", "/api/geek-video/brand", payload, signal);
+  }
+
+  // ----- Tools Pages -----
+
+  listToolsPages<T = unknown>(query?: ListToolsPagesQuery, signal?: AbortSignal): Promise<T> {
+    const params = new URLSearchParams();
+    if (query?.pathPrefix !== undefined) {
+      params.set("pathPrefix", query.pathPrefix);
+    }
+    if (query?.ragProjectId !== undefined && query.ragProjectId.trim().length > 0) {
+      params.set("ragProjectId", query.ragProjectId.trim());
+    }
+    if (query?.search !== undefined && query.search.trim().length > 0) {
+      params.set("search", query.search.trim());
+    }
+    const qs = params.toString();
+    const path = qs ? `/api/geek-video/tools-pages?${qs}` : "/api/geek-video/tools-pages";
+    return this.requestJson<T>("GET", path, undefined, signal);
+  }
+
+  // ----- Projects -----
+
+  listProjects<T = unknown>(status?: string, signal?: AbortSignal): Promise<T> {
+    const trimmed = status?.trim();
+    const path = trimmed
+      ? `/api/geek-video/projects?status=${encodeURIComponent(trimmed)}`
+      : "/api/geek-video/projects";
+    return this.requestJson<T>("GET", path, undefined, signal);
+  }
+
+  getProject<T = unknown>(projectId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>("GET", `/api/geek-video/projects/${encodeSegment("projectId", projectId)}`, undefined, signal);
+  }
+
+  createProject<T = unknown>(payload: unknown, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>("POST", "/api/geek-video/projects", payload, signal);
+  }
+
+  updateProject<T = unknown>(projectId: string, payload: unknown, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>("PATCH", `/api/geek-video/projects/${encodeSegment("projectId", projectId)}`, payload, signal);
+  }
+
+  deleteProject<T = unknown>(projectId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>("DELETE", `/api/geek-video/projects/${encodeSegment("projectId", projectId)}`, undefined, signal);
+  }
+
+  // ----- Storyboards -----
+
+  getStoryboard<T = unknown>(projectId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "GET",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/storyboard`,
+      undefined,
+      signal,
+    );
+  }
+
+  updateStoryboard<T = unknown>(projectId: string, payload: unknown, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "PATCH",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/storyboard`,
+      payload,
+      signal,
+    );
+  }
+
+  generateStoryboard<T = unknown>(projectId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/storyboard/generate`,
+      undefined,
+      signal,
+    );
+  }
+
+  // ----- Rendering & Jobs -----
+
+  renderLongForm<T = unknown>(projectId: string, payload?: RenderOptionsPayload, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/render`,
+      payload,
+      signal,
+    );
+  }
+
+  reexportLocalProject<T = unknown>(projectId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/re-export`,
+      undefined,
+      signal,
+    );
+  }
+
+  listProjectJobs<T = unknown>(projectId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "GET",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/jobs`,
+      undefined,
+      signal,
+    );
+  }
+
+  getJob<T = unknown>(jobId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>("GET", `/api/geek-video/jobs/${encodeSegment("jobId", jobId)}`, undefined, signal);
+  }
+
+  cancelJob<T = unknown>(jobId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/jobs/${encodeSegment("jobId", jobId)}/cancel`,
+      undefined,
+      signal,
+    );
+  }
+
+  // ----- Shorts & Drafts -----
+
+  listShorts<T = unknown>(projectId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "GET",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/shorts`,
+      undefined,
+      signal,
+    );
+  }
+
+  planShorts<T = unknown>(projectId: string, payload?: unknown, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/shorts/plan`,
+      payload,
+      signal,
+    );
+  }
+
+  updateShort<T = unknown>(projectId: string, shortId: string, payload: unknown, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "PATCH",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/shorts/${encodeSegment("shortId", shortId)}`,
+      payload,
+      signal,
+    );
+  }
+
+  deleteShort<T = unknown>(projectId: string, shortId: string, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "DELETE",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/shorts/${encodeSegment("shortId", shortId)}`,
+      undefined,
+      signal,
+    );
+  }
+
+  renderShort<T = unknown>(
+    projectId: string,
+    shortId: string,
+    payload?: RenderOptionsPayload,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/shorts/${encodeSegment("shortId", shortId)}/render`,
+      payload,
+      signal,
+    );
+  }
+
+  createYouTubeDraft<T = unknown>(projectId: string, payload: unknown, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/youtube-draft`,
+      payload,
+      signal,
+    );
+  }
+
+  createShortDrafts<T = unknown>(
+    projectId: string,
+    shortId: string,
+    payload?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/shorts/${encodeSegment("shortId", shortId)}/drafts`,
+      payload,
+      signal,
+    );
+  }
+}

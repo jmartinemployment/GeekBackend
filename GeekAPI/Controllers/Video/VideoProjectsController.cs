@@ -3,9 +3,13 @@ using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Workspaces;
 using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Video;
+using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.Video;
 using GeekApplication.Interfaces.Workspaces;
+using GeekApplication.Models.ContentCreator;
+using GeekApplication.Models.Social;
 using GeekApplication.Models.Video;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
@@ -33,7 +37,9 @@ public sealed class VideoProjectsController(
     VideoLiveEvents? liveEvents = null,
     VideoStoryboardGenerator? storyboardGenerator = null,
     VideoRenderJobService? renderJobService = null,
-    VideoShortsService? shortsService = null) : ControllerBase
+    VideoShortsService? shortsService = null,
+    SitePages? sitePages = null,
+    IGccOwnProjectRepository? ownProjects = null) : ControllerBase
 {
     private const int MaxRenderRequestBytes = 16_384;
 
@@ -65,6 +71,20 @@ public sealed class VideoProjectsController(
         IReadOnlyList<string>? Platforms = null,
         string? CtaText = null,
         IReadOnlyDictionary<string, string>? Captions = null);
+
+    public sealed record VideoToolsPageDto(
+        Guid RagProjectId,
+        Guid RunId,
+        Guid SitePageId,
+        string Url,
+        string Title,
+        string Section,
+        DateTimeOffset? CrawledAt);
+
+    public sealed record VideoToolsPagesResponse(
+        string PathPrefix,
+        int TotalCount,
+        IReadOnlyList<VideoToolsPageDto> Pages);
     [HttpGet]
     public async Task<IActionResult> ListProjects([FromQuery] string? status, CancellationToken ct)
     {
@@ -554,6 +574,139 @@ public sealed class VideoProjectsController(
         return cancelled.IsSuccess
             ? Ok(cancelled.Value)
             : VideoFailure(this, cancelled.Error, cancelled.ErrorCode);
+    }
+
+    [HttpGet("/api/geek-video/jobs/{jobId:guid}")]
+    public async Task<IActionResult> GetJob(Guid jobId, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (jobId == Guid.Empty)
+            return VideoFailure(this, "A job id is required.", VideoFailureCodes.InvalidRequest);
+
+        var found = await repo.GetRenderJobAsync(workspace!.Id, jobId, ct);
+        return found.IsSuccess
+            ? Ok(found.Value)
+            : VideoFailure(this, found.Error, found.ErrorCode);
+    }
+
+    [HttpGet("/api/geek-video/tools-pages")]
+    public async Task<IActionResult> ListToolsPages(
+        [FromQuery] string? pathPrefix = "/tools/",
+        [FromQuery] Guid? ragProjectId = null,
+        [FromQuery] string? search = null,
+        CancellationToken ct = default)
+    {
+        var (workspace, _, userId, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (ragProjectId is { } explicitId && explicitId == Guid.Empty)
+            return VideoFailure(this, "ragProjectId cannot be an empty guid.", VideoFailureCodes.InvalidRequest);
+
+        if (sitePages is null)
+            return VideoFailure(this, "Site pages service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var effectivePrefix = HttpContext?.Request?.Query.TryGetValue("pathPrefix", out var rawQueryPrefix) == true
+            ? rawQueryPrefix.ToString()
+            : pathPrefix;
+        var normalizedPrefix = NormalizeToolsPathPrefix(effectivePrefix);
+        var needle = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+
+        var ragOwnerId = workspace!.OwnerUserId != Guid.Empty ? workspace.OwnerUserId : userId;
+        var isOperator = workspace.OperatorSince is not null || RepurposingRagAccess.HoldsOperatorRole(User);
+        var viewer = RepurposingRagAccess.ViewerOf(ragOwnerId, isOperator);
+
+        var collected = new List<VideoToolsPageDto>();
+        if (ragProjectId is { } targetProjectId)
+        {
+            var listed = await sitePages.ListAsync(viewer, targetProjectId, ct);
+            if (!listed.IsSuccess)
+                return VideoFailure(this, listed.Error, listed.ErrorCode);
+
+            AppendSitePages(collected, targetProjectId, listed.Value!);
+        }
+        else
+        {
+            if (ownProjects is null)
+                return VideoFailure(this, "RAG project directory is not configured.", VideoFailureCodes.NotConfigured);
+
+            IReadOnlyList<GccOwnProjectDto> owned;
+            try
+            {
+                owned = await ownProjects.ListAsync(viewer, ct);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
+            {
+                return VideoFailure(
+                    this,
+                    $"RAG projects could not be listed just now ({ex.GetType().Name}).",
+                    VideoFailureCodes.StoreUnavailable);
+            }
+
+            foreach (var project in owned)
+            {
+                var listed = await sitePages.ListAsync(viewer, project.Id, ct);
+                if (!listed.IsSuccess)
+                {
+                    if (listed.ErrorCode is SocialFailureCodes.InvalidRequest or SocialFailureCodes.NotFound)
+                        continue;
+                    return VideoFailure(this, listed.Error, listed.ErrorCode);
+                }
+
+                AppendSitePages(collected, project.Id, listed.Value!);
+            }
+        }
+
+        var deduplicated = collected
+            .OrderByDescending(p => p.CrawledAt ?? DateTimeOffset.MinValue)
+            .DistinctBy(p => p.Url.TrimEnd('/'), StringComparer.OrdinalIgnoreCase)
+            .Where(p => MatchesToolsPrefix(p.Url, normalizedPrefix)
+                && (needle is null
+                    || p.Title.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                    || p.Url.Contains(needle, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(p => p.Url, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return Ok(new VideoToolsPagesResponse(normalizedPrefix, deduplicated.Count, deduplicated));
+    }
+
+    private static void AppendSitePages(List<VideoToolsPageDto> destination, Guid ragProjectId, SitePageList list)
+    {
+        foreach (var page in list.Pages)
+        {
+            destination.Add(new VideoToolsPageDto(
+                RagProjectId: ragProjectId,
+                RunId: list.RunId,
+                SitePageId: page.PageId,
+                Url: page.Url,
+                Title: page.Title,
+                Section: page.Section,
+                CrawledAt: list.CrawledAt));
+        }
+    }
+
+    private static string NormalizeToolsPathPrefix(string? pathPrefix)
+    {
+        if (pathPrefix is null)
+            return "/tools/";
+
+        var trimmed = pathPrefix.Trim();
+        if (trimmed.Length == 0 || trimmed == "/")
+            return "/";
+
+        return trimmed.StartsWith('/') ? trimmed : "/" + trimmed;
+    }
+
+    private static bool MatchesToolsPrefix(string url, string normalizedPrefix)
+    {
+        if (normalizedPrefix == "/")
+            return true;
+
+        return Uri.TryCreate(url, UriKind.Absolute, out var parsed)
+            && parsed.AbsolutePath.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<(TRequest? Body, IActionResult? Refusal)> ReadOptionalJsonRequestAsync<TRequest>(
