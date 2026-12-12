@@ -80,7 +80,9 @@ public sealed class CateringAccountingController(
     /// <summary>EarlierCustomers: accounts and contacts from before customers lived in Geek-Accounting, still waiting to be brought over.</summary>
     public sealed record AccountingStatus(
         bool Configured, bool Connected, string? CompanyId, string? OrgSlug, string? OrgName, DateTime? ConnectedAt, string? DefaultTaxId,
-        bool EventsOn, int EarlierCustomers = 0);
+        bool EventsOn, int EarlierCustomers = 0,
+        /// <summary>Sprint 4.7: the consent the owner gave (2 allows the invoice lifecycle) and the one the connect screen asks for now.</summary>
+        int? ConsentVersion = null, int? CurrentConsentVersion = null);
 
     public sealed record TaxBody(string? TaxId);
 
@@ -97,8 +99,11 @@ public sealed class CateringAccountingController(
         var earlier = 0;
         if (ledger is not null && await ledger.ListLegacyPeopleAsync(ct) is { IsSuccess: true, Value: { } people })
             earlier = people.Accounts.Count + people.LooseContacts.Count;
+        // Sprint 4.7: whether the owner approved the newer consent; Settings offers to approve again when not.
+        AccountGoGrantState? grant = null;
+        if (link is not null && books.IsConfigured && await books.GrantAsync(ct) is { IsSuccess: true } read) grant = read.Value;
         return Ok(new AccountingStatus(connections.IsConfigured, link is not null, link?.CompanyId, link?.OrgSlug, link?.OrgName, link?.ConnectedAt,
-            link?.DefaultTaxId, link?.SubscriptionId is not null, earlier));
+            link?.DefaultTaxId, link?.SubscriptionId is not null, earlier, grant?.ConsentVersion, grant?.CurrentConsentVersion));
     }
 
     /// <summary>
