@@ -17,13 +17,6 @@ namespace GeekBackend.IntegrationTests;
 /// </summary>
 public sealed class CateringSchedulerIntegrationTests
 {
-    private static readonly string[] Scripts =
-    [
-        "0103_geek_catering_schema.sql", "0104_geek_catering_jobs.sql", "0106_geek_catering_proposal_links.sql",
-        "0107_geek_catering_documents.sql", "0108_geek_catering_production.sql", "0111_geek_catering_location_settings.sql",
-        "0112_geek_catering_delivery_fee.sql", "0120_geek_catering_account_go_links.sql", "0148_geek_catering_tenancy.sql",
-        "0149_geek_catering_hosts.sql", "0150_geek_catering_scheduled_jobs.sql",
-    ];
 
     private sealed class Recorder : ICateringScheduledJobHandler
     {
@@ -39,17 +32,7 @@ public sealed class CateringSchedulerIntegrationTests
         }
     }
 
-    private static async Task ApplyAsync()
-    {
-        var sqlDir = Path.Combine(AppContext.BaseDirectory, "Migrations", "Sql");
-        await using var conn = new NpgsqlConnection(IntegrationTestConfig.DatabaseUrl!);
-        await conn.OpenAsync();
-        foreach (var script in Scripts)
-        {
-            await using var cmd = new NpgsqlCommand(await File.ReadAllTextAsync(Path.Combine(sqlDir, script)), conn);
-            await cmd.ExecuteNonQueryAsync();
-        }
-    }
+    private static Task ApplyAsync() => CateringTestSchema.ApplyAsync();
 
     private static async Task<Guid> BusinessAsync()
     {
