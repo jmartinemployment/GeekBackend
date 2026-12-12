@@ -62,7 +62,12 @@ public sealed record CateringJobSummary(
     int Revision,
     DateTime DeliverByAt,
     uint Version,
-    Guid LocationId);
+    Guid LocationId,
+    /// <summary>Sprint 2.7: the total (included lines, delivery, tax), what is still owed, whether it is past due, and when it was made.</summary>
+    int TotalCents = 0,
+    int BalanceCents = 0,
+    bool PastDue = false,
+    DateTime CreatedAt = default);
 
 public sealed record CateringJob(
     Guid Id,

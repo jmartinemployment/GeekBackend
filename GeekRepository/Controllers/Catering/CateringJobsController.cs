@@ -15,8 +15,8 @@ namespace GeekRepository.Controllers.Catering;
 public sealed class CateringJobsController(ICateringJobStore store) : ControllerBase
 {
     [HttpGet("jobs")]
-    public async Task<IActionResult> ListJobs([FromQuery] string? status, [FromQuery] string? channel, CancellationToken ct) =>
-        ToAction(await store.ListJobsAsync(status, channel, ct));
+    public async Task<IActionResult> ListJobs([FromQuery] string? status, [FromQuery] string? channel, [FromQuery] string? q, CancellationToken ct) =>
+        ToAction(await store.ListJobsAsync(status, channel, q, ct));
 
     [HttpGet("jobs/{id:guid}")]
     public async Task<IActionResult> GetJob(Guid id, CancellationToken ct)

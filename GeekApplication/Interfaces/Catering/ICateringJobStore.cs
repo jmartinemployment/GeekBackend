@@ -9,7 +9,8 @@ namespace GeekApplication.Interfaces.Catering;
 /// </summary>
 public interface ICateringJobStore
 {
-    Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, string? channel, CancellationToken ct = default);
+    /// <summary><paramref name="q"/> (Sprint 2.7) matches the customer, the contact, the venue or the start of the job id.</summary>
+    Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, string? channel, string? q = null, CancellationToken ct = default);
 
     Task<Result<CateringJob>> GetJobAsync(Guid id, CancellationToken ct = default);
 

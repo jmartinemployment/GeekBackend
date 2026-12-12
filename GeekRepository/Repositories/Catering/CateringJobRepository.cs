@@ -9,7 +9,7 @@ namespace GeekRepository.Repositories.Catering;
 
 public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobStore
 {
-    public async Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, string? channel, CancellationToken ct = default)
+    public async Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, string? channel, string? q = null, CancellationToken ct = default)
     {
         var query = db.Fulfillments.AsNoTracking();
         if (string.IsNullOrWhiteSpace(status))
@@ -37,20 +37,77 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
         var rows = await query.OrderBy(x => x.DeliverByAt).ToListAsync(ct);
         var names = await NamesAsync(rows.Select(x => x.AccountGoCustomerId), rows.Select(x => x.AccountGoContactId), ct);
-        IReadOnlyList<CateringJobSummary> items = rows.Select(row => new CateringJobSummary(
-            row.Id,
-            NameOf(names.Customers, row.AccountGoCustomerId),
-            NameOf(names.Contacts, row.AccountGoContactId),
-            row.Channel,
-            row.ServiceStyle,
-            row.GuestCount,
-            row.Venue,
-            row.Status,
-            row.Revision,
-            row.DeliverByAt,
-            row.Version,
-            row.LocationId)).ToList();
+
+        // Search (Sprint 2.7): the customer and contact names come from Geek-Accounting's copy, so the match runs after they are known.
+        var term = q?.Trim();
+        if (!string.IsNullOrEmpty(term))
+        {
+            rows = rows.Where(row =>
+                (NameOf(names.Customers, row.AccountGoCustomerId)?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (NameOf(names.Contacts, row.AccountGoContactId)?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                || row.Venue.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || row.Id.ToString("N").StartsWith(term.Replace("-", "", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        var money = await MoneyOfAsync(rows, ct);
+        var now = DateTime.UtcNow;
+        IReadOnlyList<CateringJobSummary> items = rows.Select(row =>
+        {
+            var (total, balance) = money[row.Id];
+            return new CateringJobSummary(
+                row.Id,
+                NameOf(names.Customers, row.AccountGoCustomerId),
+                NameOf(names.Contacts, row.AccountGoContactId),
+                row.Channel,
+                row.ServiceStyle,
+                row.GuestCount,
+                row.Venue,
+                row.Status,
+                row.Revision,
+                row.DeliverByAt,
+                row.Version,
+                row.LocationId,
+                total,
+                balance,
+                // Past due: money still owed once the event's deliver-by has passed (a cancelled job owes nothing here).
+                balance > 0 && row.DeliverByAt < now && row.Status != CateringJobStatuses.Cancelled,
+                row.CreatedAt);
+        }).ToList();
         return Result<IReadOnlyList<CateringJobSummary>>.Success(items);
+    }
+
+    /// <summary>
+    /// Each job's total and balance, as the job's money reads them: included lines, delivery, and the location's tax unless the customer's
+    /// exemption applies, less payments not voided.
+    /// </summary>
+    private async Task<Dictionary<Guid, (int Total, int Balance)>> MoneyOfAsync(List<CateringFulfillmentRow> rows, CancellationToken ct)
+    {
+        var ids = rows.Select(x => x.Id).ToList();
+        var lines = await db.FulfillmentLines.AsNoTracking().Where(x => ids.Contains(x.FulfillmentId)).ToListAsync(ct);
+        var paid = await db.Payments.AsNoTracking()
+            .Where(x => x.FulfillmentId != null && ids.Contains(x.FulfillmentId.Value) && x.VoidedAt == null)
+            .GroupBy(x => x.FulfillmentId!.Value)
+            .Select(g => new { Id = g.Key, Cents = g.Sum(x => x.AmountCents) })
+            .ToDictionaryAsync(x => x.Id, x => x.Cents, ct);
+        var customerIds = rows.Select(x => x.AccountGoCustomerId).Where(x => x != null).Distinct().ToList();
+        var exempt = await db.CustomerSettings.AsNoTracking()
+            .Where(x => customerIds.Contains(x.AccountGoCustomerId))
+            .ToDictionaryAsync(x => x.AccountGoCustomerId, ct);
+        var locationIds = rows.Select(x => x.LocationId).Distinct().ToList();
+        var rates = await db.Locations.AsNoTracking().Where(x => locationIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.TaxRatePpm, ct);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var byJob = lines.GroupBy(x => x.FulfillmentId).ToDictionary(g => g.Key, g => g.Select(ToLine).ToList());
+        var result = new Dictionary<Guid, (int, int)>();
+        foreach (var row in rows)
+        {
+            var subtotal = CateringBalances.Subtotal(byJob.TryGetValue(row.Id, out var mine) ? mine : []);
+            var applies = row.AccountGoCustomerId is { } c && exempt.TryGetValue(c, out var s)
+                && CateringBalances.CertificateApplies(s.TaxExempt, s.TaxCertificateExpiresOn, today);
+            var tax = !applies && rates.TryGetValue(row.LocationId, out var ppm) && ppm is int rate ? CateringBalances.TaxCents(subtotal, rate) : 0;
+            var total = subtotal + tax + row.DeliveryFeeCents;
+            result[row.Id] = (total, CateringBalances.Due(total, paid.TryGetValue(row.Id, out var cents) ? cents : 0));
+        }
+        return result;
     }
 
     public async Task<Result<CateringJob>> GetJobAsync(Guid id, CancellationToken ct = default)
