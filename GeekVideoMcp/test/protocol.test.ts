@@ -39,6 +39,8 @@ const SHORT_A_ID = "99999999-9999-4999-8999-999999999999";
 const LONG_JOB_A_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const SHORT_JOB_A_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const LOGO_MEDIA_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const SCENE_VISUAL_MEDIA_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const THUMBNAIL_MEDIA_ID = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 const USER_A_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const NOW = "2026-04-20T18:00:00Z";
 
@@ -47,7 +49,9 @@ const EXPECTED_TOOLS = [
   "video_create_project",
   "video_create_short_drafts",
   "video_create_youtube_draft",
+  "video_generate_scene_visual",
   "video_generate_storyboard",
+  "video_generate_thumbnail",
   "video_get_brand_kit",
   "video_get_job_status",
   "video_list_tools_pages",
@@ -390,6 +394,91 @@ async function startMockGeekApi(): Promise<MockGeekApiState> {
       }
     }
 
+    const genVisualMatch = /^\/api\/geek-video\/projects\/([^/]+)\/scenes\/([^/]+)\/generate-visual$/.exec(pathname);
+    if (genVisualMatch && method === "POST") {
+      const projectId = genVisualMatch[1]!;
+      const sceneId = decodeURIComponent(genVisualMatch[2]!);
+      const project = projects.get(projectId);
+      if (!project || project["workspaceId"] !== tenant.workspaceId) {
+        sendJson(res, 404, { error: "Video project not found.", code: "not_found" });
+        return;
+      }
+      if (tenant.isDemo) {
+        sendJson(res, 403, {
+          error: `Demo workspaces are preview-only and cannot generate scene visuals (caller Bearer ${token}).`,
+          code: "demo_preview_only",
+        });
+        return;
+      }
+      const body = await readRequestJson(req);
+      if (body["provider"] === "ideogram") {
+        sendJson(res, 503, {
+          error: "Image generator provider is not configured.",
+          code: "not_configured",
+        });
+        return;
+      }
+      const current = storyboards.get(projectId);
+      if (!current) {
+        sendJson(res, 404, { error: "Storyboard not found.", code: "not_found" });
+        return;
+      }
+      const nextVersion = Number(current["version"]) + 1;
+      const scenes = (current["scenes"] as Array<Record<string, unknown>>).map((scene) =>
+        scene["sceneId"] === sceneId
+          ? { ...scene, generatedVisualMediaId: SCENE_VISUAL_MEDIA_ID }
+          : scene,
+      );
+      storyboards.set(projectId, { ...current, scenes, version: nextVersion, updatedAt: NOW });
+      sendJson(res, 200, {
+        projectId,
+        sceneId,
+        mediaId: SCENE_VISUAL_MEDIA_ID,
+        contentType: "image/png",
+        provider: typeof body["provider"] === "string" ? body["provider"] : "openai",
+        storyboardVersion: nextVersion,
+        updatedAt: NOW,
+      });
+      return;
+    }
+
+    const genThumbMatch = /^\/api\/geek-video\/projects\/([^/]+)\/thumbnail\/generate$/.exec(pathname);
+    if (genThumbMatch && method === "POST") {
+      const projectId = genThumbMatch[1]!;
+      const project = projects.get(projectId);
+      if (!project || project["workspaceId"] !== tenant.workspaceId) {
+        sendJson(res, 404, { error: "Video project not found.", code: "not_found" });
+        return;
+      }
+      if (tenant.isDemo) {
+        sendJson(res, 403, {
+          error: `Demo workspaces are preview-only and cannot generate thumbnails (caller Bearer ${token}).`,
+          code: "demo_preview_only",
+        });
+        return;
+      }
+      const body = await readRequestJson(req);
+      if (body["provider"] === "ideogram") {
+        sendJson(res, 503, {
+          error: "Thumbnail image provider is not configured.",
+          code: "not_configured",
+        });
+        return;
+      }
+      const nextProjectVersion = Number(project["version"]) + 1;
+      project["version"] = nextProjectVersion;
+      project["thumbnailMediaId"] = THUMBNAIL_MEDIA_ID;
+      sendJson(res, 200, {
+        projectId,
+        thumbnailMediaId: THUMBNAIL_MEDIA_ID,
+        contentType: "image/png",
+        provider: typeof body["provider"] === "string" ? body["provider"] : "openai",
+        projectVersion: nextProjectVersion,
+        updatedAt: NOW,
+      });
+      return;
+    }
+
     const renderLongMatch = /^\/api\/geek-video\/projects\/([^/]+)\/render$/.exec(pathname);
     if (renderLongMatch && method === "POST") {
       const projectId = renderLongMatch[1]!;
@@ -704,7 +793,7 @@ describe("GeekVideoMcp Protocol E2E (Streamable HTTP + Stdio)", () => {
     assert.equal(((await invalidJsonRes.json()) as Record<string, unknown>)["code"], "invalid_request");
   });
 
-  it("exposes all 14 tools and all 7 resources over real Streamable HTTP and runs the full /tools/marketing/zapier workflow", async () => {
+  it("exposes all 16 tools and all 7 resources over real Streamable HTTP and runs the full /tools/marketing/zapier workflow", async () => {
     const { client, transport } = await createConnectedHttpClient(`${mcpServer.url}/mcp`, TENANT_A_JWT);
     try {
       const toolsList = await client.listTools();
@@ -812,6 +901,70 @@ describe("GeekVideoMcp Protocol E2E (Streamable HTTP + Stdio)", () => {
       ) as Record<string, unknown>;
       assert.equal(storyboardPayload["version"], 3);
 
+      // 4b. video_generate_scene_visual (happy path + not_configured error)
+      const genVisual = await client.callTool({
+        name: "video_generate_scene_visual",
+        arguments: {
+          projectId: PROJECT_A_ID,
+          sceneId: "scene-1",
+          prompt: "Bright studio desk showing mascot automating intake forms.",
+          overlayTitle: "Automate Workflows",
+          overlaySubtitle: "For small businesses",
+          provider: "openai",
+          useMascotReference: true,
+        },
+      });
+      assert.notEqual(genVisual.isError, true);
+      const genVisualJson = parseFirstTextJson(genVisual);
+      assert.equal(genVisualJson["projectId"], PROJECT_A_ID);
+      assert.equal(genVisualJson["sceneId"], "scene-1");
+      assert.equal(genVisualJson["mediaId"], SCENE_VISUAL_MEDIA_ID);
+      assert.equal(genVisualJson["provider"], "openai");
+      assert.equal(genVisualJson["storyboardVersion"], 4);
+
+      const genVisualNotConfigured = await client.callTool({
+        name: "video_generate_scene_visual",
+        arguments: {
+          projectId: PROJECT_A_ID,
+          sceneId: "scene-1",
+          provider: "ideogram",
+        },
+      });
+      assert.equal(genVisualNotConfigured.isError, true);
+      const genVisualNotConfiguredJson = parseFirstTextJson(genVisualNotConfigured);
+      assert.equal(genVisualNotConfiguredJson["code"], "not_configured");
+      assert.equal(genVisualNotConfiguredJson["status"], 503);
+
+      // 4c. video_generate_thumbnail (happy path + not_configured error)
+      const genThumb = await client.callTool({
+        name: "video_generate_thumbnail",
+        arguments: {
+          projectId: PROJECT_A_ID,
+          overlayTitle: "Zapier Automation Guide",
+          overlaySubtitle: "Save hours each week",
+          provider: "google-imagen",
+          useMascotReference: true,
+        },
+      });
+      assert.notEqual(genThumb.isError, true);
+      const genThumbJson = parseFirstTextJson(genThumb);
+      assert.equal(genThumbJson["projectId"], PROJECT_A_ID);
+      assert.equal(genThumbJson["thumbnailMediaId"], THUMBNAIL_MEDIA_ID);
+      assert.equal(genThumbJson["provider"], "google-imagen");
+      assert.equal(genThumbJson["projectVersion"], 2);
+
+      const genThumbNotConfigured = await client.callTool({
+        name: "video_generate_thumbnail",
+        arguments: {
+          projectId: PROJECT_A_ID,
+          provider: "ideogram",
+        },
+      });
+      assert.equal(genThumbNotConfigured.isError, true);
+      const genThumbNotConfiguredJson = parseFirstTextJson(genThumbNotConfigured);
+      assert.equal(genThumbNotConfiguredJson["code"], "not_configured");
+      assert.equal(genThumbNotConfiguredJson["status"], 503);
+
       // 5. video_render_long_form
       const longRender = await client.callTool({
         name: "video_render_long_form",
@@ -910,6 +1063,28 @@ describe("GeekVideoMcp Protocol E2E (Streamable HTTP + Stdio)", () => {
       assert.equal(errJson["status"], 403);
       assert.ok(String(errJson["error"]).includes(REDACTED_TOKEN));
       assert.ok(!JSON.stringify(errJson).includes(DEMO_JWT));
+
+      const demoVisualAttempt = await client.callTool({
+        name: "video_generate_scene_visual",
+        arguments: { projectId: PROJECT_DEMO_ID, sceneId: "scene-1" },
+      });
+      assert.equal(demoVisualAttempt.isError, true);
+      const demoVisualErr = parseFirstTextJson(demoVisualAttempt);
+      assert.equal(demoVisualErr["code"], "demo_preview_only");
+      assert.equal(demoVisualErr["status"], 403);
+      assert.ok(String(demoVisualErr["error"]).includes(REDACTED_TOKEN));
+      assert.ok(!JSON.stringify(demoVisualErr).includes(DEMO_JWT));
+
+      const demoThumbAttempt = await client.callTool({
+        name: "video_generate_thumbnail",
+        arguments: { projectId: PROJECT_DEMO_ID },
+      });
+      assert.equal(demoThumbAttempt.isError, true);
+      const demoThumbErr = parseFirstTextJson(demoThumbAttempt);
+      assert.equal(demoThumbErr["code"], "demo_preview_only");
+      assert.equal(demoThumbErr["status"], 403);
+      assert.ok(String(demoThumbErr["error"]).includes(REDACTED_TOKEN));
+      assert.ok(!JSON.stringify(demoThumbErr).includes(DEMO_JWT));
     } finally {
       await client.close();
       await transport.close();

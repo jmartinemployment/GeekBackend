@@ -115,6 +115,8 @@ const SHORT_DRAFT_PLATFORM_SET: ReadonlySet<string> = new Set(SHORT_DRAFT_PLATFO
 
 export const ShortDraftPlatformSchema = z.enum(SHORT_DRAFT_PLATFORMS);
 
+export const VisualImageProviderSchema = z.enum(["openai", "google-imagen", "ideogram"]);
+
 // ----- Upstream Response Schemas -----
 
 export const ThemeTokensSchema = z.object({
@@ -356,6 +358,25 @@ export const VideoDraftSchema = z.object({
 
 export const VideoDraftListSchema = z.array(VideoDraftSchema);
 
+export const GeneratedSceneVisualSchema = z.object({
+  projectId: UuidSchema,
+  sceneId: z.string().min(1),
+  mediaId: UuidSchema,
+  contentType: z.string().min(1),
+  provider: z.string().min(1),
+  storyboardVersion: z.number().int().nonnegative(),
+  updatedAt: IsoTimestampSchema,
+});
+
+export const GeneratedThumbnailSchema = z.object({
+  projectId: UuidSchema,
+  thumbnailMediaId: UuidSchema,
+  contentType: z.string().min(1),
+  provider: z.string().min(1),
+  projectVersion: z.number().int().nonnegative(),
+  updatedAt: IsoTimestampSchema,
+});
+
 // ----- Strict Tool Input Schemas -----
 
 export const EmptyToolInputSchema = z.strictObject({});
@@ -525,6 +546,27 @@ export const CreateShortDraftsInputSchema = z.strictObject({
 
 export const JobIdInputSchema = z.strictObject({
   jobId: NonEmptyUuidSchema,
+});
+
+export const GenerateSceneVisualInputSchema = z.strictObject({
+  projectId: NonEmptyUuidSchema,
+  sceneId: z.string().trim().min(1).max(100),
+  prompt: z.string().trim().max(4_000).optional(),
+  overlayTitle: z.string().trim().max(200).optional(),
+  overlaySubtitle: z.string().trim().max(300).optional(),
+  provider: VisualImageProviderSchema.optional(),
+  useMascotReference: z.boolean().optional(),
+  referenceMediaId: NonEmptyUuidSchema.optional(),
+});
+
+export const GenerateThumbnailInputSchema = z.strictObject({
+  projectId: NonEmptyUuidSchema,
+  prompt: z.string().trim().max(4_000).optional(),
+  overlayTitle: z.string().trim().max(200).optional(),
+  overlaySubtitle: z.string().trim().max(300).optional(),
+  provider: VisualImageProviderSchema.optional(),
+  useMascotReference: z.boolean().optional(),
+  referenceMediaId: NonEmptyUuidSchema.optional(),
 });
 
 // ----- Parsing Helpers -----

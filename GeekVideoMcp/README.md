@@ -2,7 +2,7 @@
 
 Stateless Model Context Protocol (MCP) server for Geek-Video (`GeekBackend/GeekVideoMcp`), built with Node 22, TypeScript, `@modelcontextprotocol/sdk`, and `zod`.
 
-It exposes all 7 `geek-video://` MCP Resources and all 14 `video_*` MCP Tools over:
+It exposes all 7 `geek-video://` MCP Resources and all 16 `video_*` MCP Tools over:
 
 - **Streamable HTTP (`POST /mcp`)** following the MCP Streamable HTTP (`2025-03-26`) stateless JSON-RPC profile for hosted agents and remote clients.
 - **Local stdio bridge (`dist/src/stdio-bridge.js`)** for desktop MCP clients such as Antigravity, Cursor, and Claude Desktop.
@@ -117,7 +117,7 @@ Build first with `npm run build`, then configure your client to spawn `dist/src/
 | `geek-video://projects/{id}/shorts` | Template | Planned and rendered vertical 9:16 Shorts for a project. |
 | `geek-video://jobs/{jobId}` | Template | Current status, progress percentage, immutable render spec, and output media IDs for a render job. |
 
-### 14 Tools (`video_*`)
+### 16 Tools (`video_*`)
 
 | Tool | Description |
 | --- | --- |
@@ -135,3 +135,5 @@ Build first with `npm run build`, then configure your client to spawn `dist/src/
 | `video_create_short_drafts` | Create multi-platform Short drafts (`linkedin`, `facebook`, `instagram`, `google_business`) with YouTube URL dependency tracking. |
 | `video_get_job_status` | Fetch stage, progress percentage, lease state, and output media IDs for a render job. |
 | `video_cancel_job` | Cancel a queued or active render job in the caller's workspace. |
+| `video_generate_scene_visual` | Generate a custom mascot scene visual with optional SVG text overlays and attach it to a storyboard scene (refuses demo workspaces with `demo_preview_only`). |
+| `video_generate_thumbnail` | Generate a custom 1280x720 YouTube thumbnail with optional mascot reference and SVG headline overlays and attach it to a video project (refuses demo workspaces with `demo_preview_only`). |

@@ -286,6 +286,31 @@ export class GeekVideoApiClient {
     );
   }
 
+  // ----- Visuals & Thumbnails -----
+
+  generateSceneVisual<T = unknown>(
+    projectId: string,
+    sceneId: string,
+    payload?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/scenes/${encodeSegment("sceneId", sceneId)}/generate-visual`,
+      payload,
+      signal,
+    );
+  }
+
+  generateThumbnail<T = unknown>(projectId: string, payload?: unknown, signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>(
+      "POST",
+      `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/thumbnail/generate`,
+      payload,
+      signal,
+    );
+  }
+
   // ----- Rendering & Jobs -----
 
   renderLongForm<T = unknown>(projectId: string, payload?: RenderOptionsPayload, signal?: AbortSignal): Promise<T> {

@@ -6,6 +6,10 @@ import {
   CreateShortDraftsInputSchema,
   CreateYouTubeDraftInputSchema,
   EmptyToolInputSchema,
+  GenerateSceneVisualInputSchema,
+  GenerateThumbnailInputSchema,
+  GeneratedSceneVisualSchema,
+  GeneratedThumbnailSchema,
   JobIdInputSchema,
   ListToolsPagesInputSchema,
   PlanShortsInputSchema,
@@ -90,7 +94,7 @@ async function runTool(fn: () => Promise<Record<string, unknown>>): Promise<Call
 }
 
 /**
- * Registers all 14 Geek-Video MCP tools on the given McpServer with strict Zod validation
+ * Registers all 16 Geek-Video MCP tools on the given McpServer with strict Zod validation
  * and structured error translation.
  */
 export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoApiClient): void {
@@ -314,6 +318,40 @@ export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoAp
       runTool(async () => {
         const raw = await apiClient.cancelJob(args.jobId, extra.signal);
         return parseUpstreamResponse(RenderJobSchema, raw, "render job");
+      }),
+  );
+
+  // 15. video_generate_scene_visual
+  server.registerTool(
+    "video_generate_scene_visual",
+    {
+      title: "Generate Mascot Scene Visual",
+      description: "Generate a custom visual for a storyboard scene with optional workspace mascot reference and crisp SVG text overlays, then attach it to the scene. Refuses demo workspaces with demo_preview_only.",
+      inputSchema: GenerateSceneVisualInputSchema,
+    },
+    async (args, extra) =>
+      runTool(async () => {
+        const { projectId, sceneId, ...rest } = args;
+        const payload = Object.keys(rest).length > 0 ? rest : undefined;
+        const raw = await apiClient.generateSceneVisual(projectId, sceneId, payload, extra.signal);
+        return parseUpstreamResponse(GeneratedSceneVisualSchema, raw, "generated scene visual");
+      }),
+  );
+
+  // 16. video_generate_thumbnail
+  server.registerTool(
+    "video_generate_thumbnail",
+    {
+      title: "Generate YouTube Thumbnail",
+      description: "Generate a custom 1280x720 YouTube thumbnail for a video project with optional workspace mascot reference and crisp SVG headline overlays, then attach it to the project. Refuses demo workspaces with demo_preview_only.",
+      inputSchema: GenerateThumbnailInputSchema,
+    },
+    async (args, extra) =>
+      runTool(async () => {
+        const { projectId, ...rest } = args;
+        const payload = Object.keys(rest).length > 0 ? rest : undefined;
+        const raw = await apiClient.generateThumbnail(projectId, payload, extra.signal);
+        return parseUpstreamResponse(GeneratedThumbnailSchema, raw, "generated thumbnail");
       }),
   );
 }
