@@ -16,6 +16,7 @@ public class CateringTenancyTests
     private static readonly Dictionary<string, string> LaterTables = new(StringComparer.Ordinal)
     {
         ["files"] = "0151_geek_catering_files.sql",
+        ["zone_postal_codes"] = "0156_geek_catering_zone_postal_codes.sql",
     };
 
     private static string Sql(string file) => Regex.Replace(

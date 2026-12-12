@@ -22,6 +22,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringFileRow> Files => Set<CateringFileRow>();
     public DbSet<CateringLocationRow> Locations => Set<CateringLocationRow>();
     public DbSet<CateringDeliveryZoneRow> DeliveryZones => Set<CateringDeliveryZoneRow>();
+    public DbSet<CateringZonePostalCodeRow> ZonePostalCodes => Set<CateringZonePostalCodeRow>();
     public DbSet<CateringItemRow> Items => Set<CateringItemRow>();
     public DbSet<CateringAccountRow> Accounts => Set<CateringAccountRow>();
     public DbSet<CateringContactRow> Contacts => Set<CateringContactRow>();
@@ -75,6 +76,13 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.ToTable("delivery_zones", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.LocationId, x.Name }).IsUnique();
+        });
+        modelBuilder.Entity<CateringZonePostalCodeRow>(e =>
+        {
+            e.ToTable("zone_postal_codes", Schema);
+            e.HasKey(x => new { x.ZoneId, x.PostalCode });
+            e.HasIndex(x => new { x.LocationId, x.PostalCode }).IsUnique();
+            e.HasOne<CateringDeliveryZoneRow>().WithMany().HasForeignKey(x => x.ZoneId).OnDelete(DeleteBehavior.Cascade);
         });
         modelBuilder.Entity<CateringItemRow>(e =>
         {

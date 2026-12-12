@@ -100,3 +100,15 @@ public sealed class CateringBusinessHostRow
     public string Kind { get; set; } = "platform";
     public DateTime CreatedAt { get; set; }
 }
+
+/// <summary>One postal code a delivery zone serves (0156). Unique per location, so an address matches at most one zone.</summary>
+public sealed class CateringZonePostalCodeRow : ICateringTenantRow
+{
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
+    public Guid ZoneId { get; set; }
+    public Guid LocationId { get; set; }
+    public string PostalCode { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}

@@ -46,9 +46,18 @@ public sealed record CateringLocationWrite(CateringLocation? Location, string? E
 }
 
 /// <summary>TravelMinutes (1.2): driver pickup is deliver-by minus these. Null until set.</summary>
-public sealed record CateringDeliveryZone(Guid Id, Guid LocationId, string Name, int MinimumSubtotalCents, int FeeCents, int? TravelMinutes = null);
+/// <summary><paramref name="PostalCodes"/> are the normalized codes the zone serves (1.4), sorted.</summary>
+public sealed record CateringDeliveryZone(
+    Guid Id,
+    Guid LocationId,
+    string Name,
+    int MinimumSubtotalCents,
+    int FeeCents,
+    int? TravelMinutes = null,
+    IReadOnlyList<string>? PostalCodes = null);
 
-public sealed record UpdateCateringDeliveryZoneCommand(int? TravelMinutes);
+/// <summary>A null <paramref name="PostalCodes"/> keeps the zone's codes; an empty list clears them (1.4).</summary>
+public sealed record UpdateCateringDeliveryZoneCommand(int? TravelMinutes, IReadOnlyList<string>? PostalCodes = null);
 
 public sealed record CreateCateringDeliveryZoneCommand(Guid LocationId, string Name, int MinimumSubtotalCents, int FeeCents, int? TravelMinutes = null);
 

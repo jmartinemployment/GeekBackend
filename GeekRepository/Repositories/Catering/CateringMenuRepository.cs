@@ -138,7 +138,8 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
             return Result<IReadOnlyList<CateringDeliveryZone>>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
 
         var rows = await db.DeliveryZones.AsNoTracking().Where(x => x.LocationId == locationId).OrderBy(x => x.Name).ToListAsync(ct);
-        IReadOnlyList<CateringDeliveryZone> zones = rows.Select(ToZone).ToList();
+        var codes = await db.ZonePostalCodes.AsNoTracking().Where(x => x.LocationId == locationId).ToListAsync(ct);
+        IReadOnlyList<CateringDeliveryZone> zones = rows.Select(row => ToZone(row, codes)).ToList();
         return Result<IReadOnlyList<CateringDeliveryZone>>.Success(zones);
     }
 
@@ -245,16 +246,62 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
     {
         if (command.TravelMinutes is < 0 or > 1440)
             return Result<CateringDeliveryZone>.Failure("Travel is 0 to 1440 minutes, or empty.", CateringFailureCodes.InvalidRequest);
+        IReadOnlyList<string>? wanted = null;
+        if (command.PostalCodes is not null)
+        {
+            var (parsed, error) = CateringPostalCodes.ParseList(command.PostalCodes);
+            if (error is not null)
+                return Result<CateringDeliveryZone>.Failure(error, CateringFailureCodes.InvalidRequest);
+            wanted = parsed;
+        }
         var row = await db.DeliveryZones.FirstOrDefaultAsync(x => x.Id == id, ct);
         if (row is null)
             return Result<CateringDeliveryZone>.Failure("That zone does not exist.", CateringFailureCodes.NotFound);
         row.TravelMinutes = command.TravelMinutes;
-        await db.SaveChangesAsync(ct);
-        return Result<CateringDeliveryZone>.Success(ToZone(row));
+
+        if (wanted is not null)
+        {
+            // 1.4: one code belongs to at most one zone at a location.
+            var others = await db.ZonePostalCodes.AsNoTracking()
+                .Where(x => x.LocationId == row.LocationId && x.ZoneId != id && wanted.Contains(x.PostalCode))
+                .ToListAsync(ct);
+            if (others.OrderBy(x => x.PostalCode, StringComparer.Ordinal).FirstOrDefault() is { } taken)
+            {
+                var owner = await db.DeliveryZones.AsNoTracking().Where(x => x.Id == taken.ZoneId).Select(x => x.Name).FirstOrDefaultAsync(ct);
+                return Result<CateringDeliveryZone>.Failure(
+                    $"{taken.PostalCode} is already served by the {owner} zone.", CateringFailureCodes.InvalidRequest);
+            }
+            var current = await db.ZonePostalCodes.Where(x => x.ZoneId == id).ToListAsync(ct);
+            db.ZonePostalCodes.RemoveRange(current.Where(x => !wanted.Contains(x.PostalCode)));
+            foreach (var code in wanted.Where(code => current.All(x => x.PostalCode != code)))
+            {
+                db.ZonePostalCodes.Add(new CateringZonePostalCodeRow
+                {
+                    ZoneId = id,
+                    LocationId = row.LocationId,
+                    PostalCode = code,
+                    CreatedAt = DateTime.UtcNow,
+                });
+            }
+        }
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        {
+            return Result<CateringDeliveryZone>.Failure("One of those postal codes was just given to another zone. Try again.", CateringFailureCodes.Conflict);
+        }
+        var saved = await db.ZonePostalCodes.AsNoTracking().Where(x => x.ZoneId == id).ToListAsync(ct);
+        return Result<CateringDeliveryZone>.Success(ToZone(row, saved));
     }
 
     private static CateringDeliveryZone ToZone(CateringDeliveryZoneRow row) =>
-        new(row.Id, row.LocationId, row.Name, row.MinimumSubtotalCents, row.FeeCents, row.TravelMinutes);
+        new(row.Id, row.LocationId, row.Name, row.MinimumSubtotalCents, row.FeeCents, row.TravelMinutes, []);
+
+    private static CateringDeliveryZone ToZone(CateringDeliveryZoneRow row, IEnumerable<CateringZonePostalCodeRow> codes) =>
+        new(row.Id, row.LocationId, row.Name, row.MinimumSubtotalCents, row.FeeCents, row.TravelMinutes,
+            codes.Where(x => x.ZoneId == row.Id).Select(x => x.PostalCode).Order(StringComparer.Ordinal).ToList());
 
     private static CateringItem ToModel(CateringItemRow row) => new(
         row.Id,
