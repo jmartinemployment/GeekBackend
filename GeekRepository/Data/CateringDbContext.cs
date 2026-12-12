@@ -111,47 +111,60 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         {
             e.ToTable("account_contacts", Schema);
             e.HasKey(x => new { x.AccountId, x.ContactId });
+            // The foreign keys the scripts create, declared so EF inserts a parent row before the rows that refer to it in one save.
+            e.HasOne<CateringAccountRow>().WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<CateringContactRow>().WithMany().HasForeignKey(x => x.ContactId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<CateringBookingRow>(e =>
         {
             e.ToTable("bookings", Schema);
             e.HasKey(x => x.Id);
+            e.HasOne<CateringAccountRow>().WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<CateringContactRow>().WithMany().HasForeignKey(x => x.ContactId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<CateringLeadRow>(e =>
         {
             e.ToTable("leads", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.BookingId).IsUnique();
+            e.HasOne<CateringBookingRow>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<CateringProposalVersionRow>(e =>
         {
             e.ToTable("proposal_versions", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.BookingId, x.VersionNumber }).IsUnique();
+            e.HasOne<CateringBookingRow>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<CateringProposalLineRow>(e =>
         {
             e.ToTable("proposal_lines", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.ProposalVersionId);
+            e.HasOne<CateringProposalVersionRow>().WithMany().HasForeignKey(x => x.ProposalVersionId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<CateringFulfillmentRow>(e =>
         {
             e.ToTable("fulfillments", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.Status);
+            e.HasOne<CateringBookingRow>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<CateringAccountRow>().WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<CateringContactRow>().WithMany().HasForeignKey(x => x.ContactId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<CateringFulfillmentLineRow>(e =>
         {
             e.ToTable("fulfillment_lines", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.FulfillmentId);
+            e.HasOne<CateringFulfillmentRow>().WithMany().HasForeignKey(x => x.FulfillmentId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<CateringFulfillmentRevisionRow>(e =>
         {
             e.ToTable("fulfillment_revisions", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.FulfillmentId, x.Revision }).IsUnique();
+            e.HasOne<CateringFulfillmentRow>().WithMany().HasForeignKey(x => x.FulfillmentId).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<CateringProposalLinkRow>(e =>
         {
