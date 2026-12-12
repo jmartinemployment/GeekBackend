@@ -9,6 +9,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/src/main.js",
+    "start:stdio": "node dist/src/stdio-bridge.js",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
