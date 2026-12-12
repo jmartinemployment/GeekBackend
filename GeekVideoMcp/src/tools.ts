@@ -7,10 +7,12 @@ import {
   CreateYouTubeDraftInputSchema,
   EmptyToolInputSchema,
   GenerateSceneVisualInputSchema,
+  GenerateStoryboardInputSchema,
   GenerateThumbnailInputSchema,
   GeneratedSceneVisualSchema,
   GeneratedThumbnailSchema,
   JobIdInputSchema,
+  ListNewsArticlesInputSchema,
   ListToolsPagesInputSchema,
   PlanShortsInputSchema,
   PlannedShortsResultSchema,
@@ -22,6 +24,7 @@ import {
   ToolsPagesResponseSchema,
   UpdateBrandKitInputSchema,
   UpdateStoryboardInputSchema,
+  VerifiedNewsArticlesResponseSchema,
   VideoDraftListSchema,
   VideoDraftSchema,
   VideoProjectSchema,
@@ -94,7 +97,7 @@ async function runTool(fn: () => Promise<Record<string, unknown>>): Promise<Call
 }
 
 /**
- * Registers all 16 Geek-Video MCP tools on the given McpServer with strict Zod validation
+ * Registers all 17 Geek-Video MCP tools on the given McpServer with strict Zod validation
  * and structured error translation.
  */
 export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoApiClient): void {
@@ -166,12 +169,14 @@ export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoAp
     "video_generate_storyboard",
     {
       title: "Generate Grounded Storyboard",
-      description: "Generate a grounded 16:9 storyboard for a site_page or rag_project video project, immediately evaluated against workspace Brand Policy guardrails.",
-      inputSchema: ProjectIdInputSchema,
+      description: "Generate a grounded 16:9 storyboard for a site_page, rag_project, script, uploaded_video, or news_article video project, immediately evaluated against workspace Brand Policy guardrails.",
+      inputSchema: GenerateStoryboardInputSchema,
     },
     async (args, extra) =>
       runTool(async () => {
-        const raw = await apiClient.generateStoryboard(args.projectId, extra.signal);
+        const { projectId, ...rest } = args;
+        const payload = Object.keys(rest).length > 0 ? rest : undefined;
+        const raw = await apiClient.generateStoryboard(projectId, payload, extra.signal);
         return parseUpstreamResponse(VideoStoryboardSchema, raw, "video storyboard");
       }),
   );
@@ -352,6 +357,26 @@ export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoAp
         const payload = Object.keys(rest).length > 0 ? rest : undefined;
         const raw = await apiClient.generateThumbnail(projectId, payload, extra.signal);
         return parseUpstreamResponse(GeneratedThumbnailSchema, raw, "generated thumbnail");
+      }),
+  );
+
+  // 17. video_list_news_articles
+  server.registerTool(
+    "video_list_news_articles",
+    {
+      title: "List Verified News Articles",
+      description: "List recent verified news articles from GeekRepository for grounded news_article video projects, with optional topic and days (1 to 30) filters.",
+      inputSchema: ListNewsArticlesInputSchema,
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async (args, extra) =>
+      runTool(async () => {
+        const raw = await apiClient.listNewsArticles(args, extra.signal);
+        return parseUpstreamResponse(
+          VerifiedNewsArticlesResponseSchema,
+          raw,
+          "verified news articles",
+        );
       }),
   );
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -78,10 +79,11 @@ public sealed class VideoDemoRateLimiter(TimeProvider? clock = null, int dailyLi
 }
 
 /// <summary>
-/// Generates grounded 16:9 Long-Form storyboards from crawled <c>/tools/</c> site pages and
-/// <see cref="ProjectCorpora.LoadAsync"/> RAG corpora via schema-constrained JSON generation,
-/// evaluates <see cref="VideoGuardrailValidator"/> immediately, persists via <see cref="IVideoRepositoryClient"/>,
-/// and publishes <c>StoryboardUpdated</c> over SignalR. Fails closed whenever grounded source material cannot be loaded.
+/// Generates grounded 16:9 Long-Form storyboards from crawled <c>/tools/</c> site pages,
+/// <see cref="ProjectCorpora.LoadAsync"/> RAG corpora, operator scripts, verified news articles,
+/// and uploaded video chapters/transcripts, evaluates <see cref="VideoGuardrailValidator"/> immediately,
+/// persists via <see cref="IVideoRepositoryClient"/>, and publishes <c>StoryboardUpdated</c> over SignalR.
+/// Fails closed whenever grounded source material cannot be loaded.
 /// </summary>
 public sealed partial class VideoStoryboardGenerator(
     IVideoRepositoryClient repo,
@@ -100,9 +102,17 @@ public sealed partial class VideoStoryboardGenerator(
     IGeekCrawlerRunReader? crawlRuns = null,
     SitePages? sitePages = null,
     TimeProvider? clock = null,
-    ILogger<VideoStoryboardGenerator>? logger = null)
+    ILogger<VideoStoryboardGenerator>? logger = null,
+    IHttpClientFactory? httpClients = null)
 {
     public const string SchemaName = "video_storyboard_v1";
+    public const int MaxScriptCharacters = 25_000;
+    public const string DefaultNewsTopic = "ai-news";
+    public const int DefaultNewsDays = 7;
+    public const int MinNewsDays = 1;
+    public const int MaxNewsDays = 30;
+    public const int DefaultUploadedVideoDurationMs = 60_000;
+    public const string SourceSegmentLayerKind = "source_segment";
     private const int MaxCandidateRuns = 12;
     private const int FallbackBlockBatch = 100;
     private const int MaxFallbackBlockBatches = 2;
@@ -154,13 +164,22 @@ public sealed partial class VideoStoryboardGenerator(
         Guid projectId,
         bool isDemo,
         CancellationToken ct = default) =>
-        GenerateAsync(workspaceId, projectId, isDemo, viewer: null, ct);
+        GenerateAsync(workspaceId, projectId, isDemo, viewer: null, command: null, ct);
+
+    public Task<Result<VideoStoryboardDto>> GenerateAsync(
+        Guid workspaceId,
+        Guid projectId,
+        bool isDemo,
+        GccViewer? viewer,
+        CancellationToken ct = default) =>
+        GenerateAsync(workspaceId, projectId, isDemo, viewer, command: null, ct);
 
     public async Task<Result<VideoStoryboardDto>> GenerateAsync(
         Guid workspaceId,
         Guid projectId,
         bool isDemo,
         GccViewer? viewer,
+        GenerateStoryboardCommand? command,
         CancellationToken ct = default)
     {
         if (workspaceId == Guid.Empty)
@@ -176,10 +195,10 @@ public sealed partial class VideoStoryboardGenerator(
             return Fail(projectResult.Error ?? "Video project not found.", projectResult.ErrorCode ?? VideoFailureCodes.NotFound);
 
         var project = projectResult.Value!;
-        if (project.SourceType is not (VideoSourceTypes.SitePage or VideoSourceTypes.RagProject))
+        if (!VideoSourceTypes.IsKnown(project.SourceType))
         {
             return Fail(
-                $"Grounded storyboard generation requires a {VideoSourceTypes.SitePage} or {VideoSourceTypes.RagProject} source (received '{project.SourceType}').",
+                $"Unsupported video project sourceType '{project.SourceType}'.",
                 VideoFailureCodes.InvalidRequest);
         }
 
@@ -193,6 +212,78 @@ public sealed partial class VideoStoryboardGenerator(
             return Fail(brainResult.Error!, brainResult.ErrorCode!);
         var (brandProfile, policyRules) = brainResult.Value;
 
+        return project.SourceType switch
+        {
+            VideoSourceTypes.SitePage or VideoSourceTypes.RagProject =>
+                await GenerateFromSiteOrRagAsync(workspaceId, project, tenantBrand, brandProfile, policyRules, isDemo, viewer, ct).ConfigureAwait(false),
+            VideoSourceTypes.Script =>
+                await GenerateFromScriptAsync(workspaceId, project, tenantBrand, brandProfile, policyRules, isDemo, command, ct).ConfigureAwait(false),
+            VideoSourceTypes.NewsArticle =>
+                await GenerateFromNewsArticleAsync(workspaceId, project, tenantBrand, brandProfile, policyRules, isDemo, command, ct).ConfigureAwait(false),
+            VideoSourceTypes.UploadedVideo =>
+                await GenerateFromUploadedVideoAsync(workspaceId, project, tenantBrand, brandProfile, isDemo, command, ct).ConfigureAwait(false),
+            _ => Fail($"Unsupported video project sourceType '{project.SourceType}'.", VideoFailureCodes.InvalidRequest),
+        };
+    }
+
+    internal static async Task<Result<IReadOnlyList<VerifiedNewsArticleDto>>> FetchVerifiedNewsArticlesAsync(
+        IHttpClientFactory clients,
+        string topic,
+        int days,
+        DateTimeOffset nowUtc,
+        CancellationToken ct)
+    {
+        var effectiveTopic = string.IsNullOrWhiteSpace(topic) ? DefaultNewsTopic : topic.Trim();
+        var clampedDays = Math.Clamp(days, MinNewsDays, MaxNewsDays);
+        var since = nowUtc.UtcDateTime.Date - TimeSpan.FromDays(clampedDays);
+        var sinceText = since.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        var http = clients.CreateClient("GeekRepository");
+        List<RepoVerifiedNewsArticle>? rawArticles;
+        try
+        {
+            using var response = await http.GetAsync(
+                $"repo/news/verified?topic={Uri.EscapeDataString(effectiveTopic)}&since={Uri.EscapeDataString(sinceText)}",
+                ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return Result<IReadOnlyList<VerifiedNewsArticleDto>>.Failure(
+                    $"Verified news articles could not be read ({(int)response.StatusCode}).",
+                    VideoFailureCodes.StoreUnavailable);
+            }
+
+            rawArticles = await response.Content.ReadFromJsonAsync<List<RepoVerifiedNewsArticle>>(SchemaJsonOpts, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            return Result<IReadOnlyList<VerifiedNewsArticleDto>>.Failure(
+                $"Verified news articles could not be read ({ex.GetType().Name}).",
+                VideoFailureCodes.StoreUnavailable);
+        }
+
+        var articles = (rawArticles ?? [])
+            .Where(a => !string.IsNullOrWhiteSpace(a?.Metadata?.Headline))
+            .Select(a => new VerifiedNewsArticleDto(
+                ResolvedUrl: a.ResolvedUrl?.Trim() ?? string.Empty,
+                Headline: a.Metadata!.Headline!.Trim(),
+                PublisherName: TrimOrNull(a.Metadata.PublisherName),
+                DatePublished: ParseNewsPublishedAt(a.Metadata.DatePublished)))
+            .OrderByDescending(a => a.DatePublished ?? DateTimeOffset.MinValue)
+            .ToList();
+
+        return Result<IReadOnlyList<VerifiedNewsArticleDto>>.Success(articles);
+    }
+
+    private async Task<Result<VideoStoryboardDto>> GenerateFromSiteOrRagAsync(
+        Guid workspaceId,
+        VideoProjectDto project,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        IReadOnlyList<BrandPolicyRule> policyRules,
+        bool isDemo,
+        GccViewer? viewer,
+        CancellationToken ct)
+    {
         var viewerResult = await ResolveViewerAsync(workspaceId, project, viewer, ct).ConfigureAwait(false);
         if (!viewerResult.IsSuccess)
             return Fail(viewerResult.Error!, viewerResult.ErrorCode!);
@@ -238,27 +329,332 @@ public sealed partial class VideoStoryboardGenerator(
         }
         catch (ContentGenerationException ex)
         {
-            logger?.LogWarning(ex, "Storyboard generation LLM call failed for project {ProjectId}.", projectId);
+            logger?.LogWarning(ex, "Storyboard generation LLM call failed for project {ProjectId}.", project.Id);
             var code = ex.Message.Contains("not configured", StringComparison.OrdinalIgnoreCase)
                 ? VideoFailureCodes.NotConfigured
                 : VideoFailureCodes.StoreUnavailable;
             return Fail($"Storyboard generation failed: {ex.Message}", code);
         }
 
+        return await PersistGeneratedOutputAsync(workspaceId, project, tenantBrand, brandProfile, generated, ct).ConfigureAwait(false);
+    }
+
+    private async Task<Result<VideoStoryboardDto>> GenerateFromScriptAsync(
+        Guid workspaceId,
+        VideoProjectDto project,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        IReadOnlyList<BrandPolicyRule> policyRules,
+        bool isDemo,
+        GenerateStoryboardCommand? command,
+        CancellationToken ct)
+    {
+        var scriptText = TrimOrNull(command?.ScriptText);
+        if (scriptText is null)
+            return Fail("scriptText is required to generate a storyboard for a script project.", VideoFailureCodes.InvalidRequest);
+        if (scriptText.Length > MaxScriptCharacters)
+        {
+            return Fail(
+                $"scriptText cannot exceed {MaxScriptCharacters} characters.",
+                VideoFailureCodes.InvalidRequest);
+        }
+
+        if (isDemo && !_rateLimiter.TryAcquire(workspaceId))
+            return RateLimitExceeded();
+
+        if (TryResolveLlmProvider(out var provider))
+        {
+            try
+            {
+                var completion = await schemaGenerator!.CompleteAsync<GeneratedStoryboardOutput>(
+                    new GccSchemaConstrainedRequest(
+                        SystemPrompt: BuildScriptSystemPrompt(tenantBrand, brandProfile, policyRules),
+                        UserPrompt: BuildScriptUserPrompt(project, tenantBrand, brandProfile, policyRules, scriptText),
+                        JsonSchema: GccAdHocJsonSchema.For<GeneratedStoryboardOutput>(SchemaJsonOpts),
+                        SchemaName: SchemaName,
+                        Temperature: 0.3,
+                        MaxOutputTokens: 4096,
+                        TaskClass: LlmTaskClass.Writing),
+                    provider!,
+                    SchemaJsonOpts,
+                    ct).ConfigureAwait(false);
+
+                return await PersistGeneratedOutputAsync(workspaceId, project, tenantBrand, brandProfile, completion.Value, ct).ConfigureAwait(false);
+            }
+            catch (ContentGenerationException ex)
+            {
+                logger?.LogWarning(ex, "Script storyboard LLM call failed for project {ProjectId}.", project.Id);
+                var code = ex.Message.Contains("not configured", StringComparison.OrdinalIgnoreCase)
+                    ? VideoFailureCodes.NotConfigured
+                    : VideoFailureCodes.StoreUnavailable;
+                return Fail($"Storyboard generation failed: {ex.Message}", code);
+            }
+        }
+
+        var segments = ParseScriptSegments(scriptText);
+        if (segments.Count == 0)
+            return Fail("scriptText must contain usable spoken text.", VideoFailureCodes.InvalidRequest);
+
+        var scenes = BuildDeterministicScriptScenes(segments, tenantBrand, brandProfile);
+        var title = ClampText(CleanText(project.SourceTitle, segments[0].Heading ?? "Script Video"), 300);
+        var description = BuildScriptDescription(project, segments);
+        var tags = BuildSimpleTags(title, segments.Select(s => s.Heading).Where(h => !string.IsNullOrWhiteSpace(h))!);
+
+        return await PersistDeterministicStoryboardAsync(
+            workspaceId, project, tenantBrand, title, description, tags, scenes, ct).ConfigureAwait(false);
+    }
+
+    private async Task<Result<VideoStoryboardDto>> GenerateFromNewsArticleAsync(
+        Guid workspaceId,
+        VideoProjectDto project,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        IReadOnlyList<BrandPolicyRule> policyRules,
+        bool isDemo,
+        GenerateStoryboardCommand? command,
+        CancellationToken ct)
+    {
+        var articleResult = await ResolveVerifiedNewsArticleAsync(project, command, ct).ConfigureAwait(false);
+        if (!articleResult.IsSuccess)
+            return Fail(articleResult.Error!, articleResult.ErrorCode!);
+        var article = articleResult.Value!;
+
+        if (isDemo && !_rateLimiter.TryAcquire(workspaceId))
+            return RateLimitExceeded();
+
+        var newsProject = project with { ContentAngle = VideoContentAngles.News };
+
+        if (TryResolveLlmProvider(out var provider))
+        {
+            try
+            {
+                var completion = await schemaGenerator!.CompleteAsync<GeneratedStoryboardOutput>(
+                    new GccSchemaConstrainedRequest(
+                        SystemPrompt: BuildNewsSystemPrompt(tenantBrand, brandProfile, policyRules),
+                        UserPrompt: BuildNewsUserPrompt(newsProject, tenantBrand, brandProfile, policyRules, article),
+                        JsonSchema: GccAdHocJsonSchema.For<GeneratedStoryboardOutput>(SchemaJsonOpts),
+                        SchemaName: SchemaName,
+                        Temperature: 0.3,
+                        MaxOutputTokens: 4096,
+                        TaskClass: LlmTaskClass.Writing),
+                    provider!,
+                    SchemaJsonOpts,
+                    ct).ConfigureAwait(false);
+
+                return await PersistGeneratedOutputAsync(workspaceId, newsProject, tenantBrand, brandProfile, completion.Value, ct).ConfigureAwait(false);
+            }
+            catch (ContentGenerationException ex)
+            {
+                logger?.LogWarning(ex, "News storyboard LLM call failed for project {ProjectId}.", project.Id);
+                var code = ex.Message.Contains("not configured", StringComparison.OrdinalIgnoreCase)
+                    ? VideoFailureCodes.NotConfigured
+                    : VideoFailureCodes.StoreUnavailable;
+                return Fail($"Storyboard generation failed: {ex.Message}", code);
+            }
+        }
+
+        var (title, description, tags, scenes) = BuildDeterministicNewsStoryboard(newsProject, tenantBrand, brandProfile, article);
+        return await PersistDeterministicStoryboardAsync(
+            workspaceId, newsProject, tenantBrand, title, description, tags, scenes, ct).ConfigureAwait(false);
+    }
+
+    private async Task<Result<VideoStoryboardDto>> GenerateFromUploadedVideoAsync(
+        Guid workspaceId,
+        VideoProjectDto project,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        bool isDemo,
+        GenerateStoryboardCommand? command,
+        CancellationToken ct)
+    {
+        if (project.LongFormMediaId is not { } longFormMediaId || longFormMediaId == Guid.Empty)
+        {
+            return Fail(
+                "An uploaded long-form video mediaId is required before generating a storyboard for an uploaded_video project.",
+                VideoFailureCodes.Conflict);
+        }
+
+        var hasChapters = command?.Chapters is { Count: > 0 };
+        var transcriptText = TrimOrNull(command?.TranscriptText);
+        if (!hasChapters && transcriptText is null)
+        {
+            return Fail(
+                "Either chapters or transcriptText is required to generate a storyboard for an uploaded_video project.",
+                VideoFailureCodes.InvalidRequest);
+        }
+
+        List<UploadedChapterSegment> chapterSegments;
+        if (hasChapters)
+        {
+            var rawChapters = command!.Chapters!;
+            chapterSegments = new List<UploadedChapterSegment>(rawChapters.Count);
+            for (var i = 0; i < rawChapters.Count; i++)
+            {
+                var chapter = rawChapters[i];
+                if (chapter is null)
+                    return Fail($"chapters[{i}] cannot be null.", VideoFailureCodes.InvalidRequest);
+                if (chapter.StartMs < 0 || chapter.StartMs >= chapter.EndMs)
+                {
+                    return Fail(
+                        $"Chapter {i + 1} must have 0 <= startMs < endMs (received startMs={chapter.StartMs}, endMs={chapter.EndMs}).",
+                        VideoFailureCodes.InvalidRequest);
+                }
+
+                var chapterTitle = CleanText(chapter.Title, $"Chapter {i + 1}");
+                var chapterText = CleanText(chapter.Text, chapterTitle);
+                chapterSegments.Add(new UploadedChapterSegment(chapter.StartMs, chapter.EndMs, chapterTitle, chapterText));
+            }
+        }
+        else
+        {
+            if (transcriptText!.Length > MaxScriptCharacters)
+            {
+                return Fail(
+                    $"transcriptText cannot exceed {MaxScriptCharacters} characters.",
+                    VideoFailureCodes.InvalidRequest);
+            }
+
+            var parsed = ParseScriptSegments(transcriptText);
+            if (parsed.Count == 0)
+                return Fail("transcriptText must contain usable spoken text.", VideoFailureCodes.InvalidRequest);
+
+            var totalDurationMs = project.DurationMs is > 0 ? project.DurationMs.Value : DefaultUploadedVideoDurationMs;
+            var maxSegments = Math.Max(1, totalDurationMs / 1_000);
+            if (parsed.Count > maxSegments)
+            {
+                var mergedTail = string.Join(" ", parsed.Skip(maxSegments - 1).Select(s => s.Body));
+                var lastKept = parsed[maxSegments - 1];
+                parsed = [.. parsed.Take(maxSegments - 1), new ScriptSegment(lastKept.Heading, mergedTail)];
+            }
+
+            chapterSegments = new List<UploadedChapterSegment>(parsed.Count);
+            for (var i = 0; i < parsed.Count; i++)
+            {
+                var startMs = (int)((long)totalDurationMs * i / parsed.Count);
+                var endMs = i == parsed.Count - 1
+                    ? totalDurationMs
+                    : (int)((long)totalDurationMs * (i + 1) / parsed.Count);
+                if (endMs <= startMs)
+                    endMs = startMs + 1;
+
+                var chapterTitle = CleanText(parsed[i].Heading, $"Chapter {i + 1}");
+                chapterSegments.Add(new UploadedChapterSegment(startMs, endMs, chapterTitle, parsed[i].Body));
+            }
+        }
+
+        if (isDemo && !_rateLimiter.TryAcquire(workspaceId))
+            return RateLimitExceeded();
+
+        var scenes = BuildUploadedVideoScenes(chapterSegments, longFormMediaId, tenantBrand, brandProfile);
+        var title = ClampText(CleanText(project.SourceTitle, chapterSegments[0].Title), 300);
+        var description = BuildUploadedVideoDescription(project, chapterSegments);
+        var tags = BuildSimpleTags(title, chapterSegments.Select(c => c.Title));
+
+        return await PersistDeterministicStoryboardAsync(
+            workspaceId, project, tenantBrand, title, description, tags, scenes, ct).ConfigureAwait(false);
+    }
+
+    private async Task<Result<VideoStoryboardDto>> PersistGeneratedOutputAsync(
+        Guid workspaceId,
+        VideoProjectDto project,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        GeneratedStoryboardOutput generated,
+        CancellationToken ct)
+    {
+        var expectedVersionResult = await ReadExpectedStoryboardVersionAsync(workspaceId, project.Id, ct).ConfigureAwait(false);
+        if (!expectedVersionResult.IsSuccess)
+            return Fail(expectedVersionResult.Error!, expectedVersionResult.ErrorCode!);
+
+        var built = BuildCandidate(workspaceId, project, tenantBrand, brandProfile, generated, expectedVersionResult.Value);
+        if (!built.IsSuccess)
+            return Fail(built.Error!, built.ErrorCode!);
+        var (candidate, upsertCommand) = built.Value;
+
+        return await ValidatePersistAndPublishAsync(workspaceId, project.Id, candidate, upsertCommand, ct).ConfigureAwait(false);
+    }
+
+    private async Task<Result<VideoStoryboardDto>> PersistDeterministicStoryboardAsync(
+        Guid workspaceId,
+        VideoProjectDto project,
+        TenantBrandDto tenantBrand,
+        string title,
+        string description,
+        IReadOnlyList<string> tags,
+        IReadOnlyList<VideoSceneDto> scenes,
+        CancellationToken ct)
+    {
+        var expectedVersionResult = await ReadExpectedStoryboardVersionAsync(workspaceId, project.Id, ct).ConfigureAwait(false);
+        if (!expectedVersionResult.IsSuccess)
+            return Fail(expectedVersionResult.Error!, expectedVersionResult.ErrorCode!);
+        var expectedVersion = expectedVersionResult.Value;
+
+        var voiceId = string.IsNullOrWhiteSpace(tenantBrand.DefaultVoiceId)
+            ? VideoBrandRules.DefaultVoiceId
+            : tenantBrand.DefaultVoiceId.Trim();
+        var canvasColor = string.IsNullOrWhiteSpace(tenantBrand.ThemeTokens?.CanvasColor)
+            ? VideoBrandRules.DefaultCanvasColor
+            : tenantBrand.ThemeTokens.CanvasColor.Trim();
+        var fps = tenantBrand.DefaultFps > 0 ? tenantBrand.DefaultFps : VideoBrandRules.DefaultFps;
+
+        var projectStatus = project.Status is VideoProjectStatuses.Draft
+            or VideoProjectStatuses.Scripting
+            or VideoProjectStatuses.Failed
+            ? VideoProjectStatuses.StoryboardReady
+            : null;
+
+        var candidate = new VideoStoryboardDto(
+            Id: Guid.Empty,
+            WorkspaceId: workspaceId,
+            VideoProjectId: project.Id,
+            Title: title,
+            Description: description,
+            Tags: tags,
+            VoiceId: voiceId,
+            CanvasColor: canvasColor,
+            AspectRatio: VideoAspectRatios.Landscape16x9,
+            Fps: fps,
+            Scenes: scenes,
+            GuardrailReport: GuardrailReportDto.Empty,
+            Version: expectedVersion,
+            UpdatedAt: _clock.GetUtcNow());
+
+        var upsertCommand = new UpsertVideoStoryboardCommand(
+            ExpectedVersion: expectedVersion,
+            Title: title,
+            Description: description,
+            Tags: tags,
+            VoiceId: voiceId,
+            CanvasColor: canvasColor,
+            AspectRatio: VideoAspectRatios.Landscape16x9,
+            Fps: fps,
+            Scenes: scenes,
+            GuardrailReport: null,
+            ProjectStatus: projectStatus);
+
+        return await ValidatePersistAndPublishAsync(workspaceId, project.Id, candidate, upsertCommand, ct).ConfigureAwait(false);
+    }
+
+    private async Task<Result<int>> ReadExpectedStoryboardVersionAsync(Guid workspaceId, Guid projectId, CancellationToken ct)
+    {
         var existingResult = await repo.GetStoryboardAsync(workspaceId, projectId, ct).ConfigureAwait(false);
         if (!existingResult.IsSuccess && existingResult.ErrorCode != VideoFailureCodes.NotFound)
         {
-            return Fail(
+            return Result<int>.Failure(
                 existingResult.Error ?? "Existing storyboard version could not be read.",
                 existingResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
         }
-        var expectedVersion = existingResult.IsSuccess ? existingResult.Value!.Version : 0;
 
-        var built = BuildCandidate(workspaceId, project, tenantBrand, brandProfile, generated, expectedVersion);
-        if (!built.IsSuccess)
-            return Fail(built.Error!, built.ErrorCode!);
-        var (candidate, command) = built.Value;
+        return Result<int>.Success(existingResult.IsSuccess ? existingResult.Value!.Version : 0);
+    }
 
+    private async Task<Result<VideoStoryboardDto>> ValidatePersistAndPublishAsync(
+        Guid workspaceId,
+        Guid projectId,
+        VideoStoryboardDto candidate,
+        UpsertVideoStoryboardCommand upsertCommand,
+        CancellationToken ct)
+    {
         var guardrailResult = await validator.ValidateForWorkspaceAsync(workspaceId, candidate, ct).ConfigureAwait(false);
         if (!guardrailResult.IsSuccess)
             return Fail(guardrailResult.Error ?? "Storyboard guardrail validation failed.", guardrailResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
@@ -266,7 +662,7 @@ public sealed partial class VideoStoryboardGenerator(
         var saved = await repo.UpsertStoryboardAsync(
             workspaceId,
             projectId,
-            command with { GuardrailReport = guardrailResult.Value },
+            upsertCommand with { GuardrailReport = guardrailResult.Value },
             ct).ConfigureAwait(false);
         if (!saved.IsSuccess)
             return Fail(saved.Error ?? "Generated storyboard could not be saved.", saved.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
@@ -281,6 +677,127 @@ public sealed partial class VideoStoryboardGenerator(
         }
 
         return Result<VideoStoryboardDto>.Success(saved.Value!);
+    }
+
+    private bool TryResolveLlmProvider(out IContentGenerationProvider? provider)
+    {
+        provider = null;
+        if (schemaGenerator is null || providers is null)
+            return false;
+
+        try
+        {
+            provider = providers.GetDefault();
+            return provider is not null;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<Result<VerifiedNewsArticleDto>> ResolveVerifiedNewsArticleAsync(
+        VideoProjectDto project,
+        GenerateStoryboardCommand? command,
+        CancellationToken ct)
+    {
+        var desiredUrl = TrimOrNull(command?.NewsUrl) ?? TrimOrNull(project.SourceUrl);
+        if (desiredUrl is not null)
+        {
+            var uriCheck = TryParseSourceUri(desiredUrl);
+            if (!uriCheck.IsSuccess)
+                return Result<VerifiedNewsArticleDto>.Failure(uriCheck.Error!, uriCheck.ErrorCode!);
+        }
+
+        var desiredHeadline = TrimOrNull(command?.NewsHeadline);
+        var desiredPublisher = TrimOrNull(command?.NewsPublisher);
+        var hasExplicitVerified = desiredHeadline is not null && (desiredUrl is not null || desiredPublisher is not null);
+
+        if (httpClients is not null)
+        {
+            var fetched = await FetchVerifiedNewsArticlesAsync(
+                httpClients,
+                DefaultNewsTopic,
+                MaxNewsDays,
+                _clock.GetUtcNow(),
+                ct).ConfigureAwait(false);
+
+            if (fetched.IsSuccess)
+            {
+                var articles = fetched.Value!;
+                VerifiedNewsArticleDto? matched = null;
+
+                if (desiredUrl is not null)
+                {
+                    var wantedKey = CanonicalUrlKey(desiredUrl);
+                    matched = articles.FirstOrDefault(a =>
+                        !string.IsNullOrWhiteSpace(a.ResolvedUrl)
+                        && CanonicalUrlKey(a.ResolvedUrl) == wantedKey);
+                }
+
+                if (matched is null && desiredHeadline is not null)
+                {
+                    matched = articles.FirstOrDefault(a =>
+                        string.Equals(a.Headline, desiredHeadline, StringComparison.OrdinalIgnoreCase));
+                }
+
+                if (matched is null && desiredUrl is null && desiredHeadline is null && !string.IsNullOrWhiteSpace(project.SourceTitle))
+                {
+                    var projectTitle = project.SourceTitle.Trim();
+                    matched = articles.FirstOrDefault(a =>
+                        string.Equals(a.Headline, projectTitle, StringComparison.OrdinalIgnoreCase));
+                }
+
+                if (matched is not null)
+                    return Result<VerifiedNewsArticleDto>.Success(matched);
+
+                if (hasExplicitVerified)
+                {
+                    return Result<VerifiedNewsArticleDto>.Success(new VerifiedNewsArticleDto(
+                        ResolvedUrl: desiredUrl ?? string.Empty,
+                        Headline: desiredHeadline!,
+                        PublisherName: desiredPublisher,
+                        DatePublished: command?.NewsPublishedAt));
+                }
+
+                if (desiredUrl is not null || desiredHeadline is not null)
+                {
+                    return Result<VerifiedNewsArticleDto>.Failure(
+                        "No verified news article matching the requested source was found. No storyboard was generated.",
+                        VideoFailureCodes.NotFound);
+                }
+
+                return Result<VerifiedNewsArticleDto>.Failure(
+                    "A verified news headline and source URL or publisher are required to generate a news_article storyboard.",
+                    VideoFailureCodes.InvalidRequest);
+            }
+
+            if (hasExplicitVerified)
+            {
+                return Result<VerifiedNewsArticleDto>.Success(new VerifiedNewsArticleDto(
+                    ResolvedUrl: desiredUrl ?? string.Empty,
+                    Headline: desiredHeadline!,
+                    PublisherName: desiredPublisher,
+                    DatePublished: command?.NewsPublishedAt));
+            }
+
+            return Result<VerifiedNewsArticleDto>.Failure(
+                fetched.Error ?? "Verified news articles could not be read.",
+                fetched.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
+        if (hasExplicitVerified)
+        {
+            return Result<VerifiedNewsArticleDto>.Success(new VerifiedNewsArticleDto(
+                ResolvedUrl: desiredUrl ?? string.Empty,
+                Headline: desiredHeadline!,
+                PublisherName: desiredPublisher,
+                DatePublished: command?.NewsPublishedAt));
+        }
+
+        return Result<VerifiedNewsArticleDto>.Failure(
+            "A verified news headline and source URL or publisher are required to generate a news_article storyboard.",
+            VideoFailureCodes.InvalidRequest);
     }
 
     private Result<VideoStoryboardDto> RateLimitExceeded() =>
@@ -1336,8 +1853,460 @@ public sealed partial class VideoStoryboardGenerator(
     private static string Truncate(string value, int maxLength) =>
         value.Length <= maxLength ? value : value[..maxLength];
 
+    private static string ClampText(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength].TrimEnd();
+
+    private static string? TrimOrNull(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static DateTimeOffset? ParseNewsPublishedAt(string? text) =>
+        DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed)
+            ? parsed
+            : null;
+
+    private static string BuildScriptSystemPrompt(
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        IReadOnlyList<BrandPolicyRule> policyRules)
+    {
+        var sb = new StringBuilder(BuildSystemPrompt(tenantBrand, brandProfile, policyRules));
+        sb.AppendLine("- Base EVERY scene strictly on <operator_script>. Preserve the operator's core message and facts without inventing new claims.");
+        return sb.ToString();
+    }
+
+    private static string BuildScriptUserPrompt(
+        VideoProjectDto project,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        IReadOnlyList<BrandPolicyRule> policyRules,
+        string scriptText)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"Project title: {project.SourceTitle}");
+        sb.AppendLine($"Content angle: {project.ContentAngle} ({AngleGuidance(project.ContentAngle)})");
+        AppendBrandKitXml(sb, tenantBrand, brandProfile, policyRules);
+        sb.AppendLine();
+        sb.AppendLine("<operator_script>");
+        sb.AppendLine(Truncate(scriptText, MaxScriptCharacters));
+        sb.AppendLine("</operator_script>");
+        return sb.ToString();
+    }
+
+    private static string BuildNewsSystemPrompt(
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        IReadOnlyList<BrandPolicyRule> policyRules)
+    {
+        var sb = new StringBuilder(BuildSystemPrompt(tenantBrand, brandProfile, policyRules));
+        sb.AppendLine("- Ground EVERY factual statement strictly in <verified_news_article> (headline, publisher, published date, URL). Never fabricate quotes, figures, product details, or unverified background facts.");
+        sb.AppendLine("- Frame the practical takeaway for small businesses without claiming facts outside the verified headline.");
+        return sb.ToString();
+    }
+
+    private static string BuildNewsUserPrompt(
+        VideoProjectDto project,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        IReadOnlyList<BrandPolicyRule> policyRules,
+        VerifiedNewsArticleDto article)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"Project title: {project.SourceTitle}");
+        sb.AppendLine($"Content angle: {VideoContentAngles.News} ({AngleGuidance(VideoContentAngles.News)})");
+        AppendBrandKitXml(sb, tenantBrand, brandProfile, policyRules);
+        sb.AppendLine();
+        sb.AppendLine("<verified_news_article>");
+        sb.AppendLine($"Headline: {article.Headline}");
+        if (!string.IsNullOrWhiteSpace(article.PublisherName))
+            sb.AppendLine($"Publisher: {article.PublisherName}");
+        if (article.DatePublished is { } published)
+            sb.AppendLine($"DatePublished: {published.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}");
+        if (!string.IsNullOrWhiteSpace(article.ResolvedUrl))
+            sb.AppendLine($"SourceUrl: {article.ResolvedUrl}");
+        sb.AppendLine("</verified_news_article>");
+        return sb.ToString();
+    }
+
+    private static void AppendBrandKitXml(
+        StringBuilder sb,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        IReadOnlyList<BrandPolicyRule> policyRules)
+    {
+        var canvas = string.IsNullOrWhiteSpace(tenantBrand.ThemeTokens?.CanvasColor)
+            ? VideoBrandRules.DefaultCanvasColor
+            : tenantBrand.ThemeTokens.CanvasColor.Trim();
+        var voice = string.IsNullOrWhiteSpace(tenantBrand.DefaultVoiceId)
+            ? VideoBrandRules.DefaultVoiceId
+            : tenantBrand.DefaultVoiceId.Trim();
+
+        sb.AppendLine();
+        sb.AppendLine("<brand_kit>");
+        if (!string.IsNullOrWhiteSpace(brandProfile?.CanonicalBrandName ?? tenantBrand.AppName))
+            sb.AppendLine($"Brand name: {brandProfile?.CanonicalBrandName ?? tenantBrand.AppName}");
+        if (!string.IsNullOrWhiteSpace(brandProfile?.CanonicalDomain))
+            sb.AppendLine($"Brand domain: {brandProfile.CanonicalDomain}");
+        if (!string.IsNullOrWhiteSpace(brandProfile?.PrimaryCtaText))
+            sb.AppendLine($"Primary CTA: {brandProfile.PrimaryCtaText}");
+        if (!string.IsNullOrWhiteSpace(brandProfile?.PrimaryCtaUrl))
+            sb.AppendLine($"Primary CTA URL: {brandProfile.PrimaryCtaUrl}");
+        sb.AppendLine($"Canvas color: {canvas}");
+        sb.AppendLine($"Default narration voice: {voice}");
+        sb.AppendLine($"Available asset slots: {string.Join(", ", CanonicalBrandSlots)}");
+        if (policyRules.Count > 0)
+            sb.AppendLine($"Active brand policy rule count: {policyRules.Count}");
+        sb.AppendLine("</brand_kit>");
+    }
+
+    private static List<ScriptSegment> ParseScriptSegments(string rawText)
+    {
+        var normalized = rawText.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var rawBlocks = Regex.Split(normalized, @"\n\s*\n+")
+            .Select(b => b.Trim())
+            .Where(b => b.Length > 0)
+            .ToList();
+
+        var segments = new List<ScriptSegment>();
+        string? pendingHeading = null;
+
+        foreach (var block in rawBlocks)
+        {
+            var lines = block.Split('\n')
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0)
+                .ToList();
+            if (lines.Count == 0) continue;
+
+            if (lines.Count == 1 && TryExtractHeading(lines[0], out var standaloneHeading))
+            {
+                if (pendingHeading is not null)
+                    segments.Add(new ScriptSegment(pendingHeading, pendingHeading));
+                pendingHeading = standaloneHeading;
+                continue;
+            }
+
+            string? heading = pendingHeading;
+            pendingHeading = null;
+            var bodyStart = 0;
+
+            if (lines.Count > 1 && TryExtractHeading(lines[0], out var inlineHeading))
+            {
+                heading ??= inlineHeading;
+                bodyStart = 1;
+            }
+
+            var body = string.Join(" ", lines.Skip(bodyStart)).Trim();
+            if (body.Length == 0 && heading is not null)
+                body = heading;
+
+            if (body.Length > 0)
+                segments.Add(new ScriptSegment(heading, body));
+        }
+
+        if (pendingHeading is not null)
+            segments.Add(new ScriptSegment(pendingHeading, pendingHeading));
+
+        if (segments.Count == 1)
+        {
+            var only = segments[0];
+            var sentences = SplitSentences(only.Body);
+            if (sentences.Count >= 3)
+            {
+                var chunkCount = sentences.Count >= 6 ? 4 : 3;
+                var split = new List<ScriptSegment>(chunkCount);
+                for (var i = 0; i < chunkCount; i++)
+                {
+                    var start = i * sentences.Count / chunkCount;
+                    var end = (i + 1) * sentences.Count / chunkCount;
+                    var text = string.Join(" ", sentences.Skip(start).Take(Math.Max(1, end - start))).Trim();
+                    var title = i == 0 ? only.Heading : null;
+                    split.Add(new ScriptSegment(title, text));
+                }
+                return split;
+            }
+        }
+
+        return segments;
+    }
+
+    private static bool TryExtractHeading(string line, out string heading)
+    {
+        heading = string.Empty;
+        var trimmed = line.Trim();
+        if (trimmed.Length == 0) return false;
+
+        if (trimmed.StartsWith('#'))
+        {
+            var stripped = trimmed.TrimStart('#').Trim().TrimEnd(':').Trim();
+            if (stripped.Length > 0)
+            {
+                heading = stripped;
+                return true;
+            }
+        }
+
+        if (trimmed.Length <= 80 && trimmed.EndsWith(':') && !trimmed.Contains(". ", StringComparison.Ordinal))
+        {
+            var stripped = trimmed.TrimEnd(':').Trim();
+            if (stripped.Length > 0)
+            {
+                heading = stripped;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<string> SplitSentences(string text)
+    {
+        return Regex.Split(text.Trim(), @"(?<=[.!?])\s+")
+            .Select(s => s.Trim())
+            .Where(s => s.Length > 0)
+            .ToList();
+    }
+
+    private static List<VideoSceneDto> BuildDeterministicScriptScenes(
+        IReadOnlyList<ScriptSegment> segments,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile)
+    {
+        var scenes = new List<VideoSceneDto>(segments.Count);
+        var mascotCounter = 0;
+        var midPresets = new[]
+        {
+            VideoVisualPresets.MascotExplainer,
+            VideoVisualPresets.FeatureCallout,
+            VideoVisualPresets.ComparisonCard,
+        };
+
+        for (var i = 0; i < segments.Count; i++)
+        {
+            var segment = segments[i];
+            var preset = i == 0
+                ? VideoVisualPresets.LogoIntro
+                : (i == segments.Count - 1 && segments.Count > 1
+                    ? VideoVisualPresets.CtaOutro
+                    : midPresets[(i - 1) % midPresets.Length]);
+
+            var slot = ResolveAssetSlot(null, preset, ref mascotCounter);
+            var layers = new List<VideoSceneLayerDto> { BuildBrandAssetLayer(slot, tenantBrand) };
+            if (preset == VideoVisualPresets.CtaOutro && !string.Equals(slot, "logo_light", StringComparison.Ordinal))
+                layers.Add(BuildBrandAssetLayer("logo_light", tenantBrand));
+            if (preset == VideoVisualPresets.CtaOutro && !string.IsNullOrWhiteSpace(brandProfile?.PrimaryCtaUrl))
+                layers.Add(new VideoSceneLayerDto(Kind: "callout", Text: brandProfile.PrimaryCtaUrl.Trim()));
+
+            var defaultTitle = i == 0
+                ? "Introduction"
+                : (preset == VideoVisualPresets.CtaOutro ? "Next Steps" : $"Key Point {i}");
+            var chapterTitle = ClampText(CleanText(segment.Heading, defaultTitle), 140);
+            var isShortCandidate = segments.Count >= 3
+                ? i > 0 && i < segments.Count - 1
+                : i == 0;
+            var hookHint = isShortCandidate
+                ? ClampText(FirstSentenceOr(segment.Body, chapterTitle), 120)
+                : null;
+
+            scenes.Add(new VideoSceneDto(
+                SceneId: $"scene-{i + 1}",
+                ChapterTitle: chapterTitle,
+                NarrationText: segment.Body,
+                VisualPreset: preset,
+                Layers: layers,
+                TitleOverlay: chapterTitle,
+                GeneratedVisualMediaId: null,
+                ShortCandidate: isShortCandidate,
+                ShortHookHint: hookHint,
+                EstimatedDurationMs: EstimateDurationMs(segment.Body)));
+        }
+
+        return scenes;
+    }
+
+    private static (string Title, string Description, IReadOnlyList<string> Tags, List<VideoSceneDto> Scenes) BuildDeterministicNewsStoryboard(
+        VideoProjectDto project,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile,
+        VerifiedNewsArticleDto article)
+    {
+        var brandName = !string.IsNullOrWhiteSpace(brandProfile?.CanonicalBrandName)
+            ? brandProfile.CanonicalBrandName.Trim()
+            : (!string.IsNullOrWhiteSpace(tenantBrand.AppName) ? tenantBrand.AppName.Trim() : "our team");
+        var publisherText = string.IsNullOrWhiteSpace(article.PublisherName)
+            ? "a verified news publisher"
+            : article.PublisherName.Trim();
+        var dateText = article.DatePublished is { } pub
+            ? $" on {pub.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture)}"
+            : string.Empty;
+        var ctaText = !string.IsNullOrWhiteSpace(brandProfile?.PrimaryCtaText)
+            ? brandProfile.PrimaryCtaText.Trim()
+            : $"Follow {brandName} for practical updates built for small businesses.";
+
+        var rawScenes = new List<GeneratedStoryboardScene>
+        {
+            new(
+                ChapterTitle: "Verified Headline",
+                NarrationText: $"Here is a verified news update reported by {publisherText}{dateText}: {article.Headline}.",
+                VisualPreset: VideoVisualPresets.LogoIntro,
+                TitleOverlay: ClampText(article.Headline, 120),
+                AssetSlot: "logo_light",
+                CalloutPoints: string.IsNullOrWhiteSpace(article.PublisherName) ? [] : [$"Source: {article.PublisherName}"],
+                ShortCandidate: false,
+                ShortHookHint: string.Empty),
+            new(
+                ChapterTitle: "What Was Reported",
+                NarrationText: $"The verified headline states: {article.Headline}. We stick strictly to the published headline from {publisherText} without adding unverified claims.",
+                VisualPreset: VideoVisualPresets.MascotExplainer,
+                TitleOverlay: "Verified Source Facts",
+                AssetSlot: "mascot_front",
+                CalloutPoints: BuildNewsCallouts(article),
+                ShortCandidate: true,
+                ShortHookHint: ClampText(article.Headline, 120)),
+            new(
+                ChapterTitle: "Takeaway for Small Businesses",
+                NarrationText: "Small businesses should review the original source article and check whether this update affects their current tools, workflows, or team plans.",
+                VisualPreset: VideoVisualPresets.FeatureCallout,
+                TitleOverlay: "Practical Next Steps",
+                AssetSlot: "mascot_left",
+                CalloutPoints: ["Read the original verified report", "Review impact on daily workflows"],
+                ShortCandidate: true,
+                ShortHookHint: "What small businesses should review today."),
+            new(
+                ChapterTitle: "Stay Updated",
+                NarrationText: ctaText,
+                VisualPreset: VideoVisualPresets.CtaOutro,
+                TitleOverlay: "Learn More",
+                AssetSlot: "outro_card",
+                CalloutPoints: string.IsNullOrWhiteSpace(brandProfile?.PrimaryCtaUrl) ? [] : [brandProfile.PrimaryCtaUrl.Trim()],
+                ShortCandidate: false,
+                ShortHookHint: string.Empty),
+        };
+
+        var scenes = BuildScenes(rawScenes, tenantBrand, brandProfile);
+        var title = ClampText(CleanText(project.SourceTitle, article.Headline), 300);
+        var descriptionParts = new List<string>
+        {
+            $"Verified news briefing for small businesses covering: {article.Headline}.",
+            $"Reported by {publisherText}{dateText}.",
+        };
+        if (!string.IsNullOrWhiteSpace(article.ResolvedUrl))
+            descriptionParts.Add($"Verified source: {article.ResolvedUrl}");
+        var description = string.Join(" ", descriptionParts);
+        var tags = BuildSimpleTags(article.Headline, [article.PublisherName ?? string.Empty, "news", "small businesses"]);
+        return (title, description, tags, scenes);
+    }
+
+    private static List<string> BuildNewsCallouts(VerifiedNewsArticleDto article)
+    {
+        var points = new List<string>();
+        if (!string.IsNullOrWhiteSpace(article.PublisherName))
+            points.Add($"Publisher: {article.PublisherName}");
+        if (article.DatePublished is { } pub)
+            points.Add($"Published: {pub.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}");
+        return points;
+    }
+
+    private static List<VideoSceneDto> BuildUploadedVideoScenes(
+        IReadOnlyList<UploadedChapterSegment> chapters,
+        Guid longFormMediaId,
+        TenantBrandDto tenantBrand,
+        BrandProfile? brandProfile)
+    {
+        var scenes = new List<VideoSceneDto>(chapters.Count);
+        var mascotCounter = 0;
+        var midPresets = new[]
+        {
+            VideoVisualPresets.MascotExplainer,
+            VideoVisualPresets.FeatureCallout,
+            VideoVisualPresets.ComparisonCard,
+        };
+
+        for (var i = 0; i < chapters.Count; i++)
+        {
+            var chapter = chapters[i];
+            var preset = i == 0
+                ? VideoVisualPresets.LogoIntro
+                : (i == chapters.Count - 1 && chapters.Count > 1
+                    ? VideoVisualPresets.CtaOutro
+                    : midPresets[(i - 1) % midPresets.Length]);
+
+            var slot = ResolveAssetSlot(null, preset, ref mascotCounter);
+            var layers = new List<VideoSceneLayerDto>
+            {
+                BuildBrandAssetLayer(slot, tenantBrand),
+                new(
+                    Kind: SourceSegmentLayerKind,
+                    MediaId: longFormMediaId,
+                    Props: JsonSerializer.SerializeToElement(
+                        new { startMs = chapter.StartMs, endMs = chapter.EndMs },
+                        SchemaJsonOpts)),
+            };
+
+            if (preset == VideoVisualPresets.CtaOutro && !string.IsNullOrWhiteSpace(brandProfile?.PrimaryCtaUrl))
+                layers.Add(new VideoSceneLayerDto(Kind: "callout", Text: brandProfile.PrimaryCtaUrl.Trim()));
+
+            var isShortCandidate = chapters.Count >= 3
+                ? i > 0 && i < chapters.Count - 1
+                : i == 0;
+            var hookHint = isShortCandidate
+                ? ClampText(chapter.Title, 120)
+                : null;
+
+            scenes.Add(new VideoSceneDto(
+                SceneId: $"scene-{i + 1}",
+                ChapterTitle: ClampText(chapter.Title, 140),
+                NarrationText: chapter.Text,
+                VisualPreset: preset,
+                Layers: layers,
+                TitleOverlay: ClampText(chapter.Title, 140),
+                GeneratedVisualMediaId: null,
+                ShortCandidate: isShortCandidate,
+                ShortHookHint: hookHint,
+                EstimatedDurationMs: chapter.EndMs - chapter.StartMs));
+        }
+
+        return scenes;
+    }
+
+    private static string BuildScriptDescription(VideoProjectDto project, IReadOnlyList<ScriptSegment> segments)
+    {
+        var lead = FirstSentenceOr(segments[0].Body, project.SourceTitle);
+        return ClampText(lead, 600);
+    }
+
+    private static string BuildUploadedVideoDescription(VideoProjectDto project, IReadOnlyList<UploadedChapterSegment> chapters)
+    {
+        var summary = string.Join(", ", chapters.Take(4).Select(c => c.Title));
+        return ClampText($"{CleanText(project.SourceTitle, "Uploaded video")}: {summary}.", 600);
+    }
+
+    private static string FirstSentenceOr(string text, string fallback)
+    {
+        var sentences = SplitSentences(text);
+        return sentences.Count > 0 ? sentences[0] : fallback;
+    }
+
+    private static IReadOnlyList<string> BuildSimpleTags(string title, IEnumerable<string> extras)
+    {
+        return new[] { title }
+            .Concat(extras)
+            .Select(CleanTag)
+            .Where(t => t.Length is >= 2 and <= 60)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(8)
+            .ToList();
+    }
+
     private static Result<VideoStoryboardDto> Fail(string message, string code) =>
         Result<VideoStoryboardDto>.Failure(message, code);
+
+    private sealed record RepoVerifiedNewsArticle(string? ResolvedUrl, RepoVerifiedNewsMetadata? Metadata);
+
+    private sealed record RepoVerifiedNewsMetadata(string? Headline, string? DatePublished, string? PublisherName);
+
+    private sealed record ScriptSegment(string? Heading, string Body);
+
+    private sealed record UploadedChapterSegment(int StartMs, int EndMs, string Title, string Text);
 
     private sealed record LoadedPage(string Title, string Url, string Text);
 

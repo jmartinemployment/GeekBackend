@@ -79,6 +79,39 @@ public sealed partial class VideoShortsService(
         var projectRes = await repo.GetProjectAsync(workspaceId, projectId, ct).ConfigureAwait(false);
         if (!projectRes.IsSuccess)
             return Fail<PlannedShortsResult>(projectRes.Error ?? "Video project not found.", projectRes.ErrorCode ?? VideoFailureCodes.NotFound);
+        var project = projectRes.Value!;
+
+        var isUploadedVideo = string.Equals(project.SourceType, VideoSourceTypes.UploadedVideo, StringComparison.Ordinal);
+        string cropMode;
+        if (isUploadedVideo)
+        {
+            var requestedCrop = TrimOrNull(command?.CropMode)?.ToLowerInvariant();
+            if (requestedCrop is null)
+            {
+                cropMode = VideoShortCropModes.CenterReframe;
+            }
+            else if (requestedCrop is VideoShortCropModes.CenterReframe or VideoShortCropModes.BrandedSplit)
+            {
+                cropMode = requestedCrop;
+            }
+            else
+            {
+                return Fail<PlannedShortsResult>(
+                    $"Uploaded video Shorts require cropMode '{VideoShortCropModes.CenterReframe}' or '{VideoShortCropModes.BrandedSplit}'.",
+                    VideoFailureCodes.InvalidRequest);
+            }
+        }
+        else
+        {
+            var requestedCrop = TrimOrNull(command?.CropMode)?.ToLowerInvariant();
+            if (requestedCrop is not null && !string.Equals(requestedCrop, VideoShortCropModes.NativeVertical, StringComparison.Ordinal))
+            {
+                return Fail<PlannedShortsResult>(
+                    $"Non-uploaded video projects render native 9:16 vertical scenes and only support cropMode '{VideoShortCropModes.NativeVertical}'.",
+                    VideoFailureCodes.InvalidRequest);
+            }
+            cropMode = VideoShortCropModes.NativeVertical;
+        }
 
         var storyboardRes = await repo.GetStoryboardAsync(workspaceId, projectId, ct).ConfigureAwait(false);
         if (!storyboardRes.IsSuccess)
@@ -104,6 +137,13 @@ public sealed partial class VideoShortsService(
             ? "word_highlight"
             : command.CaptionStyle.Trim();
 
+        var fallbackMaxDurationMs = project.DurationMs is > 0
+            ? project.DurationMs.Value
+            : VideoStoryboardGenerator.DefaultUploadedVideoDurationMs;
+        var cumulativeOffsets = isUploadedVideo
+            ? ComputeCumulativeSceneOffsets(storyboard.Scenes, fallbackMaxDurationMs)
+            : null;
+
         // Build and copy-validate every Short command BEFORE deleting or inserting anything.
         var preparedCommands = new List<CreateVideoShortCommand>(groupsResult.Value!.Count);
         for (var i = 0; i < groupsResult.Value.Count; i++)
@@ -123,14 +163,25 @@ public sealed partial class VideoShortsService(
             if (!copyValidation.IsSuccess)
                 return Fail<PlannedShortsResult>(copyValidation.Error!, copyValidation.ErrorCode!);
 
+            int? startMs = null;
+            int? endMs = null;
+            var sourceMode = VideoShortSourceModes.NativeScenes;
+            if (isUploadedVideo)
+            {
+                sourceMode = VideoShortSourceModes.VideoCrop;
+                var range = ResolveUploadedVideoRange(scenes, cumulativeOffsets!, project.DurationMs);
+                startMs = range.StartMs;
+                endMs = range.EndMs;
+            }
+
             preparedCommands.Add(new CreateVideoShortCommand(
                 Title: title,
                 HookText: hook,
-                SourceMode: VideoShortSourceModes.NativeScenes,
+                SourceMode: sourceMode,
                 SceneIds: sceneIds,
-                StartMs: null,
-                EndMs: null,
-                CropMode: VideoShortCropModes.NativeVertical,
+                StartMs: startMs,
+                EndMs: endMs,
+                CropMode: cropMode,
                 CaptionStyle: captionStyle,
                 CtaText: ctaOverride));
         }
@@ -885,6 +936,110 @@ public sealed partial class VideoShortsService(
             shortId: shortId,
             status: status,
             ct: ct).ConfigureAwait(false);
+    }
+
+    private static Dictionary<string, (int StartMs, int EndMs)> ComputeCumulativeSceneOffsets(
+        IReadOnlyList<VideoSceneDto> scenes,
+        int maxDurationMs)
+    {
+        var result = new Dictionary<string, (int StartMs, int EndMs)>(StringComparer.Ordinal);
+        var nonNullCount = Math.Max(1, scenes.Count(s => s is not null));
+        var defaultSlice = Math.Max(1_000, maxDurationMs / nonNullCount);
+        var cursor = 0;
+
+        foreach (var scene in scenes)
+        {
+            if (scene is null || string.IsNullOrWhiteSpace(scene.SceneId)) continue;
+            var duration = scene.EstimatedDurationMs is > 0 ? scene.EstimatedDurationMs.Value : defaultSlice;
+            var start = Math.Clamp(cursor, 0, Math.Max(0, maxDurationMs - 1));
+            var end = Math.Clamp(cursor + duration, start + 1, maxDurationMs);
+            result[scene.SceneId] = (start, end);
+            cursor += duration;
+        }
+
+        return result;
+    }
+
+    private static (int StartMs, int EndMs) ResolveUploadedVideoRange(
+        IReadOnlyList<VideoSceneDto> scenes,
+        IReadOnlyDictionary<string, (int StartMs, int EndMs)> cumulativeOffsets,
+        int? projectDurationMs)
+    {
+        var explicitRanges = new List<(int StartMs, int EndMs)>();
+        foreach (var scene in scenes)
+        {
+            if (TryReadSourceSegment(scene, out var segment))
+                explicitRanges.Add(segment);
+        }
+
+        int startMs;
+        int endMs;
+        if (explicitRanges.Count > 0)
+        {
+            startMs = explicitRanges.Min(r => r.StartMs);
+            endMs = explicitRanges.Max(r => r.EndMs);
+            if (projectDurationMs is { } limit && limit > 0)
+            {
+                startMs = Math.Clamp(startMs, 0, Math.Max(0, limit - 1));
+                endMs = Math.Clamp(endMs, startMs + 1, limit);
+            }
+            return (startMs, endMs);
+        }
+
+        var maxDuration = projectDurationMs is > 0
+            ? projectDurationMs.Value
+            : VideoStoryboardGenerator.DefaultUploadedVideoDurationMs;
+        var fallbackRanges = scenes
+            .Where(s => cumulativeOffsets.ContainsKey(s.SceneId))
+            .Select(s => cumulativeOffsets[s.SceneId])
+            .ToList();
+        if (fallbackRanges.Count == 0)
+            return (0, maxDuration);
+
+        startMs = Math.Clamp(fallbackRanges.Min(r => r.StartMs), 0, Math.Max(0, maxDuration - 1));
+        endMs = Math.Clamp(fallbackRanges.Max(r => r.EndMs), startMs + 1, maxDuration);
+        return (startMs, endMs);
+    }
+
+    private static bool TryReadSourceSegment(VideoSceneDto scene, out (int StartMs, int EndMs) range)
+    {
+        range = default;
+        if (scene.Layers is null) return false;
+        foreach (var layer in scene.Layers)
+        {
+            if (layer is null
+                || !string.Equals(layer.Kind, VideoStoryboardGenerator.SourceSegmentLayerKind, StringComparison.OrdinalIgnoreCase)
+                || layer.Props is not { ValueKind: JsonValueKind.Object } props)
+            {
+                continue;
+            }
+
+            if (TryGetIntProperty(props, "startMs", out var startMs)
+                && TryGetIntProperty(props, "endMs", out var endMs)
+                && startMs >= 0
+                && endMs > startMs)
+            {
+                range = (startMs, endMs);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryGetIntProperty(JsonElement obj, string name, out int value)
+    {
+        value = 0;
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase)
+                && prop.Value.ValueKind == JsonValueKind.Number
+                && prop.Value.TryGetInt32(out value))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Result<IReadOnlyList<IReadOnlyList<VideoSceneDto>>> ResolveSceneGroups(

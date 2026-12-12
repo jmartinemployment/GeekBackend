@@ -2,7 +2,7 @@
 
 Stateless Model Context Protocol (MCP) server for Geek-Video (`GeekBackend/GeekVideoMcp`), built with Node 22, TypeScript, `@modelcontextprotocol/sdk`, and `zod`.
 
-It exposes all 7 `geek-video://` MCP Resources and all 16 `video_*` MCP Tools over:
+It exposes all 8 `geek-video://` MCP Resources and all 17 `video_*` MCP Tools over:
 
 - **Streamable HTTP (`POST /mcp`)** following the MCP Streamable HTTP (`2025-03-26`) stateless JSON-RPC profile for hosted agents and remote clients.
 - **Local stdio bridge (`dist/src/stdio-bridge.js`)** for desktop MCP clients such as Antigravity, Cursor, and Claude Desktop.
@@ -105,27 +105,29 @@ Build first with `npm run build`, then configure your client to spawn `dist/src/
 
 ## Exposed MCP Surface
 
-### 7 Resources (`geek-video://`)
+### 8 Resources (`geek-video://`)
 
 | URI / Template | Kind | Description |
 | --- | --- | --- |
 | `geek-video://brand` | Static | Active workspace white-label brand kit, voice defaults, theme tokens, and named asset slots. |
 | `geek-video://tools-pages` | Static | Crawled workspace site pages under the default `/tools/` prefix for grounded storyboards. |
+| `geek-video://news-articles` | Static | Recent verified news articles from GeekRepository available for grounded `news_article` storyboards. |
 | `geek-video://projects` | Static | All video projects belonging to the caller's workspace. |
 | `geek-video://projects/{id}` | Template | Metadata, render status, media IDs, and publishing linkage for a single video project. |
 | `geek-video://projects/{id}/storyboard` | Template | Current storyboard, scenes, version, and Brand Policy `guardrailReport` for a project. |
 | `geek-video://projects/{id}/shorts` | Template | Planned and rendered vertical 9:16 Shorts for a project. |
 | `geek-video://jobs/{jobId}` | Template | Current status, progress percentage, immutable render spec, and output media IDs for a render job. |
 
-### 16 Tools (`video_*`)
+### 17 Tools (`video_*`)
 
 | Tool | Description |
 | --- | --- |
 | `video_get_brand_kit` | Fetch the active workspace's white-label brand kit and defaults. |
 | `video_update_brand_kit` | Create or update the active workspace's white-label brand kit, theme tokens, and asset slots. |
 | `video_list_tools_pages` | List crawled site pages (default `/tools/`) with optional `pathPrefix`, `ragProjectId`, and `search` filters. |
+| `video_list_news_articles` | List recent verified news articles from GeekRepository with optional `topic` and `days` (1 to 30) filters. |
 | `video_create_project` | Create a new workspace-scoped video project for small businesses from a site page, RAG project, script, uploaded video, or news article. |
-| `video_generate_storyboard` | Generate a grounded 16:9 storyboard immediately evaluated against workspace Brand Policy guardrails. |
+| `video_generate_storyboard` | Generate a grounded 16:9 storyboard for `site_page`, `rag_project`, `script`, `uploaded_video`, or `news_article` projects, immediately evaluated against workspace Brand Policy guardrails. |
 | `video_update_storyboard` | Save storyboard edits with optimistic concurrency (`expectedVersion`) and return the updated `guardrailReport` immediately. |
 | `video_render_long_form` | Queue a 16:9 Long-Form render job after guardrail checks (refuses demo workspaces with `demo_preview_only`). |
 | `video_reexport_local_project` | Queue a non-destructive `re_export` render job from an existing local editor file. |

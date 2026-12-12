@@ -160,6 +160,19 @@ export const ToolsPagesResponseSchema = z.object({
   pages: z.array(VideoToolsPageSchema),
 });
 
+export const VerifiedNewsArticleSchema = z.object({
+  resolvedUrl: z.string(),
+  headline: z.string().min(1),
+  publisherName: z.string().nullable().optional(),
+  datePublished: IsoTimestampSchema.nullable().optional(),
+});
+
+export const VerifiedNewsArticlesResponseSchema = z.object({
+  topic: z.string().min(1),
+  days: z.number().int().min(1).max(30),
+  articles: z.array(VerifiedNewsArticleSchema),
+});
+
 export const VideoProjectSchema = z.object({
   id: UuidSchema,
   workspaceId: UuidSchema,
@@ -420,6 +433,11 @@ export const ListToolsPagesInputSchema = z.strictObject({
   search: z.string().trim().max(200).optional(),
 });
 
+export const ListNewsArticlesInputSchema = z.strictObject({
+  topic: z.string().trim().min(1).max(100).optional(),
+  days: z.number().int().min(1).max(30).optional(),
+});
+
 export const HttpUrlSchema = z
   .string()
   .trim()
@@ -446,6 +464,26 @@ export const CreateProjectInputSchema = z.strictObject({
 
 export const ProjectIdInputSchema = z.strictObject({
   projectId: NonEmptyUuidSchema,
+});
+
+export const TranscriptChapterInputSchema = z
+  .strictObject({
+    startMs: z.number().int().nonnegative(),
+    endMs: z.number().int().positive(),
+    title: z.string().trim().max(300).nullable().optional(),
+    text: z.string().trim().max(10_000).nullable().optional(),
+  })
+  .refine((chapter) => chapter.endMs > chapter.startMs, "Chapter endMs must be greater than startMs.");
+
+export const GenerateStoryboardInputSchema = z.strictObject({
+  projectId: NonEmptyUuidSchema,
+  scriptText: z.string().trim().min(1).max(25_000).optional(),
+  newsHeadline: z.string().trim().min(1).max(500).optional(),
+  newsPublisher: z.string().trim().min(1).max(200).optional(),
+  newsUrl: HttpUrlSchema.optional(),
+  newsPublishedAt: IsoTimestampSchema.optional(),
+  transcriptText: z.string().trim().min(1).max(25_000).optional(),
+  chapters: z.array(TranscriptChapterInputSchema).min(1).max(100).optional(),
 });
 
 export const VideoSceneLayerInputSchema = z.strictObject({
@@ -494,6 +532,7 @@ export const PlanShortsInputSchema = z.strictObject({
   captionStyle: z.string().trim().min(1).max(100).optional(),
   ctaText: z.string().trim().max(500).nullable().optional(),
   replaceExistingPlanned: z.boolean().optional(),
+  cropMode: VideoShortCropModeSchema.optional(),
 });
 
 export const RenderShortInputSchema = z.strictObject({

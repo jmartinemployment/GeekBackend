@@ -54,6 +54,7 @@ const EXPECTED_TOOLS = [
   "video_generate_thumbnail",
   "video_get_brand_kit",
   "video_get_job_status",
+  "video_list_news_articles",
   "video_list_tools_pages",
   "video_plan_shorts",
   "video_reexport_local_project",
@@ -65,6 +66,7 @@ const EXPECTED_TOOLS = [
 
 const EXPECTED_STATIC_RESOURCES = [
   "geek-video://brand",
+  "geek-video://news-articles",
   "geek-video://projects",
   "geek-video://tools-pages",
 ];
@@ -225,6 +227,29 @@ async function startMockGeekApi(): Promise<MockGeekApiState> {
       return;
     }
 
+    if (method === "GET" && pathname === "/api/geek-video/news-articles") {
+      const topic = parsedUrl.searchParams.get("topic") ?? "ai-news";
+      const daysParam = Number(parsedUrl.searchParams.get("days") ?? "7");
+      const days = Number.isFinite(daysParam) ? Math.min(30, Math.max(1, Math.trunc(daysParam))) : 7;
+      const articles =
+        tenant.workspaceId === WORKSPACE_A_ID
+          ? [
+              {
+                resolvedUrl: "https://news.example.com/ai-scheduling-assistant",
+                headline: "AI scheduling tools cut weekly admin hours for small businesses",
+                publisherName: "Tech Daily",
+                datePublished: NOW,
+              },
+            ]
+          : [];
+      sendJson(res, 200, {
+        topic,
+        days,
+        articles,
+      });
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/geek-video/projects") {
       const list = [...projects.values()].filter((p) => p["workspaceId"] === tenant.workspaceId);
       sendJson(res, 200, list);
@@ -279,12 +304,17 @@ async function startMockGeekApi(): Promise<MockGeekApiState> {
         sendJson(res, 404, { error: "Video project not found.", code: "not_found" });
         return;
       }
+      const body = await readRequestJson(req);
+      const customHeadline = typeof body["newsHeadline"] === "string" ? body["newsHeadline"] : null;
+      const customScript = typeof body["scriptText"] === "string" ? body["scriptText"] : null;
       const storyboard = {
         id: STORYBOARD_A_ID,
         workspaceId: tenant.workspaceId,
         videoProjectId: projectId,
-        title: "Zapier Automation for Small Businesses",
-        description: "How small businesses connect leads and invoices with Zapier.",
+        title: customHeadline ?? (customScript ? "Script Video Walkthrough" : "Zapier Automation for Small Businesses"),
+        description: customScript
+          ? customScript.slice(0, 140)
+          : "How small businesses connect leads and invoices with Zapier.",
         tags: ["zapier", "automation"],
         voiceId: "am_mark",
         canvasColor: "#101820",
@@ -793,7 +823,7 @@ describe("GeekVideoMcp Protocol E2E (Streamable HTTP + Stdio)", () => {
     assert.equal(((await invalidJsonRes.json()) as Record<string, unknown>)["code"], "invalid_request");
   });
 
-  it("exposes all 16 tools and all 7 resources over real Streamable HTTP and runs the full /tools/marketing/zapier workflow", async () => {
+  it("exposes all 17 tools and all 8 resources over real Streamable HTTP and runs the full /tools/marketing/zapier workflow", async () => {
     const { client, transport } = await createConnectedHttpClient(`${mcpServer.url}/mcp`, TENANT_A_JWT);
     try {
       const toolsList = await client.listTools();
@@ -1385,5 +1415,58 @@ describe("GeekVideoMcp Protocol E2E (Streamable HTTP + Stdio)", () => {
     assert.ok(!serialized.includes(TENANT_A_JWT), "HTTP log path must redact embedded JWTs");
     assert.ok(!serialized.includes("eyJhbGci"), "HTTP log path must not contain raw JWT header");
     assert.equal(recentLogs[recentLogs.length - 1]!.path, `/mcp/${REDACTED_TOKEN}`);
+  });
+
+  it("reads geek-video://news-articles, invokes video_list_news_articles, and forwards optional script/news/chapter inputs to video_generate_storyboard", async () => {
+    const { client, transport } = await createConnectedHttpClient(`${mcpServer.url}/mcp`, TENANT_A_JWT);
+    try {
+      const newsResource = await client.readResource({ uri: "geek-video://news-articles" });
+      assert.equal(newsResource.contents.length, 1);
+      const resourceBody = JSON.parse((newsResource.contents[0] as { text: string }).text) as Record<string, unknown>;
+      assert.equal(resourceBody["topic"], "ai-news");
+      assert.equal(resourceBody["days"], 7);
+      assert.equal((resourceBody["articles"] as unknown[]).length, 1);
+
+      const newsToolRes = await client.callTool({
+        name: "video_list_news_articles",
+        arguments: { topic: "ai-news", days: 14 },
+      });
+      assert.notEqual(newsToolRes.isError, true);
+      const newsToolBody = parseFirstTextJson(newsToolRes);
+      assert.equal(newsToolBody["topic"], "ai-news");
+      assert.equal(newsToolBody["days"], 14);
+      assert.equal((newsToolBody["articles"] as unknown[]).length, 1);
+
+      const genScriptRes = await client.callTool({
+        name: "video_generate_storyboard",
+        arguments: {
+          projectId: PROJECT_A_ID,
+          scriptText: "Hook: Automate weekly invoice reminders for small businesses.",
+          newsHeadline: "AI scheduling tools cut weekly admin hours for small businesses",
+          newsPublisher: "Tech Daily",
+          newsUrl: "https://news.example.com/ai-scheduling-assistant",
+          newsPublishedAt: NOW,
+          chapters: [{ startMs: 0, endMs: 12_000, title: "Intro", text: "Welcome." }],
+        },
+      });
+      assert.notEqual(genScriptRes.isError, true);
+      const genScriptBody = parseFirstTextJson(genScriptRes);
+      assert.equal(
+        genScriptBody["title"],
+        "AI scheduling tools cut weekly admin hours for small businesses",
+      );
+
+      const badChapterRes = await client.callTool({
+        name: "video_generate_storyboard",
+        arguments: {
+          projectId: PROJECT_A_ID,
+          chapters: [{ startMs: 10_000, endMs: 5_000, title: "Invalid" }],
+        },
+      });
+      assert.equal(badChapterRes.isError, true);
+    } finally {
+      await transport.close();
+      await client.close();
+    }
   });
 });

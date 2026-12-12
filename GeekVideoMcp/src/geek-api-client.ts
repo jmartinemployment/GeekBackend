@@ -18,6 +18,11 @@ export interface ListToolsPagesQuery {
   readonly search?: string;
 }
 
+export interface ListNewsArticlesQuery {
+  readonly topic?: string;
+  readonly days?: number;
+}
+
 export interface RenderOptionsPayload {
   readonly scenePadMs?: number;
 }
@@ -231,6 +236,21 @@ export class GeekVideoApiClient {
     return this.requestJson<T>("GET", path, undefined, signal);
   }
 
+  // ----- Verified News Articles -----
+
+  listNewsArticles<T = unknown>(query?: ListNewsArticlesQuery, signal?: AbortSignal): Promise<T> {
+    const params = new URLSearchParams();
+    if (query?.topic !== undefined && query.topic.trim().length > 0) {
+      params.set("topic", query.topic.trim());
+    }
+    if (query?.days !== undefined) {
+      params.set("days", String(query.days));
+    }
+    const qs = params.toString();
+    const path = qs ? `/api/geek-video/news-articles?${qs}` : "/api/geek-video/news-articles";
+    return this.requestJson<T>("GET", path, undefined, signal);
+  }
+
   // ----- Projects -----
 
   listProjects<T = unknown>(status?: string, signal?: AbortSignal): Promise<T> {
@@ -277,12 +297,19 @@ export class GeekVideoApiClient {
     );
   }
 
-  generateStoryboard<T = unknown>(projectId: string, signal?: AbortSignal): Promise<T> {
+  generateStoryboard<T = unknown>(
+    projectId: string,
+    payload?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const isSignal = payload instanceof AbortSignal;
+    const effectivePayload = isSignal ? undefined : payload;
+    const effectiveSignal = isSignal ? payload : signal;
     return this.requestJson<T>(
       "POST",
       `/api/geek-video/projects/${encodeSegment("projectId", projectId)}/storyboard/generate`,
-      undefined,
-      signal,
+      effectivePayload,
+      effectiveSignal,
     );
   }
 

@@ -9,7 +9,7 @@ export const SERVER_VERSION = "1.0.0";
 
 /**
  * Creates a stateless McpServer instance bound to a single caller's GeekVideoApiClient,
- * exposing all 7 geek-video:// resources and all 14 video_* tools.
+ * exposing all 8 geek-video:// resources and all 17 video_* tools.
  */
 export function createGeekVideoMcpServer(apiClient: GeekVideoApiClient): McpServer {
   const server = new McpServer({

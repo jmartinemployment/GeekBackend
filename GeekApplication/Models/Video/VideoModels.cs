@@ -169,6 +169,32 @@ public sealed record UpsertVideoStoryboardCommand(
     GuardrailReportDto? GuardrailReport = null,
     string? ProjectStatus = null);
 
+public sealed record TranscriptChapterInput(
+    int StartMs,
+    int EndMs,
+    string? Title = null,
+    string? Text = null);
+
+public sealed record GenerateStoryboardCommand(
+    string? ScriptText = null,
+    string? NewsHeadline = null,
+    string? NewsPublisher = null,
+    string? NewsUrl = null,
+    DateTimeOffset? NewsPublishedAt = null,
+    string? TranscriptText = null,
+    IReadOnlyList<TranscriptChapterInput>? Chapters = null);
+
+public sealed record VerifiedNewsArticleDto(
+    string ResolvedUrl,
+    string Headline,
+    string? PublisherName,
+    DateTimeOffset? DatePublished);
+
+public sealed record VerifiedNewsArticlesResponse(
+    string Topic,
+    int Days,
+    IReadOnlyList<VerifiedNewsArticleDto> Articles);
+
 // ----- Shorts -----
 
 public sealed record VideoShortDto(
@@ -218,7 +244,8 @@ public sealed record PlanShortsCommand(
     IReadOnlyList<IReadOnlyList<string>>? SceneGroups = null,
     string CaptionStyle = "word_highlight",
     string? CtaText = null,
-    bool ReplaceExistingPlanned = false);
+    bool ReplaceExistingPlanned = false,
+    string? CropMode = null);
 
 public sealed record PlannedShortsResult(
     Guid ProjectId,

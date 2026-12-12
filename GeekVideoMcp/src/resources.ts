@@ -6,6 +6,7 @@ import {
   RenderJobSchema,
   TenantBrandSchema,
   ToolsPagesResponseSchema,
+  VerifiedNewsArticlesResponseSchema,
   VideoProjectListSchema,
   VideoProjectSchema,
   VideoShortListSchema,
@@ -30,7 +31,7 @@ function jsonResourceResult(uri: URL, payload: unknown): ReadResourceResult {
 }
 
 /**
- * Registers all 7 Geek-Video MCP resources (3 static + 4 URI templates) on the given McpServer.
+ * Registers all 8 Geek-Video MCP resources (4 static + 4 URI templates) on the given McpServer.
  */
 export function registerGeekVideoResources(server: McpServer, apiClient: GeekVideoApiClient): void {
   // 1. geek-video://brand
@@ -65,7 +66,27 @@ export function registerGeekVideoResources(server: McpServer, apiClient: GeekVid
     },
   );
 
-  // 3. geek-video://projects
+  // 3. geek-video://news-articles
+  server.registerResource(
+    "news-articles",
+    "geek-video://news-articles",
+    {
+      title: "Verified News Articles",
+      description: "Recent verified news articles from GeekRepository available for grounded news_article video storyboards.",
+      mimeType: JSON_MIME_TYPE,
+    },
+    async (uri, extra) => {
+      const raw = await apiClient.listNewsArticles(undefined, extra.signal);
+      const validated = parseUpstreamResponse(
+        VerifiedNewsArticlesResponseSchema,
+        raw,
+        "verified news articles",
+      );
+      return jsonResourceResult(uri, validated);
+    },
+  );
+
+  // 4. geek-video://projects
   server.registerResource(
     "projects",
     "geek-video://projects",

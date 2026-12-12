@@ -41,11 +41,37 @@ public sealed class VideoProjectsController(
     VideoShortsService? shortsService = null,
     SitePages? sitePages = null,
     IGccOwnProjectRepository? ownProjects = null,
-    VideoVisualGenerator? visualGenerator = null) : ControllerBase
+    VideoVisualGenerator? visualGenerator = null,
+    IHttpClientFactory? httpClients = null,
+    MediaUploadTokenSigner? uploadTokenSigner = null,
+    RepurposingMediaSettings? mediaSettings = null,
+    TimeProvider? clock = null) : ControllerBase
 {
     private const int MaxRenderRequestBytes = 16_384;
+    public const long DefaultProjectVideoMaxBytes = 500L * 1024 * 1024;
+
+    public static readonly IReadOnlySet<string> AllowedProjectVideoContentTypes = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "video/mp4",
+        "video/quicktime",
+        "video/webm",
+    };
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     public sealed record RenderProjectRequest(int? ScenePadMs = null);
+
+    public sealed record ProjectUploadTokenRequest(
+        string? ContentType,
+        string? Filename,
+        long? MaxBytes = null);
+
+    public sealed record ProjectUploadTokenView(
+        Guid MediaId,
+        string UploadUrl,
+        string Token,
+        DateTimeOffset ExpiresAt,
+        long MaxBytes);
 
     public sealed record UpdateShortRequest(
         string? Title = null,
@@ -267,8 +293,15 @@ public sealed class VideoProjectsController(
         return Ok(saved.Value);
     }
 
+    [NonAction]
+    public Task<IActionResult> GenerateStoryboard(Guid id, CancellationToken ct) =>
+        GenerateStoryboard(id, command: null, ct);
+
     [HttpPost("{id:guid}/storyboard/generate")]
-    public async Task<IActionResult> GenerateStoryboard(Guid id, CancellationToken ct)
+    public async Task<IActionResult> GenerateStoryboard(
+        Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] GenerateStoryboardCommand? command = null,
+        CancellationToken ct = default)
     {
         var (workspace, _, userId, refusal) = await WorkspaceMemberOfAsync(
             this, workspaces, members, WorkspacePermission.StartRuns, ct);
@@ -284,10 +317,84 @@ public sealed class VideoProjectsController(
         var isOperator = workspace.OperatorSince is not null || RepurposingRagAccess.HoldsOperatorRole(User);
         var viewer = RepurposingRagAccess.ViewerOf(ragOwnerId, isOperator);
 
-        var generated = await storyboardGenerator.GenerateAsync(workspace.Id, id, isDemo, viewer, ct);
+        var generated = await storyboardGenerator.GenerateAsync(workspace.Id, id, isDemo, viewer, command, ct);
         return generated.IsSuccess
             ? Ok(generated.Value)
             : VideoFailure(this, generated.Error, generated.ErrorCode);
+    }
+
+    [HttpPost("upload-token")]
+    public async Task<IActionResult> MintProjectUploadToken(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ProjectUploadTokenRequest? request,
+        CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.StartRuns, ct);
+        if (refusal is not null) return refusal;
+
+        if (workspace!.Demo || DemoSignIn.Of(User) == true)
+        {
+            return VideoFailure(
+                this,
+                "Demo workspaces are preview-only and cannot upload source videos.",
+                VideoFailureCodes.DemoPreviewOnly);
+        }
+
+        if (request is null)
+            return VideoFailure(this, "An upload-token payload is required.", VideoFailureCodes.InvalidRequest);
+
+        var normalizedContentType = request.ContentType?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(normalizedContentType) || !AllowedProjectVideoContentTypes.Contains(normalizedContentType))
+        {
+            return VideoFailure(
+                this,
+                $"contentType must be one of: {string.Join(", ", AllowedProjectVideoContentTypes.Order(StringComparer.Ordinal))}.",
+                VideoFailureCodes.InvalidRequest);
+        }
+
+        var cleanName = SanitizeFilename(request.Filename);
+        if (cleanName is null)
+        {
+            return VideoFailure(
+                this,
+                $"filename must be 1 to {MediaUploadToken.MaxNameCharacters} characters with no control characters.",
+                VideoFailureCodes.InvalidRequest);
+        }
+
+        if (request.MaxBytes is <= 0)
+            return VideoFailure(this, "maxBytes must be greater than zero.", VideoFailureCodes.InvalidRequest);
+
+        var effectiveMaxBytes = request.MaxBytes ?? DefaultProjectVideoMaxBytes;
+        if (effectiveMaxBytes > MediaUploadToken.MaxUploadBytes)
+        {
+            return VideoFailure(
+                this,
+                $"maxBytes for uploaded videos cannot exceed {MediaUploadToken.MaxUploadBytes} bytes.",
+                VideoFailureCodes.InvalidRequest);
+        }
+
+        if (uploadTokenSigner is null || mediaSettings is not { Configured: true, BaseUrl: not null, SigningKey: not null })
+            return VideoFailure(this, RepurposingMediaSettings.Unconfigured, VideoFailureCodes.NotConfigured);
+
+        var quotaBytes = workspace.StorageQuotaBytes > 0
+            ? workspace.StorageQuotaBytes
+            : StoreLimits.DefaultStorageQuotaBytes;
+        var mediaId = Guid.NewGuid();
+        var signed = uploadTokenSigner.Create(
+            workspace.Id,
+            mediaId,
+            normalizedContentType,
+            effectiveMaxBytes,
+            quotaBytes,
+            cleanName);
+        var uploadUrl = new Uri(mediaSettings.BaseUrl, VpsMediaClient.UploadRoute).AbsoluteUri;
+
+        return Ok(new ProjectUploadTokenView(
+            mediaId,
+            uploadUrl,
+            signed.Token,
+            signed.ExpiresAt,
+            effectiveMaxBytes));
     }
 
     [HttpPost("{id:guid}/scenes/{sceneId}/generate-visual")]
@@ -743,6 +850,49 @@ public sealed class VideoProjectsController(
             .ToList();
 
         return Ok(new VideoToolsPagesResponse(normalizedPrefix, deduplicated.Count, deduplicated));
+    }
+
+    [HttpGet("/api/geek-video/news-articles")]
+    public async Task<IActionResult> ListNewsArticles(
+        [FromQuery] string? topic = VideoStoryboardGenerator.DefaultNewsTopic,
+        [FromQuery] int days = VideoStoryboardGenerator.DefaultNewsDays,
+        CancellationToken ct = default)
+    {
+        var (_, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        var effectiveTopic = string.IsNullOrWhiteSpace(topic)
+            ? VideoStoryboardGenerator.DefaultNewsTopic
+            : topic.Trim();
+        if (effectiveTopic.Length > 100 || effectiveTopic.Any(char.IsControl))
+            return VideoFailure(this, "topic must be 1 to 100 printable characters.", VideoFailureCodes.InvalidRequest);
+
+        var effectiveDays = Math.Clamp(days, VideoStoryboardGenerator.MinNewsDays, VideoStoryboardGenerator.MaxNewsDays);
+        if (httpClients is null)
+            return VideoFailure(this, "Verified news store is not configured.", VideoFailureCodes.NotConfigured);
+
+        var fetched = await VideoStoryboardGenerator.FetchVerifiedNewsArticlesAsync(
+            httpClients,
+            effectiveTopic,
+            effectiveDays,
+            _clock.GetUtcNow(),
+            ct);
+        if (!fetched.IsSuccess)
+            return VideoFailure(this, fetched.Error, fetched.ErrorCode);
+
+        return Ok(new VerifiedNewsArticlesResponse(effectiveTopic, effectiveDays, fetched.Value!));
+    }
+
+    private static string? SanitizeFilename(string? filename)
+    {
+        if (filename is null) return null;
+        var name = filename.Replace('\\', '/');
+        name = name[(name.LastIndexOf('/') + 1)..].Trim();
+        if (name is "." or "..") return null;
+        return name.Length is > 0 and <= MediaUploadToken.MaxNameCharacters && !name.Any(char.IsControl)
+            ? name
+            : null;
     }
 
     private static void AppendSitePages(List<VideoToolsPageDto> destination, Guid ragProjectId, SitePageList list)

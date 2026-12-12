@@ -334,14 +334,15 @@ function parseFirstTextContent(result: unknown): Record<string, unknown> {
   return JSON.parse(first.text) as Record<string, unknown>;
 }
 
-describe("GeekVideoMcp resources (all 7)", () => {
-  it("lists all 3 static resources and all 4 resource templates with application/json mimeType", async () => {
+describe("GeekVideoMcp resources (all 8)", () => {
+  it("lists all 4 static resources and all 4 resource templates with application/json mimeType", async () => {
     const h = await createConnectedHarness(() => jsonResponse({}));
     try {
       const staticResult = await h.client.listResources();
       const staticUris = staticResult.resources.map((r) => r.uri).sort();
       assert.deepEqual(staticUris, [
         "geek-video://brand",
+        "geek-video://news-articles",
         "geek-video://projects",
         "geek-video://tools-pages",
       ]);
@@ -365,9 +366,21 @@ describe("GeekVideoMcp resources (all 7)", () => {
     }
   });
 
-  it("reads every single one of the 7 resources with validated JSON and caller Bearer JWT", async () => {
+  it("reads every single one of the 8 resources with validated JSON and caller Bearer JWT", async () => {
     const brand = makeBrandFixture();
     const toolsPages = makeToolsPagesFixture();
+    const newsArticles = {
+      topic: "ai-news",
+      days: 7,
+      articles: [
+        {
+          resolvedUrl: "https://news.example.com/ai-scheduling",
+          headline: "AI scheduling tools cut admin time for small businesses",
+          publisherName: "Tech Daily",
+          datePublished: NOW,
+        },
+      ],
+    };
     const projects = [makeProjectFixture()];
     const project = makeProjectFixture();
     const storyboard = makeStoryboardFixture();
@@ -380,6 +393,7 @@ describe("GeekVideoMcp resources (all 7)", () => {
 
       if (req.method === "GET" && req.pathname === "/api/geek-video/brand") return jsonResponse(brand);
       if (req.method === "GET" && req.pathname === "/api/geek-video/tools-pages") return jsonResponse(toolsPages);
+      if (req.method === "GET" && req.pathname === "/api/geek-video/news-articles") return jsonResponse(newsArticles);
       if (req.method === "GET" && req.pathname === "/api/geek-video/projects") return jsonResponse(projects);
       if (req.method === "GET" && req.pathname === `/api/geek-video/projects/${PROJECT_ID}`) return jsonResponse(project);
       if (req.method === "GET" && req.pathname === `/api/geek-video/projects/${PROJECT_ID}/storyboard`) {
@@ -396,6 +410,7 @@ describe("GeekVideoMcp resources (all 7)", () => {
       const checks: Array<{ uri: string; expected: unknown }> = [
         { uri: "geek-video://brand", expected: brand },
         { uri: "geek-video://tools-pages", expected: toolsPages },
+        { uri: "geek-video://news-articles", expected: newsArticles },
         { uri: "geek-video://projects", expected: projects },
         { uri: `geek-video://projects/${PROJECT_ID}`, expected: project },
         { uri: `geek-video://projects/${PROJECT_ID}/storyboard`, expected: storyboard },
@@ -413,7 +428,7 @@ describe("GeekVideoMcp resources (all 7)", () => {
         assert.deepEqual(JSON.parse(item.text), expected);
       }
 
-      assert.equal(h.captured.length, 7);
+      assert.equal(h.captured.length, 8);
     } finally {
       await h.close();
     }
@@ -472,8 +487,8 @@ describe("GeekVideoMcp resources (all 7)", () => {
   });
 });
 
-describe("GeekVideoMcp tools (all 16)", () => {
-  it("lists the exact 16 video_* tools", async () => {
+describe("GeekVideoMcp tools (all 17)", () => {
+  it("lists the exact 17 video_* tools", async () => {
     const h = await createConnectedHarness(() => jsonResponse({}));
     try {
       const res = await h.client.listTools();
@@ -488,6 +503,7 @@ describe("GeekVideoMcp tools (all 16)", () => {
         "video_generate_thumbnail",
         "video_get_brand_kit",
         "video_get_job_status",
+        "video_list_news_articles",
         "video_list_tools_pages",
         "video_plan_shorts",
         "video_reexport_local_project",
@@ -496,7 +512,7 @@ describe("GeekVideoMcp tools (all 16)", () => {
         "video_update_brand_kit",
         "video_update_storyboard",
       ]);
-      assert.equal(res.tools.length, 16);
+      assert.equal(res.tools.length, 17);
     } finally {
       await h.close();
     }

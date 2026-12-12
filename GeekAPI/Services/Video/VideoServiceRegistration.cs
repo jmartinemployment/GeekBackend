@@ -52,7 +52,8 @@ public static class VideoServiceRegistration
             sp.GetService<IGeekCrawlerRunReader>() ?? sp.GetService<HttpGeekCrawlerRepository>(),
             sp.GetService<SitePages>(),
             sp.GetService<TimeProvider>(),
-            sp.GetService<ILogger<VideoStoryboardGenerator>>()));
+            sp.GetService<ILogger<VideoStoryboardGenerator>>(),
+            sp.GetService<IHttpClientFactory>()));
         services.AddScoped(sp => new VideoRenderJobService(
             sp.GetRequiredService<IVideoRepositoryClient>(),
             sp.GetRequiredService<VideoGuardrailValidator>(),
