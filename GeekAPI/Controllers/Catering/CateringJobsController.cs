@@ -42,6 +42,11 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return Created($"/api/catering/jobs/{result.Value.Id}", result.Value);
     }
 
+    /// <summary>The booking's payment schedule (Sprint 4.3): installment, due, amount, paid and state.</summary>
+    [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
+    [HttpGet("bookings/{bookingId:guid}/schedule")]
+    public async Task<IActionResult> Schedule(Guid bookingId, CancellationToken ct) => ToAction(await store.ScheduleAsync(bookingId, ct));
+
     /// <summary>The whole booking's money (Sprint 3.5).</summary>
     [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
     [HttpGet("bookings/{bookingId:guid}/money")]

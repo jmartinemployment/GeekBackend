@@ -29,6 +29,10 @@ public interface ICateringLedgerStore
     /// <summary>Records the payment's Geek-Accounting receipt and what of it is not applied yet (P2.4).</summary>
     Task<Result<CateringPayment>> SetPaymentBooksAsync(Guid paymentId, SetCateringPaymentBooksCommand command, CancellationToken ct = default);
 
+    /// <summary>Payments not voided that are not receipts in Geek-Accounting yet, oldest first (Sprint 4.3).</summary>
+    Task<Result<IReadOnlyList<CateringUnsentPayment>>> UnsentPaymentsAsync(CancellationToken ct = default) =>
+        Task.FromResult(Result<IReadOnlyList<CateringUnsentPayment>>.Success([]));
+
     Task<Result<CateringPayment>> VoidPaymentAsync(Guid paymentId, VoidCateringPaymentCommand command, CancellationToken ct = default);
 
     Task<Result<IReadOnlyList<CateringDocumentInfo>>> ListFulfillmentDocumentsAsync(Guid fulfillmentId, CancellationToken ct = default);

@@ -255,6 +255,8 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         };
         db.Payments.Add(row);
         await db.SaveChangesAsync(ct);
+        // Sprint 4.3: a payment fills installments in due order; the schedule follows.
+        await new CateringJobRepository(db).RecalculateScheduleAsync(row.BookingId, ct);
         // 1.3: a delivered job whose completion step already found a balance completes when a payment clears it.
         if (job.Status == CateringJobStatuses.Delivered)
         {
@@ -288,7 +290,18 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         row.VoidedAt = clock.GetUtcNow().UtcDateTime;
         row.VoidReason = reason;
         await db.SaveChangesAsync(ct);
+        await new CateringJobRepository(db).RecalculateScheduleAsync(row.BookingId, ct);
         return Result<CateringPayment>.Success(MapPayment(row));
+    }
+
+    public async Task<Result<IReadOnlyList<CateringUnsentPayment>>> UnsentPaymentsAsync(CancellationToken ct = default)
+    {
+        IReadOnlyList<CateringUnsentPayment> rows = await db.Payments.AsNoTracking()
+            .Where(x => x.VoidedAt == null && x.AccountGoReceiptId == null && x.FulfillmentId != null)
+            .OrderBy(x => x.CreatedAt)
+            .Select(x => new CateringUnsentPayment(x.FulfillmentId!.Value, x.Id))
+            .ToListAsync(ct);
+        return Result<IReadOnlyList<CateringUnsentPayment>>.Success(rows);
     }
 
     public async Task<Result<CateringPayment>> SetPaymentBooksAsync(Guid paymentId, SetCateringPaymentBooksCommand command, CancellationToken ct = default)

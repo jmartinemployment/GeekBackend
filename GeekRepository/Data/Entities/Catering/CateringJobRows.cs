@@ -398,3 +398,18 @@ public sealed class CateringTaxCategoryRow : ICateringTenantRow
     public string? AccountGoTaxId { get; set; }
     public DateTime UpdatedAt { get; set; }
 }
+
+/// <summary>One installment of a booking's payment schedule (0176, Sprint 4.3).</summary>
+public sealed class CateringInstallmentRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid BookingId { get; set; }
+    public int Number { get; set; }
+    public string Kind { get; set; } = "";
+    public string Label { get; set; } = "";
+    public int AmountCents { get; set; }
+    public DateTime DueAt { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}

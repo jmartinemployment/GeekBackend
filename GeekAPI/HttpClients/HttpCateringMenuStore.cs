@@ -87,6 +87,9 @@ public sealed class HttpCateringMenuStore(HttpClient http, ILogger<HttpCateringM
     public Task<CateringLocationWrite> UpdateLocationAsync(Guid id, uint version, UpdateCateringLocationCommand command, CancellationToken ct = default) =>
         PutLocationAsync($"repo/catering/locations/{id}", id, version, command, ct);
 
+    public Task<CateringLocationWrite> UpdateDepositRulesAsync(Guid id, uint version, UpdateCateringDepositRulesCommand command, CancellationToken ct = default) =>
+        PutLocationAsync($"repo/catering/locations/{id}/deposit-rules", id, version, command, ct);
+
     public Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default) =>
         PutLocationAsync($"repo/catering/locations/{id}/clocks", id, version, command, ct);
 

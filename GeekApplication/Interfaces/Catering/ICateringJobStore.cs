@@ -25,6 +25,9 @@ public interface ICateringJobStore
     /// <summary>"Add a part" (Sprint 3.5): the next fulfillment on the job's booking.</summary>
     Task<Result<CateringJob>> AddPartAsync(Guid id, AddCateringPartCommand command, CancellationToken ct = default);
 
+    /// <summary>The booking's payment schedule with each installment's paid amount and state (Sprint 4.3).</summary>
+    Task<Result<CateringSchedule>> ScheduleAsync(Guid bookingId, CancellationToken ct = default);
+
     /// <summary>The whole booking's money across its parts (Sprint 3.5).</summary>
     Task<Result<CateringBookingMoney>> BookingMoneyAsync(Guid bookingId, CancellationToken ct = default);
 

@@ -44,6 +44,9 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
     public async Task<IActionResult> AddPart(Guid id, [FromBody] AddCateringPartCommand? command, CancellationToken ct) =>
         command is null ? BadRequest("A part is required.") : ToAction(await store.AddPartAsync(id, command, ct));
 
+    [HttpGet("bookings/{bookingId:guid}/schedule")]
+    public async Task<IActionResult> Schedule(Guid bookingId, CancellationToken ct) => ToAction(await store.ScheduleAsync(bookingId, ct));
+
     [HttpGet("bookings/{bookingId:guid}/money")]
     public async Task<IActionResult> BookingMoney(Guid bookingId, CancellationToken ct) => ToAction(await store.BookingMoneyAsync(bookingId, ct));
 

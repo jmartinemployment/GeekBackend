@@ -24,6 +24,7 @@ public class CateringTenancyTests
         ["notification_reads"] = "0166_geek_catering_notifications.sql",
         ["books_taxes"] = "0175_geek_catering_taxes_from_books.sql",
         ["tax_categories"] = "0175_geek_catering_taxes_from_books.sql",
+        ["booking_installments"] = "0176_geek_catering_payment_schedule.sql",
     };
 
     private static string Sql(string file) => Regex.Replace(

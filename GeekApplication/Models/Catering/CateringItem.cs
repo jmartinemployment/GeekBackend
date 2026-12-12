@@ -46,7 +46,10 @@ public sealed record CateringItemDetails(
 public sealed record CateringLocation(
     Guid Id, string Name, int? TaxRatePpm, int? DailyGuestCap, uint Version, string? TimeZone = null,
     int? LoadingBufferMinutes = null, IReadOnlyDictionary<string, int>? ServeMinutes = null, string? QuoteReplyTime = null,
-    int? DailyJobCap = null);
+    int? DailyJobCap = null, IReadOnlyList<CateringDepositRule>? DepositRules = null);
+
+/// <summary>Settings › Deposits (Sprint 4.3): the location's deposit rules, replaced as a whole.</summary>
+public sealed record UpdateCateringDepositRulesCommand(IReadOnlyList<CateringDepositRule> Rules);
 
 /// <summary>
 /// The clock rules a location keeps (1.2): minutes between kitchen ready and driver pickup, and each service style's default serve

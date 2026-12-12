@@ -209,6 +209,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             Changes = CateringFieldChanges.ToJson(changes),
         });
         await db.SaveChangesAsync(ct);
+        await RecalculateScheduleAsync(booking.Id, ct);
         return Result<CateringJob>.Success((await LoadJobAsync(fulfillment.Id, ct))!);
     }
 
@@ -327,6 +328,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 : CateringJobWrite.Stale(current);
         }
 
+        await RecalculateScheduleAsync(row.BookingId, ct);
         return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
     }
 
@@ -360,6 +362,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 ? CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound)
                 : CateringJobWrite.Stale(current);
         }
+        await RecalculateScheduleAsync(row.BookingId, ct);
         return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
     }
 
@@ -403,6 +406,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             var current = await LoadJobAsync(id, ct);
             return current is null ? CateringJobWrite.Fail("That job does not exist.", CateringFailureCodes.NotFound) : CateringJobWrite.Stale(current);
         }
+        await RecalculateScheduleAsync(row.BookingId, ct);
         return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
     }
 
@@ -711,6 +715,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 : CateringConfirmWrite.Stale(current);
         }
 
+        await RecalculateScheduleAsync(fulfillment.BookingId, ct);
         return CateringConfirmWrite.Ok((await LoadJobAsync(fulfillment.Id, ct))!);
     }
 
@@ -859,6 +864,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 : CateringAcceptWrite.Stale(current);
         }
 
+        await RecalculateScheduleAsync(fulfillment.BookingId, ct);
         return CateringAcceptWrite.Ok((await LoadJobAsync(fulfillment.Id, ct))!);
     }
 
@@ -1367,6 +1373,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             Changes = CateringFieldChanges.ToJson([new CateringFieldChange("partName", "Part", null, name)]),
         });
         await db.SaveChangesAsync(ct);
+        await RecalculateScheduleAsync(part.BookingId, ct);
         return Result<CateringJob>.Success((await LoadJobAsync(part.Id, ct))!);
     }
 
@@ -1455,6 +1462,82 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         if (charges.Discount is { } d) parts.Add(d.RatePpm is int r ? $"{d.Label} {Pct(r)}" : $"{d.Label} ${(d.AmountCents ?? 0) / 100m:0.00}");
         foreach (var f in charges.Fees ?? []) parts.Add($"{f.Label} ${f.AmountCents / 100m:0.00}");
         return parts.Count == 0 ? null : string.Join(", ", parts);
+    }
+
+    /// <summary>
+    /// Recalculates the booking's payment schedule (Sprint 4.3) after anything that changes its total, its date, its status or what was
+    /// paid. A booking whose parts are all drafts or cancelled has no schedule yet; its unpaid installments go. The deposit rule is the
+    /// first live part's location's, for its channel and service style; the balance is due before the earliest live part.
+    /// </summary>
+    internal async Task RecalculateScheduleAsync(Guid? bookingId, CancellationToken ct)
+    {
+        if (bookingId is not Guid id) return;
+        var parts = await db.Fulfillments.AsNoTracking().Where(x => x.BookingId == id).OrderBy(x => x.DeliverByAt).ToListAsync(ct);
+        var live = parts.Where(x => x.Status != CateringJobStatuses.Cancelled).ToList();
+        var stored = await db.Installments.Where(x => x.BookingId == id).OrderBy(x => x.Number).ToListAsync(ct);
+        var paid = await db.Payments.AsNoTracking().Where(x => x.BookingId == id && x.VoidedAt == null).SumAsync(x => (int?)x.AmountCents, ct) ?? 0;
+        IReadOnlyList<CateringPlannedInstallment> plan;
+        if (live.Count == 0 || live.All(x => x.Status == CateringJobStatuses.Draft))
+        {
+            // No schedule before confirmation; what was already paid keeps its installments.
+            plan = CateringSchedulePlanner.Plan(stored.Select(ToPlanned).ToList(), paid, 0, null, DateTime.UtcNow, DateTime.UtcNow)
+                .Where(x => stored.Any(r => r.Id == x.Id && r.AmountCents == x.AmountCents)).ToList();
+        }
+        else
+        {
+            var money = await MoneyOfAsync(parts, ct);
+            var total = live.Sum(x => money[x.Id].Total);
+            var first = live[0];
+            var rules = await db.Locations.AsNoTracking().Where(x => x.Id == first.LocationId).Select(x => x.DepositRules).FirstOrDefaultAsync(ct);
+            var rule = CateringDepositRule.For(CateringDepositRule.ListOf(rules), first.Channel, first.ServiceStyle);
+            plan = CateringSchedulePlanner.Plan(stored.Select(ToPlanned).ToList(), paid, total, rule, DateTime.UtcNow, first.DeliverByAt);
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var row in stored.Where(r => plan.All(p => p.Id != r.Id))) db.Installments.Remove(row);
+        foreach (var planned in plan)
+        {
+            var row = stored.FirstOrDefault(r => r.Id == planned.Id);
+            if (row is null)
+            {
+                db.Installments.Add(new CateringInstallmentRow
+                {
+                    Id = planned.Id, BookingId = id, Number = planned.Number, Kind = planned.Kind, Label = planned.Label,
+                    AmountCents = planned.AmountCents, DueAt = planned.DueAt, CreatedAt = now, UpdatedAt = now,
+                });
+            }
+            else if (row.AmountCents != planned.AmountCents || row.DueAt != planned.DueAt)
+            {
+                row.AmountCents = planned.AmountCents;
+                row.DueAt = planned.DueAt;
+                row.UpdatedAt = now;
+            }
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
+    private static CateringPlannedInstallment ToPlanned(CateringInstallmentRow row) =>
+        new(row.Id, row.Number, row.Kind, row.Label, row.AmountCents, DateTime.SpecifyKind(row.DueAt, DateTimeKind.Utc));
+
+    /// <summary>The booking's schedule as the Money tab shows it (Sprint 4.3): each installment, what is paid against it, and its state.</summary>
+    public async Task<Result<CateringSchedule>> ScheduleAsync(Guid bookingId, CancellationToken ct = default)
+    {
+        var parts = await db.Fulfillments.AsNoTracking().Where(x => x.BookingId == bookingId).OrderBy(x => x.DeliverByAt).ToListAsync(ct);
+        if (parts.Count == 0) return Result<CateringSchedule>.Failure("That booking does not exist.", CateringFailureCodes.NotFound);
+        var live = parts.Where(x => x.Status != CateringJobStatuses.Cancelled).ToList();
+        var money = await MoneyOfAsync(parts, ct);
+        var total = live.Sum(x => money[x.Id].Total);
+        var payments = await db.Payments.AsNoTracking().Where(x => x.BookingId == bookingId && x.VoidedAt == null).ToListAsync(ct);
+        var paid = payments.Sum(x => x.AmountCents);
+        var settled = payments.Where(x => x.AccountGoReceiptId != null).Sum(x => x.AmountCents);
+        var stored = await db.Installments.AsNoTracking().Where(x => x.BookingId == bookingId).OrderBy(x => x.Number).ToListAsync(ct);
+        var first = live.FirstOrDefault() ?? parts[0];
+        var location = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == first.LocationId, ct);
+        var zone = CateringTime.IsValidZone(location?.TimeZone) ? CateringTime.Zone(location!.TimeZone!) : TimeZoneInfo.Utc;
+        var installments = CateringSchedulePlanner.Read(stored.Select(ToPlanned).ToList(), paid, settled, DateTime.UtcNow,
+            at => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(at, DateTimeKind.Utc), zone)));
+        var rule = CateringDepositRule.For(CateringDepositRule.ListOf(location?.DepositRules), first.Channel, first.ServiceStyle);
+        return Result<CateringSchedule>.Success(new CateringSchedule(bookingId, total, paid, CateringBalances.Due(total, paid), installments, rule));
     }
 
     /// <summary>A job's revisions, newest first (Sprint 3.1).</summary>

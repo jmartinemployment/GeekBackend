@@ -220,10 +220,34 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
 
     private static CateringLocation ToLocation(CateringLocationRow row) =>
         new(row.Id, row.Name, row.TaxRatePpm, row.DailyGuestCap, row.Version, row.TimeZone, row.LoadingBufferMinutes, ServeMinutesOf(row.ServeMinutes), row.QuoteReplyTime,
-            row.DailyJobCap);
+            row.DailyJobCap, CateringDepositRule.ListOf(row.DepositRules));
 
     private static IReadOnlyDictionary<string, int> ServeMinutesOf(string json) =>
         System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(string.IsNullOrWhiteSpace(json) ? "{}" : json) ?? [];
+
+    public async Task<CateringLocationWrite> UpdateDepositRulesAsync(Guid id, uint version, UpdateCateringDepositRulesCommand command, CancellationToken ct = default)
+    {
+        if (CateringDepositRule.Check(command.Rules) is { } refusal)
+            return CateringLocationWrite.Fail(refusal, CateringFailureCodes.InvalidRequest);
+        var row = await db.Locations.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null)
+            return CateringLocationWrite.Fail("That location does not exist.", CateringFailureCodes.NotFound);
+        db.Entry(row).Property(x => x.Version).OriginalValue = version;
+        row.DepositRules = CateringDepositRule.ToJson(command.Rules);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+            return current is null
+                ? CateringLocationWrite.Fail("That location does not exist.", CateringFailureCodes.NotFound)
+                : CateringLocationWrite.Stale(ToLocation(current));
+        }
+        return CateringLocationWrite.Ok(ToLocation(row));
+    }
 
     public async Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default)
     {

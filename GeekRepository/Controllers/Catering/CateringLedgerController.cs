@@ -46,6 +46,9 @@ public sealed class CateringLedgerController(ICateringLedgerStore store) : Contr
         return result.IsSuccess ? Created($"/repo/catering/payments/{result.Value!.Id}", result.Value) : ToAction(result);
     }
 
+    [HttpGet("payments/unsent")]
+    public async Task<IActionResult> UnsentPayments(CancellationToken ct) => ToAction(await store.UnsentPaymentsAsync(ct));
+
     [HttpPut("payments/{id:guid}/books")]
     public async Task<IActionResult> SetPaymentBooks(Guid id, [FromBody] SetCateringPaymentBooksCommand? command, CancellationToken ct)
     {

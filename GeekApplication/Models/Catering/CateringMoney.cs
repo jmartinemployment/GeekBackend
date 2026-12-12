@@ -84,6 +84,9 @@ public sealed record RecordCateringPaymentCommand(int AmountCents, string Purpos
 /// </summary>
 public sealed record SetCateringPaymentBooksCommand(string ReceiptId, int UnappliedCents);
 
+/// <summary>A payment catering holds that is not a receipt in Geek-Accounting yet (Sprint 4.3: earlier deposits move there).</summary>
+public sealed record CateringUnsentPayment(Guid FulfillmentId, Guid PaymentId);
+
 public sealed record VoidCateringPaymentCommand(string Reason);
 
 public sealed record CateringJobMoney(

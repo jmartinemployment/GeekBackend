@@ -27,8 +27,18 @@ public sealed class CateringAccountingController(
     ILogger<CateringAccountingController>? logger = null,
     GeekAPI.Services.Catering.CateringCustomers? customers = null,
     ICateringLedgerStore? ledger = null,
-    ICateringBooksEventStore? copy = null) : ControllerBase
+    ICateringBooksEventStore? copy = null,
+    GeekAPI.Services.Catering.CateringDeposits? deposits = null) : ControllerBase
 {
+    /// <summary>Moves deposits catering took before connecting into Geek-Accounting as receipts (Sprint 4.3); retry after a failure.</summary>
+    [HttpPost("earlier-payments")]
+    public async Task<IActionResult> SendEarlierPayments(CancellationToken ct)
+    {
+        if (deposits is null) return StatusCode(StatusCodes.Status503ServiceUnavailable, "Payments cannot be sent from here.");
+        var sent = await deposits.SendEarlierAsync(ct);
+        return sent.IsSuccess ? Ok(new { sent = sent.Value }) : Refused(sent.Error, sent.ErrorCode);
+    }
+
     /// <summary>Fills the tax copy from Geek-Accounting's list (Sprint 4.2). Null when it worked; otherwise why not.</summary>
     private async Task<string?> SeedTaxesAsync(CancellationToken ct)
     {
@@ -146,6 +156,9 @@ public sealed class CateringAccountingController(
         // Earlier accounts and contacts become customers in the workspace just connected. A failure leaves the rest waiting for a retry.
         if (customers is not null && await customers.ImportEarlierCustomersAsync(ct) is { IsSuccess: false } import)
             logger?.LogWarning("Earlier customers of business {BusinessId} were not all brought over: {Error}", active.BusinessId, import.Error);
+        // Sprint 4.3: deposits taken before connecting become receipts in Geek-Accounting.
+        if (deposits is not null && await deposits.SendEarlierAsync(ct) is { IsSuccess: false } earlier)
+            logger?.LogWarning("Earlier payments of business {BusinessId} were not all sent: {Error}", active.BusinessId, earlier.Error);
         // Sprint 4.2: the workspace's taxes, so jobs can take them before the first tax.changed event.
         if (await SeedTaxesAsync(ct) is { } taxFailure)
             logger?.LogWarning("The taxes of business {BusinessId} were not copied: {Error}", active.BusinessId, taxFailure);

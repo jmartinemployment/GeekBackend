@@ -22,6 +22,29 @@ public sealed class CateringDeposits(
     /// Sends the payment to Geek-Accounting if it is not there yet, then applies what the job's payments have unapplied. With
     /// <paramref name="skipWhenNotConnected"/>, a business that has not connected Geek-Accounting keeps the payment in catering only.
     /// </summary>
+    /// <summary>
+    /// Sends every payment catering holds that is not a receipt in Geek-Accounting yet (Sprint 4.3): deposits taken before the business
+    /// connected move into Geek-Accounting as receipts, credited to the customer's advances. Catering keeps no ledger of its own after.
+    /// Returns how many were sent; a failure leaves the rest for the next try.
+    /// </summary>
+    public async Task<Result<int>> SendEarlierAsync(CancellationToken ct = default)
+    {
+        var unsent = await ledger.UnsentPaymentsAsync(ct);
+        if (!unsent.IsSuccess) return Result<int>.Failure(unsent.Error!, unsent.ErrorCode!);
+        var sent = 0;
+        foreach (var payment in unsent.Value!)
+        {
+            var result = await SendAsync(payment.FulfillmentId, payment.PaymentId, skipWhenNotConnected: false, ct);
+            if (!result.IsSuccess)
+            {
+                logger.LogWarning("Payment {PaymentId} of job {JobId} did not move to Geek-Accounting: {Error}", payment.PaymentId, payment.FulfillmentId, result.Error);
+                return sent == 0 ? Result<int>.Failure(result.Error!, result.ErrorCode!) : Result<int>.Success(sent);
+            }
+            sent++;
+        }
+        return Result<int>.Success(sent);
+    }
+
     public async Task<Result<CateringPayment>> SendAsync(Guid fulfillmentId, Guid paymentId, bool skipWhenNotConnected, CancellationToken ct = default)
     {
         var payment = await PaymentAsync(fulfillmentId, paymentId, ct);

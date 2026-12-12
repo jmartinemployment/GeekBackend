@@ -27,6 +27,9 @@ public interface ICateringMenuStore
     Task<Result<CateringDeliveryZone>> DeleteZoneAsync(Guid id, CancellationToken ct = default);
 
     /// <summary>Sets a location's clock rules (1.2), under the same If-Match version as every location write.</summary>
+    /// <summary>Settings › Deposits (Sprint 4.3): replaces the location's deposit rules.</summary>
+    Task<CateringLocationWrite> UpdateDepositRulesAsync(Guid id, uint version, UpdateCateringDepositRulesCommand command, CancellationToken ct = default);
+
     Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default);
 
     /// <summary>Sets a zone's travel minutes (1.2); null clears them.</summary>
