@@ -146,6 +146,7 @@ public class CateringBooksTests
         Assert.Equal("Draft", sent["status"]!.GetValue<string>());
         var line = sent["salesInvoiceLines"]!.AsArray().Single()!.AsObject();
         Assert.True(line.ContainsKey("taxId"));
+        Assert.False(line["isGratuity"]!.GetValue<bool>());
         Assert.All(handler.Requests.Where(r => r.Path.StartsWith("/api/Sales/", StringComparison.Ordinal)), r =>
         {
             Assert.Equal("Bearer token-1", r.Authorization);

@@ -35,7 +35,8 @@ public sealed record CateringJobBooks(
     bool Connected, string? AccountGoCustomerId, IReadOnlyList<CateringBooksDocument> Documents, IReadOnlyList<CateringBooksInvoice>? Invoices = null);
 
 
-public sealed record AccountGoInvoiceLineDraft(string Description, decimal Quantity, decimal UnitAmount, string? TaxId);
+/// <summary>IsGratuity (P2.5): Geek-Accounting posts the line to the workspace's Gratuities Payable liability, never revenue.</summary>
+public sealed record AccountGoInvoiceLineDraft(string Description, decimal Quantity, decimal UnitAmount, string? TaxId, bool IsGratuity = false);
 
 /// <summary>A draft invoice. Staff review and issue it in Geek-Accounting; a draft does not post to the ledger.</summary>
 public sealed record AccountGoInvoiceDraft(

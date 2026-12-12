@@ -243,6 +243,7 @@ public sealed class HttpAccountGoBooks(
                 ["amount"] = line.UnitAmount,
                 ["discount"] = 0m,
                 ["taxId"] = line.TaxId,
+                ["isGratuity"] = line.IsGratuity,
             });
         }
         var body = new JsonObject
