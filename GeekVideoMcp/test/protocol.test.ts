@@ -10,7 +10,13 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 import { REDACTED_TOKEN } from "../src/errors.ts";
-import { MAX_BODY_BYTES, startGeekVideoHttpServer, type HttpLogLine, type StartedGeekVideoHttpServer } from "../src/http-server.ts";
+import {
+  MAX_BODY_BYTES,
+  createGeekVideoHttpHandler,
+  startGeekVideoHttpServer,
+  type HttpLogLine,
+  type StartedGeekVideoHttpServer,
+} from "../src/http-server.ts";
 
 const TENANT_A_JWT =
   "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhYWFhYWFhYS0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0ZW5hbnQiOiJ0ZW5hbnQtYSJ9.c2lnX3RlbmFudF9hX3NlY3JldF90b2tlbl8xMjM0NQ";
@@ -1080,5 +1086,104 @@ describe("GeekVideoMcp Protocol E2E (Streamable HTTP + Stdio)", () => {
     assert.equal(stderr, "");
     assert.ok(stdout.includes('"event":"shutdown"'));
     assert.ok(!stdout.includes(TENANT_A_JWT), "main.ts logs must never contain GEEK_VIDEO_JWT");
+  });
+
+  it("retains an IncomingMessage error listener after fast-path 413, streaming 413, and 408 rejections", async () => {
+    const { PassThrough } = await import("node:stream");
+
+    const invokeMockRequest = async (
+      headers: Record<string, string>,
+      maxBodyBytes: number,
+      bodyTimeoutMs: number,
+      feed?: (reqStream: InstanceType<typeof PassThrough>) => void,
+    ): Promise<{
+      reqStream: InstanceType<typeof PassThrough>;
+      status: number;
+      body: Record<string, unknown>;
+    }> => {
+      const handler = createGeekVideoHttpHandler({
+        config: { geekApiUrl: mockApi.url, requestTimeoutMs: 5_000 },
+        maxBodyBytes,
+        bodyTimeoutMs,
+      });
+
+      const reqStream = new PassThrough();
+      const mockReq = Object.assign(reqStream, {
+        method: "POST",
+        url: "/mcp",
+        headers: {
+          authorization: `Bearer ${TENANT_A_JWT}`,
+          "content-type": "application/json",
+          ...headers,
+        },
+        complete: false,
+      }) as unknown as IncomingMessage;
+
+      let status = 0;
+      let rawBody = "";
+      let resolveDone!: () => void;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+
+      const resState = {
+        headersSent: false,
+        writableEnded: false,
+        statusCode: 200,
+        writeHead(code: number) {
+          status = code;
+          resState.statusCode = code;
+          resState.headersSent = true;
+          return resState;
+        },
+        end(chunk?: string | Buffer) {
+          if (chunk !== undefined) {
+            rawBody += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+          }
+          resState.writableEnded = true;
+          resolveDone();
+          return resState;
+        },
+      };
+      const mockRes = resState as unknown as ServerResponse;
+
+      void handler(mockReq, mockRes);
+      feed?.(reqStream);
+      await done;
+
+      return {
+        reqStream,
+        status,
+        body: JSON.parse(rawBody) as Record<string, unknown>,
+      };
+    };
+
+    // 1. Fast-path 413 via Content-Length > maxBodyBytes
+    const fast413 = await invokeMockRequest({ "content-length": "2048" }, 64, 5_000);
+    assert.equal(fast413.status, 413);
+    assert.equal(fast413.body["code"], "body_too_large");
+    assert.doesNotThrow(() => {
+      fast413.reqStream.emit("error", new Error("ECONNRESET"));
+    });
+
+    // 2. Streaming 413 without Content-Length
+    const stream413 = await invokeMockRequest({}, 64, 5_000, (stream) => {
+      stream.write("a".repeat(128));
+    });
+    assert.equal(stream413.status, 413);
+    assert.equal(stream413.body["code"], "body_too_large");
+    assert.doesNotThrow(() => {
+      stream413.reqStream.emit("error", new Error("ECONNRESET"));
+    });
+
+    // 3. 408 body_timeout after partial write
+    const timeout408 = await invokeMockRequest({}, 1024, 30, (stream) => {
+      stream.write('{"jsonrpc":"2.0"');
+    });
+    assert.equal(timeout408.status, 408);
+    assert.equal(timeout408.body["code"], "body_timeout");
+    assert.doesNotThrow(() => {
+      timeout408.reqStream.emit("error", new Error("ECONNRESET"));
+    });
   });
 });

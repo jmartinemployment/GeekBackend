@@ -60,6 +60,11 @@ function sendJson(
   res.end(text);
 }
 
+function ignoreRequestError(): void {
+  // Intentionally swallow late IncomingMessage socket errors (e.g. ECONNRESET)
+  // after the server has already rejected an incomplete request body with 408/413.
+}
+
 async function readJsonBody(
   req: IncomingMessage,
   maxBodyBytes: number,
@@ -69,6 +74,7 @@ async function readJsonBody(
   if (typeof rawContentLength === "string" && /^\d+$/.test(rawContentLength.trim())) {
     const declared = Number(rawContentLength.trim());
     if (Number.isSafeInteger(declared) && declared > maxBodyBytes) {
+      req.on("error", ignoreRequestError);
       req.resume();
       throw new GeekVideoMcpError(
         413,
@@ -97,6 +103,7 @@ async function readJsonBody(
       }
       settled = true;
       cleanup();
+      req.on("error", ignoreRequestError);
       req.pause();
       rejectBody(err);
     };
