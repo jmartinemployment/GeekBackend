@@ -27,8 +27,7 @@ public sealed record MediaPreflightInput(
     YouTubeSettings? YouTube = null,
     MediaAssetFacts? Asset = null,
     string? FirstCommentText = null,
-    bool RequireMediaId = true,
-    bool AllowLearnMoreLine = false);
+    bool RequireMediaId = true);
 
 /// <summary>One pre-flight failure found before scheduling.</summary>
 public sealed record MediaPreflightViolation(string Code, string Message);
@@ -92,6 +91,17 @@ public static partial class MediaPreflightInspector
                 checks.Add("platform_supported");
                 violations.Add(new MediaPreflightViolation("UNSUPPORTED_PLATFORM", $"Platform {input.Platform} is not publishable."));
                 break;
+        }
+
+        if (input.PostType == PostTypes.Graphic && input.Platform != PostPlatforms.Instagram)
+        {
+            checks.Add("ad_no_caption_links");
+            if (!string.IsNullOrWhiteSpace(input.BodyText) && CaptionUrlPattern().IsMatch(input.BodyText))
+            {
+                violations.Add(new MediaPreflightViolation(
+                    "AD_CAPTION_LINK_DISALLOWED",
+                    "Ad captions cannot include clickable links (https://, http://, or www.); use plain URL text such as geekatyourspot.com instead."));
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(input.FirstCommentText))
@@ -160,10 +170,7 @@ public static partial class MediaPreflightInspector
         List<MediaPreflightViolation> violations)
     {
         checks.Add("instagram_no_caption_urls");
-        var captionForUrlCheck = input.AllowLearnMoreLine
-            ? LearnMoreLinePattern().Replace(input.BodyText ?? string.Empty, string.Empty)
-            : (input.BodyText ?? string.Empty);
-        if (!string.IsNullOrWhiteSpace(captionForUrlCheck) && CaptionUrlPattern().IsMatch(captionForUrlCheck))
+        if (!string.IsNullOrWhiteSpace(input.BodyText) && CaptionUrlPattern().IsMatch(input.BodyText))
         {
             violations.Add(new MediaPreflightViolation(
                 "IG_CAPTION_URL_DISALLOWED",
@@ -436,7 +443,4 @@ public static partial class MediaPreflightInspector
 
     [GeneratedRegex(@"(?i)\b(?:https?://|www\.)\S+", RegexOptions.CultureInvariant)]
     private static partial Regex CaptionUrlPattern();
-
-    [GeneratedRegex(@"(?im)^[ \t]*Learn more:[ \t]+\S+[ \t]*$", RegexOptions.CultureInvariant)]
-    private static partial Regex LearnMoreLinePattern();
 }

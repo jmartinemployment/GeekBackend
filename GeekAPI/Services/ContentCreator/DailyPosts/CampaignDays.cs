@@ -345,14 +345,21 @@ public sealed partial class CampaignDays(
             : $"{toolPageUrl} is not {tool}'s own page: its last part names another tool.";
     }
 
-    /// <summary>The landing page a caption's "Learn more:" line names.</summary>
+    /// <summary>
+    /// The landing page a caption's "Learn more:" line names, returned as an <c>https://</c> address for verification and rule checks
+    /// whether the caption carries plain URL text (<c>geekatyourspot.com/tools/...</c>) or a legacy <c>https://</c> line.
+    /// </summary>
     internal static string? LandingOf(string caption)
     {
         var at = caption.LastIndexOf(DailyPostCopyRules.LearnMore, StringComparison.Ordinal);
         if (at < 0) return null;
         var rest = caption[(at + DailyPostCopyRules.LearnMore.Length)..];
         var end = rest.IndexOf('\n', StringComparison.Ordinal);
-        return (end < 0 ? rest : rest[..end]).Trim();
+        var raw = (end < 0 ? rest : rest[..end]).Trim();
+        if (raw.Length == 0) return null;
+        if (raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            return raw;
+        return $"https://{raw}";
     }
 
     /// <summary>

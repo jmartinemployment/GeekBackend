@@ -502,9 +502,19 @@ public sealed class DailyPostTests
     [Fact]
     public void The_landing_line_goes_just_before_the_closing_lines_and_nothing_else_changes()
     {
+        var plainLanding = DailyPostCopyRules.PlainAddress(Landing);
+        Assert.DoesNotContain("https://", plainLanding, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("geekatyourspot.com/tools/marketing/ad-spend-optimization/ai-precision-lead-acquisition/cometly", plainLanding);
         var withLine = DailyPostCopyRules.WithLandingLine(Good, Landing);
-        Assert.Equal(Good[..^DailyPostCopyRules.Closing.Length] + "\n\nLearn more: " + Landing + DailyPostCopyRules.Closing, withLine);
+        Assert.Equal(Good[..^DailyPostCopyRules.Closing.Length] + "\n\nLearn more: " + plainLanding + DailyPostCopyRules.Closing, withLine);
+        Assert.DoesNotContain("https://", withLine, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(withLine, DailyPostCopyRules.WithLandingLine(withLine, Landing));
+        Assert.Equal(Landing, CampaignDays.LandingOf(withLine));
+        // A legacy caption carrying https:// on its Learn more line is read and upgraded cleanly to plain URL text.
+        var legacyWithScheme = Good[..^DailyPostCopyRules.Closing.Length] + "\n\nLearn more: " + Landing + DailyPostCopyRules.Closing;
+        Assert.Equal(Landing, CampaignDays.LandingOf(legacyWithScheme));
+        Assert.Equal(withLine, DailyPostCopyRules.WithLandingLine(legacyWithScheme, Landing));
+        Assert.Equal(withLine, EditedDrafts.CaptionOf(legacyWithScheme, Landing));
         Assert.Throws<ArgumentException>(() => DailyPostCopyRules.WithLandingLine(withLine, "https://geekatyourspot.com/tools/other"));
         Assert.Equal(withLine, DailyPostCopyRules.WithClosing(Good[..^DailyPostCopyRules.Closing.Length], Landing));
     }

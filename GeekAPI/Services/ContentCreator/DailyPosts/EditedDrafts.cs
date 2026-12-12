@@ -181,7 +181,11 @@ public sealed partial class EditedDrafts(
         if (burstNow is null) return (null, $"The {DailyPostWriter.PlaceWords(draft.Platform)} draft keeps no record of its starburst's words, so it was not edited.");
 
         var toolPage = CampaignDays.LandingOf(draft.BodyText);
-        var caption = request.BodyText is { } given ? CaptionOf(given, toolPage) : draft.BodyText;
+        var caption = request.BodyText is { } given
+            ? CaptionOf(given, toolPage)
+            : toolPage is not null && draft.BodyText.Contains("https://", StringComparison.OrdinalIgnoreCase)
+                ? CaptionOf(draft.BodyText, toolPage)
+                : draft.BodyText;
         var headline = request.Headline?.Trim() ?? draft.Title ?? "";
         var burst = request.Callout?.Trim() ?? burstNow;
         var redraws = headline != (draft.Title ?? "") || burst != burstNow;

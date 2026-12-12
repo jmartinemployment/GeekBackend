@@ -63,16 +63,31 @@ public static partial class DailyPostCopyRules
     {
         var body = (words ?? "").Trim();
         if (landingUrl is null) return body + Closing;
-        var line = LandingBlock(landingUrl).TrimStart('\n');
-        if (body.EndsWith(line, StringComparison.Ordinal)) body = body[..^line.Length].TrimEnd();
+        var plainLine = LandingBlock(landingUrl).TrimStart('\n');
+        var legacyLine = $"{LearnMore}{landingUrl.Trim()}";
+        if (body.EndsWith(plainLine, StringComparison.Ordinal)) body = body[..^plainLine.Length].TrimEnd();
+        else if (body.EndsWith(legacyLine, StringComparison.Ordinal)) body = body[..^legacyLine.Length].TrimEnd();
         return body + LandingBlock(landingUrl) + Closing;
     }
 
     /// <summary>The words before the partner's landing page (Jeff, 9 Dec 2026), on its own line just before the closing lines.</summary>
     public const string LearnMore = "Learn more: ";
 
-    /// <summary>The landing page's paragraph as a caption carries it: a blank line, then "Learn more: " and the address as plain text.</summary>
-    public static string LandingBlock(string landingUrl) => $"\n\n{LearnMore}{landingUrl}";
+    /// <summary>
+    /// Plain URL text without a link scheme or <c>www.</c> prefix (and without a trailing slash), so ad captions carry plain URL text
+    /// rather than clickable <c>https://</c> links.
+    /// </summary>
+    public static string PlainAddress(string landingUrl)
+    {
+        var text = (landingUrl ?? "").Trim();
+        if (text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) text = text[8..];
+        else if (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) text = text[7..];
+        if (text.StartsWith("www.", StringComparison.OrdinalIgnoreCase)) text = text[4..];
+        return text.TrimEnd('/');
+    }
+
+    /// <summary>The landing page's paragraph as a caption carries it: a blank line, then "Learn more: " and the address as plain URL text.</summary>
+    public static string LandingBlock(string landingUrl) => $"\n\n{LearnMore}{PlainAddress(landingUrl)}";
 
     /// <summary>Why <paramref name="landingUrl"/> cannot be a partner's landing page in a caption, or null when it can be (one rule, the plan's).</summary>
     public static string? LandingUrlProblem(string? landingUrl) =>
@@ -90,6 +105,9 @@ public static partial class DailyPostCopyRules
         if (!text.EndsWith(Closing, StringComparison.Ordinal)) throw new ArgumentException("The caption does not end with its closing lines.", nameof(caption));
         var body = text[..^Closing.Length];
         if (body.EndsWith(LandingBlock(landingUrl), StringComparison.Ordinal)) return text;
+        var legacyBlock = $"\n\n{LearnMore}{landingUrl.Trim()}";
+        if (body.EndsWith(legacyBlock, StringComparison.Ordinal))
+            return body[..^legacyBlock.Length].TrimEnd() + LandingBlock(landingUrl) + Closing;
         if (StrayLearnMore().IsMatch(body))
             throw new ArgumentException("The caption already has a landing line for another address.", nameof(caption));
         return body.TrimEnd() + LandingBlock(landingUrl) + Closing;
@@ -175,7 +193,7 @@ public static partial class DailyPostCopyRules
             var full = (post.Caption ?? "").Replace("\r\n", "\n", StringComparison.Ordinal);
             var block = LandingBlock(landingUrl) + Closing;
             if (!full.EndsWith(block, StringComparison.Ordinal))
-                problems.Add($"The caption does not carry \"{LearnMore}{landingUrl}\" on its own line just before its closing lines.");
+                problems.Add($"The caption does not carry \"{LearnMore}{PlainAddress(landingUrl)}\" on its own line just before its closing lines.");
             else
             {
                 var max = MaxCaptionCharacters(post.Place);

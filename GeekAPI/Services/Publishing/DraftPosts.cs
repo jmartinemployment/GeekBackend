@@ -104,8 +104,7 @@ public sealed class DraftPosts(
                 youTube,
                 assetFacts,
                 trimmedFirstComment,
-                RequireMediaId: false,
-                AllowLearnMoreLine: AgentRunDraftMethods.Planned.Contains(draft.Method)),
+                RequireMediaId: false),
             nowUtc);
         if (!preflight.Passed)
         {
