@@ -132,6 +132,12 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
                 return Result<CateringBusiness>.Failure("That logo is not one this business uploaded.", CateringFailureCodes.InvalidRequest);
             else row.LogoKey = key;
         }
+        if (command.AllergenList is not null)
+        {
+            if (!CateringMenuLists.IsKnownList(command.AllergenList))
+                return Result<CateringBusiness>.Failure("The allergen list is \"us\" (nine major allergens) or \"uk_eu\" (14).", CateringFailureCodes.InvalidRequest);
+            row.AllergenList = command.AllergenList;
+        }
         if (command.ProposalTerms is not null)
         {
             var terms = command.ProposalTerms.Trim();
@@ -193,5 +199,6 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
             row.AccountGoCompanyId is { } company
                 ? new CateringAccountingLink(company, row.AccountGoOrgSlug!, row.AccountGoOrgName!, row.AccountGoConnectedAt!.Value, row.AccountGoConnectedBy!,
                     row.AccountGoDefaultTaxId, row.AccountGoSubscriptionId, row.AccountGoWebhookSecret)
-                : null);
+                : null,
+            row.AllergenList);
 }

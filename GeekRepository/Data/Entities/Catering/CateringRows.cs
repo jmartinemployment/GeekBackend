@@ -60,6 +60,15 @@ public sealed class CateringItemRow : ICateringTenantRow
     public int? MinQty { get; set; }
     public int? MaxQty { get; set; }
     public int UnitPriceCents { get; set; }
+    /// <summary>Sprint 2.3 (0168): how the item is listed, what it contains, and where it shows.</summary>
+    public string? Category { get; set; }
+    public string? Description { get; set; }
+    public string? PhotoKey { get; set; }
+    public List<string> Allergens { get; set; } = [];
+    public List<string> DietaryTags { get; set; } = [];
+    public string? TaxCategory { get; set; }
+    public bool OnStorefront { get; set; } = true;
+    public bool Active { get; set; } = true;
     public DateTime CreatedAt { get; set; }
 
     /// <summary>Postgres xmin. Not a column in 0103. Every update's WHERE names the xmin the caller read.</summary>
@@ -97,6 +106,9 @@ public sealed class CateringBusinessRow
     /// <summary>The workspace's event subscription and its signing secret, sealed by GeekAPI (0163). Cleared with the connection.</summary>
     public string? AccountGoSubscriptionId { get; set; }
     public string? AccountGoWebhookSecret { get; set; }
+
+    /// <summary>The allergen list menu items use (0168): "us" (nine major allergens) or "uk_eu" (14).</summary>
+    public string AllergenList { get; set; } = "us";
 
     public DateTime CreatedAt { get; set; }
 }

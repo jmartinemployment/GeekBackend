@@ -56,7 +56,8 @@ public class CateringSchemaParityTests
             .Where(name => name != "xmin" && name != "business_id") // business_id is added by 0148, see CateringTenancyTests
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToArray();
-        var script = TableColumns("catering_items");
+        // 0103 creates the table; later scripts add columns (0168: Sprint 2.3 item fields).
+        var script = TableColumns("catering_items").Concat(AddedColumns("catering_items")).Distinct().OrderBy(name => name, StringComparer.Ordinal).ToArray();
         Assert.Equal(script, columns);
     }
 
@@ -77,6 +78,14 @@ public class CateringSchemaParityTests
     public void Validation_refuses_a_menu_row_the_check_constraints_would_refuse(
         string name, string mode, int? servings, int lead, int? min, int? max, int price, string expected) =>
         Assert.Equal(expected, CateringMenuRepository.Validate(name, mode, servings, lead, min, max, price));
+
+    private static IEnumerable<string> AddedColumns(string table)
+    {
+        var dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql"));
+        return Directory.GetFiles(dir, "*.sql")
+            .SelectMany(file => Regex.Matches(File.ReadAllText(file), $@"ALTER TABLE geek_catering\.{table} ADD COLUMN IF NOT EXISTS ([a-z_]+)"))
+            .Select(m => m.Groups[1].Value);
+    }
 
     private static string[] TableColumns(string table)
     {

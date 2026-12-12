@@ -44,6 +44,10 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         if (!await db.Locations.AsNoTracking().AnyAsync(x => x.Id == command.LocationId, ct))
             return Result<CateringItem>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
 
+        var details = await ValidateDetailsAsync(command.Details, ct);
+        if (details.Error is not null)
+            return Result<CateringItem>.Failure(details.Error, CateringFailureCodes.InvalidRequest);
+
         var row = new CateringItemRow
         {
             Id = Guid.NewGuid(),
@@ -57,6 +61,7 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
             UnitPriceCents = command.UnitPriceCents,
             CreatedAt = DateTime.UtcNow,
         };
+        Apply(row, details.Details ?? new CateringItemDetails(null, null, null, [], [], null));
         db.Items.Add(row);
         await db.SaveChangesAsync(ct);
         return Result<CateringItem>.Success(ToModel(row));
@@ -68,9 +73,13 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         if (error is not null)
             return CateringWrite.Fail(error, CateringFailureCodes.InvalidRequest);
 
+        var details = await ValidateDetailsAsync(command.Details, ct);
+        if (details.Error is not null)
+            return CateringWrite.Fail(details.Error, CateringFailureCodes.InvalidRequest);
         var row = await db.Items.FirstOrDefaultAsync(x => x.Id == id, ct);
         if (row is null)
             return CateringWrite.Fail("That menu item does not exist.", CateringFailureCodes.NotFound);
+        if (details.Details is { } given) Apply(row, given);
 
         // The WHERE clause uses the xmin the caller read. The loaded value is whatever the row holds now.
         db.Entry(row).Property(x => x.Version).OriginalValue = version;
@@ -315,5 +324,45 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         row.MinQty,
         row.MaxQty,
         row.UnitPriceCents,
-        row.Version);
+        row.Version,
+        row.Category,
+        row.Description,
+        row.PhotoKey,
+        row.Allergens.ToList(),
+        row.DietaryTags.ToList(),
+        row.TaxCategory,
+        row.OnStorefront,
+        row.Active);
+
+    private static void Apply(CateringItemRow row, CateringItemDetails d)
+    {
+        row.Category = Clean(d.Category);
+        row.Description = Clean(d.Description);
+        row.PhotoKey = Clean(d.PhotoKey);
+        row.Allergens = (d.Allergens ?? []).Distinct().ToList();
+        row.DietaryTags = (d.DietaryTags ?? []).Distinct().ToList();
+        row.TaxCategory = Clean(d.TaxCategory);
+        row.OnStorefront = d.OnStorefront;
+        row.Active = d.Active;
+    }
+
+    private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    /// <summary>Allergens from the business's own list (Settings › Lists), known dietary tags, and lengths the columns keep.</summary>
+    private async Task<(CateringItemDetails? Details, string? Error)> ValidateDetailsAsync(CateringItemDetails? d, CancellationToken ct)
+    {
+        if (d is null) return (null, null);
+        if (Clean(d.Category) is { Length: > 60 }) return (null, "A category is at most 60 characters.");
+        if (Clean(d.Description) is { Length: > 1000 }) return (null, "A description is at most 1,000 characters.");
+        if (Clean(d.TaxCategory) is { Length: > 50 }) return (null, "A tax category is at most 50 characters.");
+        var list = await db.Businesses.AsNoTracking().Where(b => b.Id == db.CurrentBusinessId).Select(b => b.AllergenList).FirstOrDefaultAsync(ct)
+            ?? CateringMenuLists.Us;
+        var allowed = CateringMenuLists.AllergensOf(list).Select(a => a.Key).ToHashSet(StringComparer.Ordinal);
+        if ((d.Allergens ?? []).FirstOrDefault(a => !allowed.Contains(a)) is { } unknown)
+            return (null, $"\"{unknown}\" is not on this business's allergen list.");
+        var tags = CateringMenuLists.DietaryTags.Select(t => t.Key).ToHashSet(StringComparer.Ordinal);
+        if ((d.DietaryTags ?? []).FirstOrDefault(t => !tags.Contains(t)) is { } tag)
+            return (null, $"\"{tag}\" is not a dietary tag.");
+        return (d, null);
+    }
 }

@@ -13,7 +13,30 @@ public sealed record CateringItem(
     int? MinQty,
     int? MaxQty,
     int UnitPriceCents,
-    uint Version);
+    uint Version,
+    string? Category = null,
+    string? Description = null,
+    string? PhotoKey = null,
+    IReadOnlyList<string>? Allergens = null,
+    IReadOnlyList<string>? DietaryTags = null,
+    string? TaxCategory = null,
+    bool OnStorefront = true,
+    bool Active = true,
+    string? PhotoUrl = null);
+
+/// <summary>
+/// Sprint 2.3: how an item is listed and what it contains. Allergens come from the business's allergen list; dietary tags from
+/// <see cref="CateringMenuLists.DietaryTags"/>. PhotoKey is a "menu" file the business uploaded.
+/// </summary>
+public sealed record CateringItemDetails(
+    string? Category,
+    string? Description,
+    string? PhotoKey,
+    IReadOnlyList<string>? Allergens,
+    IReadOnlyList<string>? DietaryTags,
+    string? TaxCategory,
+    bool OnStorefront = true,
+    bool Active = true);
 
 /// <summary>
 /// <see cref="TaxRatePpm"/> is parts per million of the subtotal. Null means no rate is set.
@@ -83,8 +106,10 @@ public sealed record CreateCateringItemCommand(
     int LeadTimeMinutes,
     int? MinQty,
     int? MaxQty,
-    int UnitPriceCents);
+    int UnitPriceCents,
+    CateringItemDetails? Details = null);
 
+/// <summary>Details null keeps the item's details as they are.</summary>
 public sealed record UpdateCateringItemCommand(
     string Name,
     string PricingMode,
@@ -92,4 +117,5 @@ public sealed record UpdateCateringItemCommand(
     int LeadTimeMinutes,
     int? MinQty,
     int? MaxQty,
-    int UnitPriceCents);
+    int UnitPriceCents,
+    CateringItemDetails? Details = null);

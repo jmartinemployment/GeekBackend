@@ -20,7 +20,7 @@ public sealed class CateringBusinessSettingsController(
     CateringFileStorage storage,
     CateringBusinessContext active) : ControllerBase
 {
-    public sealed record BusinessSettings(string Name, string? LogoKey, string? LogoUrl, string? ProposalTerms);
+    public sealed record BusinessSettings(string Name, string? LogoKey, string? LogoUrl, string? ProposalTerms, string AllergenList);
 
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken ct) => Answer(await businesses.GetAsync(active.BusinessId!.Value, ct));
@@ -35,7 +35,7 @@ public sealed class CateringBusinessSettingsController(
         {
             var b = result.Value!;
             var logoUrl = b.LogoKey is { } key && storage.IsConfigured ? storage.View(b.Id, key)?.Url : null;
-            return Ok(new BusinessSettings(b.Name, b.LogoKey, logoUrl, b.ProposalTerms));
+            return Ok(new BusinessSettings(b.Name, b.LogoKey, logoUrl, b.ProposalTerms, b.AllergenList));
         }
         var message = string.IsNullOrWhiteSpace(result.Error) ? "The catering store failed." : result.Error;
         return result.ErrorCode switch

@@ -4,7 +4,8 @@ namespace GeekApplication.Models.Catering;
 public sealed record CateringBusiness(
     Guid Id, string Name, string Slug, string? LogoKey, string? ReplyToEmail, string Brand, DateTime CreatedAt, int? FileRetentionDays = null,
     string? ProposalTerms = null,
-    CateringAccountingLink? Accounting = null);
+    CateringAccountingLink? Accounting = null,
+    string AllergenList = CateringMenuLists.Us);
 
 /// <summary>The Geek-Accounting workspace a business admin connected (P2.1). Geek-Accounting holds the grant and enforces it.</summary>
 /// <summary>
@@ -23,7 +24,8 @@ public sealed record AccountGoTax(string Id, string? Code, string Name, decimal 
 /// The business's own settings (1.6): its name and logo (Settings › Location) and its terms and cancellation text (Settings › Papers).
 /// A null field is left as it is; an empty logo or terms clears it. A name cannot be cleared. A logo key must be a logo this business uploaded.
 /// </summary>
-public sealed record UpdateCateringBusinessCommand(string? Name, string? LogoKey, string? ProposalTerms);
+/// <summary>Null leaves a field as it is. AllergenList (Sprint 2.3) is "us" or "uk_eu".</summary>
+public sealed record UpdateCateringBusinessCommand(string? Name, string? LogoKey, string? ProposalTerms, string? AllergenList = null);
 
 /// <summary>How long the business keeps delivery proof photos and signatures (P1.5). Null keeps them forever.</summary>
 public sealed record CateringFileRetention(int? Days);

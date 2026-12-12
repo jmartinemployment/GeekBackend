@@ -53,7 +53,12 @@ public sealed class CateringPublicController(
     public async Task<IActionResult> Menu([FromQuery] Guid? locationId, CancellationToken ct)
     {
         var location = await LocationAsync(locationId, ct);
-        return location.Error ?? ToAction(await menu.ListItemsAsync(location.Id, ct));
+        if (location.Error is not null) return location.Error;
+        // Sprint 2.3: guests see only what is on the storefront and active, with its photo.
+        var items = await menu.ListItemsAsync(location.Id, ct);
+        if (!items.IsSuccess) return ToAction(items);
+        return Ok(items.Value!.Where(i => i.OnStorefront && i.Active).Select(i =>
+            i.PhotoKey is { } key && storage is { IsConfigured: true } ? i with { PhotoUrl = storage.View(active.BusinessId!.Value, key)?.Url } : i).ToList());
     }
 
     [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
@@ -77,6 +82,12 @@ public sealed class CateringPublicController(
         if (!zones.IsSuccess) return ToAction(zones);
         var (command, refusal) = CateringGuestOrders.ToEvent(order, place, zones.Value!);
         if (refusal is not null) return BadRequest(refusal);
+        // Sprint 2.3: a guest orders only what the storefront shows.
+        var offered = await menu.ListItemsAsync(place.Id, ct);
+        if (!offered.IsSuccess) return ToAction(offered);
+        var open = offered.Value!.Where(i => i.OnStorefront && i.Active).Select(i => i.Id).ToHashSet();
+        if (order.Lines.Any(l => !open.Contains(l.CateringItemId)))
+            return BadRequest("Something in the cart is not on the menu any more. Remove it and try again.");
         var customer = await customers.ResolveAsync(new CateringCustomerChoice(null, null, null, order.ContactName, order.ContactEmail, order.ContactPhone), ct);
         if (!customer.IsSuccess)
         {

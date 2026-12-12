@@ -1,3 +1,4 @@
+using GeekAPI.Services.Catering;
 using System.Globalization;
 using GeekAPI.Auth;
 using GeekApplication.Interfaces.Catering;
@@ -12,22 +13,58 @@ namespace GeekAPI.Controllers.Catering;
 [ApiController]
 [Route("api/catering")]
 [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
-public sealed class CateringItemsController(ICateringMenuStore store) : ControllerBase
+public sealed class CateringItemsController(
+    ICateringMenuStore store,
+    CateringFileStorage? storage = null,
+    CateringBusinessContext? active = null,
+    ICateringBusinessStore? businesses = null) : ControllerBase
 {
+    /// <summary>The allergen list the business chose (Settings › Lists) and the dietary tags, for the item editor (Sprint 2.3).</summary>
+    [HttpGet("menu-lists")]
+    public async Task<IActionResult> MenuLists(CancellationToken ct)
+    {
+        var list = CateringMenuLists.Us;
+        if (businesses is not null && active?.BusinessId is { } businessId && await businesses.GetAsync(businessId, ct) is { IsSuccess: true } found)
+            list = found.Value!.AllergenList;
+        return Ok(new
+        {
+            allergenList = list,
+            allergens = CateringMenuLists.AllergensOf(list).Select(a => new { key = a.Key, label = a.Label }),
+            dietaryTags = CateringMenuLists.DietaryTags.Select(t => new { key = t.Key, label = t.Label }),
+        });
+    }
+
+    /// <summary>An item's photo is a short-lived signed link to the business's own "menu" file.</summary>
+    private CateringItem WithPhoto(CateringItem item) =>
+        item.PhotoKey is { } key && storage is { IsConfigured: true } && active?.BusinessId is { } businessId
+            ? item with { PhotoUrl = storage.View(businessId, key)?.Url }
+            : item;
+
+    /// <summary>A photo must be a menu image this business uploaded (P1.5), never another business's file.</summary>
+    private string? RefusePhoto(CateringItemDetails? details) =>
+        details?.PhotoKey is { Length: > 0 } key && !(active?.BusinessId is { } businessId
+            && CateringFileStorage.Owns(businessId, key, out var purpose) && purpose.Name == "menu")
+            ? "That photo is not one of this business's menu images."
+            : null;
+
     [HttpGet("locations")]
     public async Task<IActionResult> ListLocations(CancellationToken ct) =>
         ToAction(await store.ListLocationsAsync(ct));
 
     [HttpGet("items")]
-    public async Task<IActionResult> ListItems([FromQuery] Guid locationId, CancellationToken ct) =>
-        ToAction(await store.ListItemsAsync(locationId, ct));
+    public async Task<IActionResult> ListItems([FromQuery] Guid locationId, CancellationToken ct)
+    {
+        var result = await store.ListItemsAsync(locationId, ct);
+        return result.IsSuccess ? Ok(result.Value!.Select(WithPhoto).ToList()) : ToAction(result);
+    }
 
     [HttpGet("items/{id:guid}")]
     public async Task<IActionResult> GetItem(Guid id, CancellationToken ct)
     {
         var result = await store.GetItemAsync(id, ct);
-        if (result.IsSuccess) SetEtag(result.Value!.Version);
-        return ToAction(result);
+        if (!result.IsSuccess) return ToAction(result);
+        SetEtag(result.Value!.Version);
+        return Ok(WithPhoto(result.Value));
     }
 
     [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
@@ -35,10 +72,11 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
     public async Task<IActionResult> CreateItem([FromBody] CreateCateringItemCommand? command, CancellationToken ct)
     {
         if (command is null) return BadRequest("A menu item is required.");
+        if (RefusePhoto(command.Details) is { } photo) return BadRequest(photo);
         var result = await store.CreateItemAsync(command, ct);
         if (!result.IsSuccess) return ToAction(result);
         SetEtag(result.Value!.Version);
-        return Created($"/api/catering/items/{result.Value.Id}", result.Value);
+        return Created($"/api/catering/items/{result.Value.Id}", WithPhoto(result.Value));
     }
 
     [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
@@ -48,6 +86,7 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
         if (command is null) return BadRequest("A menu item is required.");
         if (!TryIfMatch(out var version))
             return BadRequest("If-Match is required and must be the item version.");
+        if (RefusePhoto(command.Details) is { } photo) return BadRequest(photo);
 
         var write = await store.UpdateItemAsync(id, version, command, ct);
         if (write.ErrorCode == CateringFailureCodes.Conflict)
@@ -55,7 +94,7 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
             if (write.Item is { } current)
             {
                 SetEtag(current.Version);
-                return Conflict(current);
+                return Conflict(WithPhoto(current));
             }
             return Conflict(write.Error ?? "The menu item changed. Reload it and try again.");
         }
@@ -63,7 +102,7 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
             return ToAction(Result<CateringItem>.Failure(write.Error ?? "The menu update failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
 
         SetEtag(write.Item!.Version);
-        return Ok(write.Item);
+        return Ok(WithPhoto(write.Item));
     }
 
     [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
