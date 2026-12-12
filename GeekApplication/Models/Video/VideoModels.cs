@@ -301,6 +301,7 @@ public static class VideoFailureCodes
     public const string Forbidden = "forbidden";
     public const string NotConfigured = "not_configured";
     public const string RateLimited = "rate_limited";
+    public const string DemoPreviewOnly = "demo_preview_only";
 }
 
 public static class VideoSourceTypes

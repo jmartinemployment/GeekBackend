@@ -1,3 +1,4 @@
+using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Workspaces;
 using GeekAPI.Services.ContentCreator.MultiAgent;
@@ -26,8 +27,12 @@ public sealed class VideoProjectsController(
     IBrandBrainStore? brand = null,
     IWorkspaceMemberStore? members = null,
     VideoLiveEvents? liveEvents = null,
-    VideoStoryboardGenerator? storyboardGenerator = null) : ControllerBase
+    VideoStoryboardGenerator? storyboardGenerator = null,
+    VideoRenderJobService? renderJobService = null) : ControllerBase
 {
+    private const int MaxRenderRequestBytes = 16_384;
+
+    public sealed record RenderProjectRequest(int? ScenePadMs = null);
     [HttpGet]
     public async Task<IActionResult> ListProjects([FromQuery] string? status, CancellationToken ct)
     {
@@ -228,6 +233,125 @@ public sealed class VideoProjectsController(
             : VideoFailure(this, generated.Error, generated.ErrorCode);
     }
 
+    [HttpPost("{id:guid}/render")]
+    public async Task<IActionResult> Render(Guid id, [FromQuery] int? scenePadMs = null, CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.StartRuns, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty)
+            return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        if (renderJobService is null)
+            return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var (body, bodyError) = await ReadOptionalRenderRequestAsync(ct);
+        if (bodyError is not null) return bodyError;
+
+        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
+        var effectiveScenePadMs = body?.ScenePadMs ?? scenePadMs;
+        var queued = await renderJobService.EnqueueLongFormRenderAsync(workspace.Id, id, isDemo, effectiveScenePadMs, ct);
+        return queued.IsSuccess
+            ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
+            : VideoFailure(this, queued.Error, queued.ErrorCode);
+    }
+
+    [HttpPost("{id:guid}/re-export")]
+    public async Task<IActionResult> ReExport(Guid id, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.StartRuns, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty)
+            return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        if (renderJobService is null)
+            return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
+        var queued = await renderJobService.EnqueueReExportAsync(workspace.Id, id, isDemo, ct);
+        return queued.IsSuccess
+            ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
+            : VideoFailure(this, queued.Error, queued.ErrorCode);
+    }
+
+    [HttpGet("{id:guid}/jobs")]
+    public async Task<IActionResult> ListJobs(Guid id, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (id == Guid.Empty)
+            return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        if (renderJobService is null)
+            return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var listed = await renderJobService.ListProjectJobsAsync(workspace!.Id, id, ct);
+        return listed.IsSuccess
+            ? Ok(listed.Value)
+            : VideoFailure(this, listed.Error, listed.ErrorCode);
+    }
+
+    [HttpPost("/api/geek-video/jobs/{jobId:guid}/cancel")]
+    public async Task<IActionResult> CancelJob(Guid jobId, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.StartRuns, ct);
+        if (refusal is not null) return refusal;
+
+        if (jobId == Guid.Empty)
+            return VideoFailure(this, "A job id is required.", VideoFailureCodes.InvalidRequest);
+        if (renderJobService is null)
+            return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
+
+        var cancelled = await renderJobService.CancelJobAsync(workspace!.Id, jobId, ct);
+        return cancelled.IsSuccess
+            ? Ok(cancelled.Value)
+            : VideoFailure(this, cancelled.Error, cancelled.ErrorCode);
+    }
+
+    private async Task<(RenderProjectRequest? Body, IActionResult? Refusal)> ReadOptionalRenderRequestAsync(CancellationToken ct)
+    {
+        if (HttpContext?.Request is not { } request)
+            return (null, null);
+
+        if (request.ContentLength is > MaxRenderRequestBytes)
+            return (null, VideoFailure(this, "Render request body is too large.", VideoFailureCodes.InvalidRequest));
+
+        if (request.Body is null || !request.Body.CanRead || (request.ContentLength is null or 0 && string.IsNullOrWhiteSpace(request.ContentType)))
+            return (null, null);
+
+        using var reader = new StreamReader(request.Body, leaveOpen: true);
+        var buffer = new char[MaxRenderRequestBytes + 1];
+        var totalRead = 0;
+        while (totalRead < buffer.Length)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), ct);
+            if (read == 0) break;
+            totalRead += read;
+        }
+
+        if (totalRead > MaxRenderRequestBytes)
+            return (null, VideoFailure(this, "Render request body is too large.", VideoFailureCodes.InvalidRequest));
+        if (totalRead == 0)
+            return (null, null);
+
+        var raw = new string(buffer, 0, totalRead);
+        if (string.IsNullOrWhiteSpace(raw))
+            return (null, null);
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<RenderProjectRequest>(raw, GeekApiJsonOptions.ForBinding());
+            return (parsed, null);
+        }
+        catch (JsonException)
+        {
+            return (null, VideoFailure(this, "Render request JSON payload is malformed.", VideoFailureCodes.InvalidRequest));
+        }
+    }
+
     private static ObjectResult VideoFailure(ControllerBase controller, string? error, string? code) =>
         controller.StatusCode(StatusFor(code), new
         {
@@ -238,6 +362,7 @@ public sealed class VideoProjectsController(
     private static int StatusFor(string? code) => code switch
     {
         VideoFailureCodes.RateLimited => StatusCodes.Status429TooManyRequests,
+        VideoFailureCodes.DemoPreviewOnly => StatusCodes.Status403Forbidden,
         _ => StoreAnswers.StatusFor(code),
     };
 }

@@ -1,6 +1,7 @@
 using GeekAPI.HttpClients;
 using GeekAPI.Services.ContentCreator.Generation;
 using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Workflow.Providers;
@@ -15,8 +16,8 @@ public static class VideoServiceRegistration
 {
     /// <summary>
     /// Registers Geek-Video's GeekRepository HTTP client, storyboard copy guardrail validator,
-    /// grounded storyboard generator, demo rate limiter, single-use SignalR live tickets, and
-    /// workspace/worker live event broadcaster.
+    /// grounded storyboard generator, render job compiler/worker protocol service, demo rate limiter,
+    /// single-use SignalR live tickets, and workspace/worker live event broadcaster.
     /// </summary>
     public static IServiceCollection AddVideoServices(this IServiceCollection services)
     {
@@ -48,6 +49,15 @@ public static class VideoServiceRegistration
             sp.GetService<SitePages>(),
             sp.GetService<TimeProvider>(),
             sp.GetService<ILogger<VideoStoryboardGenerator>>()));
+        services.AddScoped(sp => new VideoRenderJobService(
+            sp.GetRequiredService<IVideoRepositoryClient>(),
+            sp.GetRequiredService<VideoGuardrailValidator>(),
+            sp.GetService<VideoLiveEvents>(),
+            sp.GetService<MediaUploadTokenSigner>(),
+            sp.GetService<RepurposingMediaSettings>(),
+            sp.GetService<IWorkspaceStore>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<VideoRenderJobService>>()));
         services.AddSingleton<VideoLiveTickets>();
         services.AddSingleton<VideoLiveEvents>();
         return services;
