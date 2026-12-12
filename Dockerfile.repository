@@ -39,7 +39,7 @@ WORKDIR /app
 COPY --from=build /app/publish .
 COPY --from=wireproxy /out/wireproxy /usr/local/bin/wireproxy
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends netcat-openbsd \
+    && apt-get install -y --no-install-recommends netcat-openbsd tzdata \
     && rm -rf /var/lib/apt/lists/*
 COPY GeekRepository/entrypoint.sh /app/entrypoint.sh
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright

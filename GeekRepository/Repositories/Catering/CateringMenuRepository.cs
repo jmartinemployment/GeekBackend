@@ -100,7 +100,8 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
 
     public async Task<CateringLocationWrite> UpdateLocationAsync(Guid id, uint version, UpdateCateringLocationCommand command, CancellationToken ct = default)
     {
-        var error = ValidateLocation(command.TaxRatePpm, command.DailyGuestCap);
+        var error = ValidateLocation(command.TaxRatePpm, command.DailyGuestCap)
+            ?? (command.TimeZone is not null && !CateringTime.IsValidZone(command.TimeZone) ? "That is not a time zone. Choose one such as America/New_York." : null);
         if (error is not null)
             return CateringLocationWrite.Fail(error, CateringFailureCodes.InvalidRequest);
 
@@ -111,6 +112,7 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         db.Entry(row).Property(x => x.Version).OriginalValue = version;
         row.TaxRatePpm = command.TaxRatePpm;
         row.DailyGuestCap = command.DailyGuestCap;
+        if (command.TimeZone is not null) row.TimeZone = command.TimeZone;
 
         try
         {
@@ -200,7 +202,7 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
     }
 
     private static CateringLocation ToLocation(CateringLocationRow row) =>
-        new(row.Id, row.Name, row.TaxRatePpm, row.DailyGuestCap, row.Version);
+        new(row.Id, row.Name, row.TaxRatePpm, row.DailyGuestCap, row.Version, row.TimeZone);
 
     private static CateringDeliveryZone ToZone(CateringDeliveryZoneRow row) =>
         new(row.Id, row.LocationId, row.Name, row.MinimumSubtotalCents, row.FeeCents);

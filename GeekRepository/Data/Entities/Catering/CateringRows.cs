@@ -13,6 +13,9 @@ public sealed class CateringLocationRow : ICateringTenantRow
     public int? TaxRatePpm { get; set; }
     public int? DailyGuestCap { get; set; }
 
+    /// <summary>IANA time zone (0152). Null until set; nothing assumes one.</summary>
+    public string? TimeZone { get; set; }
+
     /// <summary>Postgres xmin. Not a column in 0111. Every update's WHERE names the xmin the caller read.</summary>
     public uint Version { get; set; }
 }

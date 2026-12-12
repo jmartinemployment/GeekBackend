@@ -106,7 +106,8 @@ public sealed record CateringKitchenStop(
     DateTime KitchenReadyAt,
     DateTime DeliverByAt,
     string? DietaryNotes,
-    IReadOnlyList<CateringKitchenTask> Tasks);
+    IReadOnlyList<CateringKitchenTask> Tasks,
+    Guid LocationId = default);
 
 public sealed record CateringDriverStop(
     Guid Id,
@@ -120,7 +121,8 @@ public sealed record CateringDriverStop(
     DateTime DeliverByAt,
     string? DietaryNotes,
     IReadOnlyList<CateringLine> Lines,
-    CateringDeliveryProof? Proof);
+    CateringDeliveryProof? Proof,
+    Guid LocationId = default);
 
 public sealed record CateringDeliveryProof(
     Guid Id,

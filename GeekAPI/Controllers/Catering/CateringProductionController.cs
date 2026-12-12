@@ -11,8 +11,21 @@ namespace GeekAPI.Controllers.Catering;
 [ApiController]
 [Route("api/catering")]
 [Authorize(Policy = CateringAuthConstants.KitchenOrDriverPolicy)]
-public sealed class CateringProductionController(ICateringProductionStore store, CateringDocumentIssuer documents) : ControllerBase
+public sealed class CateringProductionController(ICateringProductionStore store, ICateringMenuStore menu, CateringDocumentIssuer documents) : ControllerBase
 {
+    public sealed record LocationClock(Guid Id, string Name, string? TimeZone);
+
+    /// <summary>
+    /// Each location's name and time zone (1.1), for Kitchen and Drive to show their day and times in the location's own time. A
+    /// driver may not read the menu's location settings, so this is the one location fact the production screens get.
+    /// </summary>
+    [HttpGet("production/locations")]
+    public async Task<IActionResult> Locations(CancellationToken ct)
+    {
+        var result = await menu.ListLocationsAsync(ct);
+        return result.IsSuccess ? Ok(result.Value!.Select(x => new LocationClock(x.Id, x.Name, x.TimeZone))) : ToAction(result);
+    }
+
     [Authorize(Policy = CateringAuthConstants.KitchenPolicy)]
     [HttpGet("stations")]
     public async Task<IActionResult> ListStations([FromQuery] Guid locationId, CancellationToken ct) =>

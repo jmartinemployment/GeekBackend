@@ -246,7 +246,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                     x.GuestCount,
                     x.Venue,
                     x.DeliverByAt,
-                    x.Version);
+                    x.Version,
+                    booking.LocationId);
             })
             .ToList();
         return Result<IReadOnlyList<CateringQuoteSummary>>.Success(items);

@@ -73,7 +73,8 @@ public sealed record CateringQuoteSummary(
     int GuestCount,
     string Venue,
     DateTime DeliverByAt,
-    uint Version);
+    uint Version,
+    Guid LocationId = default);
 
 public sealed record CateringQuote(
     Guid Id,

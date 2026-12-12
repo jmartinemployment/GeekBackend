@@ -20,6 +20,8 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
             return Result<ProvisionedCateringBusiness>.Failure("A business name of 1 to 120 characters is required.", CateringFailureCodes.InvalidRequest);
         if (locationName.Length is 0 or > 120)
             return Result<ProvisionedCateringBusiness>.Failure("A location name of 1 to 120 characters is required.", CateringFailureCodes.InvalidRequest);
+        if (!CateringTime.IsValidZone(command.TimeZone))
+            return Result<ProvisionedCateringBusiness>.Failure("Choose the location's time zone, such as America/New_York.", CateringFailureCodes.InvalidRequest);
         if (!CateringBusinessRules.IsValidSlug(slug))
             return Result<ProvisionedCateringBusiness>.Failure("The address must be 2 to 42 lowercase letters, digits, or hyphens, and not start or end with a hyphen.", CateringFailureCodes.InvalidRequest);
         if (CateringBusinessRules.ReservedSlugs.Contains(slug) || await db.Businesses.AnyAsync(x => x.Slug == slug, ct))
@@ -33,7 +35,7 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
             Brand = System.Text.Json.JsonSerializer.Serialize(new { displayName = name }),
             CreatedAt = DateTime.UtcNow,
         };
-        var location = new CateringLocationRow { Id = Guid.NewGuid(), Name = locationName, CreatedAt = DateTime.UtcNow };
+        var location = new CateringLocationRow { Id = Guid.NewGuid(), Name = locationName, TimeZone = command.TimeZone, CreatedAt = DateTime.UtcNow };
 
         // The location row is tenant-scoped, so the new business becomes the active one inside this request's transaction.
         // The business row goes in first (no policy on it), then the role and app.business_id switch to it for the location.
@@ -57,7 +59,7 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
         {
             return Result<ProvisionedCateringBusiness>.Failure("That address is taken.", CateringFailureCodes.Conflict);
         }
-        return Result<ProvisionedCateringBusiness>.Success(new(ToModel(business), new(location.Id, location.Name, location.TaxRatePpm, location.DailyGuestCap, 0)));
+        return Result<ProvisionedCateringBusiness>.Success(new(ToModel(business), new(location.Id, location.Name, location.TaxRatePpm, location.DailyGuestCap, 0, location.TimeZone)));
     }
 
     public async Task<Result<CateringBusiness>> GetAsync(Guid id, CancellationToken ct = default)

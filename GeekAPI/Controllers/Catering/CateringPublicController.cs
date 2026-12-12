@@ -125,7 +125,7 @@ public sealed class CateringPublicController(
         active.BusinessId = found.Value!.Id;
         var locations = await menu.ListLocationsAsync(ct);
         if (!locations.IsSuccess) return (null, ToAction(locations));
-        return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name)).ToList()), null);
+        return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name, l.TimeZone)).ToList()), null);
     }
 
     /// <summary>The business's only location, or the one the guest chose. With several and no choice, the guest is asked.</summary>

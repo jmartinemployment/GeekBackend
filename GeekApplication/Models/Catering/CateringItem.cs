@@ -19,9 +19,11 @@ public sealed record CateringItem(
 /// <see cref="TaxRatePpm"/> is parts per million of the subtotal. Null means no rate is set.
 /// <see cref="DailyGuestCap"/> null means the today view does not warn. <see cref="Version"/> is Postgres xmin.
 /// </summary>
-public sealed record CateringLocation(Guid Id, string Name, int? TaxRatePpm, int? DailyGuestCap, uint Version);
+/// <summary>TimeZone is the location's IANA zone (1.1); null until someone sets it.</summary>
+public sealed record CateringLocation(Guid Id, string Name, int? TaxRatePpm, int? DailyGuestCap, uint Version, string? TimeZone = null);
 
-public sealed record UpdateCateringLocationCommand(int? TaxRatePpm, int? DailyGuestCap);
+/// <summary>A null TimeZone leaves the stored zone as it is; once set, a zone is changed, never cleared.</summary>
+public sealed record UpdateCateringLocationCommand(int? TaxRatePpm, int? DailyGuestCap, string? TimeZone = null);
 
 public sealed record CateringLocationWrite(CateringLocation? Location, string? Error, string? ErrorCode)
 {

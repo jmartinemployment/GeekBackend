@@ -9,8 +9,8 @@ public sealed record CateringFileRetention(int? Days);
 /// <summary>Records a file GeekAPI has signed an upload for, under the active business.</summary>
 public sealed record RecordCateringFileCommand(string Key, string Purpose);
 
-/// <summary>Creates a business and its first location. The caller becomes its catering.admin.</summary>
-public sealed record ProvisionCateringBusinessCommand(string Name, string Slug, string LocationName);
+/// <summary>Creates a business and its first location, in its IANA time zone (required). The caller becomes its catering.admin.</summary>
+public sealed record ProvisionCateringBusinessCommand(string Name, string Slug, string LocationName, string? TimeZone = null);
 
 public sealed record ProvisionedCateringBusiness(CateringBusiness Business, CateringLocation Location);
 
@@ -23,7 +23,7 @@ public sealed record TenantBrand(string DisplayName, string? LogoUrl, string? Ac
 /// <summary>The business a guest host names, its brand, and its locations, for the guest to pick one when there are several.</summary>
 public sealed record CateringGuestBusiness(Guid BusinessId, TenantBrand Brand, IReadOnlyList<CateringGuestLocation> Locations);
 
-public sealed record CateringGuestLocation(Guid Id, string Name);
+public sealed record CateringGuestLocation(Guid Id, string Name, string? TimeZone = null);
 
 public static class CateringBusinessRules
 {

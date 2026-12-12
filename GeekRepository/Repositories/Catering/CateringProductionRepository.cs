@@ -149,12 +149,15 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
     {
         if (day == default)
             return Result<IReadOnlyList<CateringKitchenStop>>.Failure("A day is required.", CateringFailureCodes.InvalidRequest);
-        var (start, end) = Day(day);
-        var jobs = await db.Fulfillments.AsNoTracking()
-            .Where(x => x.KitchenReadyAt >= start && x.KitchenReadyAt < end && CateringJobStatuses.Operations.Contains(x.Status))
-            .OrderBy(x => x.KitchenReadyAt)
-            .ThenBy(x => x.Venue)
-            .ToListAsync(ct);
+        var jobs = new List<CateringFulfillmentRow>();
+        foreach (var (locationId, start, end) in await LocalDaysAsync(day, ct))
+        {
+            jobs.AddRange(await db.Fulfillments.AsNoTracking()
+                .Where(x => x.LocationId == locationId && x.KitchenReadyAt >= start && x.KitchenReadyAt < end
+                    && CateringJobStatuses.Operations.Contains(x.Status))
+                .ToListAsync(ct));
+        }
+        jobs = jobs.OrderBy(x => x.KitchenReadyAt).ThenBy(x => x.Venue).ToList();
         if (jobs.Count == 0)
             return Result<IReadOnlyList<CateringKitchenStop>>.Success([]);
         var lines = await LinesAsync(jobs.Select(x => x.Id).ToList(), ct);
@@ -177,7 +180,8 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
                 job.KitchenReadyAt,
                 job.DeliverByAt,
                 job.DietaryNotes,
-                CateringProduction.Expand(jobLines, here));
+                CateringProduction.Expand(jobLines, here),
+                job.LocationId);
         }).ToList();
         return Result<IReadOnlyList<CateringKitchenStop>>.Success(stops);
     }
@@ -186,10 +190,14 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
     {
         if (day == default)
             return Result<IReadOnlyList<CateringDriverStop>>.Failure("A day is required.", CateringFailureCodes.InvalidRequest);
-        var (start, end) = Day(day);
-        var jobs = await db.Fulfillments.AsNoTracking()
-            .Where(x => x.DeliverByAt >= start && x.DeliverByAt < end && CateringJobStatuses.Operations.Contains(x.Status))
-            .ToListAsync(ct);
+        var jobs = new List<CateringFulfillmentRow>();
+        foreach (var (locationId, start, end) in await LocalDaysAsync(day, ct))
+        {
+            jobs.AddRange(await db.Fulfillments.AsNoTracking()
+                .Where(x => x.LocationId == locationId && x.DeliverByAt >= start && x.DeliverByAt < end
+                    && CateringJobStatuses.Operations.Contains(x.Status))
+                .ToListAsync(ct));
+        }
         jobs = jobs.Where(x => CateringProduction.OnDriverRoute(x.ServiceStyle))
             .OrderBy(x => x.DriverPickupAt)
             .ThenBy(x => x.DeliverByAt)
@@ -214,7 +222,8 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
             job.DeliverByAt,
             job.DietaryNotes,
             lines.Where(x => x.FulfillmentId == job.Id).OrderBy(x => x.SortOrder).Select(MapLine).ToList(),
-            proofs.Where(x => x.FulfillmentId == job.Id).Select(MapProof).FirstOrDefault())).ToList();
+            proofs.Where(x => x.FulfillmentId == job.Id).Select(MapProof).FirstOrDefault(),
+            job.LocationId)).ToList();
         return Result<IReadOnlyList<CateringDriverStop>>.Success(stops);
     }
 
@@ -296,10 +305,21 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
     private async Task<List<CateringFulfillmentLineRow>> LinesAsync(List<Guid> fulfillmentIds, CancellationToken ct) =>
         await db.FulfillmentLines.AsNoTracking().Where(x => fulfillmentIds.Contains(x.FulfillmentId)).ToListAsync(ct);
 
-    private static (DateTime Start, DateTime End) Day(DateOnly date)
+    /// <summary>
+    /// The local day <paramref name="day"/> at each location, in its own time zone (1.1). A location with no zone set has no local
+    /// day and contributes nothing; its boards ask for the zone instead.
+    /// </summary>
+    private async Task<List<(Guid LocationId, DateTime Start, DateTime End)>> LocalDaysAsync(DateOnly day, CancellationToken ct)
     {
-        var start = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
-        return (start, start.AddDays(1));
+        var zoned = await db.Locations.AsNoTracking().Where(x => x.TimeZone != null).Select(x => new { x.Id, x.TimeZone }).ToListAsync(ct);
+        return zoned
+            .Where(x => CateringTime.IsValidZone(x.TimeZone))
+            .Select(x =>
+            {
+                var (start, end) = CateringTime.LocalDay(day, CateringTime.Zone(x.TimeZone!));
+                return (x.Id, start, end);
+            })
+            .ToList();
     }
 
     private static CateringLine MapLine(CateringFulfillmentLineRow row) => new(
