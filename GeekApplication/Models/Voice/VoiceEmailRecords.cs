@@ -7,4 +7,12 @@ namespace GeekApplication.Models.Voice;
 /// <see cref="Subject"/>, <see cref="TextBody"/> and <see cref="HtmlBody"/> are never logged, because a summary or a taken
 /// message is call content and this platform retains none of it.
 /// </summary>
-public sealed record EmailMessage(string To, string Subject, string TextBody, string? HtmlBody, string Purpose);
+public sealed record EmailMessage(string To, string Subject, string TextBody, string? HtmlBody, string Purpose)
+{
+    /// <summary>Geek-Cater (Track P4): "{Business} &lt;noreply@{platform domain}&gt;"; null uses the sender's own From.</summary>
+    public string? From { get; init; }
+    /// <summary>Where a reply goes: the business's own address.</summary>
+    public string? ReplyTo { get; init; }
+    /// <summary>Provider tags (name, value), returned with bounces and complaints.</summary>
+    public IReadOnlyList<KeyValuePair<string, string>>? Tags { get; init; }
+}

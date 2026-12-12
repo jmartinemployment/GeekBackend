@@ -50,6 +50,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringBookingInvoiceRow> BookingInvoices => Set<CateringBookingInvoiceRow>();
     public DbSet<CateringPosEventReceiptRow> PosEventReceipts => Set<CateringPosEventReceiptRow>();
     public DbSet<CateringPosDisputeRow> PosDisputes => Set<CateringPosDisputeRow>();
+    public DbSet<CateringEmailMessageRow> EmailMessages => Set<CateringEmailMessageRow>();
 
     /// <summary>The business this request acts for (Sprint 4.2: its default tax and tax mapping).</summary>
     public Guid? ActiveBusinessId => tenant.BusinessId;
@@ -186,6 +187,12 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.ToTable("booking_invoices", "geek_catering");
             e.HasKey(x => new { x.BusinessId, x.Id });
             e.Property(x => x.Groups).HasColumnType("jsonb");
+        });
+        // Transactional email (0182, Track P4).
+        modelBuilder.Entity<CateringEmailMessageRow>(e =>
+        {
+            e.ToTable("email_messages", "geek_catering");
+            e.HasKey(x => new { x.BusinessId, x.Id });
         });
         // Geek-POS (0180, Track P3).
         modelBuilder.Entity<CateringPosEventReceiptRow>(e =>

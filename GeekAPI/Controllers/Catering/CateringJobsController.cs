@@ -13,7 +13,8 @@ namespace GeekAPI.Controllers.Catering;
 [ApiController]
 [Route("api/catering")]
 [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
-public sealed class CateringJobsController(ICateringJobStore store, CateringDocumentIssuer documents, CateringCustomers customers) : ControllerBase
+public sealed class CateringJobsController(ICateringJobStore store, CateringDocumentIssuer documents, CateringCustomers customers,
+    CateringMailer? mailer = null, CateringBusinessContext? active = null) : ControllerBase
 {
     [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
     [HttpGet("jobs")]
@@ -133,6 +134,7 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
             return BadRequest("Say why the job is cancelled.");
         if (!TryIfMatch(out var version))
             return BadRequest("If-Match is required and must be the job version.");
+        var before = await store.GetJobAsync(id, ct);
         var write = await store.CancelJobAsync(id, version, command.Reason, ct);
         if (write.ErrorCode == CateringFailureCodes.Conflict && write.Job is not null)
         {
@@ -142,6 +144,9 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         if (!write.IsSuccess)
             return ToAction(Result<CateringJob>.Failure(write.Error ?? "The job was not cancelled.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
         SetEtag(write.Job!.Version);
+        // Track P4: an order cancelled before it was confirmed is one the business could not take; the guest is told why.
+        if (mailer is not null && active?.BusinessId is Guid business && before.Value?.Status == CateringJobStatuses.Draft)
+            await mailer.OrderDeclinedAsync(business, write.Job, command.Reason, ct);
         return Ok(write.Job);
     }
 
@@ -163,6 +168,9 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         if (!write.IsSuccess)
             return ToAction(Result<CateringJob>.Failure(write.Error ?? "The job was not moved.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
         SetEtag(write.Job!.Version);
+        // Track P4: confirmed is when the guest hears the order is on (once per job).
+        if (mailer is not null && active?.BusinessId is Guid business && write.Job.Status == CateringJobStatuses.Confirmed)
+            await mailer.OrderConfirmedAsync(business, write.Job, ct);
         return Ok(write.Job);
     }
 
@@ -253,6 +261,9 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         var result = await store.SendProposalLinkAsync(id, ct);
         if (!result.IsSuccess) return ToAction(result);
         var missing = await IssueProposal(id, "The link was created.", ct);
+        // Track P4: the client gets the proposal link from the business, by email.
+        if (mailer is not null && active?.BusinessId is Guid business)
+            await mailer.ProposalSentAsync(business, id, result.Value!.Token, ct);
         return missing ?? Ok(result.Value);
     }
 

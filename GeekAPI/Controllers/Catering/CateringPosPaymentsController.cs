@@ -25,7 +25,8 @@ public sealed class CateringPosPaymentsController(
     ICateringBooksEventStore books,
     IGeekPos pos,
     CateringBusinessContext active,
-    CateringLiveEvents live) : ControllerBase
+    CateringLiveEvents live,
+    CateringMailer? mailer = null) : ControllerBase
 {
     public sealed record CheckoutBody(int AmountCents, string? Note);
     public sealed record RefundBody(int? AmountCents, string? Reason);
@@ -61,8 +62,10 @@ public sealed class CateringPosPaymentsController(
         if (refusal is not null) return refusal;
         var captured = await pos.CaptureAsync(merchant!.MerchantId, sessionId, $"capture-{sessionId:N}", ct);
         if (!captured.IsSuccess) return Refused(captured.Error, captured.ErrorCode);
-        if (captured.Value!.Status != "pending")
-            await ApplyAsync(CateringPosEventTypes.PaymentCaptured, captured.Value, ct);
+        if (captured.Value!.Status != "pending"
+            && await ApplyAsync(CateringPosEventTypes.PaymentCaptured, captured.Value, ct) is { IsSuccess: true } applied && applied.Value!.JobIds.Count > 0
+            && mailer is not null)
+            await mailer.ReceiptAsync(active.BusinessId!.Value, id, (int)captured.Value.AmountMinor, captured.Value.MethodSummary, ct);
         await live.PublishAsync(active.BusinessId!.Value, "PosChanged", id, CateringLiveEvents.Today);
         return Ok(captured.Value);
     }

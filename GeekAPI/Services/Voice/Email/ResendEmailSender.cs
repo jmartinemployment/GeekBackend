@@ -39,7 +39,8 @@ public sealed class ResendEmailSender : IEmailSender
 
     public async Task<Result<string>> SendAsync(EmailMessage message, CancellationToken ct = default)
     {
-        var missing = _options.Missing();
+        // A message that names its own From (Geek-Cater, Track P4) needs only the API key.
+        var missing = message.From is null ? _options.Missing() : _options.Missing().Where(m => m == "RESEND_API_KEY").ToList();
         if (missing.Count > 0)
         {
             _logger.LogError("Email ({Purpose}) was not sent: {Variables} not set.", message.Purpose, string.Join(", ", missing));
@@ -48,11 +49,15 @@ public sealed class ResendEmailSender : IEmailSender
 
         var payload = new Dictionary<string, object>
         {
-            ["from"] = _options.FromHeader(),
+            ["from"] = message.From ?? _options.FromHeader(),
             ["to"] = new[] { message.To },
             ["subject"] = message.Subject,
             ["text"] = message.TextBody,
         };
+        if (!string.IsNullOrWhiteSpace(message.ReplyTo))
+            payload["reply_to"] = new[] { message.ReplyTo };
+        if (message.Tags is { Count: > 0 } tags)
+            payload["tags"] = tags.Select(t => new Dictionary<string, string> { ["name"] = t.Key, ["value"] = t.Value }).ToArray();
         if (!string.IsNullOrWhiteSpace(message.HtmlBody))
             payload["html"] = message.HtmlBody;
 

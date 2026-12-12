@@ -271,6 +271,10 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringBooksEve
     new GeekAPI.HttpClients.HttpCateringBooksEventStore(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringBooksEventStore>>()));
+builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringEmailStore>(sp =>
+    new GeekAPI.HttpClients.HttpCateringEmailStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringEmailStore>>()));
 builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringFrameStore>(sp =>
     new GeekAPI.HttpClients.HttpCateringFrameStore(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
@@ -301,6 +305,9 @@ builder.Services.AddHttpClient<GeekAPI.HttpClients.HttpAccountGoConnections>(cli
 // Track P3: Geek-POS, the payments service, reached as the geek-cater machine client with pos.charge. Unset GEEK_POS_URL leaves payments
 // "not set up" rather than stopping GeekAPI; GEEK_POS_WEBHOOK_SECRET verifies the events Geek-POS sends.
 builder.Services.AddSingleton(GeekAPI.HttpClients.GeekPosSettings.FromEnvironment());
+// Track P4: catering mail through the Resend sender, from CATERING_EMAIL_DOMAIN under each business's name.
+builder.Services.AddSingleton(GeekAPI.Services.Catering.CateringEmailSettings.FromEnvironment());
+builder.Services.AddScoped<GeekAPI.Services.Catering.CateringMailer>();
 builder.Services.AddHttpClient(nameof(GeekAPI.HttpClients.GeekPosMachineToken), client => client.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddSingleton<GeekAPI.HttpClients.GeekPosMachineToken>();
 builder.Services.AddHttpClient<GeekAPI.HttpClients.IGeekPos, GeekAPI.HttpClients.HttpGeekPos>(client => client.Timeout = TimeSpan.FromSeconds(30));

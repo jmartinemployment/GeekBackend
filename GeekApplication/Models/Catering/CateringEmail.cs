@@ -1,0 +1,137 @@
+using System.Globalization;
+using System.Net;
+using System.Text;
+
+namespace GeekApplication.Models.Catering;
+
+/// <summary>What a catering email is for (Track P4).</summary>
+public static class CateringEmailPurposes
+{
+    public const string OrderConfirmation = "order_confirmation";
+    public const string OrderDeclined = "order_declined";
+    public const string ProposalSent = "proposal_sent";
+    public const string Receipt = "receipt";
+    public const string SignInCode = "sign_in_code";
+}
+
+public static class CateringEmailStatuses
+{
+    public const string Sent = "sent";
+    public const string Delivered = "delivered";
+    public const string Bounced = "bounced";
+    public const string Complained = "complained";
+    public const string Failed = "failed";
+    public const string Suppressed = "suppressed";
+}
+
+/// <summary>A message as the business sent it: to whom, why, about which job, and what became of it.</summary>
+public sealed record CateringEmailRecord(
+    Guid Id, string? ProviderId, string Recipient, string Purpose, string Subject, Guid? FulfillmentId, string Status, string? Detail, DateTime CreatedAt);
+
+/// <summary>A rendered email: subject, HTML and its plain-text twin.</summary>
+public sealed record CateringEmailContent(string Subject, string Html, string Text);
+
+/// <summary>The order an email is about, in the guest's own words: when, how many, where, what it comes to.</summary>
+public sealed record CateringEmailOrder(string ClientName, DateTime DeliverBy, string TimeZone, int GuestCount, string ServiceStyle, string? Venue, int TotalCents);
+
+/// <summary>
+/// The catering emails (Track P4). Every one reads the business's TenantBrand (name, logo, accent, footer, reply-to) and never names
+/// the platform: a guest sees only the business. Each is HTML with a plain-text twin. The platform palette is used only where the
+/// business set no accent of its own.
+/// </summary>
+public static class CateringEmailTemplates
+{
+    /// <summary>The platform palette's accent, used when a business has none (White label replaces it per business).</summary>
+    public const string DefaultAccent = "#0B162A";
+
+    public static CateringEmailContent OrderConfirmation(TenantBrand brand, CateringEmailOrder order) =>
+        Render(brand, $"Your order with {brand.DisplayName} is confirmed",
+            $"{order.ClientName}, your order is confirmed.",
+            [
+                $"{brand.DisplayName} confirmed your order for {When(order)}.",
+                $"{order.GuestCount} guests · {Words(order.ServiceStyle)}{(string.IsNullOrWhiteSpace(order.Venue) ? "" : $" · {order.Venue}")}",
+                $"Total {Money(order.TotalCents)}.",
+            ],
+            null, null);
+
+    public static CateringEmailContent OrderDeclined(TenantBrand brand, CateringEmailOrder order, string? reason) =>
+        Render(brand, $"{brand.DisplayName} can't take your order",
+            $"{order.ClientName}, we're sorry.",
+            [
+                $"{brand.DisplayName} can't take your order for {When(order)}.",
+                string.IsNullOrWhiteSpace(reason) ? "Reply to this email and we'll help you find another date." : $"{reason.Trim()} Reply to this email and we'll help.",
+            ],
+            null, null);
+
+    public static CateringEmailContent ProposalSent(TenantBrand brand, string clientName, string proposalUrl, DateTime? eventAt, string? timeZone) =>
+        Render(brand, $"Your proposal from {brand.DisplayName}",
+            $"{clientName}, your proposal is ready.",
+            [
+                eventAt is { } at && timeZone is not null
+                    ? $"{brand.DisplayName} prepared a proposal for {Local(at, timeZone)}. Review it, ask for changes, or accept it online."
+                    : $"{brand.DisplayName} prepared a proposal for you. Review it, ask for changes, or accept it online.",
+            ],
+            "Review the proposal", proposalUrl);
+
+    public static CateringEmailContent Receipt(TenantBrand brand, string clientName, int amountCents, string? method, int balanceCents, DateTime paidAt, string timeZone) =>
+        Render(brand, $"Payment received by {brand.DisplayName}",
+            $"Thank you, {clientName}.",
+            [
+                $"{brand.DisplayName} received {Money(amountCents)}{(string.IsNullOrWhiteSpace(method) ? "" : $" by {method}")} on {Local(paidAt, timeZone)}.",
+                balanceCents > 0 ? $"Balance still due: {Money(balanceCents)}." : "Your order is paid in full.",
+            ],
+            null, null);
+
+    public static CateringEmailContent SignInCode(TenantBrand brand, string code, int minutes) =>
+        Render(brand, $"Your {brand.DisplayName} sign-in code: {code}",
+            "Your sign-in code",
+            [$"Enter {code} to sign in. It works once, for {minutes} minutes. If you didn't ask for it, ignore this email."],
+            null, null);
+
+    private static CateringEmailContent Render(TenantBrand brand, string subject, string heading, IReadOnlyList<string> paragraphs, string? buttonText, string? buttonUrl)
+    {
+        var accent = IsColor(brand.Accent) ? brand.Accent! : DefaultAccent;
+        Func<string?, string> e = s => WebUtility.HtmlEncode(s ?? "");
+        var html = new StringBuilder();
+        html.Append("<!doctype html><html><body style=\"margin:0;padding:24px;background:#f6f6f6;font-family:Arial,Helvetica,sans-serif;color:#1a1a1a\">");
+        html.Append("<table role=\"presentation\" width=\"100%\" style=\"max-width:560px;margin:0 auto;background:#ffffff;border-radius:8px\"><tr><td style=\"padding:28px\">");
+        if (brand.LogoUrl is { } logo && Uri.TryCreate(logo, UriKind.Absolute, out var logoUri) && logoUri.Scheme == Uri.UriSchemeHttps)
+            html.Append($"<img src=\"{e(logo)}\" alt=\"{e(brand.DisplayName)}\" style=\"max-height:56px;max-width:220px;margin-bottom:16px\">");
+        else
+            html.Append($"<p style=\"margin:0 0 16px;font-size:20px;font-weight:bold;color:{accent}\">{e(brand.DisplayName)}</p>");
+        html.Append($"<h1 style=\"margin:0 0 12px;font-size:20px;color:{accent}\">{e(heading)}</h1>");
+        foreach (var p in paragraphs) html.Append($"<p style=\"margin:0 0 12px;font-size:15px;line-height:1.5\">{e(p)}</p>");
+        if (buttonText is not null && buttonUrl is not null)
+            html.Append($"<p style=\"margin:20px 0\"><a href=\"{e(buttonUrl)}\" style=\"background:{accent};color:#ffffff;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:bold\">{e(buttonText)}</a></p>");
+        html.Append($"<p style=\"margin:24px 0 0;font-size:12px;color:#666666\">{e(Footer(brand))}</p>");
+        html.Append("</td></tr></table></body></html>");
+
+        var text = new StringBuilder();
+        text.AppendLine(brand.DisplayName).AppendLine().AppendLine(heading).AppendLine();
+        foreach (var p in paragraphs) text.AppendLine(p).AppendLine();
+        if (buttonText is not null && buttonUrl is not null) text.AppendLine($"{buttonText}: {buttonUrl}").AppendLine();
+        text.AppendLine(Footer(brand));
+        return new CateringEmailContent(subject, html.ToString(), text.ToString());
+    }
+
+    private static string Footer(TenantBrand brand) =>
+        brand.FooterText is { Length: > 0 } footer ? footer
+            : brand.ReplyToEmail is { Length: > 0 } reply ? $"{brand.DisplayName} · Reply to this email or write to {reply}." : brand.DisplayName;
+
+    private static bool IsColor(string? value) =>
+        value is { Length: 7 } v && v[0] == '#' && v[1..].All(Uri.IsHexDigit);
+
+    private static string When(CateringEmailOrder order) => Local(order.DeliverBy, order.TimeZone);
+
+    private static string Local(DateTime utc, string timeZone)
+    {
+        TimeZoneInfo zone;
+        try { zone = TimeZoneInfo.FindSystemTimeZoneById(timeZone); } catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException) { zone = TimeZoneInfo.Utc; }
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), zone);
+        return local.ToString("dddd, MMMM d 'at' h:mm tt", CultureInfo.GetCultureInfo("en-US"));
+    }
+
+    private static string Money(int cents) => (cents / 100m).ToString("C", CultureInfo.GetCultureInfo("en-US"));
+
+    private static string Words(string value) => value.Replace('_', ' ');
+}

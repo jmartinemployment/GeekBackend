@@ -465,3 +465,19 @@ public sealed class CateringPosDisputeRow : ICateringTenantRow
     public DateTime OpenedAt { get; set; }
     public DateTime? ClosedAt { get; set; }
 }
+
+/// <summary>A message a business sent (0182, Track P4).</summary>
+public sealed class CateringEmailMessageRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public string? ProviderId { get; set; }
+    public string Recipient { get; set; } = "";
+    public string Purpose { get; set; } = "";
+    public string Subject { get; set; } = "";
+    public Guid? FulfillmentId { get; set; }
+    public string Status { get; set; } = "sent";
+    public string? Detail { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
