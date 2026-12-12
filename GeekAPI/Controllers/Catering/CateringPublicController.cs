@@ -1,3 +1,5 @@
+using System.Text.Json;
+using GeekAPI.Auth;
 using GeekAPI.Services.Catering;
 using GeekApplication.Interfaces.Catering;
 using GeekApplication.Models.Catering;
@@ -8,35 +10,51 @@ using Microsoft.AspNetCore.Mvc;
 namespace GeekAPI.Controllers.Catering;
 
 /// <summary>
-/// Guest order, guest quote, and the proposal link. No catering.manage session.
-/// The store is still GeekRepository. Staff routes stay on the authorized controllers.
+/// Guest order, guest quote, and the proposal link (P1.3). No staff session. The business comes strictly from the guest host
+/// (X-Catering-Host, set by the web proxy from the verified request Host) through the host table; an unknown host is 404 and nothing
+/// is guessed. A business with several locations lets the guest choose. A proposal token opened on another business's host is not found,
+/// because every store call is scoped to the host's business.
 /// </summary>
 [ApiController]
 [Route("api/catering/public")]
 [AllowAnonymous]
-public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJobStore jobs, CateringDocumentIssuer documents) : ControllerBase
+public sealed class CateringPublicController(
+    ICateringBusinessStore businesses,
+    ICateringMenuStore menu,
+    ICateringJobStore jobs,
+    CateringDocumentIssuer documents,
+    CateringBusinessContext active) : ControllerBase
 {
-    [HttpGet("zones")]
-    public async Task<IActionResult> Zones(CancellationToken ct)
+    public const string HostHeader = "X-Catering-Host";
+
+    /// <summary>The business at this host: its TenantBrand and its locations.</summary>
+    [HttpGet("business")]
+    public async Task<IActionResult> Business(CancellationToken ct)
     {
-        var location = await OnlyLocationAsync(ct);
-        if (location.Error is not null) return location.Error;
-        return ToAction(await menu.ListZonesAsync(location.Id, ct));
+        var guest = await GuestAsync(ct);
+        return guest.Error ?? Ok(guest.Business);
+    }
+
+    [HttpGet("zones")]
+    public async Task<IActionResult> Zones([FromQuery] Guid? locationId, CancellationToken ct)
+    {
+        var location = await LocationAsync(locationId, ct);
+        return location.Error ?? ToAction(await menu.ListZonesAsync(location.Id, ct));
     }
 
     [HttpGet("menu")]
-    public async Task<IActionResult> Menu(CancellationToken ct)
+    public async Task<IActionResult> Menu([FromQuery] Guid? locationId, CancellationToken ct)
     {
-        var location = await OnlyLocationAsync(ct);
-        if (location.Error is not null) return location.Error;
-        return ToAction(await menu.ListItemsAsync(location.Id, ct));
+        var location = await LocationAsync(locationId, ct);
+        return location.Error ?? ToAction(await menu.ListItemsAsync(location.Id, ct));
     }
 
+    [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
     [HttpPost("orders")]
     public async Task<IActionResult> Order([FromBody] CateringEventCommand? command, CancellationToken ct)
     {
         if (command is null) return BadRequest("An order is required.");
-        var location = await OnlyLocationAsync(ct);
+        var location = await LocationAsync(command.LocationId == Guid.Empty ? null : command.LocationId, ct);
         if (location.Error is not null) return location.Error;
         var result = await jobs.CreateStorefrontJobAsync(command with { LocationId = location.Id }, ct);
         if (!result.IsSuccess) return ToAction(result);
@@ -46,11 +64,12 @@ public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJ
         return Created($"/api/catering/public/orders/{result.Value.Id}", result.Value);
     }
 
+    [PublishCateringChange("QuoteChanged", JobIdFrom.None, CateringLiveEvents.Today)]
     [HttpPost("quotes")]
     public async Task<IActionResult> Quote([FromBody] CateringEventCommand? command, CancellationToken ct)
     {
         if (command is null) return BadRequest("A quote is required.");
-        var location = await OnlyLocationAsync(ct);
+        var location = await LocationAsync(command.LocationId == Guid.Empty ? null : command.LocationId, ct);
         if (location.Error is not null) return location.Error;
         var result = await jobs.CreateQuoteAsync(command with { LocationId = location.Id }, ct);
         if (!result.IsSuccess) return ToAction(result);
@@ -63,16 +82,21 @@ public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJ
     [HttpGet("proposals/{token}")]
     public async Task<IActionResult> Open(string token, CancellationToken ct)
     {
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
         var result = await jobs.OpenProposalAsync(token, ct);
         if (result.IsSuccess) Response.Headers.ETag = $"\"{result.Value!.BookingVersion}\"";
         return ToAction(result);
     }
 
+    [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
     [HttpPost("proposals/{token}/accept")]
     public async Task<IActionResult> Accept(string token, CancellationToken ct)
     {
         if (!uint.TryParse(Request.Headers.IfMatch.ToString().Trim().Trim('"'), out var version))
             return BadRequest("If-Match is required and must be the booking version.");
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
         var write = await jobs.AcceptProposalAsync(token, version, ct);
         if (write.ErrorCode == CateringFailureCodes.Conflict && write.Current is not null)
         {
@@ -87,14 +111,51 @@ public sealed class CateringPublicController(ICateringMenuStore menu, ICateringJ
         return Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
     }
 
-    private async Task<(Guid Id, IActionResult? Error)> OnlyLocationAsync(CancellationToken ct)
+    /// <summary>The host's business, made the active one so every store call below is scoped to it.</summary>
+    private async Task<(CateringGuestBusiness? Business, IActionResult? Error)> GuestAsync(CancellationToken ct)
     {
+        var host = CateringBusinessRules.CanonicalHost(Request.Headers[HostHeader].ToString());
+        if (host is null) return (null, NotFound("No business is served here."));
+        var found = await businesses.FindByHostAsync(host, ct);
+        if (!found.IsSuccess)
+            return (null, found.ErrorCode is CateringFailureCodes.NotFound or CateringFailureCodes.InvalidRequest
+                ? NotFound("No business is served here.")
+                : ToAction(found));
+
+        active.BusinessId = found.Value!.Id;
         var locations = await menu.ListLocationsAsync(ct);
-        if (!locations.IsSuccess)
-            return (Guid.Empty, ToAction(locations));
-        if (locations.Value is not { Count: 1 })
-            return (Guid.Empty, StatusCode(StatusCodes.Status503ServiceUnavailable, "Catering does not have exactly one location."));
-        return (locations.Value[0].Id, null);
+        if (!locations.IsSuccess) return (null, ToAction(locations));
+        return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name)).ToList()), null);
+    }
+
+    /// <summary>The business's only location, or the one the guest chose. With several and no choice, the guest is asked.</summary>
+    private async Task<(Guid Id, IActionResult? Error)> LocationAsync(Guid? chosen, CancellationToken ct)
+    {
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return (Guid.Empty, guest.Error);
+        var locations = guest.Business!.Locations;
+        if (locations.Count == 0) return (Guid.Empty, StatusCode(StatusCodes.Status503ServiceUnavailable, "This business has no location yet."));
+        if (locations.Count == 1) return (locations[0].Id, null);
+        return chosen is { } id && locations.Any(l => l.Id == id)
+            ? (id, null)
+            : (Guid.Empty, BadRequest("Choose a location."));
+    }
+
+    /// <summary>TenantBrand from the business row: its stored brand JSON where set, its name otherwise. Logos arrive with file storage (P1.5).</summary>
+    public static TenantBrand BrandOf(CateringBusiness business)
+    {
+        static string? Read(JsonElement root, string name) =>
+            root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s ? s : null;
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(business.Brand) ? "{}" : business.Brand);
+            var root = doc.RootElement;
+            return new TenantBrand(Read(root, "displayName") ?? business.Name, null, Read(root, "accent"), business.ReplyToEmail, Read(root, "footerText"));
+        }
+        catch (JsonException)
+        {
+            return new TenantBrand(business.Name, null, null, business.ReplyToEmail, null);
+        }
     }
 
     private IActionResult ToAction<T>(Result<T> result)

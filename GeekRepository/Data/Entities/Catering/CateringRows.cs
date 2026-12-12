@@ -1,7 +1,12 @@
+using GeekRepository.Infrastructure.Catering;
+
 namespace GeekRepository.Data.Entities.Catering;
 
-public sealed class CateringLocationRow
+public sealed class CateringLocationRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public string Name { get; set; } = "";
     public DateTime CreatedAt { get; set; }
@@ -12,8 +17,11 @@ public sealed class CateringLocationRow
     public uint Version { get; set; }
 }
 
-public sealed class CateringDeliveryZoneRow
+public sealed class CateringDeliveryZoneRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid LocationId { get; set; }
     public string Name { get; set; } = "";
@@ -22,8 +30,11 @@ public sealed class CateringDeliveryZoneRow
     public DateTime CreatedAt { get; set; }
 }
 
-public sealed class CateringItemRow
+public sealed class CateringItemRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid LocationId { get; set; }
     public string Name { get; set; } = "";
@@ -37,4 +48,42 @@ public sealed class CateringItemRow
 
     /// <summary>Postgres xmin. Not a column in 0103. Every update's WHERE names the xmin the caller read.</summary>
     public uint Version { get; set; }
+}
+
+/// <summary>A tenant: one catering business. Not itself tenant-scoped, because it is read to find the tenant.</summary>
+public sealed class CateringBusinessRow
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Slug { get; set; } = "";
+    public string? LogoKey { get; set; }
+    public string? ReplyToEmail { get; set; }
+
+    /// <summary>jsonb: default TenantBrand metadata (display name, accent, footer). Free-form until white label.</summary>
+    public string Brand { get; set; } = "{}";
+
+    /// <summary>Days a delivery proof photo or signature is kept (0151). Null keeps every file forever.</summary>
+    public int? FileRetentionDays { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>One file GeekAPI signed an upload for (0151_geek_catering_files.sql), so the business's retention can reach it.</summary>
+public sealed class CateringFileRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public string Key { get; set; } = "";
+    public string Purpose { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? DeletedAt { get; set; }
+}
+
+/// <summary>A guest host and the business it names (0149_geek_catering_hosts.sql). Not tenant-scoped: it is how the tenant is found.</summary>
+public sealed class CateringBusinessHostRow
+{
+    public string Host { get; set; } = "";
+    public Guid BusinessId { get; set; }
+    public string Kind { get; set; } = "platform";
+    public DateTime CreatedAt { get; set; }
 }

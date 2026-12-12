@@ -8,10 +8,10 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace GeekAPI.Controllers.Catering;
 
-/// <summary>OrderStack Catering's menu. Every route needs catering.manage. The store is GeekRepository, reached over HTTP.</summary>
+/// <summary>Geek-Cater's menu. Every route needs a catering.* scope in the active business. The store is GeekRepository, reached over HTTP.</summary>
 [ApiController]
 [Route("api/catering")]
-[Authorize(Policy = CateringAuthConstants.ManagePolicy)]
+[Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
 public sealed class CateringItemsController(ICateringMenuStore store) : ControllerBase
 {
     [HttpGet("locations")]
@@ -30,6 +30,7 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
         return ToAction(result);
     }
 
+    [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
     [HttpPost("items")]
     public async Task<IActionResult> CreateItem([FromBody] CreateCateringItemCommand? command, CancellationToken ct)
     {
@@ -40,6 +41,7 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
         return Created($"/api/catering/items/{result.Value.Id}", result.Value);
     }
 
+    [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
     [HttpPut("items/{id:guid}")]
     public async Task<IActionResult> UpdateItem(Guid id, [FromBody] UpdateCateringItemCommand? command, CancellationToken ct)
     {
@@ -64,6 +66,7 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
         return Ok(write.Item);
     }
 
+    [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
     [HttpPut("locations/{id:guid}")]
     public async Task<IActionResult> UpdateLocation(Guid id, [FromBody] UpdateCateringLocationCommand? command, CancellationToken ct)
     {
@@ -88,6 +91,7 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
     public async Task<IActionResult> ListZones([FromQuery] Guid locationId, CancellationToken ct) =>
         ToAction(await store.ListZonesAsync(locationId, ct));
 
+    [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
     [HttpPost("zones")]
     public async Task<IActionResult> CreateZone([FromBody] CreateCateringDeliveryZoneCommand? command, CancellationToken ct)
     {
@@ -97,6 +101,7 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
         return Created($"/api/catering/zones/{result.Value!.Id}", result.Value);
     }
 
+    [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
     [HttpDelete("zones/{id:guid}")]
     public async Task<IActionResult> DeleteZone(Guid id, CancellationToken ct) =>
         ToAction(await store.DeleteZoneAsync(id, ct));

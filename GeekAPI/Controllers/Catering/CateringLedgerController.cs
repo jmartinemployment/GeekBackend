@@ -10,7 +10,7 @@ namespace GeekAPI.Controllers.Catering;
 
 [ApiController]
 [Route("api/catering")]
-[Authorize(Policy = CateringAuthConstants.ManagePolicy)]
+[Authorize(Policy = CateringAuthConstants.SalesPolicy)]
 public sealed class CateringLedgerController(ICateringLedgerStore store, CateringDocumentIssuer documents) : ControllerBase
 {
     [HttpGet("accounts")]

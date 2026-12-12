@@ -1,17 +1,25 @@
+using System.Linq.Expressions;
 using System.Text;
 using GeekRepository.Data.Entities.Catering;
+using GeekRepository.Infrastructure.Catering;
 using Microsoft.EntityFrameworkCore;
 
 namespace GeekRepository.Data;
 
 /// <summary>
 /// The geek_catering schema, served to GeekAPI through repo/catering/*.
-/// No EF migrations: Migrations/Sql/0103, 0104, 0106, 0107, 0108, 0111, 0112, and 0120 create it, like geek_crm.
+/// No EF migrations: Migrations/Sql/0103, 0104, 0106, 0107, 0108, 0111, 0112, 0120, 0148 (tenancy), and 0149 (hosts) create it, like geek_crm.
 /// </summary>
-public sealed class CateringDbContext(DbContextOptions<CateringDbContext> options) : DbContext(options)
+public sealed class CateringDbContext(DbContextOptions<CateringDbContext> options, ICateringTenant tenant) : DbContext(options)
 {
     public const string Schema = "geek_catering";
 
+    /// <summary>The active business. Guid.Empty when none, which matches no row. Read by the query filters on every query.</summary>
+    public Guid CurrentBusinessId => tenant.BusinessId ?? Guid.Empty;
+
+    public DbSet<CateringBusinessRow> Businesses => Set<CateringBusinessRow>();
+    public DbSet<CateringBusinessHostRow> BusinessHosts => Set<CateringBusinessHostRow>();
+    public DbSet<CateringFileRow> Files => Set<CateringFileRow>();
     public DbSet<CateringLocationRow> Locations => Set<CateringLocationRow>();
     public DbSet<CateringDeliveryZoneRow> DeliveryZones => Set<CateringDeliveryZoneRow>();
     public DbSet<CateringItemRow> Items => Set<CateringItemRow>();
@@ -36,6 +44,26 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<CateringBusinessRow>(e =>
+        {
+            e.ToTable("businesses", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Slug).IsUnique();
+            e.Property(x => x.Brand).HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<CateringBusinessHostRow>(e =>
+        {
+            e.ToTable("business_hosts", Schema);
+            e.HasKey(x => x.Host);
+            e.HasIndex(x => x.BusinessId);
+        });
+        modelBuilder.Entity<CateringFileRow>(e =>
+        {
+            e.ToTable("files", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Key).IsUnique();
+            e.HasIndex(x => x.BusinessId);
+        });
         modelBuilder.Entity<CateringLocationRow>(e =>
         {
             e.ToTable("locations", Schema);
@@ -167,12 +195,62 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
                 property.SetColumnName(ToSnakeCase(property.Name));
         }
 
+        // Every row that carries a business is invisible to any other business, whatever the query says.
+        foreach (var entity in modelBuilder.Model.GetEntityTypes().Where(t => typeof(ICateringTenantRow).IsAssignableFrom(t.ClrType)))
+        {
+            typeof(CateringDbContext)
+                .GetMethod(nameof(ApplyTenantFilter), System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .MakeGenericMethod(entity.ClrType)
+                .Invoke(this, [modelBuilder]);
+        }
+
         // After snake_case, so Version stays xmin and is not a column the scripts do not have.
         modelBuilder.Entity<CateringLocationRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         modelBuilder.Entity<CateringItemRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         modelBuilder.Entity<CateringBookingRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
+    }
+
+    /// <summary>
+    /// Inside the request's transaction: drop to the role that cannot bypass row-level security and name the business, both
+    /// transaction-local (SET LOCAL ROLE, set_config(.., true)). Provisioning calls it again for the business it has just created.
+    /// </summary>
+    public async Task UseBusinessAsync(Guid businessId, CancellationToken ct)
+    {
+        await Database.ExecuteSqlRawAsync("SET LOCAL ROLE geek_catering_app", [], ct);
+        await Database.ExecuteSqlRawAsync("SELECT set_config('app.business_id', {0}, true)", [businessId.ToString()], ct);
+    }
+
+    private void ApplyTenantFilter<T>(ModelBuilder modelBuilder) where T : class, ICateringTenantRow
+    {
+        Expression<Func<T, bool>> filter = x => x.BusinessId == CurrentBusinessId;
+        modelBuilder.Entity<T>().HasQueryFilter(filter);
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        StampBusiness();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        StampBusiness();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <summary>A new row takes the active business. A row that names a different one is a bug, not a request, so it throws.</summary>
+    private void StampBusiness()
+    {
+        foreach (var entry in ChangeTracker.Entries<ICateringTenantRow>().Where(e => e.State == EntityState.Added))
+        {
+            if (tenant.BusinessId is not { } business)
+                throw new InvalidOperationException("A catering row cannot be saved without an active business.");
+            if (entry.Entity.BusinessId != Guid.Empty && entry.Entity.BusinessId != business)
+                throw new InvalidOperationException("A catering row belongs to a different business than the active one.");
+            entry.Entity.BusinessId = business;
+        }
     }
 
     private static string ToSnakeCase(string name)

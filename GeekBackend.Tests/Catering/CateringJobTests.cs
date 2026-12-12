@@ -280,7 +280,7 @@ public class CateringJobTests
     public void Booking_proposal_and_fulfillment_versions_are_xmin_and_not_columns()
     {
         Assert.DoesNotContain("xmin", Sql, StringComparison.OrdinalIgnoreCase);
-        using var db = new CateringDbContext(new DbContextOptionsBuilder<CateringDbContext>().UseNpgsql("Host=localhost;Database=never-opened").Options);
+        using var db = new CateringDbContext(new DbContextOptionsBuilder<CateringDbContext>().UseNpgsql("Host=localhost;Database=never-opened").Options, GeekRepository.Infrastructure.Catering.CateringTenant.For(Guid.NewGuid()));
         AssertXmin<CateringBookingRow>(db);
         AssertXmin<CateringProposalVersionRow>(db);
         AssertXmin<CateringFulfillmentRow>(db);

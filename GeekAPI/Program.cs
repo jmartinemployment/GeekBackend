@@ -90,6 +90,7 @@ var repositoryClientBuilder = builder.Services.AddHttpClient("GeekRepository", c
     client.Timeout = TimeSpan.FromMinutes(5);
 });
 repositoryClientBuilder.AddHttpMessageHandler<GeekAPI.HttpClients.GeekRepositoryTokenHandler>();
+repositoryClientBuilder.AddHttpMessageHandler<GeekAPI.Auth.CateringBusinessHeaderHandler>();
 
 // Every server that calls GeekAPI with X-API-Key has a key of its own (GEEK_API_CALLERS, GEEK_API_KEY_<NAME>), and the shared
 // GEEK_BACKEND_API_KEY is accepted only until the last caller has moved. A missing, malformed or shared key is a misconfiguration:
@@ -235,6 +236,14 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Crm.ICrmWorkStore>(sp =>
     new GeekAPI.HttpClients.HttpCrmRepository(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCrmRepository>>()));
+builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringBusinessStore>(sp =>
+    new GeekAPI.HttpClients.HttpCateringBusinessStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringBusinessStore>>()));
+builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringFileStore>(sp =>
+    new GeekAPI.HttpClients.HttpCateringFileStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringFileStore>>()));
 builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringMenuStore>(sp =>
     new GeekAPI.HttpClients.HttpCateringMenuStore(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
@@ -252,6 +261,13 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringProducti
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringProductionStore>>()));
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringDocumentIssuer>();
+// Geek-Cater live screens (P1.4): single-use hub tickets and the per-business event fan-out on GeekAPI's SignalR.
+builder.Services.AddSingleton<GeekAPI.Services.Catering.CateringLiveTickets>();
+builder.Services.AddSingleton<GeekAPI.Services.Catering.CateringLiveEvents>();
+// Geek-Cater files (P1.5): one S3-compatible bucket GeekAPI owns, a prefix per business, signed links only. Unset settings leave the
+// file routes answering 503 rather than stopping GeekAPI.
+builder.Services.AddSingleton(sp => new GeekAPI.Services.Catering.CateringFileStorage(
+    GeekApplication.Storage.CateringStorageSettings.FromEnvironment(), sp.GetRequiredService<TimeProvider>()));
 // Geek Accounting (AccountGo), reached over its HTTP API. Unset GEEK_ACCOUNTING_URL leaves it disconnected; the routes then say so.
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
 builder.Services.AddSingleton(GeekAPI.HttpClients.AccountGoSettings.FromEnvironment());
@@ -370,17 +386,29 @@ builder.Services.AddAuthorizationBuilder()
         policy.RequireAuthenticatedUser();
         policy.RequireAssertion(context => GeekAPI.Auth.MultiAgentAuthConstants.Allows(context.User));
     })
-    // OrderStack Catering's menu. Same reading of the scope claim.
-    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.ManagePolicy, policy =>
-    {
-        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
-        policy.RequireAuthenticatedUser();
-        policy.RequireAssertion(context =>
-            context.User.Claims.Any(static claim =>
-                (claim.Type is "scope" or "scp")
-                && claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                    .Contains(GeekAPI.Auth.CateringAuthConstants.ManageScope, StringComparer.Ordinal)));
-    });
+    // Geek-Cater's four role scopes (P1.2): each policy passes for an active member of X-Catering-Business holding that scope or catering.admin.
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.AdminPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.AdminScope))
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.SalesPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.SalesScope))
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.KitchenPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.KitchenScope))
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.DriverPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.DriverScope))
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.SalesOrKitchenPolicy, policy => CateringPolicy(policy,
+        GeekAPI.Auth.CateringAuthConstants.SalesScope, GeekAPI.Auth.CateringAuthConstants.KitchenScope))
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.KitchenOrDriverPolicy, policy => CateringPolicy(policy,
+        GeekAPI.Auth.CateringAuthConstants.KitchenScope, GeekAPI.Auth.CateringAuthConstants.DriverScope))
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.AnyStaffPolicy, policy => CateringPolicy(policy,
+        GeekAPI.Auth.CateringAuthConstants.SalesScope, GeekAPI.Auth.CateringAuthConstants.KitchenScope, GeekAPI.Auth.CateringAuthConstants.DriverScope));
+
+static void CateringPolicy(Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder policy, params string[] scopes)
+{
+    policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+    policy.RequireAuthenticatedUser();
+    policy.AddRequirements(new GeekAPI.Auth.CateringScopeRequirement(scopes));
+}
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<GeekAPI.Auth.CateringBusinessContext>();
+builder.Services.AddScoped<GeekAPI.Auth.ICateringBusinessContext>(sp => sp.GetRequiredService<GeekAPI.Auth.CateringBusinessContext>());
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, GeekAPI.Auth.CateringScopeHandler>();
+builder.Services.AddTransient<GeekAPI.Auth.CateringBusinessHeaderHandler>();
 
 var geekCrawlerRagUrl = (Environment.GetEnvironmentVariable("GEEK_CRAWLER_RAG_URL") ?? "").Trim().TrimEnd('/');
 var geekCrawlerRagApiKey = (Environment.GetEnvironmentVariable("GEEK_CRAWLER_RAG_API_KEY") ?? "").Trim();
@@ -408,6 +436,14 @@ builder.Services.AddHttpClient<GeekAPI.Services.Gcw.HttpImageGeneratorClient>(cl
 })
     // /api/generate spends money with paid providers, so it authenticates every caller. The
     // handler attaches a client-credentials token, keeping HttpImageGeneratorClient unaware of it.
+    .AddHttpMessageHandler<GeekAPI.Services.Auth.GeekOAuthTokenHandler>();
+
+// Geek-Cater memberships live in GeekOAuth: after creating a business, GeekAPI records its creator there as the geekapi machine client.
+builder.Services.AddHttpClient<GeekAPI.HttpClients.IGeekOAuthCateringMemberships, GeekAPI.HttpClients.HttpGeekOAuthCateringMemberships>(client =>
+{
+    client.BaseAddress = new Uri((builder.Configuration["AUTH_URL"] ?? "https://auth.geekatyourspot.com").TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(15);
+})
     .AddHttpMessageHandler<GeekAPI.Services.Auth.GeekOAuthTokenHandler>();
 
 builder.Services.AddScoped<DepartmentContentService>();
@@ -501,6 +537,11 @@ app.MapHub<GeekAPI.Controllers.Social.Hubs.SocialRealtimeHub>("/hubs/social-real
 // Publishing's hub closes a connection when its token expires, so none outlives the sign-in it was opened with.
 app.MapHub<GeekAPI.Controllers.Publishing.Hubs.PublishingHub>(GeekAPI.Controllers.Publishing.Hubs.PublishingHub.Path,
     options => options.CloseOnAuthenticationExpiration = true);
+
+// Geek-Cater's live screens: WebSockets or Server-Sent Events only. Long polling is off, so no client ever polls.
+app.MapHub<GeekAPI.Controllers.Catering.Hubs.CateringHub>(GeekAPI.Controllers.Catering.Hubs.CateringHub.Path,
+    options => options.Transports =
+        Microsoft.AspNetCore.Http.Connections.HttpTransportType.WebSockets | Microsoft.AspNetCore.Http.Connections.HttpTransportType.ServerSentEvents);
 
 // Workflow: loads persisted projects/clients from GeekRepository at startup.
 await app.HydrateWorkflowAsync();

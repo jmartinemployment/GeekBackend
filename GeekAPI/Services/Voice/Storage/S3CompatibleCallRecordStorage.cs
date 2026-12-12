@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using GeekAPI.Services.Voice.Mcp;
+using GeekApplication.Storage;
 using GeekApplication.Interfaces.Receptionist;
 using GeekApplication.Interfaces.Voice;
 using GeekApplication.Models.Voice;

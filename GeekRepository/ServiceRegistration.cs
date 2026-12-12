@@ -116,6 +116,8 @@ public static class ServiceRegistration
         services.AddScoped<IContentProfileStore, ContentProfileRepository>();
 
         // OrderStack Catering (geek_catering), through CateringDbContext.
+        services.AddScoped<ICateringBusinessStore, CateringBusinessRepository>();
+        services.AddScoped<ICateringFileStore, CateringFileRepository>();
         services.AddScoped<ICateringMenuStore, CateringMenuRepository>();
         services.AddScoped<ICateringJobStore, CateringJobRepository>();
         services.AddScoped<ICateringLedgerStore, CateringLedgerRepository>();

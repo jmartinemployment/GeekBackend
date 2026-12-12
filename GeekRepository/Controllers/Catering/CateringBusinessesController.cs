@@ -1,0 +1,49 @@
+using GeekApplication.Interfaces.Catering;
+using GeekApplication.Models.Catering;
+using GeekApplication.Results;
+using GeekRepository.Auth;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace GeekRepository.Controllers.Catering;
+
+/// <summary>repo/catering/businesses — tenants. These routes run before any business is active.</summary>
+[ApiController]
+[Route("repo/catering/businesses")]
+[Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
+public sealed class CateringBusinessesController(ICateringBusinessStore store) : ControllerBase
+{
+    [HttpPost]
+    public async Task<IActionResult> Provision([FromBody] ProvisionCateringBusinessCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A business is required.");
+        var result = await store.ProvisionAsync(command, ct);
+        return result.IsSuccess ? Created($"/repo/catering/businesses/{result.Value!.Business.Id}", result.Value) : ToAction(result);
+    }
+
+    [HttpGet("by-host/{host}")]
+    public async Task<IActionResult> ByHost(string host, CancellationToken ct) => ToAction(await store.FindByHostAsync(host, ct));
+
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> Get(Guid id, CancellationToken ct) => ToAction(await store.GetAsync(id, ct));
+
+    [HttpDelete("{id:guid}")]
+    public async Task<IActionResult> DeleteUnused(Guid id, CancellationToken ct) => ToAction(await store.DeleteUnusedAsync(id, ct));
+
+    [HttpPost("lookup")]
+    public async Task<IActionResult> Lookup([FromBody] Guid[]? ids, CancellationToken ct) =>
+        ToAction(await store.GetManyAsync(ids ?? [], ct));
+
+    private IActionResult ToAction<T>(Result<T> result)
+    {
+        if (result.IsSuccess) return Ok(result.Value);
+        var message = string.IsNullOrWhiteSpace(result.Error) ? "The catering store failed." : result.Error;
+        return result.ErrorCode switch
+        {
+            CateringFailureCodes.NotFound => NotFound(message),
+            CateringFailureCodes.InvalidRequest => BadRequest(message),
+            CateringFailureCodes.Conflict => Conflict(message),
+            _ => StatusCode(StatusCodes.Status503ServiceUnavailable, message),
+        };
+    }
+}

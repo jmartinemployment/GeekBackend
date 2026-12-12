@@ -121,6 +121,19 @@ builder.Services.AddDbContext<GeekRepository.Data.CrmDbContext>(options => optio
 
 // OrderStack Catering (geek_catering): locations and menu items, served to GeekAPI through
 // repo/catering/*. Created by Migrations/Sql/0103_geek_catering_schema.sql. No EF migrations.
+// Tenant-scoped (0148_geek_catering_tenancy.sql): the middleware reads X-Catering-Business into the scoped tenant, the
+// context filters and stamps by it, and the interceptor gives each connection its role and app.business_id for Postgres RLS.
+builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.CateringTenant>();
+builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringTenant>(sp =>
+    sp.GetRequiredService<GeekRepository.Infrastructure.Catering.CateringTenant>());
+// Geek-Cater's durable scheduler (0150, P1.4): steps stored with the change that made them known, run by one worker that sleeps
+// until the earliest one and wakes on pg_notify.
+builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduler, GeekRepository.Infrastructure.Catering.CateringScheduler>();
+builder.Services.AddHostedService<GeekRepository.Infrastructure.Catering.CateringSchedulerWorker>();
+// P1.5 retention: one scheduled step per proof photo or signature deletes it from the files bucket when its business's period ends.
+builder.Services.AddHttpClient(nameof(GeekRepository.Infrastructure.Catering.CateringFileExpiryHandler));
+builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringFileExpiryHandler>();
+Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
 builder.Services.AddDbContext<GeekRepository.Data.CateringDbContext>(options => options
     .UseNpgsql(connectionString)
     .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
@@ -170,6 +183,7 @@ app.Use(async (context, next) =>
 
 app.UseMiddleware<GeekRepository.Middleware.LegacyAuthRetiredMiddleware>();
 app.UseGeekRepositoryAuth();
+app.UseMiddleware<GeekRepository.Infrastructure.Catering.CateringTenantMiddleware>();
 app.MapControllers()
     .RequireAuthorization(RepositoryAuthConstants.InternalServicePolicy);
 

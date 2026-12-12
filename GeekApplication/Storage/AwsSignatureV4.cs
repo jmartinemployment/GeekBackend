@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace GeekAPI.Services.Voice.Storage;
+namespace GeekApplication.Storage;
 
 /// <summary>
 /// Signs one request with AWS Signature Version 4, which is what both Amazon S3 and Google Cloud Storage's S3-compatible XML API
@@ -46,6 +46,33 @@ public static class AwsSignatureV4
         return $"{Algorithm} Credential={accessKeyId}/{scope}, SignedHeaders={SignedHeaders}, Signature={signature}";
     }
 
+    /// <summary>
+    /// A presigned URL (SigV4 query-string authentication, UNSIGNED-PAYLOAD) for one <paramref name="method"/> on one object, valid for
+    /// <paramref name="expires"/>. Geek-Cater hands these to a phone or browser so it puts or reads that one object directly; the
+    /// secret never leaves GeekAPI, and the URL works for that key and method only.
+    /// </summary>
+    public static string PresignedUrl(
+        string method, string accessKeyId, string secretAccessKey, string region, string service, string host, string path,
+        DateTimeOffset now, TimeSpan expires)
+    {
+        var amzDate = AmzDate(now);
+        var dateStamp = amzDate[..8];
+        var scope = $"{dateStamp}/{region}/{service}/{Terminator}";
+        var query = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["X-Amz-Algorithm"] = Algorithm,
+            ["X-Amz-Credential"] = $"{accessKeyId}/{scope}",
+            ["X-Amz-Date"] = amzDate,
+            ["X-Amz-Expires"] = ((int)expires.TotalSeconds).ToString(CultureInfo.InvariantCulture),
+            ["X-Amz-SignedHeaders"] = "host",
+        };
+        var canonicalQuery = string.Join('&', query.Select(kv => $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(kv.Value)}"));
+        var canonicalRequest = $"{method}\n{CanonicalPath(path)}\n{canonicalQuery}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD";
+        var stringToSign = $"{Algorithm}\n{amzDate}\n{scope}\n{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalRequest)))}";
+        var signature = Convert.ToHexStringLower(Hmac(SigningKey(secretAccessKey, dateStamp, region, service), stringToSign));
+        return $"https://{host}{CanonicalPath(path)}?{canonicalQuery}&X-Amz-Signature={signature}";
+    }
+
     /// <summary>The date and time this header set is signed for, in the form the x-amz-date header takes.</summary>
     public static string AmzDate(DateTimeOffset now) =>
         now.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
@@ -54,14 +81,14 @@ public static class AwsSignatureV4
     /// The object key as the canonical request spells it: every segment percent-encoded, the separating slashes left alone. S3 encodes
     /// the path once; a segment with a space or a plus in it signs and sends the same way or the signature will not match.
     /// </summary>
-    internal static string CanonicalPath(string path)
+    public static string CanonicalPath(string path)
     {
         var segments = path.Split('/').Select(Uri.EscapeDataString);
         return string.Join('/', segments);
     }
 
     /// <summary>The key the signature is made with: the secret taken through the date, the region, the service and the terminator.</summary>
-    internal static byte[] SigningKey(string secretAccessKey, string dateStamp, string region, string service)
+    public static byte[] SigningKey(string secretAccessKey, string dateStamp, string region, string service)
     {
         var key = Hmac(Encoding.UTF8.GetBytes("AWS4" + secretAccessKey), dateStamp);
         key = Hmac(key, region);

@@ -10,7 +10,7 @@ namespace GeekAPI.Controllers.Catering;
 /// <summary>Geek Accounting (AccountGo): the customer an account bills to, and the invoice sent for a job revision.</summary>
 [ApiController]
 [Route("api/catering")]
-[Authorize(Policy = CateringAuthConstants.ManagePolicy)]
+[Authorize(Policy = CateringAuthConstants.SalesPolicy)]
 public sealed class CateringBooksController(CateringBooksService books) : ControllerBase
 {
     [HttpPost("accounts/{id:guid}/books")]

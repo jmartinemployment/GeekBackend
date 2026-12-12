@@ -1,0 +1,64 @@
+namespace GeekApplication.Models.Catering;
+
+/// <summary>A tenant: one catering business. Brand is the default TenantBrand JSON (display name, accent, footer).</summary>
+public sealed record CateringBusiness(Guid Id, string Name, string Slug, string? LogoKey, string? ReplyToEmail, string Brand, DateTime CreatedAt, int? FileRetentionDays = null);
+
+/// <summary>How long the business keeps delivery proof photos and signatures (P1.5). Null keeps them forever.</summary>
+public sealed record CateringFileRetention(int? Days);
+
+/// <summary>Records a file GeekAPI has signed an upload for, under the active business.</summary>
+public sealed record RecordCateringFileCommand(string Key, string Purpose);
+
+/// <summary>Creates a business and its first location. The caller becomes its catering.admin.</summary>
+public sealed record ProvisionCateringBusinessCommand(string Name, string Slug, string LocationName);
+
+public sealed record ProvisionedCateringBusiness(CateringBusiness Business, CateringLocation Location);
+
+/// <summary>
+/// What a guest page shows of the business (P1.3). Every guest-facing string and paper reads it, so white label later changes settings,
+/// not code. Null means the page uses its own default.
+/// </summary>
+public sealed record TenantBrand(string DisplayName, string? LogoUrl, string? Accent, string? ReplyToEmail, string? FooterText);
+
+/// <summary>The business a guest host names, its brand, and its locations, for the guest to pick one when there are several.</summary>
+public sealed record CateringGuestBusiness(Guid BusinessId, TenantBrand Brand, IReadOnlyList<CateringGuestLocation> Locations);
+
+public sealed record CateringGuestLocation(Guid Id, string Name);
+
+public static class CateringBusinessRules
+{
+    /// <summary>Every business's platform host is {slug}.{this}, served by one wildcard domain (0149_geek_catering_hosts.sql).</summary>
+    public const string PlatformHostSuffix = "geek-cater.geekatyourspot.com";
+
+    public static string PlatformHost(string slug) => $"{slug}.{PlatformHostSuffix}";
+
+    /// <summary>Lower case, no port, no trailing dot: the form the host table stores. Null when it is not a host name at all.</summary>
+    public static string? CanonicalHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return null;
+        var h = host.Trim().ToLowerInvariant();
+        var colon = h.IndexOf(':');
+        if (colon >= 0) h = h[..colon];
+        h = h.TrimEnd('.');
+        return h.Length is > 0 and <= 253 && h.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or '.') ? h : null;
+    }
+
+    /// <summary>The platform host label a business gets: 2 to 42 lowercase letters, digits, or inner hyphens.</summary>
+    public static bool IsValidSlug(string? slug) =>
+        !string.IsNullOrEmpty(slug)
+        && slug.Length is >= 2 and <= 42
+        && slug.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')
+        && slug[0] != '-' && slug[^1] != '-';
+
+    /// <summary>
+    /// Labels the platform keeps for itself, so a business cannot take a host that looks like the platform, sign-in, mail, an environment,
+    /// or another Geek product. Checked only when a person creates a business; the platform's own demo caterer is seeded as "demo".
+    /// </summary>
+    public static readonly IReadOnlySet<string> ReservedSlugs = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "www", "api", "app", "admin", "staff", "login", "auth", "static", "assets", "cdn", "mail", "support", "status", "billing", "pos",
+        "demo", "dev", "staging", "test", "sandbox", "preview", "docs", "help", "blog", "oauth", "sso", "account", "accounts",
+        "accounting", "crm", "webhooks", "webhook", "hub", "hubs", "ftp", "smtp", "imap", "pop", "webmail", "security", "privacy",
+        "terms", "legal", "geek", "geek-cater", "geek-pos", "geek-accounting", "geekoauth", "orderstack",
+    };
+}

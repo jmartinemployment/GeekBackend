@@ -1,0 +1,24 @@
+using GeekApplication.Models.Catering;
+using GeekApplication.Results;
+
+namespace GeekApplication.Interfaces.Catering;
+
+/// <summary>Businesses (tenants). GeekRepository implements it, and no request needs an active business to reach it.</summary>
+public interface ICateringBusinessStore
+{
+    /// <summary>Creates the business and its first location in one transaction. A taken or reserved slug is a conflict.</summary>
+    Task<Result<ProvisionedCateringBusiness>> ProvisionAsync(ProvisionCateringBusinessCommand command, CancellationToken ct = default);
+
+    Task<Result<CateringBusiness>> GetAsync(Guid id, CancellationToken ct = default);
+
+    /// <summary>The business a canonical guest host names (0149). <c>not_found</c> for an unknown host; never a guess.</summary>
+    Task<Result<CateringBusiness>> FindByHostAsync(string host, CancellationToken ct = default);
+
+    Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default);
+
+    /// <summary>
+    /// Undoes a provisioning whose next step failed (the creator's membership could not be recorded), so no business is left without an
+    /// owner. Removes the business and its locations; refuses with <c>conflict</c> when anything else already belongs to it.
+    /// </summary>
+    Task<Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default);
+}

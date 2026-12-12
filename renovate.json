@@ -1,0 +1,10 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "group:monorepos"],
+  "packageRules": [
+    { "matchManagers": ["npm"], "groupName": "web packages" },
+    { "matchManagers": ["nuget"], "groupName": "NuGet packages" },
+    { "matchManagers": ["nuget"], "matchPackageNames": ["Microsoft.NET.Sdk"], "enabled": false }
+  ],
+  "prConcurrentLimit": 5
+}

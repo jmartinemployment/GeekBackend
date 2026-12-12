@@ -7,15 +7,15 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="15.1.1" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.7" />
-    <PackageReference Include="DotNetEnv" Version="3.1.1" />
-    <PackageReference Include="HtmlAgilityPack" Version="1.12.4" />
-    <PackageReference Include="Microsoft.Playwright" Version="1.51.0" />
-    <PackageReference Include="EFCore.NamingConventions" Version="10.0.1" />
-    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.7" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.9" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.9">
+    <PackageReference Include="Magick.NET-Q8-AnyCPU" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="DotNetEnv" />
+    <PackageReference Include="HtmlAgilityPack" />
+    <PackageReference Include="Microsoft.Playwright" />
+    <PackageReference Include="EFCore.NamingConventions" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
@@ -23,16 +23,16 @@
       Named only to lift it past 9.0.4, which Microsoft.ML.Tokenizers 2.0.0 asks for and which carries
       a known vulnerability (GHSA-73j8-2gch-69rq). Nothing in GeekAPI uses it directly.
     -->
-    <PackageReference Include="Microsoft.Bcl.Memory" Version="10.0.7" />
-    <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
-    <PackageReference Include="Microsoft.ML.Tokenizers.Data.O200kBase" Version="2.0.0" />
-    <PackageReference Include="Microsoft.SemanticKernel" Version="1.81.0" />
-    <PackageReference Include="Microsoft.SemanticKernel.Agents.Core" Version="1.81.0" />
-    <PackageReference Include="PdfPig" Version="0.1.16" />
-    <PackageReference Include="QuestPDF" Version="2025.12.3" />
-    <PackageReference Include="TurnerSoftware.RobotsExclusionTools" Version="0.9.1" />
-    <PackageReference Include="Twilio" Version="8.2.0" />
-    <PackageReference Include="UAParser" Version="3.1.47" />
+    <PackageReference Include="Microsoft.Bcl.Memory" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" />
+    <PackageReference Include="Microsoft.ML.Tokenizers.Data.O200kBase" />
+    <PackageReference Include="Microsoft.SemanticKernel" />
+    <PackageReference Include="Microsoft.SemanticKernel.Agents.Core" />
+    <PackageReference Include="PdfPig" />
+    <PackageReference Include="QuestPDF" />
+    <PackageReference Include="TurnerSoftware.RobotsExclusionTools" />
+    <PackageReference Include="Twilio" />
+    <PackageReference Include="UAParser" />
   </ItemGroup>
 
   <ItemGroup>

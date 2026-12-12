@@ -19,7 +19,7 @@ public class CateringSchemaParityTests
         string.Empty);
 
     private static CateringDbContext NewContext() =>
-        new(new DbContextOptionsBuilder<CateringDbContext>().UseNpgsql("Host=localhost;Database=never-opened").Options);
+        new(new DbContextOptionsBuilder<CateringDbContext>().UseNpgsql("Host=localhost;Database=never-opened").Options, GeekRepository.Infrastructure.Catering.CateringTenant.For(Guid.NewGuid()));
 
     [Fact]
     public void The_pricing_mode_check_lists_exactly_the_modes_the_code_knows()
@@ -53,7 +53,7 @@ public class CateringSchemaParityTests
 
         var columns = entity.GetProperties()
             .Select(p => p.GetColumnName())
-            .Where(name => name != "xmin")
+            .Where(name => name != "xmin" && name != "business_id") // business_id is added by 0148, see CateringTenancyTests
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToArray();
         var script = TableColumns("catering_items");

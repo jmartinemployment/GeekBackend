@@ -9,16 +9,18 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace GeekAPI.Controllers.Catering;
 
-/// <summary>Phone orders and quotes. Every route needs catering.manage. The store is GeekRepository.</summary>
+/// <summary>Phone orders and quotes. Every route needs a catering.* scope in the active business. The store is GeekRepository.</summary>
 [ApiController]
 [Route("api/catering")]
-[Authorize(Policy = CateringAuthConstants.ManagePolicy)]
+[Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
 public sealed class CateringJobsController(ICateringJobStore store, CateringDocumentIssuer documents) : ControllerBase
 {
+    [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
     [HttpGet("jobs")]
     public async Task<IActionResult> ListJobs([FromQuery] string? status, [FromQuery] string? channel, CancellationToken ct) =>
         ToAction(await store.ListJobsAsync(status, channel, ct));
 
+    [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
     [HttpGet("jobs/{id:guid}")]
     public async Task<IActionResult> GetJob(Guid id, CancellationToken ct)
     {
@@ -27,6 +29,8 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return ToAction(result);
     }
 
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
     [HttpPost("jobs")]
     public async Task<IActionResult> CreateJob([FromBody] CateringEventCommand? command, CancellationToken ct)
     {
@@ -38,6 +42,8 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return missing ?? Created($"/api/catering/jobs/{result.Value.Id}", result.Value);
     }
 
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [PublishCateringChange("JobChanged", JobIdFrom.Route, CateringLiveEvents.Today, CateringLiveEvents.Kitchen, CateringLiveEvents.Drive)]
     [HttpPut("jobs/{id:guid}")]
     public async Task<IActionResult> UpdateJob(Guid id, [FromBody] UpdateCateringJobCommand? command, CancellationToken ct)
     {
@@ -57,6 +63,8 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return missing ?? Ok(write.Job);
     }
 
+    [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
+    [PublishCateringChange("JobChanged", JobIdFrom.Route, CateringLiveEvents.Today, CateringLiveEvents.Kitchen, CateringLiveEvents.Drive)]
     [HttpPost("jobs/{id:guid}/production")]
     public async Task<IActionResult> MoveJob(Guid id, [FromBody] MoveCateringJobCommand? command, CancellationToken ct)
     {
@@ -76,10 +84,12 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return Ok(write.Job);
     }
 
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
     [HttpGet("quotes")]
     public async Task<IActionResult> ListQuotes(CancellationToken ct) =>
         ToAction(await store.ListQuotesAsync(ct));
 
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
     [HttpGet("quotes/{id:guid}")]
     public async Task<IActionResult> GetQuote(Guid id, CancellationToken ct)
     {
@@ -88,6 +98,8 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return ToAction(result);
     }
 
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [PublishCateringChange("QuoteChanged", JobIdFrom.None, CateringLiveEvents.Today)]
     [HttpPost("quotes")]
     public async Task<IActionResult> CreateQuote([FromBody] CateringEventCommand? command, CancellationToken ct)
     {
@@ -99,6 +111,8 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return missing ?? Created($"/api/catering/quotes/{result.Value.Id}", result.Value);
     }
 
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [PublishCateringChange("QuoteChanged", JobIdFrom.None, CateringLiveEvents.Today)]
     [HttpPost("quotes/{id:guid}/versions")]
     public async Task<IActionResult> ReviseQuote(Guid id, [FromBody] CateringEventCommand? command, CancellationToken ct)
     {
@@ -118,6 +132,8 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return missing ?? Ok(write.Quote);
     }
 
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
     [HttpPost("quotes/{id:guid}/confirm")]
     public async Task<IActionResult> ConfirmQuote(Guid id, CancellationToken ct)
     {
@@ -136,6 +152,7 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return missing ?? Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
     }
 
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
     [HttpPost("quotes/{id:guid}/send")]
     public async Task<IActionResult> SendQuote(Guid id, CancellationToken ct)
     {

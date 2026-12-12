@@ -1,7 +1,12 @@
+using GeekRepository.Infrastructure.Catering;
+
 namespace GeekRepository.Data.Entities.Catering;
 
-public sealed class CateringAccountRow
+public sealed class CateringAccountRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid LocationId { get; set; }
     public string Name { get; set; } = "";
@@ -16,8 +21,11 @@ public sealed class CateringAccountRow
 }
 
 /// <summary>An AccountGo record sent for one job revision (0120_geek_catering_account_go_links.sql).</summary>
-public sealed class CateringAccountGoDocumentRow
+public sealed class CateringAccountGoDocumentRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid FulfillmentId { get; set; }
     public int Revision { get; set; }
@@ -27,8 +35,11 @@ public sealed class CateringAccountGoDocumentRow
     public DateTime CreatedAt { get; set; }
 }
 
-public sealed class CateringContactRow
+public sealed class CateringContactRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public string Name { get; set; } = "";
     public string? Email { get; set; }
@@ -36,14 +47,20 @@ public sealed class CateringContactRow
     public DateTime CreatedAt { get; set; }
 }
 
-public sealed class CateringAccountContactRow
+public sealed class CateringAccountContactRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid AccountId { get; set; }
     public Guid ContactId { get; set; }
 }
 
-public sealed class CateringPaymentRow
+public sealed class CateringPaymentRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid BookingId { get; set; }
     public Guid? FulfillmentId { get; set; }
@@ -54,8 +71,11 @@ public sealed class CateringPaymentRow
     public DateTime CreatedAt { get; set; }
 }
 
-public sealed class CateringDocumentRow
+public sealed class CateringDocumentRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid? FulfillmentId { get; set; }
     public Guid? ProposalVersionId { get; set; }
@@ -66,8 +86,11 @@ public sealed class CateringDocumentRow
     public DateTime CreatedAt { get; set; }
 }
 
-public sealed class CateringProposalLinkRow
+public sealed class CateringProposalLinkRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid ProposalVersionId { get; set; }
     public byte[] TokenHash { get; set; } = [];
@@ -75,8 +98,11 @@ public sealed class CateringProposalLinkRow
     public DateTime CreatedAt { get; set; }
 }
 
-public sealed class CateringBookingRow
+public sealed class CateringBookingRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid LocationId { get; set; }
     public Guid? AccountId { get; set; }
@@ -87,8 +113,11 @@ public sealed class CateringBookingRow
     public uint Version { get; set; }
 }
 
-public sealed class CateringLeadRow
+public sealed class CateringLeadRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid BookingId { get; set; }
     public Guid LocationId { get; set; }
@@ -97,8 +126,11 @@ public sealed class CateringLeadRow
     public DateTime CreatedAt { get; set; }
 }
 
-public sealed class CateringProposalVersionRow
+public sealed class CateringProposalVersionRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid BookingId { get; set; }
     public int VersionNumber { get; set; }
@@ -115,8 +147,11 @@ public sealed class CateringProposalVersionRow
     public uint Version { get; set; }
 }
 
-public sealed class CateringProposalLineRow
+public sealed class CateringProposalLineRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid ProposalVersionId { get; set; }
     public Guid CateringItemId { get; set; }
@@ -128,8 +163,11 @@ public sealed class CateringProposalLineRow
     public int SortOrder { get; set; }
 }
 
-public sealed class CateringFulfillmentRow
+public sealed class CateringFulfillmentRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid LocationId { get; set; }
     public Guid? BookingId { get; set; }
@@ -153,8 +191,11 @@ public sealed class CateringFulfillmentRow
     public uint Version { get; set; }
 }
 
-public sealed class CateringFulfillmentLineRow
+public sealed class CateringFulfillmentLineRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid FulfillmentId { get; set; }
     public Guid CateringItemId { get; set; }
@@ -166,8 +207,11 @@ public sealed class CateringFulfillmentLineRow
     public int SortOrder { get; set; }
 }
 
-public sealed class CateringFulfillmentRevisionRow
+public sealed class CateringFulfillmentRevisionRow : ICateringTenantRow
 {
+    /// <summary>The tenant (0148_geek_catering_tenancy.sql). Stamped on insert and filtered on read by CateringDbContext.</summary>
+    public Guid BusinessId { get; set; }
+
     public Guid Id { get; set; }
     public Guid FulfillmentId { get; set; }
     public int Revision { get; set; }

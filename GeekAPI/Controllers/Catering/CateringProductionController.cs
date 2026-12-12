@@ -10,13 +10,15 @@ namespace GeekAPI.Controllers.Catering;
 
 [ApiController]
 [Route("api/catering")]
-[Authorize(Policy = CateringAuthConstants.ManagePolicy)]
+[Authorize(Policy = CateringAuthConstants.KitchenOrDriverPolicy)]
 public sealed class CateringProductionController(ICateringProductionStore store, CateringDocumentIssuer documents) : ControllerBase
 {
+    [Authorize(Policy = CateringAuthConstants.KitchenPolicy)]
     [HttpGet("stations")]
     public async Task<IActionResult> ListStations([FromQuery] Guid locationId, CancellationToken ct) =>
         ToAction(await store.ListStationsAsync(locationId, ct));
 
+    [Authorize(Policy = CateringAuthConstants.KitchenPolicy)]
     [HttpPost("stations")]
     public async Task<IActionResult> SaveStation([FromBody] SaveCateringStationCommand? command, CancellationToken ct)
     {
@@ -25,10 +27,12 @@ public sealed class CateringProductionController(ICateringProductionStore store,
         return result.IsSuccess ? Ok(result.Value) : ToAction(result);
     }
 
+    [Authorize(Policy = CateringAuthConstants.KitchenPolicy)]
     [HttpGet("recipes")]
     public async Task<IActionResult> ListRecipes([FromQuery] Guid locationId, CancellationToken ct) =>
         ToAction(await store.ListRecipesAsync(locationId, ct));
 
+    [Authorize(Policy = CateringAuthConstants.KitchenPolicy)]
     [HttpPut("recipes")]
     public async Task<IActionResult> SaveRecipe([FromBody] SaveCateringRecipeCommand? command, CancellationToken ct)
     {
@@ -36,14 +40,18 @@ public sealed class CateringProductionController(ICateringProductionStore store,
         return ToAction(await store.SaveRecipeAsync(command, ct));
     }
 
+    [Authorize(Policy = CateringAuthConstants.KitchenPolicy)]
     [HttpGet("kitchen")]
     public async Task<IActionResult> Kitchen([FromQuery] DateOnly date, CancellationToken ct) =>
         ToAction(await store.KitchenDayAsync(date, ct));
 
+    [Authorize(Policy = CateringAuthConstants.DriverPolicy)]
     [HttpGet("drive")]
     public async Task<IActionResult> Drive([FromQuery] DateOnly date, CancellationToken ct) =>
         ToAction(await store.DriverDayAsync(date, ct));
 
+    [Authorize(Policy = CateringAuthConstants.KitchenPolicy)]
+    [PublishCateringChange("LabelsIssued", JobIdFrom.Route, CateringLiveEvents.Kitchen)]
     [HttpPost("jobs/{id:guid}/labels")]
     public async Task<IActionResult> Labels(Guid id, CancellationToken ct)
     {
@@ -51,6 +59,8 @@ public sealed class CateringProductionController(ICateringProductionStore store,
         return issued.IsSuccess ? Ok(issued.Value) : ToAction(issued);
     }
 
+    [Authorize(Policy = CateringAuthConstants.DriverPolicy)]
+    [PublishCateringChange("ProofRecorded", JobIdFrom.Route, CateringLiveEvents.Today, CateringLiveEvents.Drive)]
     [HttpPost("jobs/{id:guid}/proof")]
     public async Task<IActionResult> RecordProof(Guid id, [FromBody] RecordCateringProofCommand? command, CancellationToken ct)
     {
@@ -59,6 +69,8 @@ public sealed class CateringProductionController(ICateringProductionStore store,
         return result.IsSuccess ? Created($"/api/catering/proofs/{result.Value!.Id}", result.Value) : ToAction(result);
     }
 
+    [Authorize(Policy = CateringAuthConstants.DriverPolicy)]
+    [PublishCateringChange("ProofVoided", JobIdFrom.None, CateringLiveEvents.Today, CateringLiveEvents.Drive)]
     [HttpPost("proofs/{id:guid}/void")]
     public async Task<IActionResult> VoidProof(Guid id, [FromBody] VoidCateringProofCommand? command, CancellationToken ct)
     {

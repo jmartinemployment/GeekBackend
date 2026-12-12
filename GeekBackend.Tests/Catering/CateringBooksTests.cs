@@ -210,7 +210,7 @@ public class CateringBooksTests
                 AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", "0120_geek_catering_account_go_links.sql"))),
             @"--[^\n]*",
             string.Empty);
-        using var db = new CateringDbContext(new DbContextOptionsBuilder<CateringDbContext>().UseNpgsql("Host=localhost;Database=never-opened").Options);
+        using var db = new CateringDbContext(new DbContextOptionsBuilder<CateringDbContext>().UseNpgsql("Host=localhost;Database=never-opened").Options, GeekRepository.Infrastructure.Catering.CateringTenant.For(Guid.NewGuid()));
 
         var accounts = db.Model.FindEntityType(typeof(CateringAccountRow))!;
         Assert.Contains("ADD COLUMN IF NOT EXISTS " + accounts.FindProperty(nameof(CateringAccountRow.AccountGoCustomerId))!.GetColumnName() + " text NULL", sql, StringComparison.Ordinal);
@@ -221,13 +221,13 @@ public class CateringBooksTests
         Assert.True(table.Success);
         var script = Regex.Matches(table.Groups[1].Value, @"^\s*([a-z_]+)\s+", RegexOptions.Multiline)
             .Select(m => m.Groups[1].Value).OrderBy(x => x, StringComparer.Ordinal);
-        var model = documents.GetProperties().Select(p => p.GetColumnName()).OrderBy(x => x, StringComparer.Ordinal);
+        var model = documents.GetProperties().Select(p => p.GetColumnName()).Where(c => c != "business_id").OrderBy(x => x, StringComparer.Ordinal);
         Assert.Equal(script, model);
         Assert.Contains($"kind IN ('{CateringBooksKinds.Invoice}')", sql, StringComparison.Ordinal);
     }
 
     private static CateringDbContext NewDb() =>
-        new(new DbContextOptionsBuilder<CateringDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        new(new DbContextOptionsBuilder<CateringDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options, GeekRepository.Infrastructure.Catering.CateringTenant.For(Guid.NewGuid()));
 
     private static HttpAccountGoBooks Books(FakeAccountGo handler, string? orgSlug = null)
     {
