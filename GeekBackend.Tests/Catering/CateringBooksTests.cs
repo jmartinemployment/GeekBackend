@@ -42,8 +42,8 @@ public class CateringBooksTests
         "Downtown",
         1_500);
 
-    private static CateringLine Line(string name, int quantity, int cents) =>
-        new(Guid.NewGuid(), Guid.NewGuid(), name, "fixed", null, quantity, cents);
+    private static CateringLine Line(string name, int quantity, int cents, string? taxId = null, decimal rate = 0) =>
+        new(Guid.NewGuid(), Guid.NewGuid(), name, "fixed", null, quantity, cents, TaxId: taxId, TaxRate: rate);
 
     private static CateringJobMoney Money(bool exempt, int taxCents, int deliveryCents = 1_500) =>
         new(0, 0, 0, exempt, exempt ? "Tax-exempt certificate on the account." : null, [], taxCents, deliveryCents);
@@ -64,7 +64,7 @@ public class CateringBooksTests
     public void A_taxed_job_puts_the_tax_on_food_lines_and_none_on_delivery()
     {
         var built = CateringBooksInvoices.Build(
-            Job(Line("Box lunch", 40, 1_800), Line("Cake", 1, 6_500)), Money(exempt: false, taxCents: 6_970), "cus_acme", "tax_state", Today);
+            Job(Line("Box lunch", 40, 1_800, "tax_state", 7m), Line("Cake", 1, 6_500, "tax_state", 7m)), Money(exempt: false, taxCents: 6_970), "cus_acme", null, Today);
 
         Assert.True(built.IsSuccess, built.Error);
         var lines = built.Value!.Lines;
@@ -75,13 +75,14 @@ public class CateringBooksTests
     }
 
     [Fact]
-    public void A_taxed_job_with_no_accounting_tax_is_not_sent()
+    public void Each_line_sends_the_tax_it_was_saved_with_and_the_event_date_is_the_tax_point()
     {
-        var built = CateringBooksInvoices.Build(Job(Line("Box lunch", 40, 1_800)), Money(exempt: false, taxCents: 6_390), "cus_acme", null, Today);
+        var built = CateringBooksInvoices.Build(
+            Job(Line("Box lunch", 40, 1_800, "tax_food", 7m), Line("Wine", 2, 3_000, "tax_liquor", 9m)), Money(exempt: false, taxCents: 6_000), "cus_acme", null, Today);
 
-        Assert.False(built.IsSuccess);
-        Assert.Equal(CateringFailureCodes.InvalidRequest, built.ErrorCode);
-        Assert.Contains("Settings › Geek-Accounting", built.Error, StringComparison.Ordinal);
+        Assert.True(built.IsSuccess, built.Error);
+        Assert.Equal(["tax_food", "tax_liquor", null], built.Value!.Lines.Select(l => l.TaxId));
+        Assert.Equal(new DateOnly(2026, 12, 8), built.Value.TaxPointDate);
     }
 
     [Fact]

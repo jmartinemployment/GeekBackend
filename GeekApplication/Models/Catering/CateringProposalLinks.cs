@@ -55,10 +55,12 @@ public sealed record CateringPublicProposal(
 /// </summary>
 public sealed record CateringProposalMoney(int SubtotalCents, int DeliveryFeeCents, int? TaxRatePpm, int TaxCents, int TotalCents, int PerGuestCents)
 {
-    public static CateringProposalMoney Of(IReadOnlyList<CateringLine> lines, int deliveryFeeCents, int? taxRatePpm, int guestCount, CateringCharges? charges = null)
+    public static CateringProposalMoney Of(IReadOnlyList<CateringLine> lines, int deliveryFeeCents, CateringChargeTaxes? chargeTaxes, int guestCount, CateringCharges? charges = null)
     {
-        // Sprint 4.1: the same rules as the job and the invoice. "Subtotal" here is everything before delivery and tax.
-        var money = CateringMoney.Of(lines, charges, deliveryFeeCents, taxRatePpm, taxExempt: false);
+        // Sprint 4.1 and 4.2: the same rules as the job and the invoice, with each line's own tax. "Subtotal" here is everything before
+        // delivery and tax. TaxRatePpm stays null: a proposal can carry more than one tax.
+        int? taxRatePpm = null;
+        var money = CateringMoney.Of(lines, charges, deliveryFeeCents, chargeTaxes, taxExempt: false);
         var subtotal = money.SubtotalCents - money.DeliveryCents;
         var tax = money.TaxCents;
         var total = money.TotalCents;

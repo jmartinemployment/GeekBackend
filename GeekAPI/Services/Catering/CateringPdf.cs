@@ -71,7 +71,7 @@ public static class CateringPdf
                         }
                         column.Item().Text($"Food {Money(money.SubtotalCents)}");
                         column.Item().Text($"Delivery {Money(money.DeliveryFeeCents)}");
-                        column.Item().Text(money.TaxRatePpm is int ppm ? $"Tax {CateringBalances.FormatTaxPercent(ppm)} {Money(money.TaxCents)}" : "No tax");
+                        column.Item().Text(money.TaxCents > 0 ? $"Tax {Money(money.TaxCents)}" : "No tax");
                         column.Item().Text($"Total {Money(money.TotalCents)}").SemiBold();
                         column.Item().Text($"Per guest {Money(money.PerGuestCents)}");
                         if (!string.IsNullOrWhiteSpace(document.Terms))

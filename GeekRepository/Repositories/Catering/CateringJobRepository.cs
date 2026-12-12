@@ -93,8 +93,6 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var exempt = await db.CustomerSettings.AsNoTracking()
             .Where(x => customerIds.Contains(x.AccountGoCustomerId))
             .ToDictionaryAsync(x => x.AccountGoCustomerId, ct);
-        var locationIds = rows.Select(x => x.LocationId).Distinct().ToList();
-        var rates = await db.Locations.AsNoTracking().Where(x => locationIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.TaxRatePpm, ct);
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var byJob = lines.GroupBy(x => x.FulfillmentId).ToDictionary(g => g.Key, g => g.Select(ToLine).ToList());
         var result = new Dictionary<Guid, (int, int)>();
@@ -103,7 +101,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             var applies = row.AccountGoCustomerId is { } c && exempt.TryGetValue(c, out var s)
                 && CateringBalances.CertificateApplies(s.TaxExempt, s.TaxCertificateExpiresOn, today);
             var total = CateringMoney.Of(byJob.TryGetValue(row.Id, out var mine) ? mine : [], CateringCharges.Of(row.Charges), row.DeliveryFeeCents,
-                rates.TryGetValue(row.LocationId, out var ppm) ? ppm : null, applies).TotalCents;
+                CateringChargeTaxes.Of(row.ChargeTaxes), applies).TotalCents;
             result[row.Id] = (total, CateringBalances.Due(total, paid.TryGetValue(row.Id, out var cents) ? cents : 0));
         }
         return result;
@@ -189,6 +187,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             InternalNote = notes.Internal,
             DietaryNeeds = CateringEventNotes.NeedsJson(notes.DietaryNeeds),
             Charges = CateringCharges.ToJson(command.Charges),
+            ChargeTaxes = await ChargeTaxesAsync(command.LocationId, command.DeliverByAt, ct),
             KitchenReadyAt = Utc(command.KitchenReadyAt),
             DriverPickupAt = Utc(command.DriverPickupAt),
             DeliverByAt = Utc(command.DeliverByAt),
@@ -246,6 +245,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Id = x.Id, CateringItemId = x.CateringItemId, Name = x.Name, PricingMode = x.PricingMode, Servings = x.Servings,
                 Quantity = x.Quantity, UnitPriceCents = x.UnitPriceCents, SortOrder = x.SortOrder, FollowsGuests = x.FollowsGuests,
                 Status = x.Status, Section = x.Section, ClientNote = x.ClientNote, KitchenNote = x.KitchenNote,
+                AccountGoTaxId = x.AccountGoTaxId, TaxRate = x.TaxRate,
             }).ToList();
             var built = await BuildRevisedLinesAsync(asEvent, previous, ct);
             if (built.Error is not null)
@@ -271,6 +271,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         row.Venue = command.Venue.Trim();
         row.DietaryNotes = BlankToNull(command.DietaryNotes);
         if (command.Charges is not null) row.Charges = CateringCharges.ToJson(command.Charges);
+        // The charges keep their taxes like lines do (Sprint 4.2); edited charges, or charges never taxed, take the taxes in force now.
+        if (command.Charges is not null || row.ChargeTaxes == "{}")
+            row.ChargeTaxes = await ChargeTaxesAsync(row.LocationId, command.DeliverByAt, ct);
         if (command.EventNotes is not null)
         {
             row.ClientNote = updateNotes.Client;
@@ -482,7 +485,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             RequesterCompany = customerId is null ? BlankToNull(command.AccountName) : null,
             CreatedAt = now,
         };
-        var proposal = NewProposal(booking.Id, 1, command, notes, CateringProposalStatuses.Draft, now);
+        var proposal = NewProposal(booking.Id, 1, command, notes, CateringProposalStatuses.Draft, now, await ChargeTaxesAsync(command.LocationId, command.DeliverByAt, ct));
         db.Bookings.Add(booking);
         db.Leads.Add(lead);
         db.ProposalVersions.Add(proposal);
@@ -594,7 +597,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
         db.Entry(draft).Property(x => x.Version).OriginalValue = version;
         draft.Status = CateringProposalStatuses.Superseded;
-        var proposal = NewProposal(lead.BookingId, draft.VersionNumber + 1, command, notes, CateringProposalStatuses.Draft, DateTime.UtcNow, draft.Charges);
+        var proposal = NewProposal(lead.BookingId, draft.VersionNumber + 1, command, notes, CateringProposalStatuses.Draft, DateTime.UtcNow,
+            await ChargeTaxesAsync(command.LocationId, command.DeliverByAt, ct), draft.Charges);
         db.ProposalVersions.Add(proposal);
         AddProposalLines(proposal.Id, built.Lines!);
         try
@@ -648,6 +652,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             DietaryNotes = draft.DietaryNotes,
             ClientNote = draft.ClientNote,
             Charges = draft.Charges,
+            ChargeTaxes = draft.ChargeTaxes,
             DriverNote = draft.DriverNote,
             InternalNote = draft.InternalNote,
             DietaryNeeds = draft.DietaryNeeds,
@@ -680,6 +685,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Section = line.Section,
                 ClientNote = line.ClientNote,
                 KitchenNote = line.KitchenNote,
+                AccountGoTaxId = line.AccountGoTaxId,
+                TaxRate = line.TaxRate,
             });
         }
         db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
@@ -794,6 +801,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             DietaryNotes = draft.DietaryNotes,
             ClientNote = draft.ClientNote,
             Charges = draft.Charges,
+            ChargeTaxes = draft.ChargeTaxes,
             DriverNote = draft.DriverNote,
             InternalNote = draft.InternalNote,
             DietaryNeeds = draft.DietaryNeeds,
@@ -826,6 +834,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Section = line.Section,
                 ClientNote = line.ClientNote,
                 KitchenNote = line.KitchenNote,
+                AccountGoTaxId = line.AccountGoTaxId,
+                TaxRate = line.TaxRate,
             });
         }
         db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
@@ -884,7 +894,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             version.ServeEndAt!.Value,
             booking.Version,
             mapped,
-            CateringProposalMoney.Of(mapped, version.DeliveryFeeCents ?? 0, version.TaxRatePpm, version.GuestCount!.Value, CateringCharges.Of(version.Charges)),
+            CateringProposalMoney.Of(mapped, version.DeliveryFeeCents ?? 0, CateringChargeTaxes.Of(version.ChargeTaxes), version.GuestCount!.Value, CateringCharges.Of(version.Charges)),
             version.Terms,
             // The client sees the client note and the dietary needs; never the kitchen, driver or internal note (Sprint 2.5).
             version.ClientNote,
@@ -935,7 +945,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             row.PartName,
             parts,
             showSubtotals,
-            CateringCharges.Of(row.Charges));
+            CateringCharges.Of(row.Charges),
+            CateringChargeTaxes.Of(row.ChargeTaxes),
+            await TaxPointAsync(row.LocationId, row.DeliverByAt, ct));
     }
 
     private static CateringEventNotes NotesOf(string? client, string? driver, string? @internal, string? needs) =>
@@ -988,7 +1000,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 current.Terms,
                 current.SentAt,
                 NotesOf(current.ClientNote, current.DriverNote, current.InternalNote, current.DietaryNeeds),
-                CateringCharges.Of(current.Charges)),
+                CateringCharges.Of(current.Charges),
+                CateringChargeTaxes.Of(current.ChargeTaxes)),
             lead.EventDate is null && lead.ApproximateGuests is null && lead.ServiceStyle is null && lead.Budget is null && lead.Message is null
                 ? null
                 : new CateringQuoteRequest(lead.EventDate, lead.ApproximateGuests, lead.ServiceStyle, lead.Budget, lead.Message),
@@ -1092,6 +1105,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         if (items.Count != ids.Length)
             return Built.Fail("A menu item does not exist at this location.", CateringFailureCodes.NotFound);
         var byId = items.ToDictionary(x => x.Id);
+        var taxes = await TaxesAsync(ct);
+        var taxPoint = await TaxPointAsync(command.LocationId, command.DeliverByAt, ct);
         var lines = new List<BuiltLine>();
         for (var i = 0; i < inputs.Count; i++)
         {
@@ -1104,7 +1119,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
             if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
             lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, input.UnitPriceCents ?? item.UnitPriceCents,
-                follows, status, section, clientNote, kitchenNote));
+                follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint)));
         }
         return Built.Ok(lines);
     }
@@ -1124,6 +1139,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         if (freshIds.Any(id => items.All(item => item.Id != id)))
             return Built.Fail("A menu item does not exist at this location.", CateringFailureCodes.NotFound);
         var byId = items.ToDictionary(x => x.Id);
+        var taxes = await TaxesAsync(ct);
+        var taxPoint = await TaxPointAsync(command.LocationId, command.DeliverByAt, ct);
         var lines = new List<BuiltLine>();
         foreach (var input in inputs)
         {
@@ -1140,8 +1157,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 }
                 var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
                 if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
+                // A kept line keeps the tax it was saved with (Sprint 4.2).
                 lines.Add(new BuiltLine(kept.CateringItemId, kept.Name, kept.PricingMode, kept.Servings, quantity, input.UnitPriceCents ?? kept.UnitPriceCents,
-                    follows, status, section, clientNote, kitchenNote));
+                    follows, status, section, clientNote, kitchenNote, kept.AccountGoTaxId is { } keptTax ? new CateringTaxRef(keptTax, kept.TaxRate) : null));
             }
             else
             {
@@ -1153,7 +1171,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
                 if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
                 lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, input.UnitPriceCents ?? item.UnitPriceCents,
-                    follows, status, section, clientNote, kitchenNote));
+                    follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint)));
             }
         }
         return Built.Ok(lines);
@@ -1329,6 +1347,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             // A new part keeps the percent charges; fees and an amount discount belong to the part they were set on.
             Charges = CateringCharges.ToJson(CateringCharges.Of(source.Charges) is var c
                 ? c with { Fees = [], Discount = c.Discount?.RatePpm is null ? null : c.Discount } : CateringCharges.None),
+            ChargeTaxes = await ChargeTaxesAsync(source.LocationId, command.DeliverByAt, ct),
             KitchenReadyAt = Utc(command.KitchenReadyAt),
             DriverPickupAt = Utc(command.DriverPickupAt),
             DeliverByAt = Utc(command.DeliverByAt),
@@ -1454,9 +1473,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
     }
 
     private static CateringProposalVersionRow NewProposal(Guid bookingId, int number, CateringEventCommand command, CateringEventNotes notes, string status, DateTime now,
-        string? previousCharges = null) => new()
+        string chargeTaxes, string? previousCharges = null) => new()
     {
         Charges = command.Charges is not null ? CateringCharges.ToJson(command.Charges) : previousCharges ?? "{}",
+        ChargeTaxes = chargeTaxes,
         Id = Guid.NewGuid(),
         BookingId = bookingId,
         VersionNumber = number,
@@ -1498,6 +1518,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Section = line.Section,
                 ClientNote = line.ClientNote,
                 KitchenNote = line.KitchenNote,
+                AccountGoTaxId = line.Tax?.Id,
+                TaxRate = line.Tax?.Rate ?? 0,
             });
         }
     }
@@ -1523,6 +1545,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Section = line.Section,
                 ClientNote = line.ClientNote,
                 KitchenNote = line.KitchenNote,
+                AccountGoTaxId = line.Tax?.Id,
+                TaxRate = line.Tax?.Rate ?? 0,
             });
         }
     }
@@ -1549,7 +1573,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     internal static CateringLine ToLine(CateringFulfillmentLineRow row) =>
         new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents,
-            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote);
+            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate);
 
     private static DateTime Utc(DateTime value) =>
         value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
@@ -1561,7 +1585,31 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
     }
 
     private sealed record BuiltLine(Guid ItemId, string Name, string PricingMode, int? Servings, int Quantity, int UnitPriceCents,
-        bool FollowsGuests, string Status, string? Section, string? ClientNote, string? KitchenNote);
+        bool FollowsGuests, string Status, string? Section, string? ClientNote, string? KitchenNote, CateringTaxRef? Tax = null);
+
+    /// <summary>The business's tax copy and mapping (Sprint 4.2).</summary>
+    private async Task<CateringTaxResolver> TaxesAsync(CancellationToken ct)
+    {
+        if (db.ActiveBusinessId is not Guid business) return CateringTaxResolver.None;
+        var taxes = await db.BooksTaxes.AsNoTracking()
+            .Select(x => new CateringBooksTax(x.TaxId, x.Name, x.Rate, x.IsActive, x.EffectiveFrom, x.RetiredFrom, x.ReplacedByTaxId))
+            .ToListAsync(ct);
+        var mapping = await db.TaxCategories.AsNoTracking().ToDictionaryAsync(x => x.Category, x => x.AccountGoTaxId, ct);
+        var fallback = await db.Businesses.AsNoTracking().Where(x => x.Id == business).Select(x => x.AccountGoDefaultTaxId).FirstOrDefaultAsync(ct);
+        return new CateringTaxResolver(taxes, mapping, fallback);
+    }
+
+    /// <summary>The tax point (Sprint 4.2): the event's deliver-by as a date at its location.</summary>
+    private async Task<DateOnly> TaxPointAsync(Guid locationId, DateTime deliverByAt, CancellationToken ct)
+    {
+        var zone = await db.Locations.AsNoTracking().Where(x => x.Id == locationId).Select(x => x.TimeZone).FirstOrDefaultAsync(ct);
+        var utc = Utc(deliverByAt);
+        return CateringTime.IsValidZone(zone) ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc, CateringTime.Zone(zone!))) : DateOnly.FromDateTime(utc);
+    }
+
+    /// <summary>The charges' taxes for a save at <paramref name="deliverByAt"/> (Sprint 4.2).</summary>
+    private async Task<string> ChargeTaxesAsync(Guid locationId, DateTime deliverByAt, CancellationToken ct) =>
+        CateringChargeTaxes.ToJson((await TaxesAsync(ct)).ForCharges(await TaxPointAsync(locationId, deliverByAt, ct)));
 
     /// <summary>A line's status, section and notes as the editor sent them, checked (Sprint 2.4).</summary>
     private static string? LineExtras(CateringLineInput input, out string status, out string? section, out string? clientNote, out string? kitchenNote)
@@ -1579,7 +1627,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     internal static CateringLine ToLine(CateringProposalLineRow row) =>
         new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents,
-            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote);
+            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate);
 
     private sealed record Built(List<BuiltLine>? Lines, string? Error, string? Code)
     {

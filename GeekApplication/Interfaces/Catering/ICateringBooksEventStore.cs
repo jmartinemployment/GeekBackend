@@ -17,4 +17,19 @@ public interface ICateringBooksEventStore
     /// that event's values for a new customer; for a changed one, the given values show until the event replaces them.
     /// </summary>
     Task<Result<bool>> SeedCustomerAsync(SeedBooksCustomerCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Fills the tax copy from Geek-Accounting's list (Sprint 4.2), on connect and when Settings › Tax opens. A tax an event already
+    /// wrote keeps the event's values.
+    /// </summary>
+    Task<Result<int>> SeedTaxesAsync(IReadOnlyList<CateringBooksTax> taxes, CancellationToken ct = default) =>
+        Task.FromResult(Result<int>.Failure("The tax copy is not available.", CateringFailureCodes.StoreUnavailable));
+
+    /// <summary>Settings › Tax: every category to map (the fixed ones and each item category in use), the mapping, and the taxes.</summary>
+    Task<Result<CateringTaxSettings>> TaxSettingsAsync(CancellationToken ct = default) =>
+        Task.FromResult(Result<CateringTaxSettings>.Failure("The tax copy is not available.", CateringFailureCodes.StoreUnavailable));
+
+    /// <summary>Maps a category to a Geek-Accounting tax of the business, or to none (a null tax).</summary>
+    Task<Result<CateringTaxSettings>> SetTaxCategoryAsync(SetCateringTaxCategoryCommand command, CancellationToken ct = default) =>
+        Task.FromResult(Result<CateringTaxSettings>.Failure("The tax copy is not available.", CateringFailureCodes.StoreUnavailable));
 }

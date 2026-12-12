@@ -5,8 +5,11 @@ namespace GeekBackend.Tests.Catering;
 /// <summary>Sprint 4.1: charges, and money computed line by line the way Geek-Accounting computes an invoice.</summary>
 public class CateringChargesTests
 {
+    private static readonly CateringTaxRef Seven = new("tax_fl", 7m);
+    private static readonly CateringChargeTaxes ChargesAtSeven = new(Seven, Seven, Seven, null);
+
     private static CateringLine Line(string name, int quantity, int cents) =>
-        new(Guid.NewGuid(), Guid.NewGuid(), name, CateringPricingModes.Fixed, null, quantity, cents);
+        new(Guid.NewGuid(), Guid.NewGuid(), name, CateringPricingModes.Fixed, null, quantity, cents, TaxId: "tax_fl", TaxRate: 7m);
 
     [Fact]
     public void A_separately_stated_gratuity_paid_to_staff_is_untaxed_and_a_service_charge_is_taxed()
@@ -14,7 +17,7 @@ public class CateringChargesTests
         var charges = new CateringCharges(
             new CateringServiceCharge("Service charge", 180_000, Taxable: true),
             new CateringGratuity("Gratuity", 150_000, Taxable: true, SeparatelyStated: true, PaidToStaff: true));
-        var money = CateringMoney.Of([Line("Tray", 4, 8_500)], charges, 0, 70_000, taxExempt: false);
+        var money = CateringMoney.Of([Line("Tray", 4, 8_500)], charges, 0, ChargesAtSeven, taxExempt: false);
 
         var service = money.Lines.Single(l => l.Kind == CateringMoneyLineKinds.ServiceCharge);
         var gratuity = money.Lines.Single(l => l.Kind == CateringMoneyLineKinds.Gratuity);
@@ -41,7 +44,7 @@ public class CateringChargesTests
         var money = CateringMoney.Of([Line("Tray", 4, 8_500), Line("Cake", 1, 6_000)],
             new CateringCharges(new CateringServiceCharge("Service", 100_000), Discount: new CateringDiscount("Loyal client", RatePpm: 100_000),
                 Fees: [new CateringFee("Setup", 5_000, Taxable: false)]),
-            2_500, 70_000, taxExempt: false);
+            2_500, ChargesAtSeven, taxExempt: false);
         Assert.Equal(40_000, money.FoodGrossCents);
         Assert.Equal(4_000, money.DiscountCents);
         Assert.Equal(36_000, money.FoodCents);
@@ -55,7 +58,7 @@ public class CateringChargesTests
     [Fact]
     public void An_amount_discount_becomes_a_two_decimal_percent_as_geek_accounting_keeps_it()
     {
-        var money = CateringMoney.Of([Line("Tray", 3, 3_333)], new CateringCharges(Discount: new CateringDiscount("Comp", AmountCents: 1_000)), 0, null, false);
+        var money = CateringMoney.Of([Line("Tray", 3, 3_333)], new CateringCharges(Discount: new CateringDiscount("Comp", AmountCents: 1_000)), 0, null, true);
         var line = Assert.Single(money.Lines);
         Assert.Equal(10.00m, line.DiscountPercent);       // $10.00 of $99.99 → 10.0010% → 10.00%
         Assert.Equal(8_999, line.SubtotalCents);          // 99.99 − 9.999 = 89.991 → 89.99

@@ -26,8 +26,47 @@ public sealed class CateringAccountingController(
     IConfiguration? config = null,
     ILogger<CateringAccountingController>? logger = null,
     GeekAPI.Services.Catering.CateringCustomers? customers = null,
-    ICateringLedgerStore? ledger = null) : ControllerBase
+    ICateringLedgerStore? ledger = null,
+    ICateringBooksEventStore? copy = null) : ControllerBase
 {
+    /// <summary>Fills the tax copy from Geek-Accounting's list (Sprint 4.2). Null when it worked; otherwise why not.</summary>
+    private async Task<string?> SeedTaxesAsync(CancellationToken ct)
+    {
+        if (copy is null) return "The tax copy is not available.";
+        var taxes = await books.ListTaxesAsync(ct);
+        if (!taxes.IsSuccess) return taxes.Error;
+        var seeded = await copy.SeedTaxesAsync(taxes.Value!
+            .Select(t => new CateringBooksTax(t.Id, t.Name, t.Rate, t.IsActive, t.EffectiveFrom, t.RetiredFrom, t.ReplacedByTaxId)).ToList(), ct);
+        return seeded.IsSuccess ? null : seeded.Error;
+    }
+
+    /// <summary>
+    /// Settings › Tax (Sprint 4.2): each tax category and the Geek-Accounting tax it maps to. Opening it refreshes the tax copy from
+    /// Geek-Accounting first; events keep it current after that.
+    /// </summary>
+    [HttpGet("tax-categories")]
+    public async Task<IActionResult> TaxCategories(CancellationToken ct)
+    {
+        if (copy is null) return StatusCode(StatusCodes.Status503ServiceUnavailable, "The tax copy is not available.");
+        var business = await businesses.GetAsync(active.BusinessId!.Value, ct);
+        if (!business.IsSuccess) return Refused(business.Error, business.ErrorCode);
+        if (business.Value!.Accounting is null) return StatusCode(StatusCodes.Status412PreconditionFailed, "Connect Geek-Accounting in Settings first.");
+        if (await SeedTaxesAsync(ct) is { } failure)
+            logger?.LogWarning("The tax copy of business {BusinessId} was not refreshed: {Error}", active.BusinessId, failure);
+        var settings = await copy.TaxSettingsAsync(ct);
+        return settings.IsSuccess ? Ok(settings.Value) : Refused(settings.Error, settings.ErrorCode);
+    }
+
+    /// <summary>Maps one tax category to a Geek-Accounting tax, or to none (Sprint 4.2).</summary>
+    [HttpPut("tax-categories")]
+    public async Task<IActionResult> SetTaxCategory([FromBody] SetCateringTaxCategoryCommand? body, CancellationToken ct)
+    {
+        if (copy is null) return StatusCode(StatusCodes.Status503ServiceUnavailable, "The tax copy is not available.");
+        if (body is null) return BadRequest("A category is required.");
+        var saved = await copy.SetTaxCategoryAsync(body, ct);
+        return saved.IsSuccess ? Ok(saved.Value) : Refused(saved.Error, saved.ErrorCode);
+    }
+
     /// <summary>EarlierCustomers: accounts and contacts from before customers lived in Geek-Accounting, still waiting to be brought over.</summary>
     public sealed record AccountingStatus(
         bool Configured, bool Connected, string? CompanyId, string? OrgSlug, string? OrgName, DateTime? ConnectedAt, string? DefaultTaxId,
@@ -107,6 +146,9 @@ public sealed class CateringAccountingController(
         // Earlier accounts and contacts become customers in the workspace just connected. A failure leaves the rest waiting for a retry.
         if (customers is not null && await customers.ImportEarlierCustomersAsync(ct) is { IsSuccess: false } import)
             logger?.LogWarning("Earlier customers of business {BusinessId} were not all brought over: {Error}", active.BusinessId, import.Error);
+        // Sprint 4.2: the workspace's taxes, so jobs can take them before the first tax.changed event.
+        if (await SeedTaxesAsync(ct) is { } taxFailure)
+            logger?.LogWarning("The taxes of business {BusinessId} were not copied: {Error}", active.BusinessId, taxFailure);
         return await Get(ct);
     }
 

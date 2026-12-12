@@ -14,17 +14,17 @@ namespace GeekBackend.Tests.Catering;
 /// </summary>
 public class CateringProposalMoneyTests
 {
-    private static readonly CateringLine Tray = new(Guid.NewGuid(), Guid.NewGuid(), "Lomo Saltado tray", "fixed", null, 4, 8500);
+    private static readonly CateringLine Tray = new(Guid.NewGuid(), Guid.NewGuid(), "Lomo Saltado tray", "fixed", null, 4, 8500, TaxId: "tax_fl", TaxRate: 7m);
 
     [Fact]
     public void Money_is_food_plus_delivery_plus_tax_on_the_food_and_divided_per_guest()
     {
-        var money = CateringProposalMoney.Of([Tray], 2500, 70000, 40);
+        var money = CateringProposalMoney.Of([Tray], 2500, null, 40);
         Assert.Equal(34000, money.SubtotalCents);
         Assert.Equal(2380, money.TaxCents);
         Assert.Equal(38880, money.TotalCents);
         Assert.Equal(972, money.PerGuestCents);
-        Assert.Equal(0, CateringProposalMoney.Of([Tray], 0, null, 40).TaxCents);
+        Assert.Equal(0, CateringProposalMoney.Of([Tray with { TaxId = null, TaxRate = 0 }], 0, null, 40).TaxCents);
     }
 
     private sealed record World(CateringDbContext Db, CateringJobRepository Jobs, CateringBusinessRepository Businesses, Guid Business, Guid Location, Guid Zone, Guid Item);
@@ -41,6 +41,9 @@ public class CateringProposalMoneyTests
         db.Locations.Add(location);
         db.DeliveryZones.Add(zone);
         db.Items.Add(item);
+        // Sprint 4.2: the business's Geek-Accounting tax, mapped as the default.
+        db.BooksTaxes.Add(new CateringBooksTaxRow { TaxId = "tax_fl", Name = "Florida sales tax", Rate = 7m });
+        db.TaxCategories.Add(new CateringTaxCategoryRow { Category = CateringTaxResolver.Default, AccountGoTaxId = "tax_fl" });
         db.SaveChanges();
         return new(db, new CateringJobRepository(db), new CateringBusinessRepository(db, tenant), business, location.Id, zone.Id, item.Id);
     }
@@ -70,11 +73,13 @@ public class CateringProposalMoneyTests
         zone.FeeCents = 9900;
         var location = await w.Db.Locations.FirstAsync(x => x.Id == w.Location);
         location.TaxRatePpm = 100000;
+        var tax = await w.Db.BooksTaxes.FirstAsync(x => x.TaxId == "tax_fl");
+        tax.Rate = 10m;
         await w.Db.SaveChangesAsync();
 
         var opened = (await w.Jobs.OpenProposalAsync(link.Value!.Token)).Value!;
         Assert.Equal("Deposit 50%.", opened.Terms);
-        Assert.Equal(new CateringProposalMoney(34000, 2500, 70000, 2380, 38880, 972), opened.Money);
+        Assert.Equal(new CateringProposalMoney(34000, 2500, null, 2380, 38880, 972), opened.Money);
 
         // Sending the same version again keeps what was frozen.
         var again = await w.Jobs.SendProposalLinkAsync(quote.Id);

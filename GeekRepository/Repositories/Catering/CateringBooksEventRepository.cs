@@ -81,9 +81,25 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
                         .ToListAsync(ct);
                     return Result<CateringBooksEventResult>.Success(new(false, jobs));
 
+                case CateringBooksEventTypes.TaxChanged:
+                    // Sprint 4.2: the tax copy. A deleted tax arrives inactive; its rows stay, since saved lines may name it.
+                    var taxId = Text(data, "taxId", required: true)!;
+                    var rate = data.TryGetProperty("rate", out var rateProp) && rateProp.TryGetDecimal(out var r) ? r : 0m;
+                    var active = !data.TryGetProperty("isActive", out var activeProp) || activeProp.ValueKind != JsonValueKind.False;
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO geek_catering.books_taxes (business_id, tax_id, name, rate, is_active, effective_from, retired_from, replaced_by_tax_id, sequence)
+                        VALUES ({business}, {taxId}, {Text(data, "name") ?? taxId}, {rate}, {active}, {Day(data, "effectiveFrom")}, {Day(data, "retiredFrom")},
+                                {Text(data, "replacedByTaxId")}, {e.Sequence})
+                        ON CONFLICT (business_id, tax_id) DO UPDATE SET
+                            name = EXCLUDED.name, rate = EXCLUDED.rate, is_active = EXCLUDED.is_active, effective_from = EXCLUDED.effective_from,
+                            retired_from = EXCLUDED.retired_from, replaced_by_tax_id = EXCLUDED.replaced_by_tax_id,
+                            sequence = EXCLUDED.sequence, updated_at = now()
+                        WHERE geek_catering.books_taxes.sequence < EXCLUDED.sequence
+                        """, ct);
+                    return Result<CateringBooksEventResult>.Success(new(false, []));
+
                 default:
-                    // receipt.recorded, allocation.created and tax.changed are recorded; Geek-Accounting follows a payment with the invoice's
-                    // own balance event, and taxes are read from Geek-Accounting when they are chosen.
+                    // receipt.recorded and allocation.created are recorded; Geek-Accounting follows a payment with the invoice's own balance event.
                     return Result<CateringBooksEventResult>.Success(new(false, []));
             }
         }
@@ -160,6 +176,67 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
         CateringBooksEventTypes.InvoicePaid => "paid",
         _ => "issued",
     };
+
+    private static DateOnly? Day(JsonElement data, string name) =>
+        Text(data, name) is { Length: >= 10 } text
+            && DateOnly.TryParseExact(text[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : null;
+
+    public async Task<Result<int>> SeedTaxesAsync(IReadOnlyList<CateringBooksTax> taxes, CancellationToken ct = default)
+    {
+        if (tenant.BusinessId is not { } business)
+            return Result<int>.Failure("No business is active.", CateringFailureCodes.InvalidRequest);
+        foreach (var tax in taxes)
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO geek_catering.books_taxes (business_id, tax_id, name, rate, is_active, effective_from, retired_from, replaced_by_tax_id, sequence)
+                VALUES ({business}, {tax.Id}, {tax.Name}, {tax.Rate}, {tax.IsActive}, {tax.EffectiveFrom}, {tax.RetiredFrom}, {tax.ReplacedByTaxId}, 0)
+                ON CONFLICT (business_id, tax_id) DO UPDATE SET
+                    name = EXCLUDED.name, rate = EXCLUDED.rate, is_active = EXCLUDED.is_active, effective_from = EXCLUDED.effective_from,
+                    retired_from = EXCLUDED.retired_from, replaced_by_tax_id = EXCLUDED.replaced_by_tax_id, updated_at = now()
+                WHERE geek_catering.books_taxes.sequence = 0
+                """, ct);
+        }
+        return Result<int>.Success(taxes.Count);
+    }
+
+    public async Task<Result<CateringTaxSettings>> TaxSettingsAsync(CancellationToken ct = default)
+    {
+        var mapping = await db.TaxCategories.AsNoTracking().ToDictionaryAsync(x => x.Category, x => x.AccountGoTaxId, ct);
+        var itemCategories = await db.Items.AsNoTracking()
+            .Where(x => x.TaxCategory != null && x.TaxCategory != "")
+            .Select(x => x.TaxCategory!)
+            .Distinct()
+            .ToListAsync(ct);
+        var fixedKeys = CateringTaxResolver.Fixed.Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
+        var categories = CateringTaxResolver.Fixed.Select(f => (f.Key, f.Label))
+            .Concat(itemCategories.Concat(mapping.Keys).Where(c => !fixedKeys.Contains(c)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+                .Select(c => (Key: c, Label: c)))
+            .Select(c => new CateringTaxCategory(c.Key, c.Label, mapping.ContainsKey(c.Key), mapping.GetValueOrDefault(c.Key)))
+            .ToList();
+        var taxes = await db.BooksTaxes.AsNoTracking().OrderBy(x => x.Name).ThenBy(x => x.EffectiveFrom)
+            .Select(x => new CateringBooksTax(x.TaxId, x.Name, x.Rate, x.IsActive, x.EffectiveFrom, x.RetiredFrom, x.ReplacedByTaxId))
+            .ToListAsync(ct);
+        return Result<CateringTaxSettings>.Success(new CateringTaxSettings(categories, taxes));
+    }
+
+    public async Task<Result<CateringTaxSettings>> SetTaxCategoryAsync(SetCateringTaxCategoryCommand command, CancellationToken ct = default)
+    {
+        var category = command.Category?.Trim();
+        if (string.IsNullOrEmpty(category) || category.Length > 50)
+            return Result<CateringTaxSettings>.Failure("Name the tax category (at most 50 characters).", CateringFailureCodes.InvalidRequest);
+        var taxId = string.IsNullOrWhiteSpace(command.TaxId) ? null : command.TaxId.Trim();
+        if (taxId is not null && !await db.BooksTaxes.AsNoTracking().AnyAsync(x => x.TaxId == taxId && x.IsActive, ct))
+            return Result<CateringTaxSettings>.Failure("That is not an active tax of this business's Geek-Accounting workspace.", CateringFailureCodes.InvalidRequest);
+        var row = await db.TaxCategories.FirstOrDefaultAsync(x => x.Category == category, ct);
+        if (row is null) db.TaxCategories.Add(new() { Category = category, AccountGoTaxId = taxId, UpdatedAt = DateTime.UtcNow });
+        else
+        {
+            row.AccountGoTaxId = taxId;
+            row.UpdatedAt = DateTime.UtcNow;
+        }
+        await db.SaveChangesAsync(ct);
+        return await TaxSettingsAsync(ct);
+    }
 
     private static string? Text(JsonElement data, string name, bool required = false)
     {

@@ -33,6 +33,7 @@ public class CateringJobsListTests
         db.FulfillmentLines.Add(new CateringFulfillmentLineRow
         {
             Id = Guid.NewGuid(), FulfillmentId = acmePast.Id, CateringItemId = Guid.NewGuid(), Name = "Trays", PricingMode = "fixed", Quantity = 2, UnitPriceCents = 5000,
+            AccountGoTaxId = "tax_fl", TaxRate = 7m,
         });
         db.FulfillmentLines.Add(new CateringFulfillmentLineRow
         {

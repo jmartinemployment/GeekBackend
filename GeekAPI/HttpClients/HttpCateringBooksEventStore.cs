@@ -22,6 +22,15 @@ public sealed class HttpCateringBooksEventStore(HttpClient http, ILogger<HttpCat
     public Task<Result<bool>> SeedCustomerAsync(SeedBooksCustomerCommand command, CancellationToken ct = default) =>
         Send<bool>(HttpMethod.Put, "repo/catering/books/customers", command, ct);
 
+    public Task<Result<int>> SeedTaxesAsync(IReadOnlyList<CateringBooksTax> taxes, CancellationToken ct = default) =>
+        Send<int>(HttpMethod.Put, "repo/catering/books/taxes", taxes, ct);
+
+    public Task<Result<CateringTaxSettings>> TaxSettingsAsync(CancellationToken ct = default) =>
+        Send<CateringTaxSettings>(HttpMethod.Get, "repo/catering/books/tax-categories", null, ct);
+
+    public Task<Result<CateringTaxSettings>> SetTaxCategoryAsync(SetCateringTaxCategoryCommand command, CancellationToken ct = default) =>
+        Send<CateringTaxSettings>(HttpMethod.Put, "repo/catering/books/tax-categories", command, ct);
+
     public async Task<Result<IReadOnlyList<CateringBooksInvoice>>> JobInvoicesAsync(Guid fulfillmentId, CancellationToken ct = default)
     {
         var result = await Send<List<CateringBooksInvoice>>(HttpMethod.Get, $"repo/catering/books/jobs/{fulfillmentId}/invoices", null, ct);

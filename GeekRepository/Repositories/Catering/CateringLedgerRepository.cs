@@ -217,16 +217,10 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         var mappedPayments = payments.Select(MapPayment).ToList();
         var applied = CateringBalances.Applied(mappedPayments);
         // Sprint 4.1: the money rules (charges, discount, line-by-line tax as Geek-Accounting computes it).
-        var money = CateringMoney.Of(mappedLines, CateringCharges.Of(job.Charges), job.DeliveryFeeCents, location?.TaxRatePpm, applies);
-        if (!applies && location?.TaxRatePpm is int ppm)
-        {
-            var rate = $"Location tax {CateringBalances.FormatTaxPercent(ppm)}.";
-            note = note is null ? rate : $"{note} {rate}";
-        }
-        else if (!applies && note is null)
-        {
-            note = "No tax rate is set for this location.";
-        }
+        // Sprint 4.2: each line and charge carries the Geek-Accounting tax it was saved with; catering keeps no rate of its own.
+        var money = CateringMoney.Of(mappedLines, CateringCharges.Of(job.Charges), job.DeliveryFeeCents, CateringChargeTaxes.Of(job.ChargeTaxes), applies);
+        if (!applies && note is null)
+            note = money.TaxCents > 0 ? "Tax from Geek-Accounting, at the rates the lines were saved with." : "No Geek-Accounting tax applies to these lines.";
         return Result<CateringJobMoney>.Success(new CateringJobMoney(
             money.FoodCents,
             applied,

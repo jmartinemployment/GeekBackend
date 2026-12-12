@@ -18,7 +18,9 @@ public sealed record CateringAccountingLink(
     string? SubscriptionId = null, string? SealedWebhookSecret = null);
 
 /// <summary>A tax in the business's Geek-Accounting workspace (its id is Geek-Accounting's public id, "tax_...").</summary>
-public sealed record AccountGoTax(string Id, string? Code, string Name, decimal Rate, bool IsActive);
+/// <summary>A Geek-Accounting tax as its list answers it. A rate change (P2.6) retires a tax from a date and names its replacement.</summary>
+public sealed record AccountGoTax(string Id, string? Code, string Name, decimal Rate, bool IsActive,
+    DateOnly? EffectiveFrom = null, DateOnly? RetiredFrom = null, string? ReplacedByTaxId = null);
 
 /// <summary>
 /// The business's own settings (1.6): its name and logo (Settings › Location) and its terms and cancellation text (Settings › Papers).

@@ -16,7 +16,10 @@ public sealed record CateringLine(
     string Status = CateringLineStatuses.Included,
     string? Section = null,
     string? ClientNote = null,
-    string? KitchenNote = null);
+    string? KitchenNote = null,
+    /// <summary>Sprint 4.2: the Geek-Accounting tax and rate (percent) the line was saved with; null and 0 when untaxed.</summary>
+    string? TaxId = null,
+    decimal TaxRate = 0);
 
 /// <summary>
 /// A line as the line editor sends it (Sprint 2.4). A per-person line with no Quantity follows the guest count; typing a Quantity
@@ -100,7 +103,10 @@ public sealed record CateringJob(
     IReadOnlyList<CateringPart>? Parts = null,
     bool ShowPartSubtotals = true,
     /// <summary>Sprint 4.1: the service charge, gratuity, discount and fees on this job.</summary>
-    CateringCharges? Charges = null);
+    CateringCharges? Charges = null,
+    /// <summary>Sprint 4.2: the taxes the charges were saved with, and the tax point (the event's date at its location).</summary>
+    CateringChargeTaxes? ChargeTaxes = null,
+    DateOnly? TaxPointDate = null);
 
 /// <summary>A proposal version. A short quote request's draft leaves unknown fields null until staff fill them in (1.5).</summary>
 public sealed record CateringProposal(
@@ -123,7 +129,8 @@ public sealed record CateringProposal(
     string? Terms = null,
     DateTime? SentAt = null,
     CateringEventNotes? EventNotes = null,
-    CateringCharges? Charges = null);
+    CateringCharges? Charges = null,
+    CateringChargeTaxes? ChargeTaxes = null);
 
 public sealed record CateringQuoteSummary(
     Guid Id,

@@ -93,7 +93,9 @@ public sealed record CateringMoneyLine(
     bool Taxed,
     int TaxCents,
     bool IsGratuity,
-    Guid? CateringItemId = null);
+    Guid? CateringItemId = null,
+    /// <summary>Sprint 4.2: the Geek-Accounting tax on this line, when taxed.</summary>
+    string? TaxId = null);
 
 /// <summary>A job's or quote's money, line by line and in total (Sprint 4.1).</summary>
 public sealed record CateringMoneyBreakdown(
@@ -113,7 +115,8 @@ public sealed record CateringMoneyBreakdown(
 }
 
 /// <summary>
-/// The money rules (Sprint 4.1). Food is the included lines; a discount applies the same percent to every food line (an amount becomes
+/// The money rules (Sprint 4.1; taxes from Geek-Accounting, 4.2). Each food line carries the tax it was saved with; each charge takes
+/// the tax the job's charges were saved with, when it is taxed at all. Food is the included lines; a discount applies the same percent to every food line (an amount becomes
 /// that percent of the food); the service charge and gratuity are percents of the food after discount; fees are fixed. Each line's
 /// subtotal and tax round half away from zero to the cent, line by line, exactly as Geek-Accounting's SalesInvoiceLine does
 /// (PurchaseInvoiceLine.SubtotalOf and TaxOf). A tax-exempt customer, or no rate, taxes nothing.
@@ -124,12 +127,12 @@ public static class CateringMoney
         IEnumerable<CateringLine> lines,
         CateringCharges? charges,
         int deliveryFeeCents,
-        int? taxRatePpm,
-        bool taxExempt,
-        bool deliveryTaxed = false)
+        CateringChargeTaxes? chargeTaxes,
+        bool taxExempt)
     {
         charges ??= CateringCharges.None;
-        var rate = taxExempt || taxRatePpm is not > 0 ? 0m : taxRatePpm.Value / 10_000m;
+        chargeTaxes ??= CateringChargeTaxes.None;
+        CateringTaxRef? Tax(CateringTaxRef? tax) => taxExempt || tax is not { Rate: > 0 } ? null : tax;
         var food = lines.Where(line => CateringLineStatuses.InTotal(line.Status)).ToList();
         var gross = food.Sum(line => (long)line.Quantity * line.UnitPriceCents);
 
@@ -146,27 +149,30 @@ public static class CateringMoney
         foreach (var line in food)
         {
             var subtotal = SubtotalOf(line.Quantity, line.UnitPriceCents, discountPercent);
+            var tax = Tax(line.TaxId is { } id ? new CateringTaxRef(id, line.TaxRate) : null);
             result.Add(new CateringMoneyLine(CateringMoneyLineKinds.Food, line.Name, line.Quantity, line.UnitPriceCents, discountPercent, subtotal,
-                rate > 0, TaxOf(subtotal, rate), false, line.CateringItemId));
+                tax is not null, tax is null ? 0 : TaxOf(subtotal, tax.Rate), false, line.CateringItemId, tax?.Id));
         }
         var foodNet = result.Sum(x => x.SubtotalCents);
 
-        void Add(string kind, string label, int cents, bool taxed, bool gratuity = false)
+        void Add(string kind, string label, int cents, CateringTaxRef? taxRef, bool gratuity = false)
         {
             if (cents <= 0) return;
-            result.Add(new CateringMoneyLine(kind, label.Trim(), 1, cents, 0, cents, taxed && rate > 0, taxed ? TaxOf(cents, rate) : 0, gratuity));
+            var tax = Tax(taxRef);
+            result.Add(new CateringMoneyLine(kind, label.Trim(), 1, cents, 0, cents, tax is not null, tax is null ? 0 : TaxOf(cents, tax.Rate), gratuity,
+                TaxId: tax?.Id));
         }
         if (charges.ServiceCharge is { } service)
-            Add(CateringMoneyLineKinds.ServiceCharge, service.Label, Percent(foodNet, service.RatePpm), service.Taxable);
+            Add(CateringMoneyLineKinds.ServiceCharge, service.Label, Percent(foodNet, service.RatePpm), service.Taxable ? chargeTaxes.ServiceCharge : null);
         if (charges.Gratuity is { } gratuity)
-            Add(CateringMoneyLineKinds.Gratuity, gratuity.Label, Percent(foodNet, gratuity.RatePpm), gratuity.IsTaxed, gratuity: true);
+            Add(CateringMoneyLineKinds.Gratuity, gratuity.Label, Percent(foodNet, gratuity.RatePpm), gratuity.IsTaxed ? chargeTaxes.Gratuity : null, gratuity: true);
         foreach (var fee in charges.Fees ?? [])
-            Add(CateringMoneyLineKinds.Fee, fee.Label, fee.AmountCents, fee.Taxable);
-        Add(CateringMoneyLineKinds.Delivery, "Delivery", deliveryFeeCents, deliveryTaxed);
+            Add(CateringMoneyLineKinds.Fee, fee.Label, fee.AmountCents, fee.Taxable ? chargeTaxes.Fees : null);
+        Add(CateringMoneyLineKinds.Delivery, "Delivery", deliveryFeeCents, chargeTaxes.Delivery);
 
         int Sum(string kind) => result.Where(x => x.Kind == kind).Sum(x => x.SubtotalCents);
         var grossCents = checked((int)gross);
-        var tax = result.Sum(x => x.TaxCents);
+        var totalTax = result.Sum(x => x.TaxCents);
         return new CateringMoneyBreakdown(
             result,
             grossCents,
@@ -176,8 +182,8 @@ public static class CateringMoney
             Sum(CateringMoneyLineKinds.Gratuity),
             Sum(CateringMoneyLineKinds.Fee),
             Sum(CateringMoneyLineKinds.Delivery),
-            tax,
-            checked(result.Sum(x => x.SubtotalCents) + tax));
+            totalTax,
+            checked(result.Sum(x => x.SubtotalCents) + totalTax));
     }
 
     /// <summary>Geek-Accounting's PurchaseInvoiceLine.SubtotalOf, in cents.</summary>

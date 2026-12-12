@@ -177,6 +177,8 @@ public sealed class CateringProposalVersionRow : ICateringTenantRow
     public string DietaryNeeds { get; set; } = "[]";
     /// <summary>jsonb CateringCharges (0174, Sprint 4.1).</summary>
     public string Charges { get; set; } = "{}";
+    /// <summary>jsonb CateringChargeTaxes (0175, Sprint 4.2): the taxes the charges were saved with.</summary>
+    public string ChargeTaxes { get; set; } = "{}";
 
     /// <summary>The delivery zone the version quotes (0159). A pickup has none.</summary>
     public Guid? DeliveryZoneId { get; set; }
@@ -212,6 +214,9 @@ public sealed class CateringProposalLineRow : ICateringTenantRow
     public string? Section { get; set; }
     public string? ClientNote { get; set; }
     public string? KitchenNote { get; set; }
+    /// <summary>The Geek-Accounting tax and rate the line was saved with (0175, Sprint 4.2); null and 0 when untaxed.</summary>
+    public string? AccountGoTaxId { get; set; }
+    public decimal TaxRate { get; set; }
 }
 
 public sealed class CateringFulfillmentRow : ICateringTenantRow
@@ -244,6 +249,8 @@ public sealed class CateringFulfillmentRow : ICateringTenantRow
     public string DietaryNeeds { get; set; } = "[]";
     /// <summary>jsonb CateringCharges (0174, Sprint 4.1).</summary>
     public string Charges { get; set; } = "{}";
+    /// <summary>jsonb CateringChargeTaxes (0175, Sprint 4.2): the taxes the charges were saved with.</summary>
+    public string ChargeTaxes { get; set; } = "{}";
     public DateTime KitchenReadyAt { get; set; }
     public DateTime DriverPickupAt { get; set; }
     public DateTime DeliverByAt { get; set; }
@@ -276,6 +283,9 @@ public sealed class CateringFulfillmentLineRow : ICateringTenantRow
     public string? Section { get; set; }
     public string? ClientNote { get; set; }
     public string? KitchenNote { get; set; }
+    /// <summary>The Geek-Accounting tax and rate the line was saved with (0175, Sprint 4.2); null and 0 when untaxed.</summary>
+    public string? AccountGoTaxId { get; set; }
+    public decimal TaxRate { get; set; }
 }
 
 public sealed class CateringFulfillmentRevisionRow : ICateringTenantRow
@@ -363,4 +373,28 @@ public sealed class CateringNotificationReadRow : ICateringTenantRow
     public Guid NotificationId { get; set; }
     public string Person { get; set; } = "";
     public DateTime ReadAt { get; set; }
+}
+
+/// <summary>The event-fed copy of a Geek-Accounting tax (0175, Sprint 4.2). Written by tax.changed and the seed; read for resolving.</summary>
+public sealed class CateringBooksTaxRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public string TaxId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public decimal Rate { get; set; }
+    public bool IsActive { get; set; } = true;
+    public DateOnly? EffectiveFrom { get; set; }
+    public DateOnly? RetiredFrom { get; set; }
+    public string? ReplacedByTaxId { get; set; }
+    public long Sequence { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>A catering tax category mapped to a Geek-Accounting tax (0175); a null tax is "no tax".</summary>
+public sealed class CateringTaxCategoryRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public string Category { get; set; } = "";
+    public string? AccountGoTaxId { get; set; }
+    public DateTime UpdatedAt { get; set; }
 }

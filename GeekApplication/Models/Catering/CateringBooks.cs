@@ -45,7 +45,9 @@ public sealed record AccountGoInvoiceDraft(
     DateOnly InvoiceDate,
     string ReferenceNo,
     string Notes,
-    IReadOnlyList<AccountGoInvoiceLineDraft> Lines);
+    IReadOnlyList<AccountGoInvoiceLineDraft> Lines,
+    /// <summary>Sprint 4.2: the event's date. Geek-Accounting gives new lines the tax in force on it, as catering did.</summary>
+    DateOnly? TaxPointDate = null);
 
 /// <summary>Money taken before (or without) an invoice: a receipt credited to the customer's advances (P2.4). Dollars.</summary>
 public sealed record AccountGoReceiptDraft(string CustomerId, DateOnly Date, decimal Amount, string? ReferenceNo, string? Memo);
@@ -58,9 +60,11 @@ public sealed record AccountGoInvoiceRef(string Id, string? Number);
 public static class CateringBooksInvoices
 {
     /// <summary>
-    /// One invoice line per job line, at the price saved on the job. The delivery fee is its own line with no tax,
-    /// as the job balance charges it. A tax-exempt account with a certificate that applies gets no tax on any line.
-    /// Otherwise a job the location taxes needs the Geek-Accounting tax to put on its lines; without it nothing is sent.
+    /// The invoice carries exactly the lines catering computes (Sprint 4.1): included food lines with the discount percent, the service
+    /// charge, the gratuity (to the gratuity liability), each fee and the delivery fee. Each line names the Geek-Accounting tax it was
+    /// saved with (Sprint 4.2), and the invoice names the event's date as its tax point, so Geek-Accounting's tax equals catering's to
+    /// the cent. A tax-exempt account with a certificate that applies gets no tax on any line. <paramref name="accountGoTaxId"/> is
+    /// only for a taxed line saved before lines kept their tax, with no tax of its own.
     /// </summary>
     public static Result<AccountGoInvoiceDraft> Build(
         CateringJob job,
@@ -74,28 +78,18 @@ public static class CateringBooksInvoices
         if (string.IsNullOrWhiteSpace(accountGoCustomerId))
             return Result<AccountGoInvoiceDraft>.Failure("This job's account is not a Geek-Accounting customer yet.", CateringFailureCodes.InvalidRequest);
 
-        string? taxId = null;
-        if (!money.TaxExemptApplies && money.TaxCents > 0)
-        {
-            taxId = string.IsNullOrWhiteSpace(accountGoTaxId) ? null : accountGoTaxId.Trim();
-            if (taxId is null)
-                return Result<AccountGoInvoiceDraft>.Failure(
-                    "This job is taxed. Choose this business's Geek-Accounting tax in Settings › Geek-Accounting before sending the invoice.",
-                    CateringFailureCodes.InvalidRequest);
-        }
-
-        // Sprint 4.1: the invoice carries exactly the lines catering computes (CateringMoney): included food lines with the discount
-        // percent, the service charge, the gratuity (to the gratuity liability), each fee and the delivery fee, each taxed as computed.
-        // Job money always carries its breakdown; without one (an older caller), a taxed job's food and taxable charges are marked taxed
-        // (any positive rate marks them; the tax id says which tax Geek-Accounting applies).
-        var breakdown = money.Breakdown ?? CateringMoney.Of(job.Lines, job.Charges, money.DeliveryFeeCents,
-            money.TaxExemptApplies || money.TaxCents <= 0 ? null : 1, money.TaxExemptApplies);
+        var fallbackTax = string.IsNullOrWhiteSpace(accountGoTaxId) ? null : accountGoTaxId.Trim();
+        var breakdown = money.Breakdown ?? CateringMoney.Of(job.Lines, job.Charges, money.DeliveryFeeCents, job.ChargeTaxes, money.TaxExemptApplies);
+        if (breakdown.Lines.Any(line => line.Taxed && line.TaxId is null) && fallbackTax is null)
+            return Result<AccountGoInvoiceDraft>.Failure(
+                "A taxed line has no Geek-Accounting tax. Map the tax categories in Settings › Tax, then save the job again.",
+                CateringFailureCodes.InvalidRequest);
         var lines = breakdown.Lines.Select(line =>
         {
             var description = line.Kind == CateringMoneyLineKinds.Delivery && !string.IsNullOrWhiteSpace(job.DeliveryZoneName)
                 ? $"Delivery, {job.DeliveryZoneName}"
                 : line.Description;
-            return new AccountGoInvoiceLineDraft(description, line.Quantity, Dollars(line.UnitPriceCents), line.Taxed ? taxId : null,
+            return new AccountGoInvoiceLineDraft(description, line.Quantity, Dollars(line.UnitPriceCents), line.Taxed ? line.TaxId ?? fallbackTax : null,
                 line.IsGratuity, line.DiscountPercent);
         }).ToList();
 
@@ -109,7 +103,8 @@ public static class CateringBooksInvoices
             today,
             reference,
             notes,
-            lines));
+            lines,
+            job.TaxPointDate ?? DateOnly.FromDateTime(job.DeliverByAt)));
     }
 
     private static decimal Dollars(int cents) => cents / 100m;

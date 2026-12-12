@@ -107,6 +107,10 @@ public sealed class HttpAccountGoBooks(
 
     public bool IsConfigured => settings.IsConfigured;
 
+    private static DateOnly? DateOf(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) && text.Length >= 10
+            && DateOnly.TryParseExact(text[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : null;
+
     public async Task<Result<IReadOnlyList<AccountGoTax>>> ListTaxesAsync(CancellationToken ct = default)
     {
         var read = await SendJsonAsync(HttpMethod.Get, "api/Tax", null, ct).ConfigureAwait(false);
@@ -117,7 +121,9 @@ public sealed class HttpAccountGoBooks(
             .Select(row => row["id"]?.ToString() is { Length: > 0 } id
                 ? new AccountGoTax(id, row["taxCode"]?.GetValue<string?>(), row["taxName"]?.GetValue<string?>() ?? id,
                     row["rate"] is JsonValue rate && rate.TryGetValue<decimal>(out var r) ? r : 0m,
-                    row["isActive"] is not JsonValue active || !active.TryGetValue<bool>(out var a) || a)
+                    row["isActive"] is not JsonValue active || !active.TryGetValue<bool>(out var a) || a,
+                    DateOf(row["effectiveFrom"]), DateOf(row["retiredFrom"]),
+                    row["replacedByTaxId"] is JsonValue next && next.TryGetValue<string>(out var n) && n.Length > 0 ? n : null)
                 : null)
             .OfType<AccountGoTax>()
             .ToList();
@@ -274,6 +280,8 @@ public sealed class HttpAccountGoBooks(
         {
             ["customerId"] = invoice.CustomerId,
             ["invoiceDate"] = invoice.InvoiceDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            // Sprint 4.2: new lines take the tax in force on the event's date, as catering resolved them.
+            ["taxPointDate"] = invoice.TaxPointDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             ["referenceNo"] = invoice.ReferenceNo,
             ["notes"] = invoice.Notes,
             ["status"] = "Draft",

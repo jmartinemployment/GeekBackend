@@ -44,6 +44,11 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringAccountGoDocumentRow> AccountGoDocuments => Set<CateringAccountGoDocumentRow>();
     public DbSet<CateringCustomerSettingsRow> CustomerSettings => Set<CateringCustomerSettingsRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
+    public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
+    public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
+
+    /// <summary>The business this request acts for (Sprint 4.2: its default tax and tax mapping).</summary>
+    public Guid? ActiveBusinessId => tenant.BusinessId;
     public DbSet<CateringBooksContactRow> BooksContacts => Set<CateringBooksContactRow>();
     public DbSet<CateringNotificationRow> Notifications => Set<CateringNotificationRow>();
     public DbSet<CateringNotificationReadRow> NotificationReads => Set<CateringNotificationReadRow>();
@@ -170,6 +175,22 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         // Dietary needs (0170, Sprint 2.5).
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
         modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
+        // Taxes from Geek-Accounting (0175, Sprint 4.2).
+        modelBuilder.Entity<CateringBooksTaxRow>(e =>
+        {
+            e.ToTable("books_taxes", "geek_catering");
+            e.HasKey(x => new { x.BusinessId, x.TaxId });
+            e.Property(x => x.Rate).HasColumnType("numeric(9,4)");
+        });
+        modelBuilder.Entity<CateringTaxCategoryRow>(e =>
+        {
+            e.ToTable("tax_categories", "geek_catering");
+            e.HasKey(x => new { x.BusinessId, x.Category });
+        });
+        modelBuilder.Entity<CateringFulfillmentLineRow>().Property(x => x.TaxRate).HasColumnType("numeric(9,4)");
+        modelBuilder.Entity<CateringProposalLineRow>().Property(x => x.TaxRate).HasColumnType("numeric(9,4)");
+        modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.ChargeTaxes).HasColumnType("jsonb");
+        modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.ChargeTaxes).HasColumnType("jsonb");
         // Charges (0174, Sprint 4.1).
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.Charges).HasColumnType("jsonb");
         modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.Charges).HasColumnType("jsonb");
