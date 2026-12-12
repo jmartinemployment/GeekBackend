@@ -116,6 +116,18 @@ public sealed class VideoSchemaParityTests
     }
 
     [Fact]
+    public void Short_updated_at_is_mapped_as_concurrency_token()
+    {
+        using var db = NewContext();
+
+        var shortUpdatedAt = db.Model.FindEntityType(typeof(VideoShortRow))!
+            .FindProperty(nameof(VideoShortRow.UpdatedAt));
+        Assert.NotNull(shortUpdatedAt);
+        Assert.Equal("updated_at", shortUpdatedAt!.GetColumnName());
+        Assert.True(shortUpdatedAt.IsConcurrencyToken);
+    }
+
+    [Fact]
     public void Check_constraints_match_video_model_vocabularies()
     {
         var sql = Sql;

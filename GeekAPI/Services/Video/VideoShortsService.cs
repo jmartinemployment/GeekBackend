@@ -104,17 +104,8 @@ public sealed partial class VideoShortsService(
             ? "word_highlight"
             : command.CaptionStyle.Trim();
 
-        var existingShortsRes = await repo.ListShortsAsync(workspaceId, projectId, ct).ConfigureAwait(false);
-        if (!existingShortsRes.IsSuccess)
-            return Fail<PlannedShortsResult>(existingShortsRes.Error ?? "Could not inspect existing Shorts.", existingShortsRes.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
-
-        if (command?.ReplaceExistingPlanned == true)
-        {
-            foreach (var existing in existingShortsRes.Value!.Where(s => string.Equals(s.Status, VideoShortStatuses.Planned, StringComparison.Ordinal)))
-                await repo.DeleteShortAsync(workspaceId, projectId, existing.Id, ct).ConfigureAwait(false);
-        }
-
-        var created = new List<VideoShortDto>(groupsResult.Value!.Count);
+        // Build and copy-validate every Short command BEFORE deleting or inserting anything.
+        var preparedCommands = new List<CreateVideoShortCommand>(groupsResult.Value!.Count);
         for (var i = 0; i < groupsResult.Value.Count; i++)
         {
             var scenes = groupsResult.Value[i];
@@ -132,20 +123,36 @@ public sealed partial class VideoShortsService(
             if (!copyValidation.IsSuccess)
                 return Fail<PlannedShortsResult>(copyValidation.Error!, copyValidation.ErrorCode!);
 
-            var shortRes = await repo.CreateShortAsync(
-                workspaceId,
-                projectId,
-                new CreateVideoShortCommand(
-                    Title: title,
-                    HookText: hook,
-                    SourceMode: VideoShortSourceModes.NativeScenes,
-                    SceneIds: sceneIds,
-                    StartMs: null,
-                    EndMs: null,
-                    CropMode: VideoShortCropModes.NativeVertical,
-                    CaptionStyle: captionStyle,
-                    CtaText: ctaOverride),
-                ct).ConfigureAwait(false);
+            preparedCommands.Add(new CreateVideoShortCommand(
+                Title: title,
+                HookText: hook,
+                SourceMode: VideoShortSourceModes.NativeScenes,
+                SceneIds: sceneIds,
+                StartMs: null,
+                EndMs: null,
+                CropMode: VideoShortCropModes.NativeVertical,
+                CaptionStyle: captionStyle,
+                CtaText: ctaOverride));
+        }
+
+        if (command?.ReplaceExistingPlanned == true)
+        {
+            var existingShortsRes = await repo.ListShortsAsync(workspaceId, projectId, ct).ConfigureAwait(false);
+            if (!existingShortsRes.IsSuccess)
+                return Fail<PlannedShortsResult>(existingShortsRes.Error ?? "Could not inspect existing Shorts.", existingShortsRes.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+
+            foreach (var existing in existingShortsRes.Value!.Where(s => string.Equals(s.Status, VideoShortStatuses.Planned, StringComparison.Ordinal)))
+            {
+                var deleted = await repo.DeleteShortAsync(workspaceId, projectId, existing.Id, ct).ConfigureAwait(false);
+                if (!deleted.IsSuccess && deleted.ErrorCode != VideoFailureCodes.NotFound)
+                    return Fail<PlannedShortsResult>(deleted.Error ?? "Could not replace existing planned Short.", deleted.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            }
+        }
+
+        var created = new List<VideoShortDto>(preparedCommands.Count);
+        foreach (var shortCommand in preparedCommands)
+        {
+            var shortRes = await repo.CreateShortAsync(workspaceId, projectId, shortCommand, ct).ConfigureAwait(false);
             if (!shortRes.IsSuccess)
                 return Fail<PlannedShortsResult>(shortRes.Error ?? "Could not create planned Short.", shortRes.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
 

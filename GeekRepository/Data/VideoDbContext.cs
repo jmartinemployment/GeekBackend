@@ -114,6 +114,7 @@ public sealed class VideoDbContext(DbContextOptions<VideoDbContext> options, IVi
 
         modelBuilder.Entity<VideoProjectRow>().Property(x => x.Version).IsConcurrencyToken();
         modelBuilder.Entity<VideoStoryboardRow>().Property(x => x.Version).IsConcurrencyToken();
+        modelBuilder.Entity<VideoShortRow>().Property(x => x.UpdatedAt).IsConcurrencyToken();
         modelBuilder.Entity<RenderJobRow>().Property(x => x.Status).IsConcurrencyToken();
     }
 

@@ -1170,4 +1170,40 @@ public sealed class VideoShortsAndYouTubeUrlTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(respond(request));
     }
+
+    [Fact]
+    public async Task PlanShorts_replace_existing_does_not_delete_when_later_scene_group_fails_validation()
+    {
+        var h = new Harness();
+        var (project, storyboard) = h.SeedProjectWithStoryboard(longFormMediaId: LongFormMediaId, thumbnailMediaId: ProjectThumbMediaId);
+
+        var existingShort = (await h.Repo.CreateShortAsync(
+            WorkspaceA,
+            project.Id,
+            new CreateVideoShortCommand("Keep Me Alive", "Solid opening hook.", SceneIds: ["scene-2"]),
+            CancellationToken.None)).Value!;
+
+        // Replace storyboard so group 1 (scene-2) passes validation, while group 2 (scene-5) fails copy guardrail (em dash).
+        h.Repo.Storyboards[project.Id] = storyboard with
+        {
+            Scenes =
+            [
+                new VideoSceneDto("scene-1", "Intro", "Meet Zapier for small businesses.", VideoVisualPresets.LogoIntro, ShortCandidate: false),
+                new VideoSceneDto("scene-2", "Valid Clip", "Automate lead alerts cleanly.", VideoVisualPresets.MascotExplainer, ShortCandidate: true, ShortHookHint: "Stop losing leads between forms."),
+                new VideoSceneDto("scene-4", "Bridge", "Review the checklist before publishing.", VideoVisualPresets.ComparisonCard, ShortCandidate: false),
+                new VideoSceneDto("scene-5", "Broken Clip", "Clean invoice sync.", VideoVisualPresets.MascotExplainer, ShortCandidate: true, ShortHookHint: "Automate everything \u2014 fast."),
+            ],
+        };
+
+        var planned = await h.ShortsService.PlanShortsAsync(
+            WorkspaceA,
+            project.Id,
+            new PlanShortsCommand(ReplaceExistingPlanned: true),
+            CancellationToken.None);
+
+        Assert.False(planned.IsSuccess);
+        Assert.Equal(VideoFailureCodes.InvalidRequest, planned.ErrorCode);
+        Assert.Single(h.Repo.Shorts);
+        Assert.True(h.Repo.Shorts.ContainsKey(existingShort.Id));
+    }
 }

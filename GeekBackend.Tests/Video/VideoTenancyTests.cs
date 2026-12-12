@@ -676,4 +676,74 @@ public sealed class VideoTenancyTests
             return await base.SavingChangesAsync(eventData, result, cancellationToken);
         }
     }
+
+    [Fact]
+    public async Task Update_short_returns_conflict_if_another_writer_commits_between_read_and_save()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var workspace = Guid.NewGuid();
+        var tenant = VideoTenant.For(workspace);
+
+        Guid projectId;
+        VideoShortDto seededShort;
+        await using (var seed = new VideoDbContext(Options(dbName), tenant))
+        {
+            var projects = new VideoProjectsRepoController(seed, tenant);
+            projectId = Assert.IsType<VideoProjectDto>(Assert.IsType<CreatedResult>(await projects.CreateProject(
+                new CreateVideoProjectCommand(VideoSourceTypes.SitePage, "Short Concurrency Test"),
+                CancellationToken.None)).Value).Id;
+            seededShort = Assert.IsType<VideoShortDto>(Assert.IsType<CreatedResult>(await projects.CreateShort(
+                projectId,
+                new CreateVideoShortCommand("Initial Short Title"),
+                CancellationToken.None)).Value);
+        }
+
+        var racer = new ConcurrentShortUpdateInterceptor(dbName, workspace, seededShort.Id);
+        var racingOptions = new DbContextOptionsBuilder<VideoDbContext>()
+            .UseInMemoryDatabase(dbName)
+            .AddInterceptors(racer)
+            .Options;
+
+        await using (var racingDb = new VideoDbContext(racingOptions, tenant))
+        {
+            var projects = new VideoProjectsRepoController(racingDb, tenant);
+            var result = await projects.UpdateShort(
+                projectId,
+                seededShort.Id,
+                new UpdateVideoShortCommand(Title: "Loser Overwrite", ExpectedUpdatedAt: seededShort.UpdatedAt),
+                CancellationToken.None);
+            Assert.IsType<ConflictObjectResult>(result);
+        }
+
+        await using var verify = new VideoDbContext(Options(dbName), tenant);
+        var row = await verify.VideoShorts.AsNoTracking().SingleAsync(x => x.Id == seededShort.Id);
+        Assert.Equal("Winner Edit", row.Title);
+    }
+
+    private sealed class ConcurrentShortUpdateInterceptor(
+        string dbName,
+        Guid workspaceId,
+        Guid shortId) : SaveChangesInterceptor
+    {
+        private bool _triggered;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_triggered)
+            {
+                _triggered = true;
+                var tenant = VideoTenant.For(workspaceId);
+                await using var concurrentDb = new VideoDbContext(Options(dbName), tenant);
+                var row = await concurrentDb.VideoShorts.SingleAsync(x => x.Id == shortId, cancellationToken);
+                row.Title = "Winner Edit";
+                row.UpdatedAt = DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc).AddTicks(20);
+                await concurrentDb.SaveChangesAsync(cancellationToken);
+            }
+
+            return await base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
 }

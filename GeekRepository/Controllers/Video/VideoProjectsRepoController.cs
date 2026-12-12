@@ -456,9 +456,10 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
         if (row is null)
             return VideoRepoSupport.NotFound("Video Short not found.");
 
+        var originalUpdatedAt = row.UpdatedAt;
         if (command.ExpectedUpdatedAt is { } expectedUpdatedAt)
         {
-            var currentMicros = DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc).Ticks / 10;
+            var currentMicros = DateTime.SpecifyKind(originalUpdatedAt, DateTimeKind.Utc).Ticks / 10;
             var expectedMicros = expectedUpdatedAt.UtcTicks / 10;
             if (currentMicros != expectedMicros)
                 return VideoRepoSupport.Conflict("Video Short was modified concurrently. Re-read and retry.");
@@ -507,10 +508,20 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
         }
 
         var nextUpdated = TruncateToMicroseconds(DateTime.UtcNow);
-        if (nextUpdated <= row.UpdatedAt)
-            nextUpdated = DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc).AddTicks(10);
+        if (nextUpdated <= originalUpdatedAt)
+            nextUpdated = DateTime.SpecifyKind(originalUpdatedAt, DateTimeKind.Utc).AddTicks(10);
+
+        db.Entry(row).Property(x => x.UpdatedAt).OriginalValue = originalUpdatedAt;
         row.UpdatedAt = nextUpdated;
-        await db.SaveChangesAsync(ct);
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return VideoRepoSupport.Conflict("Video Short was modified concurrently. Re-read and retry.");
+        }
 
         return Ok(VideoRepoSupport.ToShortDto(row));
     }
