@@ -19,7 +19,9 @@ public sealed record CateringLine(
     string? KitchenNote = null,
     /// <summary>Sprint 4.2: the Geek-Accounting tax and rate (percent) the line was saved with; null and 0 when untaxed.</summary>
     string? TaxId = null,
-    decimal TaxRate = 0);
+    decimal TaxRate = 0,
+    /// <summary>Sprint 4.5: the unit cost snapshot from the item when the line was saved; staff-only.</summary>
+    int? UnitCostCents = null);
 
 /// <summary>
 /// A line as the line editor sends it (Sprint 2.4). A per-person line with no Quantity follows the guest count; typing a Quantity
@@ -50,7 +52,7 @@ public static class CateringLineStatuses
 
     /// <summary>What a client sees: included and optional lines, without the kitchen's notes. Internal lines are the kitchen's only.</summary>
     public static List<CateringLine> ForClient(IEnumerable<CateringLine> lines) =>
-        lines.Where(line => line.Status != Internal).Select(line => line with { KitchenNote = null }).ToList();
+        lines.Where(line => line.Status != Internal).Select(line => line with { KitchenNote = null, UnitCostCents = null }).ToList();
 }
 
 public sealed record CateringJobSummary(

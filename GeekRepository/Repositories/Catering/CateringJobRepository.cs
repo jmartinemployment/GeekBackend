@@ -246,7 +246,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Id = x.Id, CateringItemId = x.CateringItemId, Name = x.Name, PricingMode = x.PricingMode, Servings = x.Servings,
                 Quantity = x.Quantity, UnitPriceCents = x.UnitPriceCents, SortOrder = x.SortOrder, FollowsGuests = x.FollowsGuests,
                 Status = x.Status, Section = x.Section, ClientNote = x.ClientNote, KitchenNote = x.KitchenNote,
-                AccountGoTaxId = x.AccountGoTaxId, TaxRate = x.TaxRate,
+                AccountGoTaxId = x.AccountGoTaxId, TaxRate = x.TaxRate, UnitCostCents = x.UnitCostCents,
             }).ToList();
             var built = await BuildRevisedLinesAsync(asEvent, previous, ct);
             if (built.Error is not null)
@@ -691,6 +691,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 KitchenNote = line.KitchenNote,
                 AccountGoTaxId = line.AccountGoTaxId,
                 TaxRate = line.TaxRate,
+                UnitCostCents = line.UnitCostCents,
             });
         }
         db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
@@ -841,6 +842,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 KitchenNote = line.KitchenNote,
                 AccountGoTaxId = line.AccountGoTaxId,
                 TaxRate = line.TaxRate,
+                UnitCostCents = line.UnitCostCents,
             });
         }
         db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
@@ -1125,7 +1127,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
             if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
             lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, input.UnitPriceCents ?? item.UnitPriceCents,
-                follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint)));
+                follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint), item.UnitCostCents));
         }
         return Built.Ok(lines);
     }
@@ -1165,7 +1167,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
                 // A kept line keeps the tax it was saved with (Sprint 4.2).
                 lines.Add(new BuiltLine(kept.CateringItemId, kept.Name, kept.PricingMode, kept.Servings, quantity, input.UnitPriceCents ?? kept.UnitPriceCents,
-                    follows, status, section, clientNote, kitchenNote, kept.AccountGoTaxId is { } keptTax ? new CateringTaxRef(keptTax, kept.TaxRate) : null));
+                    follows, status, section, clientNote, kitchenNote, kept.AccountGoTaxId is { } keptTax ? new CateringTaxRef(keptTax, kept.TaxRate) : null,
+                    kept.UnitCostCents));
             }
             else
             {
@@ -1177,7 +1180,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
                 if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
                 lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, input.UnitPriceCents ?? item.UnitPriceCents,
-                    follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint)));
+                    follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint), item.UnitCostCents));
             }
         }
         return Built.Ok(lines);
@@ -1603,6 +1606,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 KitchenNote = line.KitchenNote,
                 AccountGoTaxId = line.Tax?.Id,
                 TaxRate = line.Tax?.Rate ?? 0,
+                UnitCostCents = line.UnitCostCents,
             });
         }
     }
@@ -1630,6 +1634,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 KitchenNote = line.KitchenNote,
                 AccountGoTaxId = line.Tax?.Id,
                 TaxRate = line.Tax?.Rate ?? 0,
+                UnitCostCents = line.UnitCostCents,
             });
         }
     }
@@ -1656,7 +1661,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     internal static CateringLine ToLine(CateringFulfillmentLineRow row) =>
         new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents,
-            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate);
+            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate, row.UnitCostCents);
 
     private static DateTime Utc(DateTime value) =>
         value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
@@ -1668,7 +1673,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
     }
 
     private sealed record BuiltLine(Guid ItemId, string Name, string PricingMode, int? Servings, int Quantity, int UnitPriceCents,
-        bool FollowsGuests, string Status, string? Section, string? ClientNote, string? KitchenNote, CateringTaxRef? Tax = null);
+        bool FollowsGuests, string Status, string? Section, string? ClientNote, string? KitchenNote, CateringTaxRef? Tax = null, int? UnitCostCents = null);
 
     /// <summary>The business's tax copy and mapping (Sprint 4.2).</summary>
     private async Task<CateringTaxResolver> TaxesAsync(CancellationToken ct)
@@ -1710,7 +1715,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     internal static CateringLine ToLine(CateringProposalLineRow row) =>
         new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents,
-            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate);
+            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate, row.UnitCostCents);
 
     private sealed record Built(List<BuiltLine>? Lines, string? Error, string? Code)
     {

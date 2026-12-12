@@ -57,7 +57,8 @@ public sealed class CateringPublicController(
         // Sprint 2.3: guests see only what is on the storefront and active, with its photo.
         var items = await menu.ListItemsAsync(location.Id, ct);
         if (!items.IsSuccess) return ToAction(items);
-        return Ok(items.Value!.Where(i => i.OnStorefront && i.Active).Select(i =>
+        // Sprint 4.5: a guest never sees what an item costs the business.
+        return Ok(items.Value!.Where(i => i.OnStorefront && i.Active).Select(i => i with { UnitCostCents = null }).Select(i =>
             i.PhotoKey is { } key && storage is { IsConfigured: true } ? i with { PhotoUrl = storage.View(active.BusinessId!.Value, key)?.Url } : i).ToList());
     }
 

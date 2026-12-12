@@ -88,3 +88,29 @@ public class CateringChargesTests
         Assert.Null(CateringCharges.Check(new CateringCharges(new CateringServiceCharge("Service", 180_000))));
     }
 }
+
+/// <summary>Sprint 4.5: the margin line, staff-only.</summary>
+public class CateringMarginTests
+{
+    [Fact]
+    public void Margin_is_revenue_less_the_cost_of_what_the_kitchen_makes_and_the_gratuity_is_not_revenue()
+    {
+        CateringLine Line(int qty, int price, int? cost, string status = CateringLineStatuses.Included) =>
+            new(Guid.NewGuid(), Guid.NewGuid(), "x", CateringPricingModes.Fixed, null, qty, price, Status: status, UnitCostCents: cost);
+        var lines = new[] { Line(4, 8_500, 3_000), Line(1, 2_000, 800, CateringLineStatuses.Internal), Line(2, 1_000, null, CateringLineStatuses.Optional) };
+        var money = CateringMoney.Of(lines, new CateringCharges(Gratuity: new CateringGratuity("Gratuity", 100_000)), 0, null, true);
+        var margin = CateringMargin.Of(lines, money);
+        Assert.Equal(12_800, margin.CostCents);        // 4 × 30.00 + 1 × 8.00; the optional line is not made
+        Assert.Equal(34_000, margin.RevenueCents);     // food only: the gratuity is the staff's
+        Assert.Equal(21_200, margin.MarginCents);
+        Assert.Equal(62.4m, margin.MarginPercent);
+        Assert.Equal(0, margin.LinesWithoutCost);
+    }
+
+    [Fact]
+    public void A_client_never_sees_a_cost()
+    {
+        var line = new CateringLine(Guid.NewGuid(), Guid.NewGuid(), "Tray", CateringPricingModes.Fixed, null, 1, 8_500, UnitCostCents: 3_000);
+        Assert.Null(Assert.Single(CateringLineStatuses.ForClient([line])).UnitCostCents);
+    }
+}

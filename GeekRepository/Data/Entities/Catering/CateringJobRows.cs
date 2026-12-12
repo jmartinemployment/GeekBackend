@@ -217,6 +217,8 @@ public sealed class CateringProposalLineRow : ICateringTenantRow
     /// <summary>The Geek-Accounting tax and rate the line was saved with (0175, Sprint 4.2); null and 0 when untaxed.</summary>
     public string? AccountGoTaxId { get; set; }
     public decimal TaxRate { get; set; }
+    /// <summary>The item's unit cost when the line was saved (0177, Sprint 4.5).</summary>
+    public int? UnitCostCents { get; set; }
 }
 
 public sealed class CateringFulfillmentRow : ICateringTenantRow
@@ -286,6 +288,8 @@ public sealed class CateringFulfillmentLineRow : ICateringTenantRow
     /// <summary>The Geek-Accounting tax and rate the line was saved with (0175, Sprint 4.2); null and 0 when untaxed.</summary>
     public string? AccountGoTaxId { get; set; }
     public decimal TaxRate { get; set; }
+    /// <summary>The item's unit cost when the line was saved (0177, Sprint 4.5).</summary>
+    public int? UnitCostCents { get; set; }
 }
 
 public sealed class CateringFulfillmentRevisionRow : ICateringTenantRow

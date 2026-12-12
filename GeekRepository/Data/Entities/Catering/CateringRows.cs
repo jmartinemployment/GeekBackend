@@ -73,6 +73,8 @@ public sealed class CateringItemRow : ICateringTenantRow
     public string? TaxCategory { get; set; }
     public bool OnStorefront { get; set; } = true;
     public bool Active { get; set; } = true;
+    /// <summary>Unit cost (0177, Sprint 4.5); null when not known.</summary>
+    public int? UnitCostCents { get; set; }
     public DateTime CreatedAt { get; set; }
 
     /// <summary>Postgres xmin. Not a column in 0103. Every update's WHERE names the xmin the caller read.</summary>

@@ -22,7 +22,9 @@ public sealed record CateringItem(
     string? TaxCategory = null,
     bool OnStorefront = true,
     bool Active = true,
-    string? PhotoUrl = null);
+    string? PhotoUrl = null,
+    /// <summary>Sprint 4.5: what one unit costs the business (staff-only; never on a storefront or a client paper).</summary>
+    int? UnitCostCents = null);
 
 /// <summary>
 /// Sprint 2.3: how an item is listed and what it contains. Allergens come from the business's allergen list; dietary tags from
@@ -36,7 +38,8 @@ public sealed record CateringItemDetails(
     IReadOnlyList<string>? DietaryTags,
     string? TaxCategory,
     bool OnStorefront = true,
-    bool Active = true);
+    bool Active = true,
+    int? UnitCostCents = null);
 
 /// <summary>
 /// <see cref="TaxRatePpm"/> is parts per million of the subtotal. Null means no rate is set.

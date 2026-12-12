@@ -359,7 +359,9 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         row.DietaryTags.ToList(),
         row.TaxCategory,
         row.OnStorefront,
-        row.Active);
+        row.Active,
+        null,
+        row.UnitCostCents);
 
     private static void Apply(CateringItemRow row, CateringItemDetails d)
     {
@@ -371,6 +373,7 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         row.TaxCategory = Clean(d.TaxCategory);
         row.OnStorefront = d.OnStorefront;
         row.Active = d.Active;
+        row.UnitCostCents = d.UnitCostCents;
     }
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
@@ -382,6 +385,7 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         if (Clean(d.Category) is { Length: > 60 }) return (null, "A category is at most 60 characters.");
         if (Clean(d.Description) is { Length: > 1000 }) return (null, "A description is at most 1,000 characters.");
         if (Clean(d.TaxCategory) is { Length: > 50 }) return (null, "A tax category is at most 50 characters.");
+        if (d.UnitCostCents is < 0) return (null, "A cost cannot be negative.");
         var list = await db.Businesses.AsNoTracking().Where(b => b.Id == db.CurrentBusinessId).Select(b => b.AllergenList).FirstOrDefaultAsync(ct)
             ?? CateringMenuLists.Us;
         var allowed = CateringMenuLists.AllergensOf(list).Select(a => a.Key).ToHashSet(StringComparer.Ordinal);

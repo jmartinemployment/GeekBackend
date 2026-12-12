@@ -99,7 +99,27 @@ public sealed record CateringJobMoney(
     int TaxCents,
     int DeliveryFeeCents,
     /// <summary>Sprint 4.1: every line and charge as the invoice carries it, and the totals.</summary>
-    CateringMoneyBreakdown? Breakdown = null);
+    CateringMoneyBreakdown? Breakdown = null,
+    /// <summary>Sprint 4.5: cost, margin and margin percent, staff-only.</summary>
+    CateringMargin? Margin = null);
+
+/// <summary>
+/// The margin line (Sprint 4.5), staff-only. Cost is every line the kitchen makes (included and internal) at the unit cost snapshot on
+/// the line. Revenue is the total less tax and the gratuity (the gratuity is the staff's). Lines without a cost are counted in
+/// <see cref="LinesWithoutCost"/>, so a margin is never shown as better than it is without saying so.
+/// </summary>
+public sealed record CateringMargin(int CostCents, int RevenueCents, int MarginCents, decimal? MarginPercent, int LinesWithoutCost)
+{
+    public static CateringMargin Of(IEnumerable<CateringLine> lines, CateringMoneyBreakdown money)
+    {
+        var made = lines.Where(l => CateringLineStatuses.Made(l.Status)).ToList();
+        var cost = made.Sum(l => (l.UnitCostCents ?? 0) * l.Quantity);
+        var revenue = money.TotalCents - money.TaxCents - money.GratuityCents;
+        var margin = revenue - cost;
+        return new CateringMargin(cost, revenue, margin, revenue > 0 ? Math.Round(margin * 100m / revenue, 1) : null,
+            made.Count(l => l.UnitCostCents is null));
+    }
+}
 
 public sealed record CateringDocumentInfo(
     Guid Id,

@@ -230,7 +230,8 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             mappedPayments,
             money.TaxCents,
             job.DeliveryFeeCents,
-            money));
+            money,
+            CateringMargin.Of(mappedLines, money)));
     }
 
     public async Task<Result<CateringPayment>> RecordPaymentAsync(Guid fulfillmentId, RecordCateringPaymentCommand command, CancellationToken ct = default)
