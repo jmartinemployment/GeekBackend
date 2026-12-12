@@ -1,0 +1,113 @@
+extern alias GeekRepo;
+
+using System.Data;
+using System.Text.Json;
+using GeekApplication.Models.Catering;
+using GeekRepo::GeekRepository.Data;
+using GeekRepo::GeekRepository.Data.Entities.Catering;
+using GeekRepo::GeekRepository.Infrastructure.Catering;
+using GeekRepo::GeekRepository.Repositories.Catering;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+
+namespace GeekBackend.IntegrationTests;
+
+/// <summary>
+/// Track P2.2 against a real Postgres, as geek_catering_app inside the business: an event is applied once by its id, an older event never
+/// overwrites a newer one, and an invoice event names the job that sent that invoice. Runs only with TEST_DATABASE_URL set.
+/// </summary>
+public sealed class CateringBooksEventsIntegrationTests
+{
+    private static async Task<Guid> BusinessAsync()
+    {
+        var id = Guid.NewGuid();
+        await using var conn = new NpgsqlConnection(IntegrationTestConfig.DatabaseUrl!);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("INSERT INTO geek_catering.businesses (id, name, slug) VALUES (@id, 'E', @slug)", conn);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("slug", "e-" + id.ToString("N")[..12]);
+        await cmd.ExecuteNonQueryAsync();
+        return id;
+    }
+
+    private static async Task<T> InBusinessAsync<T>(Guid business, Func<CateringDbContext, CateringBooksEventRepository, Task<T>> work)
+    {
+        var services = new ServiceCollection();
+        services.AddScoped(_ => CateringTenant.For(business));
+        services.AddScoped<ICateringTenant>(sp => sp.GetRequiredService<CateringTenant>());
+        services.AddDbContext<CateringDbContext>(o => o.UseNpgsql(IntegrationTestConfig.DatabaseUrl!));
+        services.AddScoped<CateringBooksEventRepository>();
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<CateringDbContext>();
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        await db.UseBusinessAsync(business, default);
+        var result = await work(db, scope.ServiceProvider.GetRequiredService<CateringBooksEventRepository>());
+        await transaction.CommitAsync();
+        return result;
+    }
+
+    private static CateringBooksEvent Event(string id, long sequence, string type, object data) =>
+        new(id, sequence, type, JsonSerializer.SerializeToElement(data));
+
+    private static async Task<string?> CustomerNameAsync(Guid business, string customerId)
+    {
+        await using var conn = new NpgsqlConnection(IntegrationTestConfig.DatabaseUrl!);
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("SELECT name FROM geek_catering.books_customers WHERE business_id = @b AND customer_id = @c", conn);
+        cmd.Parameters.AddWithValue("b", business);
+        cmd.Parameters.AddWithValue("c", customerId);
+        return (string?)await cmd.ExecuteScalarAsync();
+    }
+
+    [Fact]
+    public async Task An_event_applies_once_and_an_older_one_never_overwrites_a_newer_one()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await CateringTestSchema.ApplyAsync();
+        var business = await BusinessAsync();
+
+        var first = await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_2", 2, "customer.changed", new { customerId = "cus_1", name = "Acme Corp" })));
+        Assert.False(first.Value!.Duplicate);
+        var replay = await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_2", 2, "customer.changed", new { customerId = "cus_1", name = "Acme Corp" })));
+        Assert.True(replay.Value!.Duplicate);
+        await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_1", 1, "customer.changed", new { customerId = "cus_1", name = "Acme" })));
+        Assert.Equal("Acme Corp", await CustomerNameAsync(business, "cus_1"));
+        await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_3", 3, "customer.changed", new { customerId = "cus_1", name = "Acme Inc" })));
+        Assert.Equal("Acme Inc", await CustomerNameAsync(business, "cus_1"));
+    }
+
+    [Fact]
+    public async Task An_invoice_event_names_the_job_that_sent_it_and_keeps_its_balance()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await CateringTestSchema.ApplyAsync();
+        var business = await BusinessAsync();
+        var job = Guid.NewGuid();
+        await InBusinessAsync(business, async (db, _) =>
+        {
+            var location = new CateringLocationRow { Id = Guid.NewGuid(), Name = "Miami", CreatedAt = DateTime.UtcNow };
+            db.Locations.Add(location);
+            await db.SaveChangesAsync();
+            var at = DateTime.UtcNow;
+            db.Fulfillments.Add(new CateringFulfillmentRow
+            {
+                Id = job, LocationId = location.Id, Channel = "phone", ServiceStyle = "drop_off", GuestCount = 10, Venue = "Office",
+                KitchenReadyAt = at, DriverPickupAt = at, DeliverByAt = at, ServeEndAt = at, Status = "confirmed", Revision = 1, CreatedAt = at,
+            });
+            await db.SaveChangesAsync();
+            db.AccountGoDocuments.Add(new CateringAccountGoDocumentRow { Id = Guid.NewGuid(), FulfillmentId = job, Revision = 1, Kind = "invoice", AccountGoId = "inv_1", CreatedAt = at });
+            await db.SaveChangesAsync();
+            return 0;
+        });
+
+        var issued = await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_10", 10, "invoice.issued", new { invoiceId = "inv_1", number = "INV-0001", total = 388.80m, balanceDue = 388.80m })));
+        Assert.Equal([job], issued.Value!.JobIds);
+        await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_11", 11, "invoice.paid", new { invoiceId = "inv_1", number = "INV-0001", status = "paid", total = 388.80m, balanceDue = 0m })));
+
+        var invoices = await InBusinessAsync(business, (_, store) => store.JobInvoicesAsync(job));
+        var invoice = Assert.Single(invoices.Value!);
+        Assert.Equal(("paid", 38880L, 0L), (invoice.Status, invoice.TotalCents, invoice.BalanceCents));
+    }
+}

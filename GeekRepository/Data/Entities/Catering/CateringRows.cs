@@ -94,6 +94,10 @@ public sealed class CateringBusinessRow
     /// <summary>The workspace tax a taxed job's lines carry (0162). Null until an admin chooses one; cleared with the connection.</summary>
     public string? AccountGoDefaultTaxId { get; set; }
 
+    /// <summary>The workspace's event subscription and its signing secret, sealed by GeekAPI (0163). Cleared with the connection.</summary>
+    public string? AccountGoSubscriptionId { get; set; }
+    public string? AccountGoWebhookSecret { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }
 

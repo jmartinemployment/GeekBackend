@@ -1,0 +1,148 @@
+using System.Globalization;
+using System.Text.Json;
+using GeekApplication.Interfaces.Catering;
+using GeekApplication.Models.Catering;
+using GeekApplication.Results;
+using GeekRepository.Data;
+using GeekRepository.Infrastructure.Catering;
+using Microsoft.EntityFrameworkCore;
+
+namespace GeekRepository.Repositories.Catering;
+
+/// <summary>
+/// The active business's event-fed copy of its Geek-Accounting records (0163, Track P2.2). An event is recorded once by its id, in the
+/// request's transaction, so a replay changes nothing; each copied row keeps the sequence of the event that wrote it, so an older event
+/// arriving late never overwrites a newer one. The copy is never the truth.
+/// </summary>
+public sealed class CateringBooksEventRepository(CateringDbContext db, ICateringTenant tenant) : ICateringBooksEventStore
+{
+    public async Task<Result<CateringBooksEventResult>> ApplyAsync(CateringBooksEvent e, CancellationToken ct = default)
+    {
+        if (tenant.BusinessId is not { } business)
+            return Result<CateringBooksEventResult>.Failure("No business is active.", CateringFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(e.EventId) || e.Sequence < 0 || !CateringBooksEventTypes.All.Contains(e.Type))
+            return Result<CateringBooksEventResult>.Failure("That is not a Geek-Accounting event catering knows.", CateringFailureCodes.InvalidRequest);
+
+        var recorded = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO geek_catering.books_events (business_id, event_id, sequence, type)
+            VALUES ({business}, {e.EventId}, {e.Sequence}, {e.Type})
+            ON CONFLICT (business_id, event_id) DO NOTHING
+            """, ct);
+        if (recorded == 0) return Result<CateringBooksEventResult>.Success(new(true, []));
+
+        var data = e.Data;
+        try
+        {
+            switch (e.Type)
+            {
+                case CateringBooksEventTypes.CustomerChanged:
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO geek_catering.books_customers (business_id, customer_id, name, email, phone, terms, credit_limit_cents, archived, sequence)
+                        VALUES ({business}, {Text(data, "customerId", required: true)}, {Text(data, "name") ?? ""}, {Text(data, "email")}, {Text(data, "phone")},
+                                {Text(data, "terms")}, {Cents(data, "creditLimit")}, {Flag(data, "archived")}, {e.Sequence})
+                        ON CONFLICT (business_id, customer_id) DO UPDATE SET
+                            name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone, terms = EXCLUDED.terms,
+                            credit_limit_cents = EXCLUDED.credit_limit_cents, archived = EXCLUDED.archived,
+                            sequence = EXCLUDED.sequence, updated_at = now()
+                        WHERE geek_catering.books_customers.sequence < EXCLUDED.sequence
+                        """, ct);
+                    return Result<CateringBooksEventResult>.Success(new(false, []));
+
+                case CateringBooksEventTypes.ContactChanged:
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO geek_catering.books_contacts (business_id, contact_id, customer_id, name, email, phone, is_primary, is_bill_to, deleted, sequence)
+                        VALUES ({business}, {Text(data, "contactId", required: true)}, {Text(data, "customerId", required: true)}, {Text(data, "name") ?? ""},
+                                {Text(data, "email")}, {Text(data, "phone")}, {Flag(data, "isPrimary")}, {Flag(data, "isBillTo")}, {Flag(data, "deleted")}, {e.Sequence})
+                        ON CONFLICT (business_id, contact_id) DO UPDATE SET
+                            customer_id = EXCLUDED.customer_id, name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone,
+                            is_primary = EXCLUDED.is_primary, is_bill_to = EXCLUDED.is_bill_to, deleted = EXCLUDED.deleted,
+                            sequence = EXCLUDED.sequence, updated_at = now()
+                        WHERE geek_catering.books_contacts.sequence < EXCLUDED.sequence
+                        """, ct);
+                    return Result<CateringBooksEventResult>.Success(new(false, []));
+
+                case var invoice when CateringBooksEventTypes.IsInvoice(invoice):
+                    var invoiceId = Text(data, "invoiceId", required: true)!;
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO geek_catering.books_invoices (business_id, invoice_id, customer_id, number, status, total_cents, balance_cents, reference, sequence)
+                        VALUES ({business}, {invoiceId}, {Text(data, "customerId")}, {Text(data, "number")}, {Text(data, "status") ?? StatusOf(e.Type)},
+                                {Cents(data, "total") ?? 0}, {Cents(data, "balanceDue") ?? 0}, {Text(data, "referenceNo")}, {e.Sequence})
+                        ON CONFLICT (business_id, invoice_id) DO UPDATE SET
+                            customer_id = EXCLUDED.customer_id, number = EXCLUDED.number, status = EXCLUDED.status,
+                            total_cents = EXCLUDED.total_cents, balance_cents = EXCLUDED.balance_cents, reference = EXCLUDED.reference,
+                            sequence = EXCLUDED.sequence, updated_at = now()
+                        WHERE geek_catering.books_invoices.sequence < EXCLUDED.sequence
+                        """, ct);
+                    var jobs = await db.AccountGoDocuments.AsNoTracking()
+                        .Where(x => x.AccountGoId == invoiceId)
+                        .Select(x => x.FulfillmentId)
+                        .Distinct()
+                        .ToListAsync(ct);
+                    return Result<CateringBooksEventResult>.Success(new(false, jobs));
+
+                default:
+                    // receipt.recorded, allocation.created and tax.changed are recorded; Geek-Accounting follows a payment with the invoice's
+                    // own balance event, and taxes are read from Geek-Accounting when they are chosen.
+                    return Result<CateringBooksEventResult>.Success(new(false, []));
+            }
+        }
+        catch (FormatException ex)
+        {
+            return Result<CateringBooksEventResult>.Failure(ex.Message, CateringFailureCodes.InvalidRequest);
+        }
+    }
+
+    public async Task<Result<IReadOnlyList<CateringBooksInvoice>>> JobInvoicesAsync(Guid fulfillmentId, CancellationToken ct = default)
+    {
+        var ids = await db.AccountGoDocuments.AsNoTracking()
+            .Where(x => x.FulfillmentId == fulfillmentId)
+            .OrderByDescending(x => x.Revision)
+            .Select(x => x.AccountGoId)
+            .ToListAsync(ct);
+        if (ids.Count == 0) return Result<IReadOnlyList<CateringBooksInvoice>>.Success([]);
+        var rows = await db.Database.SqlQuery<InvoiceRow>($"""
+            SELECT invoice_id AS "InvoiceId", number AS "Number", status AS "Status", total_cents AS "TotalCents",
+                   balance_cents AS "BalanceCents", updated_at AS "UpdatedAt"
+            FROM geek_catering.books_invoices WHERE invoice_id = ANY({ids.ToArray()})
+            """).ToListAsync(ct);
+        IReadOnlyList<CateringBooksInvoice> ordered = ids
+            .Select(id => rows.FirstOrDefault(r => r.InvoiceId == id))
+            .OfType<InvoiceRow>()
+            .Select(r => new CateringBooksInvoice(r.InvoiceId, r.Number, r.Status, r.TotalCents, r.BalanceCents, r.UpdatedAt))
+            .ToList();
+        return Result<IReadOnlyList<CateringBooksInvoice>>.Success(ordered);
+    }
+
+    private sealed record InvoiceRow(string InvoiceId, string? Number, string Status, long TotalCents, long BalanceCents, DateTime UpdatedAt);
+
+    private static string StatusOf(string type) => type switch
+    {
+        CateringBooksEventTypes.InvoiceVoided => "void",
+        CateringBooksEventTypes.InvoicePaid => "paid",
+        _ => "issued",
+    };
+
+    private static string? Text(JsonElement data, string name, bool required = false)
+    {
+        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+        {
+            var text = value.ToString().Trim();
+            if (text.Length > 0) return text;
+        }
+        return required ? throw new FormatException($"The event is missing {name}.") : null;
+    }
+
+    private static bool Flag(JsonElement data, string name) =>
+        data.ValueKind == JsonValueKind.Object && data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+
+    /// <summary>A money amount in dollars (Geek-Accounting's unit) as whole cents, rounded half away from zero.</summary>
+    private static long? Cents(JsonElement data, string name)
+    {
+        if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(name, out var value)) return null;
+        decimal amount;
+        if (value.ValueKind == JsonValueKind.Number) amount = value.GetDecimal();
+        else if (value.ValueKind == JsonValueKind.String && decimal.TryParse(value.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)) amount = parsed;
+        else return null;
+        return (long)Math.Round(amount * 100m, MidpointRounding.AwayFromZero);
+    }
+}

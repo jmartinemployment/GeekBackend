@@ -30,6 +30,7 @@ public class CateringAccountingConnectTests
             Current = Current with { Accounting = link };
             return Task.FromResult(Result<CateringBusiness>.Success(Current));
         }
+        public Task<Result<CateringBusiness>> SetAccountingSubscriptionAsync(Guid id, string subscriptionId, string sealedSecret, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default)
         {
             Current = Current with { Accounting = Current.Accounting! with { DefaultTaxId = taxId } };

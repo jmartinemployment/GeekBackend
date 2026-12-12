@@ -260,6 +260,7 @@ public class CateringBooksTests
         public Task<GeekApplication.Results.Result<CateringBusiness>> FindByHostAsync(string host, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<CateringBusiness>> UpdateSettingsAsync(Guid id, UpdateCateringBusinessCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<CateringBusiness>> SetAccountingLinkAsync(Guid id, CateringAccountingLink? link, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<GeekApplication.Results.Result<CateringBusiness>> SetAccountingSubscriptionAsync(Guid id, string subscriptionId, string sealedSecret, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<GeekApplication.Results.Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();

@@ -41,6 +41,12 @@ public sealed class CateringBusinessesController(ICateringBusinessStore store) :
     public async Task<IActionResult> SetAccountingTax(Guid id, [FromBody] AccountingTaxBody? body, CancellationToken ct) =>
         ToAction(await store.SetAccountingTaxAsync(id, body?.TaxId, ct));
 
+    public sealed record AccountingSubscriptionBody(string? SubscriptionId, string? SealedSecret);
+
+    [HttpPut("{id:guid}/accounting-subscription")]
+    public async Task<IActionResult> SetAccountingSubscription(Guid id, [FromBody] AccountingSubscriptionBody? body, CancellationToken ct) =>
+        ToAction(await store.SetAccountingSubscriptionAsync(id, body?.SubscriptionId ?? "", body?.SealedSecret ?? "", ct));
+
     [HttpDelete("{id:guid}/accounting-link")]
     public async Task<IActionResult> ClearAccountingLink(Guid id, CancellationToken ct) =>
         ToAction(await store.SetAccountingLinkAsync(id, null, ct));

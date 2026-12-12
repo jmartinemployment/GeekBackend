@@ -68,6 +68,21 @@ public sealed class HttpAccountGoConnections(HttpClient http, AccountGoSettings 
         return Result<AccountGoConnectStatus>.Success(new AccountGoConnectStatus(requestId, businessId, status, workspace));
     }
 
+    /// <summary>
+    /// Subscribes the business's endpoint to its granted workspace's events (P2.2). Geek-Accounting answers the subscription and its
+    /// signing secret (whsec_...) once; subscribing again replaces both.
+    /// </summary>
+    public async Task<Result<(string SubscriptionId, string Secret)>> SubscribeAsync(Guid businessId, string orgSlug, string endpointUrl, CancellationToken ct)
+    {
+        var sent = await SendAsync(HttpMethod.Post, Base + "subscription", new JsonObject { ["endpointUrl"] = endpointUrl }, (orgSlug, businessId), ct);
+        if (!sent.IsSuccess) return Result<(string, string)>.Failure(sent.Error!, sent.ErrorCode!);
+        var id = sent.Value!["subscriptionId"]?.GetValue<string>();
+        var secret = sent.Value["secret"]?.GetValue<string>();
+        return id is null || secret is null || !secret.StartsWith("whsec_", StringComparison.Ordinal)
+            ? Result<(string, string)>.Failure("Geek-Accounting answered an incomplete subscription.", CateringFailureCodes.StoreUnavailable)
+            : Result<(string, string)>.Success((id, secret));
+    }
+
     public async Task<Result<bool>> RevokeAsync(Guid businessId, string orgSlug, CancellationToken ct)
     {
         var sent = await SendAsync(HttpMethod.Delete, Base + "grant", null, (orgSlug, businessId), ct, allowNotFound: true);

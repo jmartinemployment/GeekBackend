@@ -23,6 +23,9 @@ public interface ICateringBusinessStore
     /// <summary>Sets or clears the business's default Geek-Accounting tax. Refused while the business is not connected.</summary>
     Task<Result<CateringBusiness>> SetAccountingTaxAsync(Guid id, string? taxId, CancellationToken ct = default);
 
+    /// <summary>Records the workspace's event subscription and its sealed signing secret (P2.2). Refused while not connected.</summary>
+    Task<Result<CateringBusiness>> SetAccountingSubscriptionAsync(Guid id, string subscriptionId, string sealedSecret, CancellationToken ct = default);
+
     Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default);
 
     /// <summary>

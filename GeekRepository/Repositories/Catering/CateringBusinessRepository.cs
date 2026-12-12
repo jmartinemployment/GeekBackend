@@ -156,6 +156,23 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
         row.AccountGoConnectedBy = link?.ConnectedBy.Trim();
         // A tax belongs to one workspace: a new connection starts with none chosen.
         row.AccountGoDefaultTaxId = string.IsNullOrWhiteSpace(link?.DefaultTaxId) ? null : link.DefaultTaxId.Trim();
+        // A new connection subscribes again; disconnecting forgets the subscription and its secret.
+        row.AccountGoSubscriptionId = null;
+        row.AccountGoWebhookSecret = null;
+        await db.SaveChangesAsync(ct);
+        return Result<CateringBusiness>.Success(ToModel(row));
+    }
+
+    public async Task<Result<CateringBusiness>> SetAccountingSubscriptionAsync(Guid id, string subscriptionId, string sealedSecret, CancellationToken ct = default)
+    {
+        var row = await db.Businesses.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null) return Result<CateringBusiness>.Failure("That business does not exist.", CateringFailureCodes.NotFound);
+        if (row.AccountGoCompanyId is null)
+            return Result<CateringBusiness>.Failure("Connect this business to Geek-Accounting first.", CateringFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(subscriptionId) || string.IsNullOrWhiteSpace(sealedSecret))
+            return Result<CateringBusiness>.Failure("A subscription needs its id and its sealed secret.", CateringFailureCodes.InvalidRequest);
+        row.AccountGoSubscriptionId = subscriptionId.Trim();
+        row.AccountGoWebhookSecret = sealedSecret;
         await db.SaveChangesAsync(ct);
         return Result<CateringBusiness>.Success(ToModel(row));
     }
@@ -175,6 +192,6 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
         new(row.Id, row.Name, row.Slug, row.LogoKey, row.ReplyToEmail, row.Brand, row.CreatedAt, row.FileRetentionDays, row.ProposalTerms,
             row.AccountGoCompanyId is { } company
                 ? new CateringAccountingLink(company, row.AccountGoOrgSlug!, row.AccountGoOrgName!, row.AccountGoConnectedAt!.Value, row.AccountGoConnectedBy!,
-                    row.AccountGoDefaultTaxId)
+                    row.AccountGoDefaultTaxId, row.AccountGoSubscriptionId, row.AccountGoWebhookSecret)
                 : null);
 }

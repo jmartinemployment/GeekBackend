@@ -258,6 +258,10 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringLedgerSt
     new GeekAPI.HttpClients.HttpCateringLedgerStore(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringLedgerStore>>()));
+builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringBooksEventStore>(sp =>
+    new GeekAPI.HttpClients.HttpCateringBooksEventStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringBooksEventStore>>()));
 builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringProductionStore>(sp =>
     new GeekAPI.HttpClients.HttpCateringProductionStore(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
@@ -281,6 +285,8 @@ builder.Services.AddHttpClient<GeekApplication.Interfaces.Catering.IAccountGoBoo
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 builder.Services.AddHttpClient<GeekAPI.HttpClients.HttpAccountGoConnections>(client => client.Timeout = TimeSpan.FromSeconds(30));
+// P2.2: Geek-Accounting's events arrive signed with each business's own subscription secret, sealed with CATERING_SECRETS_KEY.
+builder.Services.AddSingleton(GeekAPI.Services.Catering.CateringSecretProtector.FromEnvironment());
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringBooksService>();
 builder.Services.AddVideoServices();
 // The voice AI behind the consent step: GeekAPI's configured default LLM provider (LlmProviders__DefaultProvider), no default.

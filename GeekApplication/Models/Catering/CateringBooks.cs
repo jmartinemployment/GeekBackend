@@ -31,7 +31,9 @@ public sealed record SaveCateringBooksDocumentCommand(
     string? AccountGoNumber);
 
 /// <summary>What GeekAPI answers for a job: whether Geek-Accounting is connected, and what has been sent to it.</summary>
-public sealed record CateringJobBooks(bool Connected, string? AccountGoCustomerId, IReadOnlyList<CateringBooksDocument> Documents);
+/// <summary>A job's Geek-Accounting records; Invoices are the event-fed copy of their status and balance (P2.2).</summary>
+public sealed record CateringJobBooks(
+    bool Connected, string? AccountGoCustomerId, IReadOnlyList<CateringBooksDocument> Documents, IReadOnlyList<CateringBooksInvoice>? Invoices = null);
 
 public sealed record AccountGoCustomerDraft(string Name, string? Email);
 

@@ -11,7 +11,10 @@ public sealed record CateringBusiness(
 /// The Geek-Accounting workspace a business admin connected (P2.1). Geek-Accounting holds the grant and enforces it. DefaultTaxId is the
 /// workspace tax a taxed job's lines carry until story 4.2 maps tax per category; a taxed job is refused while it is unset.
 /// </summary>
-public sealed record CateringAccountingLink(string CompanyId, string OrgSlug, string OrgName, DateTime ConnectedAt, string ConnectedBy, string? DefaultTaxId = null);
+/// SubscriptionId and SealedWebhookSecret are the workspace's event subscription (P2.2); the secret is sealed by GeekAPI and never leaves it.
+public sealed record CateringAccountingLink(
+    string CompanyId, string OrgSlug, string OrgName, DateTime ConnectedAt, string ConnectedBy, string? DefaultTaxId = null,
+    string? SubscriptionId = null, string? SealedWebhookSecret = null);
 
 /// <summary>A tax in the business's Geek-Accounting workspace (its id is Geek-Accounting's public id, "tax_...").</summary>
 public sealed record AccountGoTax(string Id, string? Code, string Name, decimal Rate, bool IsActive);

@@ -21,10 +21,14 @@ public sealed class CateringAccountingController(
     HttpAccountGoConnections connections,
     IAccountGoBooks books,
     CateringBusinessContext active,
-    TimeProvider clock) : ControllerBase
+    TimeProvider clock,
+    GeekAPI.Services.Catering.CateringSecretProtector? secrets = null,
+    IConfiguration? config = null,
+    ILogger<CateringAccountingController>? logger = null) : ControllerBase
 {
     public sealed record AccountingStatus(
-        bool Configured, bool Connected, string? CompanyId, string? OrgSlug, string? OrgName, DateTime? ConnectedAt, string? DefaultTaxId);
+        bool Configured, bool Connected, string? CompanyId, string? OrgSlug, string? OrgName, DateTime? ConnectedAt, string? DefaultTaxId,
+        bool EventsOn);
 
     public sealed record TaxBody(string? TaxId);
 
@@ -39,7 +43,7 @@ public sealed class CateringAccountingController(
         if (!business.IsSuccess) return Refused(business.Error, business.ErrorCode);
         var link = business.Value!.Accounting;
         return Ok(new AccountingStatus(connections.IsConfigured, link is not null, link?.CompanyId, link?.OrgSlug, link?.OrgName, link?.ConnectedAt,
-            link?.DefaultTaxId));
+            link?.DefaultTaxId, link?.SubscriptionId is not null));
     }
 
     /// <summary>Opens a connect request in Geek-Accounting for this admin and answers the page they approve it on.</summary>
@@ -80,7 +84,40 @@ public sealed class CateringAccountingController(
         var admin = User.FindFirstValue("sub") ?? "";
         var saved = await businesses.SetAccountingLinkAsync(active.BusinessId!.Value,
             new CateringAccountingLink(workspace.CompanyId, workspace.Slug, workspace.Name, clock.GetUtcNow().UtcDateTime, admin), ct);
-        return saved.IsSuccess ? await Get(ct) : Refused(saved.Error, saved.ErrorCode);
+        if (!saved.IsSuccess) return Refused(saved.Error, saved.ErrorCode);
+        await SubscribeAsync(workspace.Slug, ct);
+        return await Get(ct);
+    }
+
+    /// <summary>Subscribes again, for a business connected before events were set up or whose subscription was lost (P2.2).</summary>
+    [HttpPost("events")]
+    public async Task<IActionResult> Subscribe(CancellationToken ct)
+    {
+        var business = await businesses.GetAsync(active.BusinessId!.Value, ct);
+        if (!business.IsSuccess) return Refused(business.Error, business.ErrorCode);
+        if (business.Value!.Accounting is not { } link) return BadRequest("Connect this business to Geek-Accounting first.");
+        var failure = await SubscribeAsync(link.OrgSlug, ct);
+        return failure is null ? await Get(ct) : BadRequest(failure);
+    }
+
+    /// <summary>
+    /// Registers GeekAPI's endpoint for this business with Geek-Accounting and keeps the signing secret sealed. A connection still stands
+    /// when this fails; the status then shows events are off, and Settings can subscribe again.
+    /// </summary>
+    private async Task<string?> SubscribeAsync(string orgSlug, CancellationToken ct)
+    {
+        var business = active.BusinessId!.Value;
+        var publicApi = config?["CATERING_PUBLIC_API_URL"]?.TrimEnd('/');
+        if (secrets is not { IsConfigured: true } || string.IsNullOrWhiteSpace(publicApi))
+            return "Events are not set up on GeekAPI (CATERING_SECRETS_KEY and CATERING_PUBLIC_API_URL).";
+        var subscribed = await connections.SubscribeAsync(business, orgSlug, $"{publicApi}/api/catering/accounting/events/{business:D}", ct);
+        if (!subscribed.IsSuccess)
+        {
+            logger?.LogWarning("Geek-Accounting did not subscribe business {BusinessId}: {Error}", business, subscribed.Error);
+            return subscribed.Error;
+        }
+        var stored = await businesses.SetAccountingSubscriptionAsync(business, subscribed.Value.SubscriptionId, secrets.Seal(business, subscribed.Value.Secret), ct);
+        return stored.IsSuccess ? null : stored.Error;
     }
 
     /// <summary>The connected workspace's taxes, to choose the default a taxed job's lines carry.</summary>

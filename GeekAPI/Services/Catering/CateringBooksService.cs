@@ -14,6 +14,7 @@ public sealed class CateringBooksService(
     IAccountGoBooks books,
     ICateringBusinessStore businesses,
     GeekAPI.Auth.ICateringBusinessContext active,
+    ICateringBooksEventStore copy,
     TimeProvider clock,
     ILogger<CateringBooksService> logger)
 {
@@ -57,7 +58,9 @@ public sealed class CateringBooksService(
         var documents = await ledger.ListBooksDocumentsAsync(fulfillmentId, ct);
         if (!documents.IsSuccess || documents.Value is null)
             return Result<CateringJobBooks>.Failure(documents.Error ?? "The job's Geek-Accounting records could not be read.", documents.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
-        return Result<CateringJobBooks>.Success(new CateringJobBooks(books.IsConfigured, customerId, documents.Value));
+        // The event-fed copy (P2.2); when it cannot be read the job still shows what catering sent.
+        var invoices = await copy.JobInvoicesAsync(fulfillmentId, ct);
+        return Result<CateringJobBooks>.Success(new CateringJobBooks(books.IsConfigured, customerId, documents.Value, invoices.IsSuccess ? invoices.Value : []));
     }
 
     /// <summary>

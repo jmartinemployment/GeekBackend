@@ -1,0 +1,34 @@
+using System.Text.Json;
+
+namespace GeekApplication.Models.Catering;
+
+/// <summary>
+/// One event from Geek-Accounting (Track P2.2), after GeekAPI verified its signature: its id (for duplicates), the workspace sequence (for
+/// order), its type and its data. Types: customer.changed, contact.changed, invoice.issued, invoice.voided, invoice.balance_changed,
+/// invoice.paid, receipt.recorded, allocation.created, tax.changed.
+/// </summary>
+public sealed record CateringBooksEvent(string EventId, long Sequence, string Type, JsonElement Data);
+
+/// <summary>What applying an event did: nothing for a duplicate; otherwise the jobs whose Geek-Accounting invoice it touched.</summary>
+public sealed record CateringBooksEventResult(bool Duplicate, IReadOnlyList<Guid> JobIds);
+
+public static class CateringBooksEventTypes
+{
+    public const string CustomerChanged = "customer.changed";
+    public const string ContactChanged = "contact.changed";
+    public const string InvoiceIssued = "invoice.issued";
+    public const string InvoiceVoided = "invoice.voided";
+    public const string InvoiceBalanceChanged = "invoice.balance_changed";
+    public const string InvoicePaid = "invoice.paid";
+    public const string ReceiptRecorded = "receipt.recorded";
+    public const string AllocationCreated = "allocation.created";
+    public const string TaxChanged = "tax.changed";
+
+    public static readonly string[] All =
+        [CustomerChanged, ContactChanged, InvoiceIssued, InvoiceVoided, InvoiceBalanceChanged, InvoicePaid, ReceiptRecorded, AllocationCreated, TaxChanged];
+
+    public static bool IsInvoice(string type) => type is InvoiceIssued or InvoiceVoided or InvoiceBalanceChanged or InvoicePaid;
+}
+
+/// <summary>A job's Geek-Accounting invoice as the event-fed copy knows it (P2.2). Never the truth; Geek-Accounting is.</summary>
+public sealed record CateringBooksInvoice(string InvoiceId, string? Number, string Status, long TotalCents, long BalanceCents, DateTime UpdatedAt);
