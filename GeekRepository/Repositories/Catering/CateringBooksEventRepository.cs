@@ -101,6 +101,9 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
                 case CateringBooksEventTypes.AllocationCreated:
                     return Result<CateringBooksEventResult>.Success(new(false, await MirrorAllocationAsync(data, ct)));
 
+                case CateringBooksEventTypes.ReceiptReversed:
+                    return Result<CateringBooksEventResult>.Success(new(false, await ReverseReceiptAsync(data, ct)));
+
                 default:
                     // receipt.recorded is recorded; the allocation that puts a receipt on an invoice is what counts it against a booking.
                     return Result<CateringBooksEventResult>.Success(new(false, []));
@@ -205,6 +208,34 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
         await db.SaveChangesAsync(ct);
         await new CateringJobRepository(db).RecalculateScheduleAsync(bookingId, ct);
         return [fulfillmentId];
+    }
+
+    /// <summary>
+    /// A payment reversed in Geek-Accounting (Story 4.4): every payment here that receipt made is reversed with the reason, so it shows
+    /// struck through, stops counting toward the booking's balance, and the schedule is recalculated. Returns the jobs whose screens change.
+    /// </summary>
+    private async Task<IReadOnlyList<Guid>> ReverseReceiptAsync(JsonElement data, CancellationToken ct)
+    {
+        var receiptId = Text(data, "receiptId", required: true)!;
+        var payments = await db.Payments.Where(x => x.AccountGoReceiptId == receiptId && x.VoidedAt == null).ToListAsync(ct);
+        if (payments.Count == 0) return [];
+        var reason = Text(data, "reason");
+        var on = Day(data, "reversalDate");
+        var note = $"in Geek-Accounting{(on is { } d ? $" on {d.ToString("MMM d, yyyy", CultureInfo.InvariantCulture)}" : "")}{(string.IsNullOrWhiteSpace(reason) ? "" : $": {reason.Trim()}")}";
+        foreach (var payment in payments)
+        {
+            payment.VoidedAt = DateTime.UtcNow;
+            payment.VoidReason = note.Length > 500 ? note[..500] : note;
+        }
+        await db.SaveChangesAsync(ct);
+        var repository = new CateringJobRepository(db);
+        foreach (var booking in payments.Select(p => p.BookingId).Distinct())
+            await repository.RecalculateScheduleAsync(booking, ct);
+        var jobs = payments.Where(p => p.FulfillmentId is not null).Select(p => p.FulfillmentId!.Value).Distinct().ToList();
+        // A payment taken for the whole booking names no part: every part of that booking changes.
+        foreach (var booking in payments.Where(p => p.FulfillmentId is null).Select(p => p.BookingId).Distinct())
+            jobs.AddRange(await db.Fulfillments.AsNoTracking().Where(x => x.BookingId == booking).Select(x => x.Id).ToListAsync(ct));
+        return jobs.Distinct().ToList();
     }
 
     private static DateOnly? Day(JsonElement data, string name) =>

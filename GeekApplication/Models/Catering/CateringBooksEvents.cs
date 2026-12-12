@@ -5,7 +5,7 @@ namespace GeekApplication.Models.Catering;
 /// <summary>
 /// One event from Geek-Accounting (Track P2.2), after GeekAPI verified its signature: its id (for duplicates), the workspace sequence (for
 /// order), its type and its data. Types: customer.changed, contact.changed, invoice.issued, invoice.voided, invoice.balance_changed,
-/// invoice.paid, receipt.recorded, allocation.created, tax.changed.
+/// invoice.paid, receipt.recorded, receipt.reversed, allocation.created, tax.changed.
 /// </summary>
 public sealed record CateringBooksEvent(string EventId, long Sequence, string Type, JsonElement Data);
 
@@ -22,10 +22,12 @@ public static class CateringBooksEventTypes
     public const string InvoicePaid = "invoice.paid";
     public const string ReceiptRecorded = "receipt.recorded";
     public const string AllocationCreated = "allocation.created";
+    /// <summary>A payment reversed in Geek-Accounting (a bounced check, a returned transfer): its payment here is reversed too.</summary>
+    public const string ReceiptReversed = "receipt.reversed";
     public const string TaxChanged = "tax.changed";
 
     public static readonly string[] All =
-        [CustomerChanged, ContactChanged, InvoiceIssued, InvoiceVoided, InvoiceBalanceChanged, InvoicePaid, ReceiptRecorded, AllocationCreated, TaxChanged];
+        [CustomerChanged, ContactChanged, InvoiceIssued, InvoiceVoided, InvoiceBalanceChanged, InvoicePaid, ReceiptRecorded, ReceiptReversed, AllocationCreated, TaxChanged];
 
     public static bool IsInvoice(string type) => type is InvoiceIssued or InvoiceVoided or InvoiceBalanceChanged or InvoicePaid;
 }

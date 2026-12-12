@@ -110,4 +110,52 @@ public sealed class CateringBooksEventsIntegrationTests
         var invoice = Assert.Single(invoices.Value!);
         Assert.Equal(("paid", 38880L, 0L), (invoice.Status, invoice.TotalCents, invoice.BalanceCents));
     }
+
+    [Fact]
+    public async Task A_payment_reversed_in_Geek_Accounting_is_reversed_here_with_its_reason()
+    {
+        if (!IntegrationTestConfig.IsDatabaseConfigured) return;
+        await CateringTestSchema.ApplyAsync();
+        var business = await BusinessAsync();
+        var job = Guid.NewGuid();
+        var booking = Guid.NewGuid();
+        await InBusinessAsync(business, async (db, _) =>
+        {
+            var location = new CateringLocationRow { Id = Guid.NewGuid(), Name = "Miami", CreatedAt = DateTime.UtcNow };
+            db.Locations.Add(location);
+            await db.SaveChangesAsync();
+            var at = DateTime.UtcNow;
+            db.Bookings.Add(new CateringBookingRow { Id = booking, LocationId = location.Id, CreatedAt = at });
+            await db.SaveChangesAsync();
+            db.Fulfillments.Add(new CateringFulfillmentRow
+            {
+                Id = job, BookingId = booking, LocationId = location.Id, Channel = "phone", ServiceStyle = "drop_off", GuestCount = 10, Venue = "Office",
+                KitchenReadyAt = at, DriverPickupAt = at, DeliverByAt = at, ServeEndAt = at, Status = "confirmed", Revision = 1, CreatedAt = at,
+            });
+            await db.SaveChangesAsync();
+            db.AccountGoDocuments.Add(new CateringAccountGoDocumentRow { Id = Guid.NewGuid(), FulfillmentId = job, Revision = 1, Kind = "invoice", AccountGoId = "inv_9", CreatedAt = at });
+            await db.SaveChangesAsync();
+            return 0;
+        });
+
+        // A check recorded and applied in Geek-Accounting becomes the booking's payment.
+        var applied = await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_20", 20, "allocation.created",
+            new { allocationId = "alloc_1", receiptId = "rcpt_9", invoiceId = "inv_9", amount = 100m })));
+        Assert.Equal([job], applied.Value!.JobIds);
+
+        var reversed = await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_21", 21, "receipt.reversed", new
+        {
+            receiptId = "rcpt_9", customerId = "cus_9", amount = 100m, date = "2026-12-12", reversalDate = "2026-12-14", reason = "Check bounced",
+            allocations = new[] { new { allocationId = "alloc_1", invoiceId = "inv_9", amount = 100m } },
+        })));
+        Assert.Equal([job], reversed.Value!.JobIds);
+
+        var payment = await InBusinessAsync(business, async (db, _) => await db.Payments.AsNoTracking().SingleAsync(x => x.AccountGoReceiptId == "rcpt_9"));
+        Assert.NotNull(payment.VoidedAt);
+        Assert.Equal("in Geek-Accounting on Dec 14, 2026: Check bounced", payment.VoidReason);
+
+        // A replay changes nothing.
+        var replay = await InBusinessAsync(business, (_, store) => store.ApplyAsync(Event("evt_21", 21, "receipt.reversed", new { receiptId = "rcpt_9" })));
+        Assert.True(replay.Value!.Duplicate);
+    }
 }
