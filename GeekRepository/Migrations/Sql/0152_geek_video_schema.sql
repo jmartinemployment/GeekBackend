@@ -163,7 +163,7 @@ CREATE TABLE IF NOT EXISTS geek_video.render_jobs (
     updated_at         timestamptz NOT NULL DEFAULT now(),
     completed_at       timestamptz NULL,
     CONSTRAINT fk_render_jobs_project FOREIGN KEY (workspace_id, video_project_id) REFERENCES geek_video.video_projects (workspace_id, id) ON DELETE CASCADE,
-    CONSTRAINT fk_render_jobs_short FOREIGN KEY (workspace_id, video_short_id) REFERENCES geek_video.video_shorts (workspace_id, id) ON DELETE SET NULL (video_short_id),
+    CONSTRAINT fk_render_jobs_short FOREIGN KEY (workspace_id, video_short_id) REFERENCES geek_video.video_shorts (workspace_id, id) ON DELETE CASCADE,
     CONSTRAINT ck_render_jobs_job_type CHECK (job_type IN ('long_form', 'short_repurpose', 're_export', 'preview_frame')),
     CONSTRAINT ck_render_jobs_status CHECK (status IN ('queued', 'claimed', 'generating_speech', 'assembling', 'exporting', 'uploading', 'ready', 'failed', 'cancelled')),
     CONSTRAINT ck_render_jobs_progress_pct CHECK (progress_pct BETWEEN 0 AND 100),
@@ -653,3 +653,70 @@ GRANT EXECUTE ON FUNCTION geek_video.complete_render_job(uuid, text, uuid, uuid,
 
 REVOKE ALL ON FUNCTION geek_video.fail_render_job(uuid, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION geek_video.fail_render_job(uuid, text, text) TO geek_video_app;
+
+-- Atomic workspace-scoped job cancellation (SECURITY INVOKER preserves FORCE RLS under geek_video_app).
+CREATE OR REPLACE FUNCTION geek_video.cancel_render_job(p_job_id uuid)
+RETURNS SETOF geek_video.render_jobs
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, geek_video
+AS $$
+DECLARE
+    v_now timestamptz := pg_catalog.clock_timestamp();
+    v_job geek_video.render_jobs%ROWTYPE;
+BEGIN
+    SELECT *
+      INTO v_job
+      FROM geek_video.render_jobs
+     WHERE id = p_job_id
+       FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    IF v_job.status IN ('ready', 'failed', 'cancelled') THEN
+        RETURN;
+    END IF;
+
+    UPDATE geek_video.render_jobs
+       SET status = 'cancelled',
+           lease_expires_at = NULL,
+           completed_at = v_now,
+           updated_at = v_now
+     WHERE id = p_job_id
+       AND status NOT IN ('ready', 'failed', 'cancelled')
+    RETURNING * INTO v_job;
+
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    IF v_job.video_short_id IS NOT NULL THEN
+        UPDATE geek_video.video_shorts
+           SET status = CASE WHEN output_media_id IS NOT NULL THEN 'rendered' ELSE 'planned' END,
+               updated_at = v_now
+         WHERE id = v_job.video_short_id
+           AND status IN ('queued', 'rendering');
+    ELSIF v_job.job_type IN ('long_form', 're_export') THEN
+        UPDATE geek_video.video_projects vp
+           SET status = CASE
+                            WHEN vp.long_form_media_id IS NOT NULL THEN 'rendered'
+                            WHEN EXISTS (
+                                SELECT 1
+                                  FROM geek_video.video_storyboards sb
+                                 WHERE sb.video_project_id = vp.id
+                            ) THEN 'storyboard_ready'
+                            ELSE 'draft'
+                        END,
+               updated_at = v_now
+         WHERE vp.id = v_job.video_project_id
+           AND vp.status IN ('queued', 'rendering');
+    END IF;
+
+    RETURN NEXT v_job;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION geek_video.cancel_render_job(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION geek_video.cancel_render_job(uuid) TO geek_video_app;

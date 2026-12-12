@@ -55,6 +55,11 @@ public sealed class VideoDbContext(DbContextOptions<VideoDbContext> options, IVi
             e.Property(x => x.TagsJson).HasColumnType("jsonb");
             e.Property(x => x.ScenesJson).HasColumnType("jsonb");
             e.Property(x => x.GuardrailReportJson).HasColumnType("jsonb");
+            e.HasOne<VideoProjectRow>()
+                .WithOne()
+                .HasPrincipalKey<VideoProjectRow>(p => new { p.WorkspaceId, p.Id })
+                .HasForeignKey<VideoStoryboardRow>(s => new { s.WorkspaceId, s.VideoProjectId })
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<VideoShortRow>(e =>
@@ -64,6 +69,11 @@ public sealed class VideoDbContext(DbContextOptions<VideoDbContext> options, IVi
             e.HasIndex(x => new { x.WorkspaceId, x.Id }).IsUnique();
             e.HasIndex(x => new { x.WorkspaceId, x.VideoProjectId, x.CreatedAt, x.Id });
             e.Property(x => x.SceneIdsJson).HasColumnType("jsonb");
+            e.HasOne<VideoProjectRow>()
+                .WithMany()
+                .HasPrincipalKey(p => new { p.WorkspaceId, p.Id })
+                .HasForeignKey(s => new { s.WorkspaceId, s.VideoProjectId })
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<RenderJobRow>(e =>
@@ -72,6 +82,17 @@ public sealed class VideoDbContext(DbContextOptions<VideoDbContext> options, IVi
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.WorkspaceId, x.VideoProjectId, x.CreatedAt, x.Id });
             e.Property(x => x.RenderSpecJson).HasColumnType("jsonb");
+            e.HasOne<VideoProjectRow>()
+                .WithMany()
+                .HasPrincipalKey(p => new { p.WorkspaceId, p.Id })
+                .HasForeignKey(j => new { j.WorkspaceId, j.VideoProjectId })
+                .OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<VideoShortRow>()
+                .WithMany()
+                .HasPrincipalKey(s => new { s.WorkspaceId, s.Id })
+                .HasForeignKey(j => new { j.WorkspaceId, j.VideoShortId })
+                .IsRequired(false)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
@@ -93,6 +114,7 @@ public sealed class VideoDbContext(DbContextOptions<VideoDbContext> options, IVi
 
         modelBuilder.Entity<VideoProjectRow>().Property(x => x.Version).IsConcurrencyToken();
         modelBuilder.Entity<VideoStoryboardRow>().Property(x => x.Version).IsConcurrencyToken();
+        modelBuilder.Entity<RenderJobRow>().Property(x => x.Status).IsConcurrencyToken();
     }
 
     /// <summary>

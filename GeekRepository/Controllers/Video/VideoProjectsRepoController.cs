@@ -224,6 +224,16 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
         if (row is null)
             return VideoRepoSupport.NotFound("Video project not found.");
 
+        if (!db.Database.IsRelational())
+        {
+            var jobs = await db.RenderJobs.Where(x => x.VideoProjectId == projectId).ToListAsync(ct);
+            if (jobs.Count > 0) db.RenderJobs.RemoveRange(jobs);
+            var shorts = await db.VideoShorts.Where(x => x.VideoProjectId == projectId).ToListAsync(ct);
+            if (shorts.Count > 0) db.VideoShorts.RemoveRange(shorts);
+            var board = await db.VideoStoryboards.FirstOrDefaultAsync(x => x.VideoProjectId == projectId, ct);
+            if (board is not null) db.VideoStoryboards.Remove(board);
+        }
+
         db.VideoProjects.Remove(row);
         await db.SaveChangesAsync(ct);
         return Ok(true);
@@ -503,6 +513,12 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
             .FirstOrDefaultAsync(x => x.Id == shortId && x.VideoProjectId == projectId, ct);
         if (row is null)
             return VideoRepoSupport.NotFound("Video Short not found.");
+
+        if (!db.Database.IsRelational())
+        {
+            var jobs = await db.RenderJobs.Where(x => x.VideoShortId == shortId).ToListAsync(ct);
+            if (jobs.Count > 0) db.RenderJobs.RemoveRange(jobs);
+        }
 
         db.VideoShorts.Remove(row);
         await db.SaveChangesAsync(ct);

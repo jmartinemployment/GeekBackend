@@ -192,6 +192,61 @@ public sealed class VideoSchemaParityTests
     }
 
     [Fact]
+    public void Render_jobs_short_fk_cascades_on_delete_instead_of_setting_null()
+    {
+        var sql = Sql;
+        var fkMatch = Regex.Match(sql, @"CONSTRAINT\s+fk_render_jobs_short\s+FOREIGN\s+KEY\s*\([^)]+\)\s*REFERENCES\s+geek_video\.video_shorts\s*\([^)]+\)\s*ON\s+DELETE\s+[A-Z\s()a-z_]+");
+        Assert.True(fkMatch.Success, "Missing fk_render_jobs_short definition.");
+        Assert.Contains("ON DELETE CASCADE", fkMatch.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("ON DELETE SET NULL", fkMatch.Value, StringComparison.Ordinal);
+
+        using var db = NewContext();
+        var shortEntity = db.Model.FindEntityType(typeof(VideoShortRow))!;
+        var jobEntity = db.Model.FindEntityType(typeof(RenderJobRow))!;
+        var boardEntity = db.Model.FindEntityType(typeof(VideoStoryboardRow))!;
+
+        var shortProjectFk = Assert.Single(shortEntity.GetForeignKeys());
+        Assert.Equal(DeleteBehavior.Cascade, shortProjectFk.DeleteBehavior);
+
+        var boardProjectFk = Assert.Single(boardEntity.GetForeignKeys());
+        Assert.Equal(DeleteBehavior.Cascade, boardProjectFk.DeleteBehavior);
+
+        var jobFks = jobEntity.GetForeignKeys().ToList();
+        Assert.Equal(2, jobFks.Count);
+        Assert.All(jobFks, fk => Assert.Equal(DeleteBehavior.Cascade, fk.DeleteBehavior));
+    }
+
+    [Fact]
+    public void Cancel_render_job_function_locks_row_atomically_under_invoker_rls()
+    {
+        var sql = Sql;
+        var normalized = Regex.Replace(sql, @"\s+", " ");
+        normalized = Regex.Replace(normalized, @"\(\s+", "(");
+        normalized = Regex.Replace(normalized, @"\s+\)", ")");
+
+        var fnStart = normalized.IndexOf("CREATE OR REPLACE FUNCTION geek_video.cancel_render_job(p_job_id uuid)", StringComparison.Ordinal);
+        Assert.True(fnStart >= 0, "Missing function cancel_render_job(p_job_id uuid)");
+        var fnEnd = normalized.IndexOf("$$;", fnStart, StringComparison.Ordinal);
+        Assert.True(fnEnd > fnStart, "Missing closing delimiter for cancel_render_job");
+
+        var fnBody = normalized[fnStart..(fnEnd + 3)];
+        Assert.Contains("SECURITY INVOKER", fnBody, StringComparison.Ordinal);
+        Assert.Contains("SET search_path = pg_catalog, geek_video", fnBody, StringComparison.Ordinal);
+        Assert.Contains("FOR UPDATE", fnBody, StringComparison.Ordinal);
+        Assert.Contains("status NOT IN ('ready', 'failed', 'cancelled')", fnBody, StringComparison.Ordinal);
+
+        Assert.Contains("REVOKE ALL ON FUNCTION geek_video.cancel_render_job(uuid) FROM PUBLIC", normalized, StringComparison.Ordinal);
+        Assert.Contains("GRANT EXECUTE ON FUNCTION geek_video.cancel_render_job(uuid) TO geek_video_app", normalized, StringComparison.Ordinal);
+
+        var jobsControllerSource = Script("GeekRepository/Controllers/Video/VideoJobsRepoController.cs");
+        Assert.Contains("geek_video.cancel_render_job", jobsControllerSource, StringComparison.Ordinal);
+
+        using var db = NewContext();
+        var statusProp = db.Model.FindEntityType(typeof(RenderJobRow))!.FindProperty(nameof(RenderJobRow.Status))!;
+        Assert.True(statusProp.IsConcurrencyToken);
+    }
+
+    [Fact]
     public void Middleware_and_context_switch_to_app_role_and_workspace_setting()
     {
         var dbSource = Script("GeekRepository/Data/VideoDbContext.cs");

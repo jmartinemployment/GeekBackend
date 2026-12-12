@@ -130,6 +130,22 @@ public sealed class VideoJobsRepoController(VideoDbContext db, VideoTenant tenan
         if (tenant.WorkspaceId is not { } workspaceId || workspaceId == Guid.Empty)
             return VideoRepoSupport.Invalid($"{VideoTenantMiddleware.Header} is required.");
 
+        if (db.Database.IsRelational())
+        {
+            var cancelled = (await db.RenderJobs
+                .FromSqlInterpolated($"SELECT * FROM geek_video.cancel_render_job({jobId})")
+                .AsNoTracking()
+                .ToListAsync(ct))
+                .FirstOrDefault();
+            if (cancelled is not null)
+                return Ok(VideoRepoSupport.ToRenderJobDto(cancelled));
+
+            var current = await db.RenderJobs.AsNoTracking().FirstOrDefaultAsync(x => x.Id == jobId, ct);
+            return current is null
+                ? VideoRepoSupport.NotFound("Render job not found.")
+                : VideoRepoSupport.Conflict($"Render job is already {current.Status}.");
+        }
+
         var row = await db.RenderJobs.FirstOrDefaultAsync(x => x.Id == jobId, ct);
         if (row is null)
             return VideoRepoSupport.NotFound("Render job not found.");
@@ -137,7 +153,9 @@ public sealed class VideoJobsRepoController(VideoDbContext db, VideoTenant tenan
         if (RenderJobStatuses.IsTerminal(row.Status))
             return VideoRepoSupport.Conflict($"Render job is already {row.Status}.");
 
+        var originalStatus = row.Status;
         var now = DateTime.UtcNow;
+        db.Entry(row).Property(x => x.Status).OriginalValue = originalStatus;
         row.Status = RenderJobStatuses.Cancelled;
         row.LeaseExpiresAt = null;
         row.CompletedAt = now;
@@ -175,7 +193,19 @@ public sealed class VideoJobsRepoController(VideoDbContext db, VideoTenant tenan
             }
         }
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var latest = await db.RenderJobs.AsNoTracking().FirstOrDefaultAsync(x => x.Id == jobId, ct);
+            return latest is null
+                ? VideoRepoSupport.NotFound("Render job not found.")
+                : VideoRepoSupport.Conflict($"Render job is already {latest.Status}.");
+        }
+
         return Ok(VideoRepoSupport.ToRenderJobDto(row));
     }
 

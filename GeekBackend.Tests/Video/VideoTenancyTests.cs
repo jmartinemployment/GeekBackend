@@ -6,6 +6,7 @@ using GeekRepository.Infrastructure.Video;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace GeekBackend.Tests.Video;
 
@@ -516,5 +517,163 @@ public sealed class VideoTenancyTests
         Assert.IsType<NotFoundObjectResult>(await projectsB.GetShort(projectId, shortId, CancellationToken.None));
         Assert.IsType<NotFoundObjectResult>(await jobsB.GetJob(jobId, CancellationToken.None));
         Assert.IsType<NotFoundObjectResult>(await jobsB.CancelJob(jobId, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Deleting_short_or_project_with_short_repurpose_render_jobs_cascades_cleanly()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var workspace = Guid.NewGuid();
+        var tenant = VideoTenant.For(workspace);
+
+        Guid projectId;
+        Guid short1Id;
+        Guid job1Id;
+        Guid short2Id;
+        Guid job2Id;
+
+        await using (var db = new VideoDbContext(Options(dbName), tenant))
+        {
+            var projects = new VideoProjectsRepoController(db, tenant);
+            var jobs = new VideoJobsRepoController(db, tenant);
+
+            var createdProject = Assert.IsType<CreatedResult>(await projects.CreateProject(
+                new CreateVideoProjectCommand(VideoSourceTypes.SitePage, "Cascade Test"),
+                CancellationToken.None));
+            projectId = Assert.IsType<VideoProjectDto>(createdProject.Value).Id;
+
+            await projects.UpsertStoryboard(
+                projectId,
+                new UpsertVideoStoryboardCommand(0, "Cascade Board", "Desc"),
+                CancellationToken.None);
+
+            short1Id = Assert.IsType<VideoShortDto>(Assert.IsType<CreatedResult>(await projects.CreateShort(
+                projectId, new CreateVideoShortCommand("Short 1"), CancellationToken.None)).Value).Id;
+            job1Id = Assert.IsType<RenderJobDto>(Assert.IsType<CreatedResult>(await jobs.EnqueueJob(
+                new EnqueueRenderJobCommand(
+                    projectId,
+                    RenderJobTypes.ShortRepurpose,
+                    new RenderSpecDto(Guid.Empty, workspace, projectId, short1Id, RenderJobTypes.ShortRepurpose),
+                    VideoShortId: short1Id),
+                CancellationToken.None)).Value).Id;
+
+            short2Id = Assert.IsType<VideoShortDto>(Assert.IsType<CreatedResult>(await projects.CreateShort(
+                projectId, new CreateVideoShortCommand("Short 2"), CancellationToken.None)).Value).Id;
+            job2Id = Assert.IsType<RenderJobDto>(Assert.IsType<CreatedResult>(await jobs.EnqueueJob(
+                new EnqueueRenderJobCommand(
+                    projectId,
+                    RenderJobTypes.ShortRepurpose,
+                    new RenderSpecDto(Guid.Empty, workspace, projectId, short2Id, RenderJobTypes.ShortRepurpose),
+                    VideoShortId: short2Id),
+                CancellationToken.None)).Value).Id;
+        }
+
+        // DeleteShort removes the Short and its short_repurpose render job cleanly
+        await using (var dbDeleteShort = new VideoDbContext(Options(dbName), tenant))
+        {
+            var projects = new VideoProjectsRepoController(dbDeleteShort, tenant);
+            Assert.IsType<OkObjectResult>(await projects.DeleteShort(projectId, short1Id, CancellationToken.None));
+        }
+
+        await using (var verifyAfterShort = new VideoDbContext(Options(dbName), tenant))
+        {
+            Assert.Null(await verifyAfterShort.VideoShorts.FirstOrDefaultAsync(x => x.Id == short1Id));
+            Assert.Null(await verifyAfterShort.RenderJobs.FirstOrDefaultAsync(x => x.Id == job1Id));
+            Assert.NotNull(await verifyAfterShort.VideoShorts.FirstOrDefaultAsync(x => x.Id == short2Id));
+            Assert.NotNull(await verifyAfterShort.RenderJobs.FirstOrDefaultAsync(x => x.Id == job2Id));
+        }
+
+        // DeleteProject removes project, remaining Short, storyboard, and remaining short_repurpose render job cleanly
+        await using (var dbDeleteProject = new VideoDbContext(Options(dbName), tenant))
+        {
+            var projects = new VideoProjectsRepoController(dbDeleteProject, tenant);
+            Assert.IsType<OkObjectResult>(await projects.DeleteProject(projectId, CancellationToken.None));
+        }
+
+        await using (var verifyAfterProject = new VideoDbContext(Options(dbName), tenant))
+        {
+            Assert.Null(await verifyAfterProject.VideoProjects.FirstOrDefaultAsync(x => x.Id == projectId));
+            Assert.Null(await verifyAfterProject.VideoStoryboards.FirstOrDefaultAsync(x => x.VideoProjectId == projectId));
+            Assert.Null(await verifyAfterProject.VideoShorts.FirstOrDefaultAsync(x => x.Id == short2Id));
+            Assert.Null(await verifyAfterProject.RenderJobs.FirstOrDefaultAsync(x => x.Id == job2Id));
+        }
+    }
+
+    [Fact]
+    public async Task Cancel_job_returns_conflict_if_worker_completes_concurrently_between_read_and_write()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var workspace = Guid.NewGuid();
+        var tenant = VideoTenant.For(workspace);
+
+        Guid projectId;
+        Guid jobId;
+        await using (var seed = new VideoDbContext(Options(dbName), tenant))
+        {
+            var projects = new VideoProjectsRepoController(seed, tenant);
+            var jobs = new VideoJobsRepoController(seed, tenant);
+
+            projectId = Assert.IsType<VideoProjectDto>(Assert.IsType<CreatedResult>(await projects.CreateProject(
+                new CreateVideoProjectCommand(VideoSourceTypes.SitePage, "Race Test"),
+                CancellationToken.None)).Value).Id;
+            jobId = Assert.IsType<RenderJobDto>(Assert.IsType<CreatedResult>(await jobs.EnqueueJob(
+                new EnqueueRenderJobCommand(
+                    projectId,
+                    RenderJobTypes.LongForm,
+                    new RenderSpecDto(Guid.Empty, workspace, projectId, null, RenderJobTypes.LongForm)),
+                CancellationToken.None)).Value).Id;
+        }
+
+        var racer = new ConcurrentWorkerCompleteInterceptor(dbName, workspace, projectId, jobId);
+        var racingOptions = new DbContextOptionsBuilder<VideoDbContext>()
+            .UseInMemoryDatabase(dbName)
+            .AddInterceptors(racer)
+            .Options;
+
+        await using (var racingDb = new VideoDbContext(racingOptions, tenant))
+        {
+            var jobs = new VideoJobsRepoController(racingDb, tenant);
+            var result = await jobs.CancelJob(jobId, CancellationToken.None);
+            Assert.IsType<ConflictObjectResult>(result);
+        }
+
+        // Terminal worker outcome must be preserved, never overwritten to cancelled
+        await using var verify = new VideoDbContext(Options(dbName), tenant);
+        var job = await verify.RenderJobs.AsNoTracking().SingleAsync(x => x.Id == jobId);
+        var project = await verify.VideoProjects.AsNoTracking().SingleAsync(x => x.Id == projectId);
+        Assert.Equal(RenderJobStatuses.Ready, job.Status);
+        Assert.Equal(VideoProjectStatuses.Rendered, project.Status);
+    }
+
+    private sealed class ConcurrentWorkerCompleteInterceptor(
+        string dbName,
+        Guid workspaceId,
+        Guid projectId,
+        Guid jobId) : SaveChangesInterceptor
+    {
+        private bool _triggered;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_triggered)
+            {
+                _triggered = true;
+                var tenant = VideoTenant.For(workspaceId);
+                await using var workerDb = new VideoDbContext(Options(dbName), tenant);
+                var job = await workerDb.RenderJobs.SingleAsync(x => x.Id == jobId, cancellationToken);
+                var project = await workerDb.VideoProjects.SingleAsync(x => x.Id == projectId, cancellationToken);
+                job.Status = RenderJobStatuses.Ready;
+                job.ProgressPct = 100;
+                job.CompletedAt = DateTime.UtcNow;
+                project.Status = VideoProjectStatuses.Rendered;
+                project.LongFormMediaId = Guid.NewGuid();
+                await workerDb.SaveChangesAsync(cancellationToken);
+            }
+
+            return await base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
     }
 }
