@@ -24,9 +24,12 @@ public sealed class CateringPublicController(
     ICateringJobStore jobs,
     CateringDocumentIssuer documents,
     CateringBusinessContext active,
+    CateringCustomers customers,
     CateringFileStorage? storage = null) : ControllerBase
 {
     public const string HostHeader = "X-Catering-Host";
+
+    private const string GuestTryAgain = "We couldn't take your order right now. Call us or try again shortly.";
 
     /// <summary>The business at this host: its TenantBrand and its locations.</summary>
     [HttpGet("business")]
@@ -57,6 +60,12 @@ public sealed class CateringPublicController(
         if (order is null) return BadRequest("An order is required.");
         var location = await LocationAsync(order.LocationId == Guid.Empty ? null : order.LocationId, ct);
         if (location.Error is not null) return location.Error;
+        // An order needs a customer in the business's Geek-Accounting workspace (P2.3); until it is connected, ordering is closed.
+        var connected = await customers.RequireConnectedAsync(ct);
+        if (!connected.IsSuccess)
+            return connected.ErrorCode == CateringFailureCodes.NotConnected
+                ? StatusCode(StatusCodes.Status412PreconditionFailed, CateringGuestOrders.NotOpen)
+                : StatusCode(StatusCodes.Status503ServiceUnavailable, GuestTryAgain);
         // 1.4: the server finds the zone from the ZIP and sets the clocks from the location's rules; the guest sends neither.
         var locations = await menu.ListLocationsAsync(ct);
         if (!locations.IsSuccess) return ToAction(locations);
@@ -65,7 +74,18 @@ public sealed class CateringPublicController(
         if (!zones.IsSuccess) return ToAction(zones);
         var (command, refusal) = CateringGuestOrders.ToEvent(order, place, zones.Value!);
         if (refusal is not null) return BadRequest(refusal);
-        var result = await jobs.CreateStorefrontJobAsync(command!, ct);
+        var customer = await customers.ResolveAsync(new CateringCustomerChoice(null, null, null, order.ContactName, order.ContactEmail, order.ContactPhone), ct);
+        if (!customer.IsSuccess)
+        {
+            // A guest never sees Geek-Accounting's own words.
+            return customer.ErrorCode switch
+            {
+                CateringFailureCodes.NotConnected => StatusCode(StatusCodes.Status412PreconditionFailed, CateringGuestOrders.NotOpen),
+                CateringFailureCodes.InvalidRequest => BadRequest("Check your name, email and phone, then try again."),
+                _ => StatusCode(StatusCodes.Status503ServiceUnavailable, GuestTryAgain),
+            };
+        }
+        var result = await jobs.CreateStorefrontJobAsync(command! with { CustomerId = customer.Value.CustomerId, ContactId = customer.Value.ContactId }, ct);
         if (!result.IsSuccess) return ToAction(result);
         var issued = await documents.IssueFulfillmentAsync(result.Value!.Id, ct);
         if (!issued.IsSuccess)

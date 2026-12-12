@@ -64,7 +64,7 @@ public class CateringGuestHostTests
         var menus = new Menus(active, new() { [A.Id] = [OnlyOfA], [B.Id] = [NorthOfB, SouthOfB] });
         var http = new DefaultHttpContext();
         if (host is not null) http.Request.Headers[CateringPublicController.HostHeader] = host;
-        var controller = new CateringPublicController(new Hosts(), menus, null!, null!, active) { ControllerContext = new ControllerContext { HttpContext = http } };
+        var controller = new CateringPublicController(new Hosts(), menus, null!, null!, active, null!) { ControllerContext = new ControllerContext { HttpContext = http } };
         return (controller, active);
     }
 

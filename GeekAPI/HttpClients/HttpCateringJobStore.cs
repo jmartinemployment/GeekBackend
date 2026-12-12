@@ -83,6 +83,9 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CancellationToken ct = default) =>
         Send<CateringProposalLink>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/links", null, null, ct);
 
+    public Task<Result<CateringQuote>> AttachCustomerAsync(Guid leadId, AttachCateringCustomerCommand command, CancellationToken ct = default) =>
+        Send<CateringQuote>(HttpMethod.Put, $"repo/catering/quotes/{leadId}/customer", command, null, ct);
+
     public Task<Result<CateringPublicProposal>> OpenProposalAsync(string token, CancellationToken ct = default) =>
         Send<CateringPublicProposal>(HttpMethod.Post, "repo/catering/proposals/open", new CateringOpenCommand(token), null, ct);
 

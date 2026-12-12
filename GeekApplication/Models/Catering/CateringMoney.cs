@@ -62,25 +62,6 @@ public static class CateringBalances
         taxExempt && (expiresOn is null || expiresOn.Value >= today);
 }
 
-public sealed record CateringAccount(
-    Guid Id,
-    Guid LocationId,
-    string Name,
-    string? BillingEmail,
-    string? Terms,
-    int? CreditLimitCents,
-    bool TaxExempt,
-    string? TaxCertificate,
-    DateOnly? TaxCertificateExpiresOn,
-    string? AccountGoCustomerId = null);
-
-public sealed record UpdateCateringAccountCommand(
-    string? Terms,
-    int? CreditLimitCents,
-    bool TaxExempt,
-    string? TaxCertificate,
-    DateOnly? TaxCertificateExpiresOn);
-
 public sealed record CateringPayment(
     Guid Id,
     Guid BookingId,

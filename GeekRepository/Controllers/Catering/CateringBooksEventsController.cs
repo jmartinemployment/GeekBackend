@@ -17,6 +17,13 @@ public sealed class CateringBooksEventsController(ICateringBooksEventStore store
     public async Task<IActionResult> Apply([FromBody] CateringBooksEvent? booksEvent, CancellationToken ct) =>
         booksEvent is null ? BadRequest("An event is required.") : ToAction(await store.ApplyAsync(booksEvent, ct));
 
+    [HttpPut("customers")]
+    public async Task<IActionResult> SeedCustomer([FromBody] SeedBooksCustomerCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A customer is required.");
+        return ToAction(await store.SeedCustomerAsync(command, ct));
+    }
+
     [HttpGet("jobs/{id:guid}/invoices")]
     public async Task<IActionResult> JobInvoices(Guid id, CancellationToken ct) => ToAction(await store.JobInvoicesAsync(id, ct));
 

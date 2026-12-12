@@ -79,6 +79,7 @@ public class CateringAccountingEventsTests
         }
 
         public Task<Result<IReadOnlyList<CateringBooksInvoice>>> JobInvoicesAsync(Guid fulfillmentId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<bool>> SeedCustomerAsync(SeedBooksCustomerCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private sealed class Silent : IHubContext<CateringHub>

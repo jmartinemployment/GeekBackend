@@ -12,17 +12,27 @@ namespace GeekRepository.Controllers.Catering;
 [Authorize(Policy = RepositoryAuthConstants.InternalServicePolicy)]
 public sealed class CateringLedgerController(ICateringLedgerStore store) : ControllerBase
 {
-    [HttpGet("accounts")]
-    public async Task<IActionResult> ListAccounts(CancellationToken ct) => ToAction(await store.ListAccountsAsync(ct));
+    [HttpGet("customers")]
+    public async Task<IActionResult> ListCustomers([FromQuery] string? search, CancellationToken ct) => ToAction(await store.ListCustomersAsync(search, ct));
 
-    [HttpGet("accounts/{id:guid}")]
-    public async Task<IActionResult> GetAccount(Guid id, CancellationToken ct) => ToAction(await store.GetAccountAsync(id, ct));
+    [HttpGet("customers/{id}")]
+    public async Task<IActionResult> GetCustomer(string id, CancellationToken ct) => ToAction(await store.GetCustomerAsync(id, ct));
 
-    [HttpPut("accounts/{id:guid}")]
-    public async Task<IActionResult> UpdateAccount(Guid id, [FromBody] UpdateCateringAccountCommand? command, CancellationToken ct)
+    [HttpPut("customers/{id}/settings")]
+    public async Task<IActionResult> SaveCustomerSettings(string id, [FromBody] CateringCustomerSettings? settings, CancellationToken ct)
     {
-        if (command is null) return BadRequest("An account is required.");
-        return ToAction(await store.UpdateAccountAsync(id, command, ct));
+        if (settings is null) return BadRequest("The customer's settings are required.");
+        return ToAction(await store.SaveCustomerSettingsAsync(id, settings, ct));
+    }
+
+    [HttpGet("legacy-people")]
+    public async Task<IActionResult> LegacyPeople(CancellationToken ct) => ToAction(await store.ListLegacyPeopleAsync(ct));
+
+    [HttpPost("legacy-people/links")]
+    public async Task<IActionResult> LinkLegacy([FromBody] LinkCateringLegacyCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A link is required.");
+        return ToAction(await store.LinkLegacyAsync(command, ct));
     }
 
     [HttpGet("jobs/{id:guid}/money")]
@@ -61,13 +71,6 @@ public sealed class CateringLedgerController(ICateringLedgerStore store) : Contr
 
     [HttpGet("documents/{id:guid}")]
     public async Task<IActionResult> GetDocument(Guid id, CancellationToken ct) => ToAction(await store.GetDocumentAsync(id, ct));
-
-    [HttpPut("accounts/{id:guid}/account-go-customer")]
-    public async Task<IActionResult> LinkAccountGoCustomer(Guid id, [FromBody] LinkAccountGoCustomerCommand? command, CancellationToken ct)
-    {
-        if (command is null) return BadRequest("A Geek-Accounting customer id is required.");
-        return ToAction(await store.LinkAccountGoCustomerAsync(id, command, ct));
-    }
 
     [HttpGet("jobs/{id:guid}/books-documents")]
     public async Task<IActionResult> BooksDocuments(Guid id, CancellationToken ct) =>

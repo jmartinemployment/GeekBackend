@@ -10,39 +10,190 @@ namespace GeekRepository.Repositories.Catering;
 
 public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider clock) : ICateringLedgerStore
 {
-    public async Task<Result<IReadOnlyList<CateringAccount>>> ListAccountsAsync(CancellationToken ct = default)
+    public async Task<Result<IReadOnlyList<CateringCustomer>>> ListCustomersAsync(string? search, CancellationToken ct = default)
     {
-        var rows = await db.Accounts.AsNoTracking().OrderBy(x => x.Name).ToListAsync(ct);
-        return Result<IReadOnlyList<CateringAccount>>.Success(rows.Select(MapAccount).ToList());
+        var query = db.BooksCustomers.AsNoTracking().Where(x => !x.Archived);
+        var term = Blank(search);
+        if (term is not null)
+        {
+            var pattern = "%" + term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+            query = query.Where(x => EF.Functions.ILike(x.Name, pattern)
+                || (x.Email != null && EF.Functions.ILike(x.Email, pattern))
+                || (x.Phone != null && EF.Functions.ILike(x.Phone, pattern))
+                || db.BooksContacts.Any(c => c.CustomerId == x.CustomerId && !c.Deleted
+                    && (EF.Functions.ILike(c.Name, pattern) || (c.Email != null && EF.Functions.ILike(c.Email, pattern))
+                        || (c.Phone != null && EF.Functions.ILike(c.Phone, pattern)))));
+        }
+        var rows = await query.OrderBy(x => x.Name).Take(term is null ? 500 : 25).ToListAsync(ct);
+        return Result<IReadOnlyList<CateringCustomer>>.Success(await MapCustomersAsync(rows, ct));
     }
 
-    public async Task<Result<CateringAccount>> GetAccountAsync(Guid id, CancellationToken ct = default)
+    public async Task<Result<CateringCustomer>> GetCustomerAsync(string customerId, CancellationToken ct = default)
     {
-        var row = await db.Accounts.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        var row = await db.BooksCustomers.AsNoTracking().FirstOrDefaultAsync(x => x.CustomerId == customerId, ct);
         return row is null
-            ? Result<CateringAccount>.Failure("That account does not exist.", CateringFailureCodes.NotFound)
-            : Result<CateringAccount>.Success(MapAccount(row));
+            ? Result<CateringCustomer>.Failure("That customer is not in Geek-Accounting.", CateringFailureCodes.NotFound)
+            : Result<CateringCustomer>.Success((await MapCustomersAsync([row], ct))[0]);
     }
 
-    public async Task<Result<CateringAccount>> UpdateAccountAsync(Guid id, UpdateCateringAccountCommand command, CancellationToken ct = default)
+    public async Task<Result<CateringCustomer>> SaveCustomerSettingsAsync(string customerId, CateringCustomerSettings settings, CancellationToken ct = default)
     {
-        if (command.CreditLimitCents is < 0)
-            return Result<CateringAccount>.Failure("A credit limit cannot be negative.", CateringFailureCodes.InvalidRequest);
-        var certificate = Blank(command.TaxCertificate);
-        if (command.TaxExempt && certificate is null)
-            return Result<CateringAccount>.Failure("A tax-exempt account needs its certificate.", CateringFailureCodes.InvalidRequest);
+        var certificate = Blank(settings.TaxCertificate);
+        if (settings.TaxExempt && certificate is null)
+            return Result<CateringCustomer>.Failure("A tax-exempt customer needs its certificate.", CateringFailureCodes.InvalidRequest);
+        var notes = Blank(settings.DefaultDeliveryNotes);
+        if (notes is { Length: > 2000 })
+            return Result<CateringCustomer>.Failure("Delivery notes are at most 2,000 characters.", CateringFailureCodes.InvalidRequest);
+        if (!await db.BooksCustomers.AsNoTracking().AnyAsync(x => x.CustomerId == customerId, ct))
+            return Result<CateringCustomer>.Failure("That customer is not in Geek-Accounting.", CateringFailureCodes.NotFound);
 
-        var row = await db.Accounts.FirstOrDefaultAsync(x => x.Id == id, ct);
+        var row = await db.CustomerSettings.FirstOrDefaultAsync(x => x.AccountGoCustomerId == customerId, ct);
         if (row is null)
-            return Result<CateringAccount>.Failure("That account does not exist.", CateringFailureCodes.NotFound);
-        row.Terms = Blank(command.Terms);
-        row.CreditLimitCents = command.CreditLimitCents;
-        row.TaxExempt = command.TaxExempt;
+        {
+            row = new CateringCustomerSettingsRow { AccountGoCustomerId = customerId };
+            db.CustomerSettings.Add(row);
+        }
+        row.TaxExempt = settings.TaxExempt;
         row.TaxCertificate = certificate;
-        row.TaxCertificateExpiresOn = command.TaxCertificateExpiresOn;
+        row.TaxCertificateExpiresOn = settings.TaxCertificateExpiresOn;
+        row.PoRequired = settings.PoRequired;
+        row.CostCenterRequired = settings.CostCenterRequired;
+        row.PayLater = settings.PayLater;
+        row.DefaultDeliveryNotes = notes;
+        row.UpdatedAt = clock.GetUtcNow().UtcDateTime;
         await db.SaveChangesAsync(ct);
-        return Result<CateringAccount>.Success(MapAccount(row));
+        return await GetCustomerAsync(customerId, ct);
     }
+
+    public async Task<Result<CateringLegacyPeople>> ListLegacyPeopleAsync(CancellationToken ct = default)
+    {
+        var accounts = await db.Accounts.AsNoTracking().OrderBy(x => x.CreatedAt).ToListAsync(ct);
+        var links = await db.AccountContacts.AsNoTracking().ToListAsync(ct);
+        var contacts = await db.Contacts.AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
+        // Contacts a job names alongside its account belong with that account too.
+        var used = await db.Fulfillments.AsNoTracking()
+            .Where(x => x.ContactId != null)
+            .Select(x => new { x.AccountId, ContactId = x.ContactId!.Value })
+            .Union(db.Bookings.AsNoTracking().Where(x => x.ContactId != null).Select(x => new { x.AccountId, ContactId = x.ContactId!.Value }))
+            .ToListAsync(ct);
+
+        var byAccount = accounts.ToDictionary(a => a.Id, _ => new HashSet<Guid>());
+        foreach (var link in links)
+            if (byAccount.TryGetValue(link.AccountId, out var set)) set.Add(link.ContactId);
+        var loose = new HashSet<Guid>();
+        foreach (var pair in used)
+        {
+            if (pair.AccountId is Guid accountId && byAccount.TryGetValue(accountId, out var set)) set.Add(pair.ContactId);
+            else loose.Add(pair.ContactId);
+        }
+        loose.ExceptWith(byAccount.Values.SelectMany(x => x));
+
+        CateringLegacyContact Contact(Guid id) => contacts.TryGetValue(id, out var c)
+            ? new CateringLegacyContact(c.Id, c.Name, c.Email, c.Phone)
+            : new CateringLegacyContact(id, "Contact", null, null);
+        var people = new CateringLegacyPeople(
+            accounts.Select(a => new CateringLegacyAccount(a.Id, a.Name, a.BillingEmail, a.TaxExempt, a.TaxCertificate, a.TaxCertificateExpiresOn,
+                byAccount[a.Id].Where(contacts.ContainsKey).Select(Contact).OrderBy(c => c.Name).ToList())).ToList(),
+            loose.Where(contacts.ContainsKey).Select(Contact).OrderBy(c => c.Name).ToList());
+        return Result<CateringLegacyPeople>.Success(people);
+    }
+
+    public async Task<Result<bool>> LinkLegacyAsync(LinkCateringLegacyCommand command, CancellationToken ct = default)
+    {
+        var customerId = Blank(command.CustomerId);
+        if (customerId is null || (command.AccountId is null) == (command.LooseContactId is null))
+            return Result<bool>.Failure("Link one earlier account or one loose contact to a Geek-Accounting customer.", CateringFailureCodes.InvalidRequest);
+        var contactIds = command.Contacts.ToDictionary(x => x.ContactId, x => x.AccountGoContactId);
+
+        // One request, one transaction (CateringTenantMiddleware): the jobs move and the old rows go together, or not at all.
+        CateringAccountRow? account = null;
+        if (command.AccountId is Guid accountId)
+        {
+            account = await db.Accounts.FirstOrDefaultAsync(x => x.Id == accountId, ct);
+            if (account is null)
+                return Result<bool>.Failure("That earlier account was already imported.", CateringFailureCodes.Conflict);
+        }
+
+        var bookings = await db.Bookings
+            .Where(x => (command.AccountId != null && x.AccountId == command.AccountId)
+                || (command.LooseContactId != null && x.AccountId == null && x.ContactId == command.LooseContactId))
+            .ToListAsync(ct);
+        foreach (var booking in bookings)
+        {
+            booking.AccountGoCustomerId = customerId;
+            booking.AccountGoContactId = booking.ContactId is Guid c && contactIds.TryGetValue(c, out var cont) ? cont : null;
+            booking.AccountId = null;
+            booking.ContactId = null;
+        }
+        var fulfillments = await db.Fulfillments
+            .Where(x => (command.AccountId != null && x.AccountId == command.AccountId)
+                || (command.LooseContactId != null && x.AccountId == null && x.ContactId == command.LooseContactId))
+            .ToListAsync(ct);
+        foreach (var job in fulfillments)
+        {
+            job.AccountGoCustomerId = customerId;
+            job.AccountGoContactId = job.ContactId is Guid c && contactIds.TryGetValue(c, out var cont) ? cont : null;
+            job.AccountId = null;
+            job.ContactId = null;
+        }
+
+        if (account is not null && (account.TaxExempt || account.TaxCertificate is not null)
+            && !await db.CustomerSettings.AnyAsync(x => x.AccountGoCustomerId == customerId, ct))
+        {
+            db.CustomerSettings.Add(new CateringCustomerSettingsRow
+            {
+                AccountGoCustomerId = customerId,
+                TaxExempt = account.TaxExempt && account.TaxCertificate is not null,
+                TaxCertificate = account.TaxCertificate,
+                TaxCertificateExpiresOn = account.TaxCertificateExpiresOn,
+                UpdatedAt = clock.GetUtcNow().UtcDateTime,
+            });
+        }
+        await db.SaveChangesAsync(ct);
+
+        // The old rows go once nothing points at them.
+        var doneContacts = contactIds.Keys.ToList();
+        if (command.LooseContactId is Guid looseId) doneContacts.Add(looseId);
+        if (account is not null)
+            db.AccountContacts.RemoveRange(await db.AccountContacts.Where(x => x.AccountId == account.Id).ToListAsync(ct));
+        await db.SaveChangesAsync(ct);
+        foreach (var contactId in doneContacts.Distinct())
+        {
+            var stillUsed = await db.Bookings.AnyAsync(x => x.ContactId == contactId, ct)
+                || await db.Fulfillments.AnyAsync(x => x.ContactId == contactId, ct)
+                || await db.AccountContacts.AnyAsync(x => x.ContactId == contactId, ct);
+            if (!stillUsed && await db.Contacts.FirstOrDefaultAsync(x => x.Id == contactId, ct) is { } contact)
+                db.Contacts.Remove(contact);
+        }
+        if (account is not null) db.Accounts.Remove(account);
+        await db.SaveChangesAsync(ct);
+        return Result<bool>.Success(true);
+    }
+
+    private async Task<IReadOnlyList<CateringCustomer>> MapCustomersAsync(IReadOnlyList<CateringBooksCustomerRow> rows, CancellationToken ct)
+    {
+        var ids = rows.Select(x => x.CustomerId).ToArray();
+        var settings = await db.CustomerSettings.AsNoTracking().Where(x => ids.Contains(x.AccountGoCustomerId)).ToDictionaryAsync(x => x.AccountGoCustomerId, ct);
+        var contacts = (await db.BooksContacts.AsNoTracking().Where(x => ids.Contains(x.CustomerId) && !x.Deleted).ToListAsync(ct))
+            .GroupBy(x => x.CustomerId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<CateringCustomerContact>)g
+                .OrderByDescending(c => c.IsPrimary).ThenBy(c => c.Name)
+                .Select(c => new CateringCustomerContact(c.ContactId, c.Name, c.Email, c.Phone, c.IsPrimary, c.IsBillTo))
+                .ToList());
+        return rows.Select(row => new CateringCustomer(
+            row.CustomerId,
+            row.Name,
+            row.Email,
+            row.Phone,
+            row.Terms,
+            row.CreditLimitCents,
+            row.Archived,
+            settings.TryGetValue(row.CustomerId, out var s) ? MapSettings(s) : CateringCustomerSettings.None,
+            contacts.TryGetValue(row.CustomerId, out var list) ? list : [])).ToList();
+    }
+
+    private static CateringCustomerSettings MapSettings(CateringCustomerSettingsRow row) => new(
+        row.TaxExempt, row.TaxCertificate, row.TaxCertificateExpiresOn, row.PoRequired, row.CostCenterRequired, row.PayLater, row.DefaultDeliveryNotes);
 
     public async Task<Result<CateringJobMoney>> JobMoneyAsync(Guid fulfillmentId, CancellationToken ct = default)
     {
@@ -51,8 +202,8 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             return Result<CateringJobMoney>.Failure("That job does not exist.", CateringFailureCodes.NotFound);
         var lines = await db.FulfillmentLines.AsNoTracking().Where(x => x.FulfillmentId == fulfillmentId).ToListAsync(ct);
         var payments = await db.Payments.AsNoTracking().Where(x => x.FulfillmentId == fulfillmentId).OrderBy(x => x.CreatedAt).ToListAsync(ct);
-        var account = job.AccountId is Guid accountId
-            ? await db.Accounts.AsNoTracking().FirstOrDefaultAsync(x => x.Id == accountId, ct)
+        var account = job.AccountGoCustomerId is { } customerId
+            ? await db.CustomerSettings.AsNoTracking().FirstOrDefaultAsync(x => x.AccountGoCustomerId == customerId, ct)
             : null;
         var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
         var applies = account is not null && CateringBalances.CertificateApplies(account.TaxExempt, account.TaxCertificateExpiresOn, today);
@@ -61,7 +212,7 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         if (account is { TaxExempt: true, TaxCertificateExpiresOn: { } expiry } && expiry < today)
             note = $"The tax-exempt certificate expired on {expiry:yyyy-MM-dd}.";
         else if (applies)
-            note = "Tax-exempt certificate on the account.";
+            note = "Tax-exempt certificate on the customer.";
         var mappedLines = lines.Select(x => new CateringLine(x.Id, x.CateringItemId, x.Name, x.PricingMode, x.Servings, x.Quantity, x.UnitPriceCents)).ToList();
         var mappedPayments = payments.Select(MapPayment).ToList();
         var subtotal = CateringBalances.Subtotal(mappedLines);
@@ -210,29 +361,6 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             : Result<CateringDocumentFile>.Success(new CateringDocumentFile(row.Pdf, row.Kind, row.Revision));
     }
 
-    public async Task<Result<CateringAccount>> LinkAccountGoCustomerAsync(Guid accountId, LinkAccountGoCustomerCommand command, CancellationToken ct = default)
-    {
-        var customerId = Blank(command.AccountGoCustomerId);
-        if (customerId is null)
-            return Result<CateringAccount>.Failure("A Geek-Accounting customer id is required.", CateringFailureCodes.InvalidRequest);
-        var row = await db.Accounts.FirstOrDefaultAsync(x => x.Id == accountId, ct);
-        if (row is null)
-            return Result<CateringAccount>.Failure("That account does not exist.", CateringFailureCodes.NotFound);
-        if (row.AccountGoCustomerId == customerId)
-            return Result<CateringAccount>.Success(MapAccount(row));
-        if (row.AccountGoCustomerId is not null)
-            return Result<CateringAccount>.Failure(
-                $"That account already bills to Geek-Accounting customer {row.AccountGoCustomerId}.",
-                CateringFailureCodes.Conflict);
-        var taken = await db.Accounts.AsNoTracking().AnyAsync(x =>
-            x.Id != accountId && x.LocationId == row.LocationId && x.AccountGoCustomerId == customerId, ct);
-        if (taken)
-            return Result<CateringAccount>.Failure("Another account at this location already bills to that customer.", CateringFailureCodes.Conflict);
-        row.AccountGoCustomerId = customerId;
-        await db.SaveChangesAsync(ct);
-        return Result<CateringAccount>.Success(MapAccount(row));
-    }
-
     public async Task<Result<IReadOnlyList<CateringBooksDocument>>> ListBooksDocumentsAsync(Guid fulfillmentId, CancellationToken ct = default)
     {
         var rows = await db.AccountGoDocuments.AsNoTracking()
@@ -283,18 +411,6 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         row.AccountGoId,
         row.AccountGoNumber,
         row.CreatedAt);
-
-    private static CateringAccount MapAccount(CateringAccountRow row) => new(
-        row.Id,
-        row.LocationId,
-        row.Name,
-        row.BillingEmail,
-        row.Terms,
-        row.CreditLimitCents,
-        row.TaxExempt,
-        row.TaxCertificate,
-        row.TaxCertificateExpiresOn,
-        row.AccountGoCustomerId);
 
     private static CateringPayment MapPayment(CateringPaymentRow row) => new(
         row.Id,

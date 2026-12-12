@@ -24,11 +24,14 @@ public sealed class CateringAccountingController(
     TimeProvider clock,
     GeekAPI.Services.Catering.CateringSecretProtector? secrets = null,
     IConfiguration? config = null,
-    ILogger<CateringAccountingController>? logger = null) : ControllerBase
+    ILogger<CateringAccountingController>? logger = null,
+    GeekAPI.Services.Catering.CateringCustomers? customers = null,
+    ICateringLedgerStore? ledger = null) : ControllerBase
 {
+    /// <summary>EarlierCustomers: accounts and contacts from before customers lived in Geek-Accounting, still waiting to be brought over.</summary>
     public sealed record AccountingStatus(
         bool Configured, bool Connected, string? CompanyId, string? OrgSlug, string? OrgName, DateTime? ConnectedAt, string? DefaultTaxId,
-        bool EventsOn);
+        bool EventsOn, int EarlierCustomers = 0);
 
     public sealed record TaxBody(string? TaxId);
 
@@ -42,8 +45,23 @@ public sealed class CateringAccountingController(
         var business = await businesses.GetAsync(active.BusinessId!.Value, ct);
         if (!business.IsSuccess) return Refused(business.Error, business.ErrorCode);
         var link = business.Value!.Accounting;
+        var earlier = 0;
+        if (ledger is not null && await ledger.ListLegacyPeopleAsync(ct) is { IsSuccess: true, Value: { } people })
+            earlier = people.Accounts.Count + people.LooseContacts.Count;
         return Ok(new AccountingStatus(connections.IsConfigured, link is not null, link?.CompanyId, link?.OrgSlug, link?.OrgName, link?.ConnectedAt,
-            link?.DefaultTaxId, link?.SubscriptionId is not null));
+            link?.DefaultTaxId, link?.SubscriptionId is not null, earlier));
+    }
+
+    /// <summary>
+    /// Brings the business's earlier accounts and contacts into its Geek-Accounting workspace (P2.3). Connecting does this; this route
+    /// finishes an import that stopped partway.
+    /// </summary>
+    [HttpPost("earlier-customers")]
+    public async Task<IActionResult> ImportEarlierCustomers(CancellationToken ct)
+    {
+        if (customers is null) return StatusCode(StatusCodes.Status503ServiceUnavailable, "Customers are not set up on GeekAPI.");
+        var imported = await customers.ImportEarlierCustomersAsync(ct);
+        return imported.IsSuccess ? await Get(ct) : Refused(imported.Error, imported.ErrorCode);
     }
 
     /// <summary>Opens a connect request in Geek-Accounting for this admin and answers the page they approve it on.</summary>
@@ -86,6 +104,9 @@ public sealed class CateringAccountingController(
             new CateringAccountingLink(workspace.CompanyId, workspace.Slug, workspace.Name, clock.GetUtcNow().UtcDateTime, admin), ct);
         if (!saved.IsSuccess) return Refused(saved.Error, saved.ErrorCode);
         await SubscribeAsync(workspace.Slug, ct);
+        // Earlier accounts and contacts become customers in the workspace just connected. A failure leaves the rest waiting for a retry.
+        if (customers is not null && await customers.ImportEarlierCustomersAsync(ct) is { IsSuccess: false } import)
+            logger?.LogWarning("Earlier customers of business {BusinessId} were not all brought over: {Error}", active.BusinessId, import.Error);
         return await Get(ct);
     }
 

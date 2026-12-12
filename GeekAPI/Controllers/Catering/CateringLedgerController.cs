@@ -13,19 +13,6 @@ namespace GeekAPI.Controllers.Catering;
 [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
 public sealed class CateringLedgerController(ICateringLedgerStore store, CateringDocumentIssuer documents) : ControllerBase
 {
-    [HttpGet("accounts")]
-    public async Task<IActionResult> ListAccounts(CancellationToken ct) => ToAction(await store.ListAccountsAsync(ct));
-
-    [HttpGet("accounts/{id:guid}")]
-    public async Task<IActionResult> GetAccount(Guid id, CancellationToken ct) => ToAction(await store.GetAccountAsync(id, ct));
-
-    [HttpPut("accounts/{id:guid}")]
-    public async Task<IActionResult> UpdateAccount(Guid id, [FromBody] UpdateCateringAccountCommand? command, CancellationToken ct)
-    {
-        if (command is null) return BadRequest("An account is required.");
-        return ToAction(await store.UpdateAccountAsync(id, command, ct));
-    }
-
     [HttpGet("jobs/{id:guid}/money")]
     public async Task<IActionResult> Money(Guid id, CancellationToken ct) => ToAction(await store.JobMoneyAsync(id, ct));
 

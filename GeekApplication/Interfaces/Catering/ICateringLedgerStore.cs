@@ -3,14 +3,24 @@ using GeekApplication.Results;
 
 namespace GeekApplication.Interfaces.Catering;
 
-/// <summary>House accounts, recorded payments, and the PDF stored for one revision. GeekRepository is the only writer.</summary>
+/// <summary>
+/// Customers (from Geek-Accounting's event-fed copy, plus what catering keeps about each), recorded payments, and the PDF stored
+/// for one revision. GeekRepository is the only writer.
+/// </summary>
 public interface ICateringLedgerStore
 {
-    Task<Result<IReadOnlyList<CateringAccount>>> ListAccountsAsync(CancellationToken ct = default);
+    /// <summary>The business's customers that are not archived, by name; only those whose name, email or phone contains <paramref name="search"/> when given.</summary>
+    Task<Result<IReadOnlyList<CateringCustomer>>> ListCustomersAsync(string? search, CancellationToken ct = default);
 
-    Task<Result<CateringAccount>> GetAccountAsync(Guid id, CancellationToken ct = default);
+    Task<Result<CateringCustomer>> GetCustomerAsync(string customerId, CancellationToken ct = default);
 
-    Task<Result<CateringAccount>> UpdateAccountAsync(Guid id, UpdateCateringAccountCommand command, CancellationToken ct = default);
+    Task<Result<CateringCustomer>> SaveCustomerSettingsAsync(string customerId, CateringCustomerSettings settings, CancellationToken ct = default);
+
+    /// <summary>Earlier accounts and contacts, from before customers lived in Geek-Accounting, still to be imported.</summary>
+    Task<Result<CateringLegacyPeople>> ListLegacyPeopleAsync(CancellationToken ct = default);
+
+    /// <summary>Points one earlier account's (or loose contact's) jobs at its new Geek-Accounting ids and deletes the old rows.</summary>
+    Task<Result<bool>> LinkLegacyAsync(LinkCateringLegacyCommand command, CancellationToken ct = default);
 
     Task<Result<CateringJobMoney>> JobMoneyAsync(Guid fulfillmentId, CancellationToken ct = default);
 
@@ -25,9 +35,6 @@ public interface ICateringLedgerStore
     Task<Result<CateringDocumentInfo>> SaveDocumentAsync(SaveCateringDocumentCommand command, CancellationToken ct = default);
 
     Task<Result<CateringDocumentFile>> GetDocumentAsync(Guid id, CancellationToken ct = default);
-
-    /// <summary>Records the Geek-Accounting customer an account bills to. An account keeps the first one it is given.</summary>
-    Task<Result<CateringAccount>> LinkAccountGoCustomerAsync(Guid accountId, LinkAccountGoCustomerCommand command, CancellationToken ct = default);
 
     Task<Result<IReadOnlyList<CateringBooksDocument>>> ListBooksDocumentsAsync(Guid fulfillmentId, CancellationToken ct = default);
 

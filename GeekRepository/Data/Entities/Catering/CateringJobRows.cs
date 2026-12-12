@@ -105,8 +105,14 @@ public sealed class CateringBookingRow : ICateringTenantRow
 
     public Guid Id { get; set; }
     public Guid LocationId { get; set; }
+    /// <summary>Earlier data only (0164): catering's own account, until its business connects Geek-Accounting.</summary>
     public Guid? AccountId { get; set; }
+    /// <summary>Earlier data only (0164): catering's own contact, until its business connects Geek-Accounting.</summary>
     public Guid? ContactId { get; set; }
+    /// <summary>The Geek-Accounting customer (cus_...). Null on a quote that is still a lead.</summary>
+    public string? AccountGoCustomerId { get; set; }
+    /// <summary>The Geek-Accounting contact (cont_...) for this booking.</summary>
+    public string? AccountGoContactId { get; set; }
     public DateTime CreatedAt { get; set; }
 
     /// <summary>Postgres xmin. Not a column in 0104.</summary>
@@ -130,6 +136,11 @@ public sealed class CateringLeadRow : ICateringTenantRow
     public string? ServiceStyle { get; set; }
     public string? Budget { get; set; }
     public string? Message { get; set; }
+    /// <summary>What the person asking gave (0164), kept until the customer is created in Geek-Accounting, then cleared.</summary>
+    public string? RequesterName { get; set; }
+    public string? RequesterEmail { get; set; }
+    public string? RequesterPhone { get; set; }
+    public string? RequesterCompany { get; set; }
 
     public DateTime CreatedAt { get; set; }
 }
@@ -191,8 +202,12 @@ public sealed class CateringFulfillmentRow : ICateringTenantRow
     public Guid Id { get; set; }
     public Guid LocationId { get; set; }
     public Guid? BookingId { get; set; }
+    /// <summary>Earlier data only (0164).</summary>
     public Guid? AccountId { get; set; }
+    /// <summary>Earlier data only (0164).</summary>
     public Guid? ContactId { get; set; }
+    public string? AccountGoCustomerId { get; set; }
+    public string? AccountGoContactId { get; set; }
     public Guid? SourceProposalVersionId { get; set; }
     public string Channel { get; set; } = "";
     public string ServiceStyle { get; set; } = "";
@@ -237,4 +252,50 @@ public sealed class CateringFulfillmentRevisionRow : ICateringTenantRow
     public int Revision { get; set; }
     public string Summary { get; set; } = "";
     public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>What catering alone keeps about a Geek-Accounting customer (0164). Name, terms and contacts are Geek-Accounting's.</summary>
+public sealed class CateringCustomerSettingsRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public string AccountGoCustomerId { get; set; } = "";
+    public bool TaxExempt { get; set; }
+    public string? TaxCertificate { get; set; }
+    public DateOnly? TaxCertificateExpiresOn { get; set; }
+    public bool PoRequired { get; set; }
+    public bool CostCenterRequired { get; set; }
+    public bool PayLater { get; set; }
+    public string? DefaultDeliveryNotes { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>The event-fed copy of a Geek-Accounting customer (0163). Written by the event receiver; read here.</summary>
+public sealed class CateringBooksCustomerRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public string CustomerId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? Email { get; set; }
+    public string? Phone { get; set; }
+    public string? Terms { get; set; }
+    public long? CreditLimitCents { get; set; }
+    public bool Archived { get; set; }
+    public long Sequence { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>The event-fed copy of a Geek-Accounting contact (0163).</summary>
+public sealed class CateringBooksContactRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public string ContactId { get; set; } = "";
+    public string CustomerId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? Email { get; set; }
+    public string? Phone { get; set; }
+    public bool IsPrimary { get; set; }
+    public bool IsBillTo { get; set; }
+    public bool Deleted { get; set; }
+    public long Sequence { get; set; }
+    public DateTime UpdatedAt { get; set; }
 }

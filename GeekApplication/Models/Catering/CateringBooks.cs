@@ -21,7 +21,6 @@ public sealed record CateringBooksDocument(
     string? AccountGoNumber,
     DateTime CreatedAt);
 
-public sealed record LinkAccountGoCustomerCommand(string AccountGoCustomerId);
 
 public sealed record SaveCateringBooksDocumentCommand(
     Guid FulfillmentId,
@@ -35,7 +34,6 @@ public sealed record SaveCateringBooksDocumentCommand(
 public sealed record CateringJobBooks(
     bool Connected, string? AccountGoCustomerId, IReadOnlyList<CateringBooksDocument> Documents, IReadOnlyList<CateringBooksInvoice>? Invoices = null);
 
-public sealed record AccountGoCustomerDraft(string Name, string? Email);
 
 public sealed record AccountGoInvoiceLineDraft(string Description, decimal Quantity, decimal UnitAmount, string? TaxId);
 

@@ -15,8 +15,14 @@ public interface IAccountGoBooks
     /// <summary>The taxes of the active business's workspace, so its admin can choose the default a taxed job's lines carry.</summary>
     Task<Result<IReadOnlyList<AccountGoTax>>> ListTaxesAsync(CancellationToken ct = default);
 
-    /// <summary>Creates the customer and answers its AccountGo id (cus_...).</summary>
-    Task<Result<string>> CreateCustomerAsync(AccountGoCustomerDraft customer, CancellationToken ct = default);
+    /// <summary>
+    /// Creates (no id) or changes a customer through SaveClient, and answers it as Geek-Accounting saved it, with its contacts.
+    /// A new customer comes with a primary contact named after it.
+    /// </summary>
+    Task<Result<SeedBooksCustomerCommand>> SaveCustomerAsync(SaveCateringCustomerCommand customer, CancellationToken ct = default);
+
+    /// <summary>Creates (no id) or changes one of the customer's contacts through ClientContact, and answers the customer.</summary>
+    Task<Result<SeedBooksCustomerCommand>> SaveContactAsync(string customerId, SaveCateringContactCommand contact, CancellationToken ct = default);
 
     /// <summary>Creates a draft invoice and answers its AccountGo id (inv_...) and number.</summary>
     Task<Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default);

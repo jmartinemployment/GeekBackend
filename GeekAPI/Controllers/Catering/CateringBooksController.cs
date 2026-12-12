@@ -7,15 +7,12 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace GeekAPI.Controllers.Catering;
 
-/// <summary>Geek-Accounting (AccountGo): the customer an account bills to, and the invoice sent for a job revision.</summary>
+/// <summary>Geek-Accounting: a job's invoices, sent for a job revision and followed by its events.</summary>
 [ApiController]
 [Route("api/catering")]
 [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
 public sealed class CateringBooksController(CateringBooksService books) : ControllerBase
 {
-    [HttpPost("accounts/{id:guid}/books")]
-    public async Task<IActionResult> LinkAccount(Guid id, CancellationToken ct) => ToAction(await books.LinkAccountAsync(id, ct));
-
     [HttpGet("jobs/{id:guid}/books")]
     public async Task<IActionResult> ForJob(Guid id, CancellationToken ct) => ToAction(await books.ForJobAsync(id, ct));
 

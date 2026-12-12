@@ -15,14 +15,21 @@ public sealed class HttpCateringLedgerStore(HttpClient http, ILogger<HttpCaterin
         PropertyNameCaseInsensitive = true,
     };
 
-    public Task<Result<IReadOnlyList<CateringAccount>>> ListAccountsAsync(CancellationToken ct = default) =>
-        SendList<CateringAccount>(HttpMethod.Get, "repo/catering/accounts", null, ct);
+    public Task<Result<IReadOnlyList<CateringCustomer>>> ListCustomersAsync(string? search, CancellationToken ct = default) =>
+        SendList<CateringCustomer>(HttpMethod.Get,
+            string.IsNullOrWhiteSpace(search) ? "repo/catering/customers" : $"repo/catering/customers?search={Uri.EscapeDataString(search.Trim())}", null, ct);
 
-    public Task<Result<CateringAccount>> GetAccountAsync(Guid id, CancellationToken ct = default) =>
-        Send<CateringAccount>(HttpMethod.Get, $"repo/catering/accounts/{id}", null, ct);
+    public Task<Result<CateringCustomer>> GetCustomerAsync(string customerId, CancellationToken ct = default) =>
+        Send<CateringCustomer>(HttpMethod.Get, $"repo/catering/customers/{Uri.EscapeDataString(customerId)}", null, ct);
 
-    public Task<Result<CateringAccount>> UpdateAccountAsync(Guid id, UpdateCateringAccountCommand command, CancellationToken ct = default) =>
-        Send<CateringAccount>(HttpMethod.Put, $"repo/catering/accounts/{id}", command, ct);
+    public Task<Result<CateringCustomer>> SaveCustomerSettingsAsync(string customerId, CateringCustomerSettings settings, CancellationToken ct = default) =>
+        Send<CateringCustomer>(HttpMethod.Put, $"repo/catering/customers/{Uri.EscapeDataString(customerId)}/settings", settings, ct);
+
+    public Task<Result<CateringLegacyPeople>> ListLegacyPeopleAsync(CancellationToken ct = default) =>
+        Send<CateringLegacyPeople>(HttpMethod.Get, "repo/catering/legacy-people", null, ct);
+
+    public Task<Result<bool>> LinkLegacyAsync(LinkCateringLegacyCommand command, CancellationToken ct = default) =>
+        Send<bool>(HttpMethod.Post, "repo/catering/legacy-people/links", command, ct);
 
     public Task<Result<CateringJobMoney>> JobMoneyAsync(Guid fulfillmentId, CancellationToken ct = default) =>
         Send<CateringJobMoney>(HttpMethod.Get, $"repo/catering/jobs/{fulfillmentId}/money", null, ct);
@@ -45,8 +52,6 @@ public sealed class HttpCateringLedgerStore(HttpClient http, ILogger<HttpCaterin
     public Task<Result<CateringDocumentFile>> GetDocumentAsync(Guid id, CancellationToken ct = default) =>
         Send<CateringDocumentFile>(HttpMethod.Get, $"repo/catering/documents/{id}", null, ct);
 
-    public Task<Result<CateringAccount>> LinkAccountGoCustomerAsync(Guid accountId, LinkAccountGoCustomerCommand command, CancellationToken ct = default) =>
-        Send<CateringAccount>(HttpMethod.Put, $"repo/catering/accounts/{accountId}/account-go-customer", command, ct);
 
     public Task<Result<IReadOnlyList<CateringBooksDocument>>> ListBooksDocumentsAsync(Guid fulfillmentId, CancellationToken ct = default) =>
         SendList<CateringBooksDocument>(HttpMethod.Get, $"repo/catering/jobs/{fulfillmentId}/books-documents", null, ct);

@@ -13,7 +13,7 @@ namespace GeekAPI.Controllers.Catering;
 [ApiController]
 [Route("api/catering")]
 [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
-public sealed class CateringJobsController(ICateringJobStore store, CateringDocumentIssuer documents) : ControllerBase
+public sealed class CateringJobsController(ICateringJobStore store, CateringDocumentIssuer documents, CateringCustomers customers) : ControllerBase
 {
     [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
     [HttpGet("jobs")]
@@ -35,7 +35,10 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
     public async Task<IActionResult> CreateJob([FromBody] CateringEventCommand? command, CancellationToken ct)
     {
         if (command is null) return BadRequest("A job is required.");
-        var result = await store.CreatePhoneJobAsync(command, ct);
+        // The customer lives in Geek-Accounting (P2.3): the one chosen, or a new one made there now.
+        var customer = await customers.ResolveAsync(ChoiceOf(command), ct);
+        if (!customer.IsSuccess) return ToAction(customer);
+        var result = await store.CreatePhoneJobAsync(command with { CustomerId = customer.Value.CustomerId, ContactId = customer.Value.ContactId }, ct);
         if (!result.IsSuccess) return ToAction(result);
         SetEtag(result.Value!.Version);
         var missing = await IssueJob(result.Value.Id, ct);
@@ -104,6 +107,13 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
     public async Task<IActionResult> CreateQuote([FromBody] CateringEventCommand? command, CancellationToken ct)
     {
         if (command is null) return BadRequest("A quote is required.");
+        // A quote for an existing customer names it now; a quote for someone new stays a lead until it is sent or confirmed.
+        if (!string.IsNullOrWhiteSpace(command.CustomerId))
+        {
+            var customer = await customers.ResolveAsync(ChoiceOf(command), ct);
+            if (!customer.IsSuccess) return ToAction(customer);
+            command = command with { CustomerId = customer.Value.CustomerId, ContactId = customer.Value.ContactId };
+        }
         var result = await store.CreateQuoteAsync(command, ct);
         if (!result.IsSuccess) return ToAction(result);
         SetEtag(result.Value!.Current.Version);
@@ -139,6 +149,8 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
     {
         if (!TryIfMatch(out var version))
             return BadRequest("If-Match is required and must be the quote version.");
+        var customer = await customers.EnsureQuoteCustomerAsync(id, ct);
+        if (!customer.IsSuccess) return ToAction(customer);
         var write = await store.ConfirmQuoteAsync(id, version, ct);
         if (write.ErrorCode == CateringFailureCodes.Conflict && write.Quote is not null)
         {
@@ -156,11 +168,17 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
     [HttpPost("quotes/{id:guid}/send")]
     public async Task<IActionResult> SendQuote(Guid id, CancellationToken ct)
     {
+        // Sending is when a lead becomes a customer in Geek-Accounting.
+        var customer = await customers.EnsureQuoteCustomerAsync(id, ct);
+        if (!customer.IsSuccess) return ToAction(customer);
         var result = await store.SendProposalLinkAsync(id, ct);
         if (!result.IsSuccess) return ToAction(result);
         var missing = await IssueProposal(id, "The link was created.", ct);
         return missing ?? Ok(result.Value);
     }
+
+    private static CateringCustomerChoice ChoiceOf(CateringEventCommand command) => new(
+        command.CustomerId, command.ContactId, command.AccountName, command.ContactName, command.ContactEmail, command.ContactPhone);
 
     private async Task<IActionResult?> IssueJob(Guid id, CancellationToken ct)
     {
@@ -193,6 +211,7 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
             CateringFailureCodes.NotFound => NotFound(message),
             CateringFailureCodes.InvalidRequest => BadRequest(message),
             CateringFailureCodes.Conflict => Conflict(message),
+            CateringFailureCodes.NotConnected => StatusCode(StatusCodes.Status412PreconditionFailed, message),
             _ => StatusCode(StatusCodes.Status503ServiceUnavailable, message),
         };
     }

@@ -28,8 +28,8 @@ public sealed record CateringJobSummary(
 public sealed record CateringJob(
     Guid Id,
     Guid LocationId,
-    Guid? AccountId,
-    Guid? ContactId,
+    string? CustomerId,
+    string? ContactId,
     string? AccountName,
     string? ContactName,
     Guid? SourceProposalVersionId,
@@ -93,7 +93,15 @@ public sealed record CateringQuote(
     string? Source,
     string? Notes,
     CateringProposal Current,
-    CateringQuoteRequest? Request = null);
+    CateringQuoteRequest? Request = null,
+    string? CustomerId = null,
+    string? ContactId = null,
+    CateringRequester? Requester = null);
+
+/// <summary>
+/// Who asked, as they wrote it, while a quote is still a lead (P2.3). Cleared once the customer exists in Geek-Accounting.
+/// </summary>
+public sealed record CateringRequester(string? Name, string? Email, string? Phone, string? Company);
 
 /// <summary>The guest's answers on a short quote request (1.5), exactly as given. ServiceStyle is "not_sure" when the guest did not know.</summary>
 public sealed record CateringQuoteRequest(DateOnly? EventDate, int? ApproximateGuests, string? ServiceStyle, string? Budget, string? Message);
@@ -128,7 +136,9 @@ public sealed record CateringEventCommand(
     DateTime DeliverByAt,
     DateTime ServeEndAt,
     IReadOnlyList<CateringLineInput> Lines,
-    Guid? DeliveryZoneId);
+    Guid? DeliveryZoneId,
+    string? CustomerId = null,
+    string? ContactId = null);
 
 public sealed record UpdateCateringJobCommand(
     int GuestCount,

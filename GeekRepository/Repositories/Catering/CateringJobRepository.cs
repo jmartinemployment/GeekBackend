@@ -36,11 +36,11 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         }
 
         var rows = await query.OrderBy(x => x.DeliverByAt).ToListAsync(ct);
-        var names = await NamesAsync(rows.Select(x => x.AccountId), rows.Select(x => x.ContactId), ct);
+        var names = await NamesAsync(rows.Select(x => x.AccountGoCustomerId), rows.Select(x => x.AccountGoContactId), ct);
         IReadOnlyList<CateringJobSummary> items = rows.Select(row => new CateringJobSummary(
             row.Id,
-            NameOf(names.Accounts, row.AccountId),
-            NameOf(names.Contacts, row.ContactId),
+            NameOf(names.Customers, row.AccountGoCustomerId),
+            NameOf(names.Contacts, row.AccountGoContactId),
             row.Channel,
             row.ServiceStyle,
             row.GuestCount,
@@ -72,18 +72,21 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var error = ValidateEvent(command, requireContact: false);
         if (error is not null)
             return Result<CateringJob>.Failure(error, CateringFailureCodes.InvalidRequest);
+        // GeekAPI finds or creates the customer in Geek-Accounting first; an order always has one (P2.3).
+        var customerId = BlankToNull(command.CustomerId);
+        if (customerId is null)
+            return Result<CateringJob>.Failure("Choose the customer, or enter a new one.", CateringFailureCodes.InvalidRequest);
         var built = await BuildFreshLinesAsync(command, ct);
         if (built.Error is not null)
             return Result<CateringJob>.Failure(built.Error, built.Code ?? CateringFailureCodes.InvalidRequest);
 
-        var people = await AddPeopleAsync(command, ct);
         var now = DateTime.UtcNow;
         var booking = new CateringBookingRow
         {
             Id = Guid.NewGuid(),
             LocationId = command.LocationId,
-            AccountId = people.AccountId,
-            ContactId = people.ContactId,
+            AccountGoCustomerId = customerId,
+            AccountGoContactId = BlankToNull(command.ContactId),
             CreatedAt = now,
         };
         var subtotal = built.Lines!.Sum(x => checked(x.Quantity * x.UnitPriceCents));
@@ -97,8 +100,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             DeliveryZoneId = zone.Id,
             DeliveryFeeCents = zone.Fee,
             BookingId = booking.Id,
-            AccountId = people.AccountId,
-            ContactId = people.ContactId,
+            AccountGoCustomerId = booking.AccountGoCustomerId,
+            AccountGoContactId = booking.AccountGoContactId,
             Channel = channel,
             ServiceStyle = command.ServiceStyle,
             GuestCount = command.GuestCount,
@@ -233,7 +236,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var bookingIds = drafts.Select(x => x.BookingId).ToArray();
         var leads = await db.Leads.AsNoTracking().Where(x => bookingIds.Contains(x.BookingId)).ToListAsync(ct);
         var bookings = await db.Bookings.AsNoTracking().Where(x => bookingIds.Contains(x.Id)).ToListAsync(ct);
-        var names = await NamesAsync(bookings.Select(x => x.AccountId), bookings.Select(x => x.ContactId), ct);
+        var names = await NamesAsync(bookings.Select(x => x.AccountGoCustomerId), bookings.Select(x => x.AccountGoContactId), ct);
         var leadByBooking = leads.ToDictionary(x => x.BookingId);
         var bookingById = bookings.ToDictionary(x => x.Id);
         IReadOnlyList<CateringQuoteSummary> items = drafts
@@ -241,10 +244,11 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             .Select(x =>
             {
                 var booking = bookingById[x.BookingId];
+                var lead = leadByBooking[x.BookingId];
                 return new CateringQuoteSummary(
-                    leadByBooking[x.BookingId].Id,
-                    NameOf(names.Accounts, booking.AccountId),
-                    NameOf(names.Contacts, booking.ContactId),
+                    lead.Id,
+                    NameOf(names.Customers, booking.AccountGoCustomerId) ?? lead.RequesterCompany,
+                    NameOf(names.Contacts, booking.AccountGoContactId) ?? lead.RequesterName,
                     x.VersionNumber,
                     x.GuestCount,
                     x.Venue,
@@ -267,7 +271,9 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     public async Task<Result<CateringQuote>> CreateQuoteAsync(CateringEventCommand command, CancellationToken ct = default)
     {
-        var error = ValidateEvent(command, requireContact: true);
+        var customerId = BlankToNull(command.CustomerId);
+        // A quote for a customer that exists names it; otherwise it is a lead that keeps who asked until it is sent or confirmed.
+        var error = ValidateEvent(command, requireContact: customerId is null);
         if (error is not null)
             return Result<CateringQuote>.Failure(error, CateringFailureCodes.InvalidRequest);
         var built = await BuildFreshLinesAsync(command, ct);
@@ -277,14 +283,13 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         if (zoneError is not null)
             return Result<CateringQuote>.Failure(zoneError, CateringFailureCodes.InvalidRequest);
 
-        var people = await AddPeopleAsync(command, ct);
         var now = DateTime.UtcNow;
         var booking = new CateringBookingRow
         {
             Id = Guid.NewGuid(),
             LocationId = command.LocationId,
-            AccountId = people.AccountId,
-            ContactId = people.ContactId,
+            AccountGoCustomerId = customerId,
+            AccountGoContactId = customerId is null ? null : BlankToNull(command.ContactId),
             CreatedAt = now,
         };
         var lead = new CateringLeadRow
@@ -294,6 +299,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             LocationId = command.LocationId,
             Source = BlankToNull(command.Source),
             Notes = BlankToNull(command.Notes),
+            RequesterName = customerId is null ? BlankToNull(command.ContactName) : null,
+            RequesterEmail = customerId is null ? BlankToNull(command.ContactEmail) : null,
+            RequesterPhone = customerId is null ? BlankToNull(command.ContactPhone) : null,
+            RequesterCompany = customerId is null ? BlankToNull(command.AccountName) : null,
             CreatedAt = now,
         };
         var proposal = NewProposal(booking.Id, 1, command, CateringProposalStatuses.Draft, now);
@@ -324,16 +333,11 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         if (!await db.Locations.AsNoTracking().AnyAsync(x => x.Id == command.LocationId, ct))
             return Result<CateringQuote>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
 
-        var people = await AddPeopleAsync(new CateringEventCommand(
-            command.LocationId, command.Company, contactName, command.ContactEmail, command.ContactPhone,
-            null, null, "", 0, "", null, default, default, default, default, [], null), ct);
         var now = DateTime.UtcNow;
         var booking = new CateringBookingRow
         {
             Id = Guid.NewGuid(),
             LocationId = command.LocationId,
-            AccountId = people.AccountId,
-            ContactId = people.ContactId,
             CreatedAt = now,
         };
         var lead = new CateringLeadRow
@@ -342,6 +346,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             BookingId = booking.Id,
             LocationId = command.LocationId,
             Source = "Quote request",
+            RequesterName = contactName,
+            RequesterEmail = BlankToNull(command.ContactEmail),
+            RequesterPhone = BlankToNull(command.ContactPhone),
+            RequesterCompany = BlankToNull(command.Company),
             EventDate = command.EventDate,
             ApproximateGuests = command.ApproximateGuests,
             ServiceStyle = style,
@@ -361,6 +369,26 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         });
         await db.SaveChangesAsync(ct);
         return Result<CateringQuote>.Success((await LoadQuoteAsync(lead.Id, ct))!);
+    }
+
+    public async Task<Result<CateringQuote>> AttachCustomerAsync(Guid leadId, AttachCateringCustomerCommand command, CancellationToken ct = default)
+    {
+        var customerId = BlankToNull(command.CustomerId);
+        if (customerId is null)
+            return Result<CateringQuote>.Failure("A Geek-Accounting customer id is required.", CateringFailureCodes.InvalidRequest);
+        var lead = await db.Leads.FirstOrDefaultAsync(x => x.Id == leadId, ct);
+        if (lead is null)
+            return Result<CateringQuote>.Failure("That quote does not exist.", CateringFailureCodes.NotFound);
+        var booking = await db.Bookings.FirstAsync(x => x.Id == lead.BookingId, ct);
+        booking.AccountGoCustomerId = customerId;
+        booking.AccountGoContactId = BlankToNull(command.ContactId);
+        // The customer lives in Geek-Accounting now; catering keeps no copy of who asked.
+        lead.RequesterName = null;
+        lead.RequesterEmail = null;
+        lead.RequesterPhone = null;
+        lead.RequesterCompany = null;
+        await db.SaveChangesAsync(ct);
+        return Result<CateringQuote>.Success((await LoadQuoteAsync(leadId, ct))!);
     }
 
     public async Task<CateringQuoteWrite> ReviseQuoteAsync(Guid leadId, uint version, CateringEventCommand command, CancellationToken ct = default)
@@ -421,6 +449,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var missing = MissingOf(draft, lines.Count);
         if (missing.Count > 0)
             return CateringConfirmWrite.Fail(CateringProposalReadiness.Refusal("confirming", missing), CateringFailureCodes.InvalidRequest);
+        if (booking.AccountGoCustomerId is null)
+            return CateringConfirmWrite.Fail("This quote has no customer yet.", CateringFailureCodes.InvalidRequest);
 
         db.Entry(draft).Property(x => x.Version).OriginalValue = version;
         draft.Status = CateringProposalStatuses.Confirmed;
@@ -430,8 +460,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             Id = Guid.NewGuid(),
             LocationId = lead.LocationId,
             BookingId = lead.BookingId,
-            AccountId = booking.AccountId,
-            ContactId = booking.ContactId,
+            AccountGoCustomerId = booking.AccountGoCustomerId,
+            AccountGoContactId = booking.AccountGoContactId,
             SourceProposalVersionId = draft.Id,
             Channel = CateringChannels.Proposal,
             ServiceStyle = draft.ServiceStyle!,
@@ -555,7 +585,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
         var booking = await db.Bookings.FirstAsync(x => x.Id == draft.BookingId, ct);
         var lines = await db.ProposalLines.AsNoTracking().Where(x => x.ProposalVersionId == draft.Id).OrderBy(x => x.SortOrder).ToListAsync(ct);
-        if (MissingOf(draft, lines.Count).Count > 0)
+        // A sent proposal always has its customer (sending creates it); one without is not a link a guest can accept.
+        if (MissingOf(draft, lines.Count).Count > 0 || booking.AccountGoCustomerId is null)
             return CateringAcceptWrite.Fail("That link does not exist.", CateringFailureCodes.NotFound);
         db.Entry(booking).Property(x => x.Version).OriginalValue = bookingVersion;
         draft.Status = CateringProposalStatuses.Confirmed;
@@ -565,8 +596,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             Id = Guid.NewGuid(),
             LocationId = booking.LocationId,
             BookingId = booking.Id,
-            AccountId = booking.AccountId,
-            ContactId = booking.ContactId,
+            AccountGoCustomerId = booking.AccountGoCustomerId,
+            AccountGoContactId = booking.AccountGoContactId,
             SourceProposalVersionId = draft.Id,
             Channel = CateringChannels.Proposal,
             ServiceStyle = draft.ServiceStyle!,
@@ -662,14 +693,14 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var row = await db.Fulfillments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
         if (row is null) return null;
         var lines = await db.FulfillmentLines.AsNoTracking().Where(x => x.FulfillmentId == id).OrderBy(x => x.SortOrder).ToListAsync(ct);
-        var names = await NamesAsync([row.AccountId], [row.ContactId], ct);
+        var names = await NamesAsync([row.AccountGoCustomerId], [row.AccountGoContactId], ct);
         return new CateringJob(
             row.Id,
             row.LocationId,
-            row.AccountId,
-            row.ContactId,
-            NameOf(names.Accounts, row.AccountId),
-            NameOf(names.Contacts, row.ContactId),
+            row.AccountGoCustomerId,
+            row.AccountGoContactId,
+            NameOf(names.Customers, row.AccountGoCustomerId),
+            NameOf(names.Contacts, row.AccountGoContactId),
             row.SourceProposalVersionId,
             row.Channel,
             row.ServiceStyle,
@@ -708,14 +739,14 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             .Where(x => x.SourceProposalVersionId == current.Id)
             .Select(x => (Guid?)x.Id)
             .FirstOrDefaultAsync(ct);
-        var names = await NamesAsync([booking.AccountId], [booking.ContactId], ct);
+        var names = await NamesAsync([booking.AccountGoCustomerId], [booking.AccountGoContactId], ct);
         return new CateringQuote(
             lead.Id,
             lead.BookingId,
             lead.LocationId,
             fulfillmentId,
-            NameOf(names.Accounts, booking.AccountId),
-            NameOf(names.Contacts, booking.ContactId),
+            NameOf(names.Customers, booking.AccountGoCustomerId) ?? lead.RequesterCompany,
+            NameOf(names.Contacts, booking.AccountGoContactId) ?? lead.RequesterName,
             lead.Source,
             lead.Notes,
             new CateringProposal(
@@ -739,7 +770,12 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 current.SentAt),
             lead.EventDate is null && lead.ApproximateGuests is null && lead.ServiceStyle is null && lead.Budget is null && lead.Message is null
                 ? null
-                : new CateringQuoteRequest(lead.EventDate, lead.ApproximateGuests, lead.ServiceStyle, lead.Budget, lead.Message));
+                : new CateringQuoteRequest(lead.EventDate, lead.ApproximateGuests, lead.ServiceStyle, lead.Budget, lead.Message),
+            booking.AccountGoCustomerId,
+            booking.AccountGoContactId,
+            lead.RequesterName is null && lead.RequesterEmail is null && lead.RequesterPhone is null && lead.RequesterCompany is null
+                ? null
+                : new CateringRequester(lead.RequesterName, lead.RequesterEmail, lead.RequesterPhone, lead.RequesterCompany));
     }
 
     /// <summary>A proposal's zone, when it has one, is a zone of its location and the style is not a pickup. Its minimum is not enforced on a quote.</summary>
@@ -760,46 +796,6 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     private static IReadOnlyList<string> MissingOf(CateringProposalVersionRow v, int lineCount) =>
         CateringProposalReadiness.Missing(v.GuestCount, v.ServiceStyle, v.KitchenReadyAt, v.DriverPickupAt, v.DeliverByAt, v.ServeEndAt, v.Venue, lineCount);
-
-    private async Task<(Guid? AccountId, Guid? ContactId)> AddPeopleAsync(CateringEventCommand command, CancellationToken ct)
-    {
-        var accountName = BlankToNull(command.AccountName);
-        var contactName = BlankToNull(command.ContactName);
-        Guid? accountId = null;
-        Guid? contactId = null;
-        var now = DateTime.UtcNow;
-        if (accountName is not null)
-        {
-            accountId = Guid.NewGuid();
-            db.Accounts.Add(new CateringAccountRow
-            {
-                Id = accountId.Value,
-                LocationId = command.LocationId,
-                Name = accountName,
-                BillingEmail = BlankToNull(command.ContactEmail),
-                CreatedAt = now,
-            });
-        }
-        if (contactName is not null)
-        {
-            contactId = Guid.NewGuid();
-            db.Contacts.Add(new CateringContactRow
-            {
-                Id = contactId.Value,
-                Name = contactName,
-                Email = BlankToNull(command.ContactEmail),
-                Phone = BlankToNull(command.ContactPhone),
-                CreatedAt = now,
-            });
-        }
-        if (accountId is not null && contactId is not null)
-        {
-            db.AccountContacts.Add(new CateringAccountContactRow { AccountId = accountId.Value, ContactId = contactId.Value });
-        }
-        await Task.CompletedTask;
-        ct.ThrowIfCancellationRequested();
-        return (accountId, contactId);
-    }
 
     private async Task<(Guid? Id, int Fee, string? Error)> FeeForAsync(CateringEventCommand command, int subtotalCents, CancellationToken ct)
     {
@@ -999,17 +995,22 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         }
     }
 
-    private async Task<(Dictionary<Guid, string> Accounts, Dictionary<Guid, string> Contacts)> NamesAsync(
-        IEnumerable<Guid?> accountIds, IEnumerable<Guid?> contactIds, CancellationToken ct)
+    /// <summary>Customer and contact names from Geek-Accounting's event-fed copy (P2.3).</summary>
+    private async Task<(Dictionary<string, string> Customers, Dictionary<string, string> Contacts)> NamesAsync(
+        IEnumerable<string?> customerIds, IEnumerable<string?> contactIds, CancellationToken ct)
     {
-        var accounts = accountIds.Where(x => x is not null).Select(x => x!.Value).Distinct().ToArray();
-        var contacts = contactIds.Where(x => x is not null).Select(x => x!.Value).Distinct().ToArray();
-        var accountRows = await db.Accounts.AsNoTracking().Where(x => accounts.Contains(x.Id)).ToListAsync(ct);
-        var contactRows = await db.Contacts.AsNoTracking().Where(x => contacts.Contains(x.Id)).ToListAsync(ct);
-        return (accountRows.ToDictionary(x => x.Id, x => x.Name), contactRows.ToDictionary(x => x.Id, x => x.Name));
+        var customers = customerIds.OfType<string>().Distinct().ToArray();
+        var contacts = contactIds.OfType<string>().Distinct().ToArray();
+        var customerNames = customers.Length == 0
+            ? new Dictionary<string, string>()
+            : await db.BooksCustomers.AsNoTracking().Where(x => customers.Contains(x.CustomerId)).ToDictionaryAsync(x => x.CustomerId, x => x.Name, ct);
+        var contactNames = contacts.Length == 0
+            ? new Dictionary<string, string>()
+            : await db.BooksContacts.AsNoTracking().Where(x => contacts.Contains(x.ContactId)).ToDictionaryAsync(x => x.ContactId, x => x.Name, ct);
+        return (customerNames, contactNames);
     }
 
-    private static string? NameOf(Dictionary<Guid, string> names, Guid? id) =>
+    private static string? NameOf(Dictionary<string, string> names, string? id) =>
         id is { } key && names.TryGetValue(key, out var name) ? name : null;
 
     private static CateringLine ToLine(CateringFulfillmentLineRow row) =>

@@ -288,6 +288,7 @@ builder.Services.AddHttpClient<GeekAPI.HttpClients.HttpAccountGoConnections>(cli
 // P2.2: Geek-Accounting's events arrive signed with each business's own subscription secret, sealed with CATERING_SECRETS_KEY.
 builder.Services.AddSingleton(GeekAPI.Services.Catering.CateringSecretProtector.FromEnvironment());
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringBooksService>();
+builder.Services.AddScoped<GeekAPI.Services.Catering.CateringCustomers>();
 builder.Services.AddVideoServices();
 // The voice AI behind the consent step: GeekAPI's configured default LLM provider (LlmProviders__DefaultProvider), no default.
 builder.Services.AddReceptionistRelay();

@@ -40,6 +40,9 @@ public interface ICateringJobStore
     /// <summary>Mints a 256-bit token for the current draft and revokes any earlier link for that version.</summary>
     Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CancellationToken ct = default);
 
+    /// <summary>Gives a quote its Geek-Accounting customer and contact, and clears the lead's copy of the guest's details.</summary>
+    Task<Result<CateringQuote>> AttachCustomerAsync(Guid leadId, AttachCateringCustomerCommand command, CancellationToken ct = default);
+
     Task<Result<CateringPublicProposal>> OpenProposalAsync(string token, CancellationToken ct = default);
 
     /// <summary><paramref name="bookingVersion"/> is the booking xmin. A stale value returns the current proposal.</summary>

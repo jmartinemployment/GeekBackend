@@ -5,8 +5,8 @@ using GeekApplication.Results;
 namespace GeekAPI.Services.Catering;
 
 /// <summary>
-/// Sends catering's customers and invoices to Geek-Accounting (AccountGo) and keeps the ids it answers.
-/// A catering account becomes one AccountGo customer. A job revision becomes at most one draft AccountGo invoice.
+/// Sends catering's invoices to Geek-Accounting and keeps the ids it answers. A job bills its own Geek-Accounting customer (P2.3);
+/// a job revision becomes at most one draft invoice.
 /// </summary>
 public sealed class CateringBooksService(
     ICateringJobStore jobs,
@@ -20,41 +20,12 @@ public sealed class CateringBooksService(
 {
     private const string NotConnected = "Geek-Accounting is not set up on GeekAPI (GEEK_ACCOUNTING_URL and CLIENT_SECRET_GEEKCATER).";
 
-    /// <summary>The account's AccountGo customer, created there the first time it is needed.</summary>
-    public async Task<Result<CateringAccount>> LinkAccountAsync(Guid accountId, CancellationToken ct = default)
-    {
-        var account = await ledger.GetAccountAsync(accountId, ct);
-        if (!account.IsSuccess || account.Value is null)
-            return account;
-        if (account.Value.AccountGoCustomerId is not null)
-            return account;
-        if (!books.IsConfigured)
-            return Result<CateringAccount>.Failure(NotConnected, CateringFailureCodes.StoreUnavailable);
-
-        var created = await books.CreateCustomerAsync(new AccountGoCustomerDraft(account.Value.Name, account.Value.BillingEmail), ct);
-        if (!created.IsSuccess || created.Value is null)
-            return Result<CateringAccount>.Failure(created.Error ?? "Geek-Accounting did not create the customer.", created.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
-
-        var linked = await ledger.LinkAccountGoCustomerAsync(accountId, new LinkAccountGoCustomerCommand(created.Value), ct);
-        if (!linked.IsSuccess)
-            logger.LogError("Geek-Accounting customer {CustomerId} was created for catering account {AccountId} and not recorded: {Error}",
-                created.Value, accountId, linked.Error);
-        return linked;
-    }
-
     public async Task<Result<CateringJobBooks>> ForJobAsync(Guid fulfillmentId, CancellationToken ct = default)
     {
         var job = await jobs.GetJobAsync(fulfillmentId, ct);
         if (!job.IsSuccess || job.Value is null)
             return Result<CateringJobBooks>.Failure(job.Error ?? "That job does not exist.", job.ErrorCode ?? CateringFailureCodes.NotFound);
-        string? customerId = null;
-        if (job.Value.AccountId is Guid accountId)
-        {
-            var account = await ledger.GetAccountAsync(accountId, ct);
-            if (!account.IsSuccess)
-                return Result<CateringJobBooks>.Failure(account.Error ?? "The job's account could not be read.", account.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
-            customerId = account.Value?.AccountGoCustomerId;
-        }
+        var customerId = job.Value.CustomerId;
         var documents = await ledger.ListBooksDocumentsAsync(fulfillmentId, ct);
         if (!documents.IsSuccess || documents.Value is null)
             return Result<CateringJobBooks>.Failure(documents.Error ?? "The job's Geek-Accounting records could not be read.", documents.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
@@ -77,8 +48,8 @@ public sealed class CateringBooksService(
             return Result<CateringBooksDocument>.Failure(job.Error ?? "That job does not exist.", job.ErrorCode ?? CateringFailureCodes.NotFound);
         if (job.Value.Status == CateringJobStatuses.Cancelled)
             return Result<CateringBooksDocument>.Failure("A cancelled job is not invoiced.", CateringFailureCodes.InvalidRequest);
-        if (job.Value.AccountId is not Guid accountId)
-            return Result<CateringBooksDocument>.Failure("This job has no account to bill.", CateringFailureCodes.InvalidRequest);
+        if (job.Value.CustomerId is not { } customerId)
+            return Result<CateringBooksDocument>.Failure("This job has no customer to bill.", CateringFailureCodes.InvalidRequest);
 
         var sent = await ledger.ListBooksDocumentsAsync(fulfillmentId, ct);
         if (!sent.IsSuccess || sent.Value is null)
@@ -91,10 +62,6 @@ public sealed class CateringBooksService(
         var money = await ledger.JobMoneyAsync(fulfillmentId, ct);
         if (!money.IsSuccess || money.Value is null)
             return Result<CateringBooksDocument>.Failure(money.Error ?? "The job balance could not be read.", money.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
-
-        var account = await LinkAccountAsync(accountId, ct);
-        if (!account.IsSuccess || account.Value?.AccountGoCustomerId is not { } customerId)
-            return Result<CateringBooksDocument>.Failure(account.Error ?? "The job's account is not a Geek-Accounting customer.", account.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
 
         // The business's own workspace tax (0162); never another workspace's. Story 4.2 replaces it with a tax per category.
         var business = await businesses.GetAsync(active.BusinessId!.Value, ct);

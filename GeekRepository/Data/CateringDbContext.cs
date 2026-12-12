@@ -42,6 +42,9 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringPrepItemRow> PrepItems => Set<CateringPrepItemRow>();
     public DbSet<CateringDeliveryProofRow> DeliveryProofs => Set<CateringDeliveryProofRow>();
     public DbSet<CateringAccountGoDocumentRow> AccountGoDocuments => Set<CateringAccountGoDocumentRow>();
+    public DbSet<CateringCustomerSettingsRow> CustomerSettings => Set<CateringCustomerSettingsRow>();
+    public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
+    public DbSet<CateringBooksContactRow> BooksContacts => Set<CateringBooksContactRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -101,6 +104,21 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.ToTable("account_go_documents", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.FulfillmentId, x.Kind, x.Revision }).IsUnique();
+        });
+        modelBuilder.Entity<CateringCustomerSettingsRow>(e =>
+        {
+            e.ToTable("customer_settings", Schema);
+            e.HasKey(x => new { x.BusinessId, x.AccountGoCustomerId });
+        });
+        modelBuilder.Entity<CateringBooksCustomerRow>(e =>
+        {
+            e.ToTable("books_customers", Schema);
+            e.HasKey(x => new { x.BusinessId, x.CustomerId });
+        });
+        modelBuilder.Entity<CateringBooksContactRow>(e =>
+        {
+            e.ToTable("books_contacts", Schema);
+            e.HasKey(x => new { x.BusinessId, x.ContactId });
         });
         modelBuilder.Entity<CateringContactRow>(e =>
         {

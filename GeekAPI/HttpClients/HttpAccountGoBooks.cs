@@ -124,21 +124,77 @@ public sealed class HttpAccountGoBooks(
         return Result<IReadOnlyList<AccountGoTax>>.Success(taxes);
     }
 
-    public async Task<Result<string>> CreateCustomerAsync(AccountGoCustomerDraft customer, CancellationToken ct = default)
+    public async Task<Result<SeedBooksCustomerCommand>> SaveCustomerAsync(SaveCateringCustomerCommand customer, CancellationToken ct = default)
     {
         var body = new JsonObject
         {
-            ["name"] = customer.Name,
-            ["email"] = string.IsNullOrWhiteSpace(customer.Email) ? null : customer.Email.Trim(),
+            ["name"] = customer.Name?.Trim(),
+            ["email"] = Blank(customer.Email),
+            ["phone"] = Blank(customer.Phone),
         };
+        if (!string.IsNullOrWhiteSpace(customer.Id))
+            body["id"] = customer.Id.Trim();
         var saved = await PostAsync("api/Sales/SaveClient", body, ct).ConfigureAwait(false);
-        if (!saved.IsSuccess)
-            return Result<string>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
-        var id = saved.Value!["id"]?.GetValue<string>();
-        return string.IsNullOrWhiteSpace(id)
-            ? Result<string>.Failure("Geek-Accounting saved the customer and answered no id.", CateringFailureCodes.StoreUnavailable)
-            : Result<string>.Success(id);
+        return saved.IsSuccess
+            ? ReadCustomer(saved.Value!)
+            : Result<SeedBooksCustomerCommand>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
     }
+
+    public async Task<Result<SeedBooksCustomerCommand>> SaveContactAsync(string customerId, SaveCateringContactCommand contact, CancellationToken ct = default)
+    {
+        var name = (contact.Name ?? "").Trim();
+        var parts = name.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var body = new JsonObject
+        {
+            ["firstName"] = parts.Length > 0 ? parts[0] : null,
+            ["lastName"] = parts.Length > 1 ? parts[1] : null,
+            ["email"] = Blank(contact.Email),
+            ["phone"] = Blank(contact.Phone),
+            ["isPrimary"] = contact.IsPrimary,
+            ["isBillTo"] = contact.IsBillTo,
+        };
+        if (!string.IsNullOrWhiteSpace(contact.Id))
+            body["id"] = contact.Id.Trim();
+        var saved = await PostAsync($"api/Sales/ClientContact?clientId={Uri.EscapeDataString(customerId)}", body, ct).ConfigureAwait(false);
+        return saved.IsSuccess
+            ? ReadCustomer(saved.Value!)
+            : Result<SeedBooksCustomerCommand>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
+
+    /// <summary>Geek-Accounting's Client answer: id, name, email, phone, billToContactId, and contacts with their own flags.</summary>
+    private static Result<SeedBooksCustomerCommand> ReadCustomer(JsonObject client)
+    {
+        var id = Str(client["id"]);
+        var name = Str(client["name"]);
+        if (id is null || name is null)
+            return Result<SeedBooksCustomerCommand>.Failure("Geek-Accounting saved the customer and answered no id.", CateringFailureCodes.StoreUnavailable);
+        var billTo = Str(client["billToContactId"]);
+        var contacts = new List<CateringCustomerContact>();
+        if (client["contacts"] is JsonArray list)
+        {
+            foreach (var item in list.OfType<JsonObject>())
+            {
+                var contactId = Str(item["id"]);
+                if (contactId is null) continue;
+                var full = Str(item["fullName"]) ?? string.Join(' ', new[] { Str(item["firstName"]), Str(item["lastName"]) }.OfType<string>());
+                contacts.Add(new CateringCustomerContact(
+                    contactId,
+                    string.IsNullOrWhiteSpace(full) ? name : full,
+                    Str(item["email"]),
+                    Str(item["phone"]),
+                    item["isPrimary"] is JsonValue p && p.TryGetValue<bool>(out var primary) && primary,
+                    (item["isBillTo"] is JsonValue b && b.TryGetValue<bool>(out var bill) && bill) || (billTo is not null && billTo == contactId)));
+            }
+        }
+        return Result<SeedBooksCustomerCommand>.Success(new SeedBooksCustomerCommand(id, name, Str(client["email"]), Str(client["phone"]), contacts));
+    }
+
+    private static string? Str(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text) ? text.Trim()
+        : node is JsonValue number && number.TryGetValue<long>(out var n) ? n.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        : null;
+
+    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     public async Task<Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default)
     {

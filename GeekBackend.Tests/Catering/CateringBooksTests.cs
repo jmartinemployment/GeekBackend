@@ -20,7 +20,7 @@ public class CateringBooksTests
     private static CateringJob Job(params CateringLine[] lines) => new(
         Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e"),
         Guid.NewGuid(),
-        Guid.NewGuid(),
+        "cus_acme",
         null,
         "Acme",
         null,
@@ -130,12 +130,14 @@ public class CateringBooksTests
         var business = Guid.NewGuid();
         var books = Books(handler, business, Linked("ph-financials"));
 
-        var customer = await books.CreateCustomerAsync(new AccountGoCustomerDraft("Acme", "ap@acme.test"));
+        var customer = await books.SaveCustomerAsync(new SaveCateringCustomerCommand(null, "Acme", "ap@acme.test", null));
         var invoice = await books.CreateDraftInvoiceAsync(new AccountGoInvoiceDraft(
             "cus_acme", Today, "Catering job 0f8fad5b revision 3", "notes",
             [new AccountGoInvoiceLineDraft("Box lunch", 40, 18m, null)]));
 
-        Assert.Equal("cus_acme", customer.Value);
+        Assert.Equal("cus_acme", customer.Value!.CustomerId);
+        Assert.Equal("Acme", customer.Value.Name);
+        Assert.Equal("ap@acme.test", handler.Bodies["/api/Sales/SaveClient"]["email"]!.GetValue<string>());
         Assert.Equal(new AccountGoInvoiceRef("inv_1", "INV-0001"), invoice.Value);
         Assert.Equal(1, handler.Tokens);
         Assert.Equal("accounting.integration", handler.TokenScope);
@@ -157,7 +159,7 @@ public class CateringBooksTests
     public async Task A_refused_token_is_fetched_again_once()
     {
         var handler = new FakeAccountGo { RefuseFirstToken = true };
-        var customer = await Books(handler, Guid.NewGuid(), Linked("ph-financials")).CreateCustomerAsync(new AccountGoCustomerDraft("Acme", null));
+        var customer = await Books(handler, Guid.NewGuid(), Linked("ph-financials")).SaveCustomerAsync(new SaveCateringCustomerCommand(null, "Acme", null, null));
         Assert.True(customer.IsSuccess, customer.Error);
         Assert.Equal(2, handler.Tokens);
     }
@@ -166,7 +168,7 @@ public class CateringBooksTests
     public async Task A_business_with_no_workspace_is_refused_and_nothing_is_sent()
     {
         var handler = new FakeAccountGo();
-        var customer = await Books(handler, Guid.NewGuid(), link: null).CreateCustomerAsync(new AccountGoCustomerDraft("Acme", null));
+        var customer = await Books(handler, Guid.NewGuid(), link: null).SaveCustomerAsync(new SaveCateringCustomerCommand(null, "Acme", null, null));
         Assert.False(customer.IsSuccess);
         Assert.Equal("Connect this business to Geek-Accounting in Settings first.", customer.Error);
         Assert.Empty(handler.Requests);
@@ -176,29 +178,21 @@ public class CateringBooksTests
     public async Task A_workspace_the_business_was_not_granted_is_named_and_asks_to_connect_again()
     {
         var handler = new FakeAccountGo { Forbid = true };
-        var customer = await Books(handler, Guid.NewGuid(), Linked("someone-else")).CreateCustomerAsync(new AccountGoCustomerDraft("Acme", null));
+        var customer = await Books(handler, Guid.NewGuid(), Linked("someone-else")).SaveCustomerAsync(new SaveCateringCustomerCommand(null, "Acme", null, null));
         Assert.False(customer.IsSuccess);
         Assert.Contains("someone-else workspace", customer.Error, StringComparison.Ordinal);
         Assert.Contains("Connect it again", customer.Error, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task An_account_keeps_its_first_customer_and_a_revision_is_sent_once()
+    public async Task A_revision_is_sent_once()
     {
         await using var db = NewDb();
         var location = Guid.NewGuid();
-        var acme = new CateringAccountRow { Id = Guid.NewGuid(), LocationId = location, Name = "Acme" };
-        var other = new CateringAccountRow { Id = Guid.NewGuid(), LocationId = location, Name = "Other" };
-        var job = new CateringFulfillmentRow { Id = Guid.NewGuid(), LocationId = location };
-        db.Accounts.AddRange(acme, other);
+        var job = new CateringFulfillmentRow { Id = Guid.NewGuid(), LocationId = location, AccountGoCustomerId = "cus_acme" };
         db.Fulfillments.Add(job);
         await db.SaveChangesAsync();
         var store = new CateringLedgerRepository(db, TimeProvider.System);
-
-        Assert.Equal("cus_acme", (await store.LinkAccountGoCustomerAsync(acme.Id, new("cus_acme"))).Value!.AccountGoCustomerId);
-        Assert.True((await store.LinkAccountGoCustomerAsync(acme.Id, new("cus_acme"))).IsSuccess);
-        Assert.Equal(CateringFailureCodes.Conflict, (await store.LinkAccountGoCustomerAsync(acme.Id, new("cus_other"))).ErrorCode);
-        Assert.Equal(CateringFailureCodes.Conflict, (await store.LinkAccountGoCustomerAsync(other.Id, new("cus_acme"))).ErrorCode);
 
         var first = await store.SaveBooksDocumentAsync(new(job.Id, 1, CateringBooksKinds.Invoice, "inv_1", "INV-0001"));
         Assert.True(first.IsSuccess, first.Error);

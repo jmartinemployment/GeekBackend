@@ -150,6 +150,13 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Created($"/repo/catering/jobs/{write.Job.Id}", write.Job);
     }
 
+    [HttpPut("quotes/{id:guid}/customer")]
+    public async Task<IActionResult> AttachCustomer(Guid id, [FromBody] AttachCateringCustomerCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A customer is required.");
+        return ToAction(await store.AttachCustomerAsync(id, command, ct));
+    }
+
     [HttpPost("quotes/{id:guid}/links")]
     public async Task<IActionResult> SendLink(Guid id, CancellationToken ct)
     {

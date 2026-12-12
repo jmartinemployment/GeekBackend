@@ -17,6 +17,9 @@ public class CateringTenancyTests
     {
         ["files"] = "0151_geek_catering_files.sql",
         ["zone_postal_codes"] = "0156_geek_catering_zone_postal_codes.sql",
+        ["books_customers"] = "0163_geek_catering_books_events.sql",
+        ["books_contacts"] = "0163_geek_catering_books_events.sql",
+        ["customer_settings"] = "0164_geek_catering_customers_from_books.sql",
     };
 
     private static string Sql(string file) => Regex.Replace(
@@ -100,8 +103,12 @@ public class CateringTenancyTests
             if (LaterTables.TryGetValue(table, out var later))
             {
                 var sql = Sql(later);
-                Assert.Contains($"ALTER TABLE geek_catering.{table} FORCE ROW LEVEL SECURITY", sql, StringComparison.Ordinal);
-                Assert.Contains($"CREATE POLICY tenant_isolation ON geek_catering.{table}", sql, StringComparison.Ordinal);
+                // Either spelled out for the table, or the table is in the script's loop over format('... geek_catering.%I ...').
+                var looped = sql.Contains($"'{table}'", StringComparison.Ordinal)
+                    && sql.Contains("ALTER TABLE geek_catering.%I FORCE ROW LEVEL SECURITY", StringComparison.Ordinal)
+                    && sql.Contains("CREATE POLICY tenant_isolation ON geek_catering.%I", StringComparison.Ordinal);
+                Assert.True(looped || sql.Contains($"ALTER TABLE geek_catering.{table} FORCE ROW LEVEL SECURITY", StringComparison.Ordinal), table);
+                Assert.True(looped || sql.Contains($"CREATE POLICY tenant_isolation ON geek_catering.{table}", StringComparison.Ordinal), table);
             }
             else
             {

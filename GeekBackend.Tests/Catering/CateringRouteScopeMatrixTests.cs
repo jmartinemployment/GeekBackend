@@ -29,6 +29,7 @@ public class CateringRouteScopeMatrixTests
     [
         typeof(CateringItemsController), typeof(CateringJobsController), typeof(CateringLedgerController),
         typeof(CateringBooksController), typeof(CateringProductionController), typeof(CateringFilesController),
+        typeof(CateringCustomersController),
     ];
 
     private static IEnumerable<(string Route, MethodInfo Action)> Actions() =>
@@ -81,7 +82,7 @@ public class CateringRouteScopeMatrixTests
     [InlineData("PUT jobs/{id:guid}", false)]
     [InlineData("POST jobs", false)]
     [InlineData("GET quotes", false)]
-    [InlineData("GET accounts", false)]
+    [InlineData("GET customers", false)]
     [InlineData("POST items", false)]
     [InlineData("GET drive", false)]
     public void Kitchen_edits_the_kitchen_and_reads_jobs_and_the_menu(string route, bool allowed) =>
@@ -91,7 +92,7 @@ public class CateringRouteScopeMatrixTests
     [InlineData("GET jobs", true)]
     [InlineData("PUT jobs/{id:guid}", true)]
     [InlineData("POST quotes", true)]
-    [InlineData("GET accounts", true)]
+    [InlineData("GET customers", true)]
     [InlineData("GET items", true)]
     [InlineData("POST items", false)]
     [InlineData("PUT locations/{id:guid}", false)]

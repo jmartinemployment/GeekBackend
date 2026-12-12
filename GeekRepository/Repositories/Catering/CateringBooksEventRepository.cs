@@ -113,6 +113,35 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
         return Result<IReadOnlyList<CateringBooksInvoice>>.Success(ordered);
     }
 
+    public async Task<Result<bool>> SeedCustomerAsync(SeedBooksCustomerCommand command, CancellationToken ct = default)
+    {
+        if (tenant.BusinessId is not { } business)
+            return Result<bool>.Failure("No business is active.", CateringFailureCodes.InvalidRequest);
+        var customerId = command.CustomerId?.Trim();
+        if (string.IsNullOrEmpty(customerId) || string.IsNullOrWhiteSpace(command.Name))
+            return Result<bool>.Failure("A customer needs its Geek-Accounting id and name.", CateringFailureCodes.InvalidRequest);
+
+        // Sequence 0 on a new row, and the row's own sequence kept on a changed one: the next event from Geek-Accounting always wins.
+        // The request's own transaction (CateringTenantMiddleware) makes the customer and its contacts one write.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO geek_catering.books_customers (business_id, customer_id, name, email, phone, sequence)
+            VALUES ({business}, {customerId}, {command.Name.Trim()}, {command.Email}, {command.Phone}, 0)
+            ON CONFLICT (business_id, customer_id) DO UPDATE SET
+                name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone, updated_at = now()
+            """, ct);
+        foreach (var contact in command.Contacts)
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO geek_catering.books_contacts (business_id, contact_id, customer_id, name, email, phone, is_primary, is_bill_to, sequence)
+                VALUES ({business}, {contact.Id}, {customerId}, {contact.Name}, {contact.Email}, {contact.Phone}, {contact.IsPrimary}, {contact.IsBillTo}, 0)
+                ON CONFLICT (business_id, contact_id) DO UPDATE SET
+                    customer_id = EXCLUDED.customer_id, name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone,
+                    is_primary = EXCLUDED.is_primary, is_bill_to = EXCLUDED.is_bill_to, deleted = false, updated_at = now()
+                """, ct);
+        }
+        return Result<bool>.Success(true);
+    }
+
     private sealed record InvoiceRow(string InvoiceId, string? Number, string Status, long TotalCents, long BalanceCents, DateTime UpdatedAt);
 
     private static string StatusOf(string type) => type switch
