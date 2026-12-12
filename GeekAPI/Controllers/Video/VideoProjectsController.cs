@@ -201,6 +201,9 @@ public sealed class VideoProjectsController(
             this, workspaces, members, WorkspacePermission.EditDrafts, ct);
         if (refusal is not null) return refusal;
 
+        if (VideoBrandRules.StoryboardScenesProblem(command.Scenes) is { } sceneProblem)
+            return Failure(this, sceneProblem, VideoFailureCodes.InvalidRequest);
+
         var candidate = new VideoStoryboardDto(
             Id: Guid.Empty,
             WorkspaceId: workspace!.Id,

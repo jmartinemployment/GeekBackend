@@ -235,7 +235,15 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
         }
 
         db.VideoProjects.Remove(row);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return VideoRepoSupport.Conflict("Video project was modified or deleted concurrently. Re-read and retry.");
+        }
+
         return Ok(true);
     }
 
@@ -282,6 +290,8 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
 
         if (command.ProjectStatus is not null && !VideoProjectStatuses.IsKnown(command.ProjectStatus))
             return VideoRepoSupport.Invalid("Invalid projectStatus.");
+        if (VideoBrandRules.StoryboardScenesProblem(command.Scenes) is { } sceneProblem)
+            return VideoRepoSupport.Invalid(sceneProblem);
 
         var voiceId = string.IsNullOrWhiteSpace(command.VoiceId)
             ? VideoBrandRules.DefaultVoiceId
@@ -543,7 +553,15 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
         }
 
         db.VideoShorts.Remove(row);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return VideoRepoSupport.Conflict("Video Short was modified or deleted concurrently. Re-read and retry.");
+        }
+
         return Ok(true);
     }
 

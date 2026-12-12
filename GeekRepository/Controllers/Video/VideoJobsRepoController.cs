@@ -6,6 +6,7 @@ using GeekRepository.Infrastructure.Video;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace GeekRepository.Controllers.Video;
 
@@ -88,7 +89,19 @@ public sealed class VideoJobsRepoController(VideoDbContext db, VideoTenant tenan
             project.UpdatedAt = now;
         }
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return VideoRepoSupport.Conflict("Video project or Short was modified concurrently. Re-read and retry.");
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            return VideoRepoSupport.Conflict($"Render job {jobId} already exists.");
+        }
+
         return Created($"/repo/video/jobs/{row.Id}", VideoRepoSupport.ToRenderJobDto(row));
     }
 
@@ -312,6 +325,19 @@ public sealed class VideoJobsRepoController(VideoDbContext db, VideoTenant tenan
             return VideoRepoSupport.Invalid("workerId is required.");
         if (command.DurationMs is < 0)
             return VideoRepoSupport.Invalid("durationMs cannot be negative.");
+        if (command.OutputMediaId == Guid.Empty)
+            return VideoRepoSupport.Invalid("outputMediaId cannot be an empty guid.");
+        if (command.ThumbnailMediaId == Guid.Empty)
+            return VideoRepoSupport.Invalid("thumbnailMediaId cannot be an empty guid.");
+
+        if (command.OutputMediaId is null)
+        {
+            var existingJob = await FetchWorkerJobAsync(jobId, ct);
+            if (existingJob is null)
+                return VideoRepoSupport.NotFound("Render job not found.");
+            if (!string.Equals(existingJob.JobType, RenderJobTypes.PreviewFrame, StringComparison.Ordinal))
+                return VideoRepoSupport.Invalid($"outputMediaId is required for '{existingJob.JobType}' render jobs.");
+        }
 
         var workerId = command.WorkerId.Trim();
         var localProjectPath = VideoRepoSupport.TrimOrNull(command.LocalProjectPath);
@@ -319,16 +345,23 @@ public sealed class VideoJobsRepoController(VideoDbContext db, VideoTenant tenan
         if (!db.Database.IsRelational())
             return VideoRepoSupport.NotFound("Render job not found.");
 
-        var rows = await db.RenderJobs
-            .FromSqlInterpolated(
-                $"SELECT * FROM geek_video.complete_render_job({jobId}, {workerId}, {command.OutputMediaId}, {command.ThumbnailMediaId}, {command.DurationMs}, {localProjectPath})")
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .ToListAsync(ct);
+        try
+        {
+            var rows = await db.RenderJobs
+                .FromSqlInterpolated(
+                    $"SELECT * FROM geek_video.complete_render_job({jobId}, {workerId}, {command.OutputMediaId}, {command.ThumbnailMediaId}, {command.DurationMs}, {localProjectPath})")
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .ToListAsync(ct);
 
-        var row = rows.FirstOrDefault();
-        if (row is not null)
-            return Ok(VideoRepoSupport.ToRenderJobDto(row));
+            var row = rows.FirstOrDefault();
+            if (row is not null)
+                return Ok(VideoRepoSupport.ToRenderJobDto(row));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InvalidParameterValue)
+        {
+            return VideoRepoSupport.Invalid(ex.MessageText);
+        }
 
         var existing = await FetchWorkerJobAsync(jobId, ct);
         return existing is null

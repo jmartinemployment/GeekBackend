@@ -474,11 +474,23 @@ DECLARE
     v_clean_local_path       text := nullif(btrim(coalesce(p_local_project_path, '')), '');
 BEGIN
     IF v_worker = '' THEN
-        RAISE EXCEPTION 'worker_id is required';
+        RAISE EXCEPTION 'worker_id is required'
+            USING ERRCODE = '22023';
     END IF;
 
     IF p_duration_ms IS NOT NULL AND p_duration_ms < 0 THEN
-        RAISE EXCEPTION 'duration_ms cannot be negative';
+        RAISE EXCEPTION 'duration_ms cannot be negative'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF p_output_media_id = '00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION 'output_media_id cannot be an empty uuid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF p_thumbnail_media_id = '00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION 'thumbnail_media_id cannot be an empty uuid'
+            USING ERRCODE = '22023';
     END IF;
 
     SELECT *
@@ -497,6 +509,12 @@ BEGIN
         RETURN;
     END IF;
 
+    IF v_job.job_type IN ('long_form', 'short_repurpose', 're_export')
+       AND p_output_media_id IS NULL THEN
+        RAISE EXCEPTION 'output_media_id is required for % render jobs', v_job.job_type
+            USING ERRCODE = '22023';
+    END IF;
+
     UPDATE geek_video.render_jobs
        SET status = 'ready',
            progress_pct = 100,
@@ -510,7 +528,7 @@ BEGIN
      WHERE id = p_job_id
     RETURNING * INTO v_job;
 
-    IF v_job.video_short_id IS NOT NULL THEN
+    IF v_job.job_type = 'short_repurpose' AND v_job.video_short_id IS NOT NULL THEN
         UPDATE geek_video.video_shorts
            SET status = 'rendered',
                output_media_id = coalesce(p_output_media_id, output_media_id),

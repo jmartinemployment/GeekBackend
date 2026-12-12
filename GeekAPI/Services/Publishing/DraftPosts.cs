@@ -52,6 +52,11 @@ public sealed class DraftPosts(
         if (AwaitingYouTubeUrlGuard.Check(draft, allowWithoutYouTubeUrl) is { } awaitingRefusal)
             return awaitingRefusal;
 
+        if (HasFailedValidationReport(draft.ValidationReport))
+            return Result<Post>.Failure(
+                "This draft failed copy guardrail validation and cannot be scheduled until its copy is fixed.",
+                StoreFailureCodes.InvalidRequest);
+
         var trimmedFirstComment = ResolveFirstCommentText(draft, firstCommentText);
         if (trimmedFirstComment is not null)
         {
@@ -181,5 +186,14 @@ public sealed class DraftPosts(
         var obj = JsonNode.Parse(baseJson.GetRawText()) as JsonObject ?? new JsonObject();
         obj["thumbnailMediaId"] = thumbId.ToString("D");
         return JsonSerializer.SerializeToElement(obj);
+    }
+
+    private static bool HasFailedValidationReport(JsonElement? validationReport)
+    {
+        if (validationReport is not { ValueKind: JsonValueKind.Object } obj)
+            return false;
+
+        return (obj.TryGetProperty("passed", out var passedProp) || obj.TryGetProperty("Passed", out passedProp))
+            && passedProp.ValueKind == JsonValueKind.False;
     }
 }

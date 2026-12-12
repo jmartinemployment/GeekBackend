@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
 
 namespace GeekBackend.Tests.Video;
 
@@ -744,6 +745,128 @@ public sealed class VideoTenancyTests
             }
 
             return await base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteProject_DeleteShort_and_EnqueueJob_return_409_VideoRefusal_on_concurrency_or_unique_violation()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var workspace = Guid.NewGuid();
+        var tenant = VideoTenant.For(workspace);
+
+        Guid projectId;
+        Guid shortId;
+        await using (var seed = new VideoDbContext(Options(dbName), tenant))
+        {
+            var projects = new VideoProjectsRepoController(seed, tenant);
+            projectId = Assert.IsType<VideoProjectDto>(Assert.IsType<CreatedResult>(await projects.CreateProject(
+                new CreateVideoProjectCommand(VideoSourceTypes.SitePage, "Concurrency Delete Test"),
+                CancellationToken.None)).Value).Id;
+            shortId = Assert.IsType<VideoShortDto>(Assert.IsType<CreatedResult>(await projects.CreateShort(
+                projectId,
+                new CreateVideoShortCommand("Short to race"),
+                CancellationToken.None)).Value).Id;
+        }
+
+        DbContextOptions<VideoDbContext> ThrowingOptions(Exception ex) =>
+            new DbContextOptionsBuilder<VideoDbContext>()
+                .UseInMemoryDatabase(dbName)
+                .AddInterceptors(new ThrowOnceOnSaveInterceptor(ex))
+                .Options;
+
+        static void AssertConflictRefusal(IActionResult actionResult)
+        {
+            var conflict = Assert.IsType<ConflictObjectResult>(actionResult);
+            Assert.Equal(StatusCodes.Status409Conflict, conflict.StatusCode);
+            var refusal = Assert.IsType<VideoRefusal>(conflict.Value);
+            Assert.Equal(VideoFailureCodes.Conflict, refusal.Code);
+        }
+
+        // 1. DeleteProject concurrency conflict -> 409 VideoRefusal
+        await using (var db = new VideoDbContext(ThrowingOptions(new DbUpdateConcurrencyException("row gone")), tenant))
+        {
+            var ctrl = new VideoProjectsRepoController(db, tenant);
+            AssertConflictRefusal(await ctrl.DeleteProject(projectId, CancellationToken.None));
+        }
+
+        // 2. DeleteShort concurrency conflict -> 409 VideoRefusal
+        await using (var db = new VideoDbContext(ThrowingOptions(new DbUpdateConcurrencyException("short modified")), tenant))
+        {
+            var ctrl = new VideoProjectsRepoController(db, tenant);
+            AssertConflictRefusal(await ctrl.DeleteShort(projectId, shortId, CancellationToken.None));
+        }
+
+        // 3. EnqueueJob concurrency conflict -> 409 VideoRefusal
+        await using (var db = new VideoDbContext(ThrowingOptions(new DbUpdateConcurrencyException("short row race")), tenant))
+        {
+            var ctrl = new VideoJobsRepoController(db, tenant);
+            AssertConflictRefusal(await ctrl.EnqueueJob(
+                new EnqueueRenderJobCommand(
+                    projectId,
+                    RenderJobTypes.ShortRepurpose,
+                    new RenderSpecDto(Guid.Empty, workspace, projectId, shortId, RenderJobTypes.ShortRepurpose),
+                    VideoShortId: shortId),
+                CancellationToken.None));
+        }
+
+        // 4. EnqueueJob duplicate JobId (Postgres 23505 unique_violation) -> 409 VideoRefusal
+        var uniqueViolation = new DbUpdateException(
+            "duplicate key value violates unique constraint",
+            new PostgresException("duplicate key", "ERROR", "ERROR", PostgresErrorCodes.UniqueViolation));
+        await using (var db = new VideoDbContext(ThrowingOptions(uniqueViolation), tenant))
+        {
+            var ctrl = new VideoJobsRepoController(db, tenant);
+            AssertConflictRefusal(await ctrl.EnqueueJob(
+                new EnqueueRenderJobCommand(
+                    projectId,
+                    RenderJobTypes.LongForm,
+                    new RenderSpecDto(Guid.Empty, workspace, projectId, null, RenderJobTypes.LongForm),
+                    JobId: Guid.NewGuid()),
+                CancellationToken.None));
+        }
+
+        // 5. VideoJobsRepoController.Complete rejects null/empty outputMediaId on non-preview jobs with 400 invalid_request.
+        await using (var db = new VideoDbContext(Options(dbName), tenant))
+        {
+            var ctrl = new VideoJobsRepoController(db, tenant);
+            var enqueued = Assert.IsType<RenderJobDto>(Assert.IsType<CreatedResult>(await ctrl.EnqueueJob(
+                new EnqueueRenderJobCommand(
+                    projectId,
+                    RenderJobTypes.LongForm,
+                    new RenderSpecDto(Guid.Empty, workspace, projectId, null, RenderJobTypes.LongForm)),
+                CancellationToken.None)).Value);
+
+            var badNull = Assert.IsType<BadRequestObjectResult>(await ctrl.Complete(
+                enqueued.Id,
+                new CompleteRenderJobCommand("mac-m4", OutputMediaId: null),
+                CancellationToken.None));
+            Assert.Equal(VideoFailureCodes.InvalidRequest, Assert.IsType<VideoRefusal>(badNull.Value).Code);
+
+            var badEmpty = Assert.IsType<BadRequestObjectResult>(await ctrl.Complete(
+                enqueued.Id,
+                new CompleteRenderJobCommand("mac-m4", OutputMediaId: Guid.Empty),
+                CancellationToken.None));
+            Assert.Equal(VideoFailureCodes.InvalidRequest, Assert.IsType<VideoRefusal>(badEmpty.Value).Code);
+        }
+    }
+
+    private sealed class ThrowOnceOnSaveInterceptor(Exception toThrow) : SaveChangesInterceptor
+    {
+        private bool _thrown;
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_thrown)
+            {
+                _thrown = true;
+                throw toThrow;
+            }
+
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
         }
     }
 }

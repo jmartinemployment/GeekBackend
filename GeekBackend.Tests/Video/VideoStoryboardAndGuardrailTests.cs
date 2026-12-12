@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text;
@@ -26,14 +27,28 @@ using GeekApplication.Models.Video;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using GeekBackend.Tests.Middleware;
+using GeekRepository.Controllers.Video;
+using GeekRepository.Data;
+using GeekRepository.Infrastructure.Video;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using System.Text.Encodings.Web;
 
 namespace GeekBackend.Tests.Video;
 
@@ -1431,5 +1446,125 @@ public sealed class VideoStoryboardAndGuardrailTests
         Assert.InRange(crawlPages.SeedQueries.Count, 1, 12);
         Assert.InRange(crawlPages.BlockScans.Count, 0, 2);
         Assert.Single(crawlPages.BlockScans.Select(b => b.RunId).Distinct());
+    }
+
+    private sealed class ProjectsOnlyControllerFeatureProvider : IApplicationFeatureProvider<ControllerFeature>
+    {
+        public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
+        {
+            feature.Controllers.Clear();
+            feature.Controllers.Add(typeof(VideoProjectsController).GetTypeInfo());
+        }
+    }
+
+    private sealed class StubJwtHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var ticket = new AuthenticationTicket(Principal(OwnerUser), Scheme.Name);
+            return Task.FromResult(AuthenticateResult.Success(ticket));
+        }
+    }
+
+    [Fact]
+    public async Task Patch_storyboard_rejects_null_scenes_or_layers_with_400_invalid_request_and_validator_handles_nulls_safely()
+    {
+        var repo = new InMemoryVideoRepository();
+        var workspaces = new StubWorkspaceStore();
+        var brand = new StubBrandBrainStore();
+        var project = (await repo.CreateProjectAsync(WorkspaceA, new CreateVideoProjectCommand(VideoSourceTypes.SitePage, "Null Guard Test"))).Value!;
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<IVideoRepositoryClient>(repo);
+        builder.Services.AddSingleton<IWorkspaceStore>(workspaces);
+        builder.Services.AddSingleton<IWorkspaceMemberStore>(workspaces);
+        builder.Services.AddSingleton<IBrandBrainStore>(brand);
+        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddScheme<AuthenticationSchemeOptions, StubJwtHandler>(JwtBearerDefaults.AuthenticationScheme, _ => { });
+        builder.Services.AddAuthorizationBuilder()
+            .AddPolicy(VideoAuthConstants.ManagePolicy, policy =>
+            {
+                policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+                policy.RequireAuthenticatedUser();
+                policy.RequireAssertion(ctx => VideoAuthConstants.Allows(ctx.User));
+            });
+        builder.Services.AddControllers()
+            .ConfigureApplicationPartManager(m =>
+            {
+                m.FeatureProviders.Clear();
+                m.FeatureProviders.Add(new ProjectsOnlyControllerFeatureProvider());
+            })
+            .AddJsonOptions(o => GeekApiJsonOptions.Configure(o.JsonSerializerOptions))
+            .AddControllersAsServices();
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+
+        var client = app.GetTestClient();
+
+        // 1. {"scenes":[null]} -> 400 invalid_request (NOT 500 NullReferenceException)
+        using (var res = await client.PatchAsync(
+            $"/api/geek-video/projects/{project.Id:D}/storyboard",
+            new StringContent("""{"expectedVersion":0,"title":"Null Scene","description":"Desc","scenes":[null]}""", Encoding.UTF8, "application/json")))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(VideoFailureCodes.InvalidRequest, body.GetProperty("code").GetString());
+        }
+
+        // 2. {"layers":[null]} -> 400 invalid_request (NOT 500 NullReferenceException)
+        using (var res = await client.PatchAsync(
+            $"/api/geek-video/projects/{project.Id:D}/storyboard",
+            new StringContent("""{"expectedVersion":0,"title":"Null Layer","description":"Desc","scenes":[{"sceneId":"s1","chapterTitle":"Intro","narrationText":"Hello.","visualPreset":"logo_intro","layers":[null]}]}""", Encoding.UTF8, "application/json")))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(VideoFailureCodes.InvalidRequest, body.GetProperty("code").GetString());
+        }
+
+        // 3. VideoProjectsRepoController.UpsertStoryboard also rejects null scenes/layers as 400 invalid_request.
+        var dbOpts = new DbContextOptionsBuilder<VideoDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString("N")).Options;
+        var tenant = VideoTenant.For(WorkspaceA);
+        await using (var db = new VideoDbContext(dbOpts, tenant))
+        {
+            var repoCtrl = new VideoProjectsRepoController(db, tenant);
+            var repoProj = Assert.IsType<VideoProjectDto>(Assert.IsType<CreatedResult>(await repoCtrl.CreateProject(
+                new CreateVideoProjectCommand(VideoSourceTypes.SitePage, "Repo Null Guard"),
+                CancellationToken.None)).Value);
+
+            var badSceneRes = Assert.IsType<BadRequestObjectResult>(await repoCtrl.UpsertStoryboard(
+                repoProj.Id,
+                new UpsertVideoStoryboardCommand(0, "Title", "Desc", Scenes: [null!]),
+                CancellationToken.None));
+            Assert.Equal(VideoFailureCodes.InvalidRequest, Assert.IsType<VideoRefusal>(badSceneRes.Value).Code);
+
+            var badLayerRes = Assert.IsType<BadRequestObjectResult>(await repoCtrl.UpsertStoryboard(
+                repoProj.Id,
+                new UpsertVideoStoryboardCommand(0, "Title", "Desc", Scenes: [new VideoSceneDto("s1", "C", "N", VideoVisualPresets.LogoIntro, [null!])]),
+                CancellationToken.None));
+            Assert.Equal(VideoFailureCodes.InvalidRequest, Assert.IsType<VideoRefusal>(badLayerRes.Value).Code);
+        }
+
+        // 4. VideoGuardrailValidator.ValidateStoryboard handles null scenes/layers defensively without throwing.
+        var legacyBoard = new VideoStoryboardDto(
+            Guid.NewGuid(), WorkspaceA, project.Id, "Clean Title", "Clean Description.",
+            ["zapier"], VideoBrandRules.DefaultVoiceId, VideoBrandRules.DefaultCanvasColor,
+            VideoAspectRatios.Landscape16x9, VideoBrandRules.DefaultFps,
+            [
+                null!,
+                new VideoSceneDto("s1", "Intro", "Clean narration.", VideoVisualPresets.LogoIntro, [null!, new VideoSceneLayerDto("text", Text: "Has \u2014 dash")]),
+                null!,
+            ],
+            GuardrailReportDto.Empty, 1, DateTimeOffset.UtcNow);
+        var report = VideoGuardrailValidator.ValidateStoryboard(legacyBoard, []);
+        Assert.False(report.Passed);
+        Assert.Contains(report.Issues, i => i.Field == "scenes[1].layers[1].text");
     }
 }

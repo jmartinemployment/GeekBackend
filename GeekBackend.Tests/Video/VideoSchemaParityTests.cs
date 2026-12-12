@@ -293,4 +293,38 @@ public sealed class VideoSchemaParityTests
 
     private static string[] Ordered(IEnumerable<string> values) =>
         values.OrderBy(v => v, StringComparer.Ordinal).ToArray();
+
+    [Fact]
+    public void Complete_render_job_guard_migration_0157_matches_0152_and_controller_maps_invalid_param()
+    {
+        var sql0152 = Sql;
+        var sql0157 = Script("GeekRepository/Migrations/Sql/0157_geek_video_complete_guard.sql");
+
+        foreach (var (name, sql) in new[] { ("0152", sql0152), ("0157", sql0157) })
+        {
+            var normalized = Regex.Replace(sql, @"\s+", " ");
+            normalized = Regex.Replace(normalized, @"\(\s+", "(");
+            normalized = Regex.Replace(normalized, @"\s+\)", ")");
+
+            var fnStart = normalized.IndexOf(
+                "CREATE OR REPLACE FUNCTION geek_video.complete_render_job(p_job_id uuid, p_worker_id text, p_output_media_id uuid, p_thumbnail_media_id uuid, p_duration_ms integer, p_local_project_path text)",
+                StringComparison.Ordinal);
+            Assert.True(fnStart >= 0, $"Missing complete_render_job in {name}");
+            var fnEnd = normalized.IndexOf("$$;", fnStart, StringComparison.Ordinal);
+            Assert.True(fnEnd > fnStart, $"Missing closing delimiter in {name}");
+            var body = normalized[fnStart..(fnEnd + 3)];
+
+            Assert.Contains("SECURITY DEFINER", body, StringComparison.Ordinal);
+            Assert.Contains("SET search_path = pg_catalog, geek_video", body, StringComparison.Ordinal);
+            Assert.Contains("v_job.job_type IN ('long_form', 'short_repurpose', 're_export')", body, StringComparison.Ordinal);
+            Assert.Contains("p_output_media_id IS NULL", body, StringComparison.Ordinal);
+            Assert.Contains("ERRCODE = '22023'", body, StringComparison.Ordinal);
+            Assert.Contains("REVOKE ALL ON FUNCTION geek_video.complete_render_job(uuid, text, uuid, uuid, integer, text) FROM PUBLIC", normalized, StringComparison.Ordinal);
+            Assert.Contains("GRANT EXECUTE ON FUNCTION geek_video.complete_render_job(uuid, text, uuid, uuid, integer, text) TO geek_video_app", normalized, StringComparison.Ordinal);
+        }
+
+        var jobsControllerSource = Script("GeekRepository/Controllers/Video/VideoJobsRepoController.cs");
+        Assert.Contains("PostgresErrorCodes.InvalidParameterValue", jobsControllerSource, StringComparison.Ordinal);
+        Assert.Contains("VideoRepoSupport.Invalid(", jobsControllerSource, StringComparison.Ordinal);
+    }
 }

@@ -151,7 +151,10 @@ public sealed class VideoGuardrailValidator(IBrandBrainStore? brand = null)
         if (tags is not null)
         {
             for (var i = 0; i < tags.Count; i++)
-                yield return ($"tags[{i}]", tags[i]);
+            {
+                if (!string.IsNullOrEmpty(tags[i]))
+                    yield return ($"tags[{i}]", tags[i]);
+            }
         }
 
         var scenes = storyboard.Scenes;
@@ -160,8 +163,11 @@ public sealed class VideoGuardrailValidator(IBrandBrainStore? brand = null)
         for (var i = 0; i < scenes.Count; i++)
         {
             var scene = scenes[i];
-            yield return ($"scenes[{i}].chapterTitle", scene.ChapterTitle);
-            yield return ($"scenes[{i}].narrationText", scene.NarrationText);
+            if (scene is null) continue;
+            if (!string.IsNullOrEmpty(scene.ChapterTitle))
+                yield return ($"scenes[{i}].chapterTitle", scene.ChapterTitle);
+            if (!string.IsNullOrEmpty(scene.NarrationText))
+                yield return ($"scenes[{i}].narrationText", scene.NarrationText);
             if (!string.IsNullOrEmpty(scene.TitleOverlay))
                 yield return ($"scenes[{i}].titleOverlay", scene.TitleOverlay);
             if (!string.IsNullOrEmpty(scene.ShortHookHint))
@@ -170,7 +176,9 @@ public sealed class VideoGuardrailValidator(IBrandBrainStore? brand = null)
             if (scene.Layers is null) continue;
             for (var j = 0; j < scene.Layers.Count; j++)
             {
-                var layerText = scene.Layers[j].Text;
+                var layer = scene.Layers[j];
+                if (layer is null) continue;
+                var layerText = layer.Text;
                 if (!string.IsNullOrEmpty(layerText))
                     yield return ($"scenes[{i}].layers[{j}].text", layerText);
             }

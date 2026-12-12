@@ -504,4 +504,20 @@ public static class VideoBrandRules
         && slug.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')
         && slug[0] != '-'
         && slug[^1] != '-';
+
+    /// <summary>Validates storyboard scenes and layers for null elements, returning an error message or null when valid.</summary>
+    public static string? StoryboardScenesProblem(IReadOnlyList<VideoSceneDto>? scenes)
+    {
+        if (scenes is null) return null;
+        for (var i = 0; i < scenes.Count; i++)
+        {
+            var scene = scenes[i];
+            if (scene is null)
+                return $"Storyboard scenes[{i}] cannot be null.";
+            if (scene.Layers is not null && scene.Layers.Any(l => l is null))
+                return $"Storyboard scenes[{i}].layers cannot contain null elements.";
+        }
+
+        return null;
+    }
 }

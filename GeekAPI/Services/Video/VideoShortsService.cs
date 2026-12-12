@@ -575,17 +575,45 @@ public sealed partial class VideoShortsService(
             if (!projectDrafts.IsSuccess)
                 return Fail<VideoProjectDto>(projectDrafts.Error ?? "Could not list dependent video drafts.", projectDrafts.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
 
-            var policy = await LoadBrandPolicyAsync(workspaceId, ct).ConfigureAwait(false);
+            var policyResult = await LoadBrandPolicyAsync(workspaceId, ct).ConfigureAwait(false);
+            if (!policyResult.IsSuccess)
+                return Fail<VideoProjectDto>(policyResult.Error ?? "Brand Brain could not be read.", policyResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+
+            var policy = policyResult.Value!;
             var now = _clock.GetUtcNow();
+            var blockedDraftErrors = new List<string>();
 
             foreach (var draft in projectDrafts.Value!.Where(d => d.AwaitingYouTubeUrl))
             {
-                var command = BuildResolvedDraftCommand(draft, watchUrl, videoId, policy, now);
+                var (command, report) = BuildResolvedDraftCommand(draft, watchUrl, videoId, policy, now);
                 var saved = await drafts.ResolveVideoYouTubeUrlAsync(workspaceId, draft.Id, command, ct).ConfigureAwait(false);
                 if (!saved.IsSuccess)
                     return Fail<VideoProjectDto>(saved.Error ?? $"Could not unlock draft {draft.Id:D}.", saved.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
 
                 await NotifyDraftUpdatedAsync(workspaceId, draft.Id, ct).ConfigureAwait(false);
+                if (!report.Passed)
+                {
+                    logger?.LogWarning(
+                        "Dependent {Platform} draft {DraftId} for video project {ProjectId} failed copy guardrail during YouTube backfill and remains locked.",
+                        draft.Platform,
+                        draft.Id,
+                        projectId);
+                    blockedDraftErrors.Add($"{draft.Platform} draft {draft.Id:D}: {FormatCopyBlockers(report)}");
+                }
+            }
+
+            if (blockedDraftErrors.Count > 0)
+            {
+                await PublishLiveAsync(
+                    workspaceId,
+                    "ProjectUpdated",
+                    projectId: projectId,
+                    status: updatedProject.Value!.Status,
+                    ct: ct).ConfigureAwait(false);
+
+                return Fail<VideoProjectDto>(
+                    $"One or more dependent drafts failed copy guardrails and remain locked awaiting review: {string.Join(" ", blockedDraftErrors)}",
+                    VideoFailureCodes.InvalidRequest);
             }
         }
 
@@ -706,7 +734,7 @@ public sealed partial class VideoShortsService(
         }
     }
 
-    private static ResolveDraftYouTubeUrlCommand BuildResolvedDraftCommand(
+    private static (ResolveDraftYouTubeUrlCommand Command, CopyValidationReport Report) BuildResolvedDraftCommand(
         AgentRunDraft draft,
         string watchUrl,
         string videoId,
@@ -746,15 +774,31 @@ public sealed partial class VideoShortsService(
             new CopyGuardrailInput(draft.Platform, "bodyText", effectiveBodyText, EnforcePiiChecks: true),
             policy,
             now);
-        var bodyHash = UnifiedCopyGuardrail.ComputeContentHash(draft.Platform, "bodyText", effectiveBodyText);
+        var reportJson = DraftCopyValidator.ToJson(report);
 
-        return new ResolveDraftYouTubeUrlCommand(
-            BodyText: nextBodyText,
-            LinkUrl: nextLinkUrl,
-            RenderPreflightJson: JsonSerializer.SerializeToElement(meta),
-            ValidationReport: DraftCopyValidator.ToJson(report),
-            ValidationContentHash: bodyHash,
-            AwaitingYouTubeUrl: false);
+        if (!report.Passed)
+        {
+            return (
+                new ResolveDraftYouTubeUrlCommand(
+                    BodyText: null,
+                    LinkUrl: null,
+                    RenderPreflightJson: null,
+                    ValidationReport: reportJson,
+                    ValidationContentHash: null,
+                    AwaitingYouTubeUrl: true),
+                report);
+        }
+
+        var bodyHash = UnifiedCopyGuardrail.ComputeContentHash(draft.Platform, "bodyText", effectiveBodyText);
+        return (
+            new ResolveDraftYouTubeUrlCommand(
+                BodyText: nextBodyText,
+                LinkUrl: nextLinkUrl,
+                RenderPreflightJson: JsonSerializer.SerializeToElement(meta),
+                ValidationReport: reportJson,
+                ValidationContentHash: bodyHash,
+                AwaitingYouTubeUrl: false),
+            report);
     }
 
     private async Task<Result<bool>> ValidateVideoCopyAsync(
@@ -787,13 +831,29 @@ public sealed partial class VideoShortsService(
         return profile.IsSuccess ? profile.Value : null;
     }
 
-    private async Task<WorkspaceBrandPolicy> LoadBrandPolicyAsync(Guid workspaceId, CancellationToken ct)
+    private async Task<Result<WorkspaceBrandPolicy>> LoadBrandPolicyAsync(Guid workspaceId, CancellationToken ct)
     {
-        if (brand is null) return WorkspaceBrandPolicy.Empty;
+        if (brand is null)
+            return Result<WorkspaceBrandPolicy>.Success(WorkspaceBrandPolicy.Empty);
+
         var profile = await brand.GetBaseProfileAsync(workspaceId, ct).ConfigureAwait(false);
+        if (!profile.IsSuccess && profile.ErrorCode != StoreFailureCodes.NotFound)
+        {
+            return Result<WorkspaceBrandPolicy>.Failure(
+                $"Brand Brain could not be read, so copy validation failed closed: {profile.Error}",
+                profile.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
         var active = profile.IsSuccess ? profile.Value : null;
         var rules = await brand.ListPolicyRulesAsync(workspaceId, active?.Id, activeOnly: true, ct).ConfigureAwait(false);
-        return WorkspaceBrandPolicy.FromBrandBrain(active, rules.IsSuccess ? rules.Value : null);
+        if (!rules.IsSuccess)
+        {
+            return Result<WorkspaceBrandPolicy>.Failure(
+                $"Brand policy rules could not be read, so copy validation failed closed: {rules.Error}",
+                rules.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
+        return Result<WorkspaceBrandPolicy>.Success(WorkspaceBrandPolicy.FromBrandBrain(active, rules.Value));
     }
 
     private async Task NotifyDraftUpdatedAsync(Guid workspaceId, Guid draftId, CancellationToken ct)
@@ -831,7 +891,16 @@ public sealed partial class VideoShortsService(
         VideoStoryboardDto storyboard,
         IReadOnlyList<IReadOnlyList<string>>? requestedGroups)
     {
-        var sceneById = storyboard.Scenes.ToDictionary(s => s.SceneId, StringComparer.Ordinal);
+        var sceneById = new Dictionary<string, VideoSceneDto>(StringComparer.Ordinal);
+        foreach (var scene in storyboard.Scenes)
+        {
+            if (scene is null) continue;
+            if (string.IsNullOrWhiteSpace(scene.SceneId))
+                return Fail<IReadOnlyList<IReadOnlyList<VideoSceneDto>>>("Storyboard contains a scene with a missing sceneId.", VideoFailureCodes.InvalidRequest);
+            if (!sceneById.TryAdd(scene.SceneId, scene))
+                return Fail<IReadOnlyList<IReadOnlyList<VideoSceneDto>>>($"Storyboard contains duplicate sceneId '{scene.SceneId}'.", VideoFailureCodes.InvalidRequest);
+        }
+
         var groups = new List<IReadOnlyList<VideoSceneDto>>();
 
         if (requestedGroups is { Count: > 0 })
@@ -861,6 +930,7 @@ public sealed partial class VideoShortsService(
         var current = new List<VideoSceneDto>();
         foreach (var scene in storyboard.Scenes)
         {
+            if (scene is null) continue;
             if (scene.ShortCandidate)
             {
                 current.Add(scene);
@@ -879,9 +949,15 @@ public sealed partial class VideoShortsService(
 
         // Fallback if a manual storyboard omitted shortCandidate flags: pick non-intro/non-outro scenes.
         var contentScenes = storyboard.Scenes
-            .Where(s => s.VisualPreset is not (VideoVisualPresets.LogoIntro or VideoVisualPresets.CtaOutro))
+            .Where(s => s is not null && s.VisualPreset is not (VideoVisualPresets.LogoIntro or VideoVisualPresets.CtaOutro))
             .ToList();
-        groups.Add(contentScenes.Count > 0 ? contentScenes : storyboard.Scenes.ToList());
+        var fallback = contentScenes.Count > 0
+            ? contentScenes
+            : storyboard.Scenes.Where(s => s is not null).ToList();
+        if (fallback.Count == 0)
+            return Fail<IReadOnlyList<IReadOnlyList<VideoSceneDto>>>("Storyboard must contain at least one scene before planning Shorts.", VideoFailureCodes.InvalidRequest);
+
+        groups.Add(fallback);
         return Result<IReadOnlyList<IReadOnlyList<VideoSceneDto>>>.Success(groups);
     }
 

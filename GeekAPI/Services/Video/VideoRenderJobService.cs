@@ -72,7 +72,8 @@ public sealed class VideoRenderJobService(
             return Fail(storyboardResult.Error!, storyboardResult.ErrorCode!);
         var storyboard = storyboardResult.Value!;
 
-        if (storyboard.Scenes.Count == 0)
+        var scenes = CloneScenes(storyboard.Scenes);
+        if (scenes.Count == 0)
             return Fail("Storyboard must contain at least one scene before rendering.", VideoFailureCodes.InvalidRequest);
 
         var brandResult = await LoadTenantBrandAsync(workspaceId, ct).ConfigureAwait(false);
@@ -97,7 +98,7 @@ public sealed class VideoRenderJobService(
             Fps: ResolveFps(storyboard.Fps, brand.DefaultFps),
             Resolution: ResolveResolution(aspectRatio, brand.DefaultResolution),
             ScenePadMs: padResult.Value,
-            Scenes: CloneScenes(storyboard.Scenes),
+            Scenes: scenes,
             BrandAssets: CloneBrandAssets(brand.BrandAssets),
             AppName: string.IsNullOrWhiteSpace(brand.AppName) ? null : brand.AppName.Trim(),
             LogoMediaId: brand.LogoMediaId,
@@ -570,6 +571,20 @@ public sealed class VideoRenderJobService(
         if (command.ThumbnailMediaId == Guid.Empty)
             return Fail("thumbnailMediaId cannot be an empty guid.", VideoFailureCodes.InvalidRequest);
 
+        if (command.OutputMediaId is null)
+        {
+            var jobResult = await repo.GetWorkerRenderJobAsync(jobId, ct).ConfigureAwait(false);
+            if (!jobResult.IsSuccess)
+                return Fail(jobResult.Error ?? "Render job not found.", jobResult.ErrorCode ?? VideoFailureCodes.NotFound);
+
+            if (!string.Equals(jobResult.Value!.JobType, RenderJobTypes.PreviewFrame, StringComparison.Ordinal))
+            {
+                return Fail(
+                    $"outputMediaId is required for '{jobResult.Value.JobType}' render jobs.",
+                    VideoFailureCodes.InvalidRequest);
+            }
+        }
+
         var normalized = command with
         {
             WorkerId = command.WorkerId.Trim(),
@@ -768,11 +783,29 @@ public sealed class VideoRenderJobService(
 
         if (shortDto.SceneIds.Count > 0)
         {
-            var byId = storyboard.Scenes.ToDictionary(s => s.SceneId, StringComparer.Ordinal);
+            var byId = new Dictionary<string, VideoSceneDto>(StringComparer.Ordinal);
+            foreach (var scene in storyboard.Scenes)
+            {
+                if (scene is null) continue;
+                if (string.IsNullOrWhiteSpace(scene.SceneId))
+                {
+                    return Result<IReadOnlyList<VideoSceneDto>>.Failure(
+                        "Storyboard contains a scene with a missing sceneId.",
+                        VideoFailureCodes.InvalidRequest);
+                }
+
+                if (!byId.TryAdd(scene.SceneId, scene))
+                {
+                    return Result<IReadOnlyList<VideoSceneDto>>.Failure(
+                        $"Storyboard contains duplicate sceneId '{scene.SceneId}'.",
+                        VideoFailureCodes.InvalidRequest);
+                }
+            }
+
             var selected = new List<VideoSceneDto>(shortDto.SceneIds.Count);
             foreach (var sceneId in shortDto.SceneIds)
             {
-                if (!byId.TryGetValue(sceneId, out var scene))
+                if (string.IsNullOrWhiteSpace(sceneId) || !byId.TryGetValue(sceneId, out var scene))
                 {
                     return Result<IReadOnlyList<VideoSceneDto>>.Failure(
                         $"Short references unknown storyboard scene '{sceneId}'.",
@@ -785,7 +818,7 @@ public sealed class VideoRenderJobService(
             return Result<IReadOnlyList<VideoSceneDto>>.Success(selected);
         }
 
-        var candidates = storyboard.Scenes.Where(s => s.ShortCandidate).ToList();
+        var candidates = storyboard.Scenes.Where(s => s is not null && s.ShortCandidate).ToList();
         if (candidates.Count == 0)
         {
             return Result<IReadOnlyList<VideoSceneDto>>.Failure(
@@ -842,12 +875,16 @@ public sealed class VideoRenderJobService(
     };
 
     private static IReadOnlyList<VideoSceneDto> CloneScenes(IReadOnlyList<VideoSceneDto> scenes) =>
-        scenes.Select(scene => scene with
-        {
-            Layers = scene.Layers?
-                .Select(layer => layer with { Props = layer.Props?.Clone() })
-                .ToArray(),
-        }).ToArray();
+        scenes
+            .Where(scene => scene is not null)
+            .Select(scene => scene with
+            {
+                Layers = scene.Layers?
+                    .Where(layer => layer is not null)
+                    .Select(layer => layer with { Props = layer.Props?.Clone() })
+                    .ToArray(),
+            })
+            .ToArray();
 
     private static IReadOnlyDictionary<string, string> CloneBrandAssets(IReadOnlyDictionary<string, string>? assets) =>
         assets is null || assets.Count == 0

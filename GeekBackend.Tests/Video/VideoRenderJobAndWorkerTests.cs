@@ -485,9 +485,12 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
         {
             if (!Jobs.TryGetValue(jobId, out var job))
                 return Task.FromResult(Result<RenderJobDto>.Failure("Render job not found.", VideoFailureCodes.NotFound));
-            // Mirrors 0152 complete_render_job: accepts matching worker_id even after momentary lease lapse if unclaimed.
+            // Mirrors 0152/0157 complete_render_job: accepts matching worker_id even after momentary lease lapse if unclaimed.
             if (!string.Equals(job.WorkerId, command.WorkerId, StringComparison.Ordinal) || !RenderJobStatuses.IsActive(job.Status))
                 return Task.FromResult(Result<RenderJobDto>.Failure($"Worker '{command.WorkerId}' cannot complete job {jobId}.", VideoFailureCodes.LockLost));
+            if (job.JobType is RenderJobTypes.LongForm or RenderJobTypes.ShortRepurpose or RenderJobTypes.ReExport
+                && (command.OutputMediaId is null || command.OutputMediaId == Guid.Empty))
+                return Task.FromResult(Result<RenderJobDto>.Failure($"outputMediaId is required for '{job.JobType}' render jobs.", VideoFailureCodes.InvalidRequest));
 
             var now = clock.GetUtcNow();
             var completed = job with
@@ -1329,5 +1332,126 @@ public sealed class VideoRenderJobAndWorkerTests : IDisposable
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<VideoRenderJobService>());
         Assert.NotNull(ActivatorUtilities.CreateInstance<VideoProjectsController>(scope.ServiceProvider));
         Assert.NotNull(ActivatorUtilities.CreateInstance<VideoWorkerController>(scope.ServiceProvider));
+    }
+
+    [Fact]
+    public async Task CompleteJobAsync_rejects_null_outputMediaId_for_non_preview_jobs_and_allows_preview_frame()
+    {
+        Environment.SetEnvironmentVariable("GEEK_API_CALLERS", "geek-video-worker");
+        Environment.SetEnvironmentVariable("GEEK_API_KEY_GEEK_VIDEO_WORKER", "worker-key-001");
+
+        var t0 = new DateTimeOffset(2026, 12, 12, 18, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(t0);
+        var repo = new InMemoryVideoRepository(clock);
+        var workspaces = new StubWorkspaceStore();
+        var brand = new StubBrandBrainStore();
+        var hubContext = new RecordingHubContext();
+
+        var (project, _) = await SeedValidProjectAsync(repo, WorkspaceA, localProjectPath: "/tmp/project.concat");
+        var shortDto = (await repo.CreateShortAsync(WorkspaceA, project.Id, new CreateVideoShortCommand("Short", SceneIds: ["scene-1"]))).Value!;
+
+        await using var app = await StartTestApiAsync(repo, workspaces, brand, hubContext, clock);
+        using var scope = app.Services.CreateScope();
+        var renderJobs = scope.ServiceProvider.GetRequiredService<VideoRenderJobService>();
+        var client = app.GetTestClient();
+
+        RenderJobDto SeedActiveJob(string jobType, Guid? shortId = null)
+        {
+            var id = Guid.NewGuid();
+            var spec = new RenderSpecDto(id, WorkspaceA, project.Id, shortId, jobType);
+            var job = new RenderJobDto(
+                id, WorkspaceA, project.Id, shortId, jobType, spec,
+                RenderJobStatuses.Claimed, 50, "mac-m4", t0.AddMinutes(3),
+                null, null, null, null, t0, t0, null);
+            repo.Jobs[id] = job;
+            return job;
+        }
+
+        var longForm = SeedActiveJob(RenderJobTypes.LongForm);
+        var shortJob = SeedActiveJob(RenderJobTypes.ShortRepurpose, shortDto.Id);
+        var reExport = SeedActiveJob(RenderJobTypes.ReExport);
+        var previewFrame = SeedActiveJob(RenderJobTypes.PreviewFrame);
+
+        foreach (var job in new[] { longForm, shortJob, reExport })
+        {
+            var serviceRes = await renderJobs.CompleteJobAsync(
+                job.Id,
+                new CompleteRenderJobCommand("mac-m4", OutputMediaId: null, DurationMs: 12_000),
+                CancellationToken.None);
+            Assert.False(serviceRes.IsSuccess);
+            Assert.Equal(VideoFailureCodes.InvalidRequest, serviceRes.ErrorCode);
+            Assert.Equal(RenderJobStatuses.Claimed, repo.Jobs[job.Id].Status);
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"/api/geek-video/worker/jobs/{job.Id:D}/complete")
+            {
+                Content = JsonContent.Create(new { workerId = "mac-m4", durationMs = 12_000 }),
+            };
+            req.Headers.Add("X-API-Key", "worker-key-001");
+            using var httpRes = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, httpRes.StatusCode);
+            Assert.Equal(RenderJobStatuses.Claimed, repo.Jobs[job.Id].Status);
+        }
+
+        Assert.NotEqual(VideoProjectStatuses.Rendered, repo.Projects[project.Id].Status);
+        Assert.NotEqual(VideoShortStatuses.Rendered, repo.Shorts[shortDto.Id].Status);
+
+        // preview_frame is allowed to complete with outputMediaId: null
+        using var previewReq = new HttpRequestMessage(HttpMethod.Post, $"/api/geek-video/worker/jobs/{previewFrame.Id:D}/complete")
+        {
+            Content = JsonContent.Create(new { workerId = "mac-m4", thumbnailMediaId = Guid.NewGuid() }),
+        };
+        previewReq.Headers.Add("X-API-Key", "worker-key-001");
+        using var previewRes = await client.SendAsync(previewReq);
+        Assert.Equal(HttpStatusCode.OK, previewRes.StatusCode);
+        var completedPreview = await previewRes.Content.ReadFromJsonAsync<RenderJobDto>(GeekApiJsonOptions.ForBinding());
+        Assert.Equal(RenderJobStatuses.Ready, completedPreview!.Status);
+        Assert.Null(completedPreview.OutputMediaId);
+    }
+
+    [Fact]
+    public async Task Render_handles_null_scenes_layers_and_duplicate_sceneIds_without_throwing()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 12, 19, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryVideoRepository(clock);
+        var workspaces = new StubWorkspaceStore();
+        var brand = new StubBrandBrainStore();
+        var renderJobs = new VideoRenderJobService(repo, new VideoGuardrailValidator(brand), clock: clock);
+
+        var (project, board) = await SeedValidProjectAsync(repo, WorkspaceA);
+
+        // Legacy/corrupt storyboard containing null scene and null layer must not throw NullReferenceException during CloneScenes.
+        repo.Storyboards[project.Id] = board with
+        {
+            Scenes =
+            [
+                null!,
+                new VideoSceneDto(
+                    "scene-valid",
+                    "Valid Scene",
+                    "Clean narration for small businesses.",
+                    VideoVisualPresets.LogoIntro,
+                    [null!, new VideoSceneLayerDto("image", AssetSlot: "logo_light")]),
+            ],
+        };
+
+        var longFormRes = await renderJobs.EnqueueLongFormRenderAsync(WorkspaceA, project.Id, isDemo: false);
+        Assert.True(longFormRes.IsSuccess, longFormRes.Error);
+        var compiledScene = Assert.Single(longFormRes.Value!.RenderSpec.Scenes!);
+        Assert.Equal("scene-valid", compiledScene.SceneId);
+        Assert.Single(compiledScene.Layers!);
+
+        // Duplicate sceneId in storyboard must return 400 invalid_request instead of throwing ArgumentException.
+        repo.Storyboards[project.Id] = board with
+        {
+            Scenes =
+            [
+                new VideoSceneDto("dup-scene", "First", "First clean scene.", VideoVisualPresets.LogoIntro, ShortCandidate: true),
+                new VideoSceneDto("dup-scene", "Second", "Second clean scene.", VideoVisualPresets.FeatureCallout, ShortCandidate: true),
+            ],
+        };
+        var shortDto = (await repo.CreateShortAsync(WorkspaceA, project.Id, new CreateVideoShortCommand("Dup Short", SceneIds: ["dup-scene"]))).Value!;
+        var shortRes = await renderJobs.EnqueueShortRenderAsync(WorkspaceA, project.Id, shortDto.Id, isDemo: false);
+        Assert.False(shortRes.IsSuccess);
+        Assert.Equal(VideoFailureCodes.InvalidRequest, shortRes.ErrorCode);
     }
 }

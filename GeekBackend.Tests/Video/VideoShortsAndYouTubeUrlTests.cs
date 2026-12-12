@@ -156,14 +156,16 @@ public sealed class VideoShortsAndYouTubeUrlTests
             null, null, 1, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
 
         public List<BrandPolicyRule> Rules { get; } = [];
+        public Result<BrandProfile>? ProfileFailure { get; set; }
+        public Result<IReadOnlyList<BrandPolicyRule>>? RulesFailure { get; set; }
 
         public Task<Result<BrandProfile>> GetBaseProfileAsync(Guid workspaceId, CancellationToken ct = default) =>
-            Task.FromResult(Profile is not null && Profile.WorkspaceId == workspaceId
+            Task.FromResult(ProfileFailure ?? (Profile is not null && Profile.WorkspaceId == workspaceId
                 ? Result<BrandProfile>.Success(Profile)
-                : Result<BrandProfile>.Failure("No profile.", StoreFailureCodes.NotFound));
+                : Result<BrandProfile>.Failure("No profile.", StoreFailureCodes.NotFound)));
 
         public Task<Result<IReadOnlyList<BrandPolicyRule>>> ListPolicyRulesAsync(Guid workspaceId, Guid? brandProfileId = null, bool activeOnly = true, CancellationToken ct = default) =>
-            Task.FromResult(Result<IReadOnlyList<BrandPolicyRule>>.Success(
+            Task.FromResult(RulesFailure ?? Result<IReadOnlyList<BrandPolicyRule>>.Success(
                 Rules.Where(r => r.WorkspaceId == workspaceId && (!activeOnly || r.IsActive)).ToList()));
 
         public Task<Result<IReadOnlyList<BrandProfile>>> ListProfilesAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
@@ -1205,5 +1207,82 @@ public sealed class VideoShortsAndYouTubeUrlTests
         Assert.Equal(VideoFailureCodes.InvalidRequest, planned.ErrorCode);
         Assert.Single(h.Repo.Shorts);
         Assert.True(h.Repo.Shorts.ContainsKey(existingShort.Id));
+    }
+
+    [Fact]
+    public async Task OnYouTubePublishedAsync_fails_closed_on_brand_brain_errors_and_refuses_to_unlock_failed_guardrail_drafts()
+    {
+        var h = new Harness();
+        var (project, _) = h.SeedProjectWithStoryboard(longFormMediaId: LongFormMediaId, thumbnailMediaId: ProjectThumbMediaId, youTubeUrl: null);
+        var shortDto = (await h.ShortsService.PlanShortsAsync(WorkspaceA, project.Id)).Value!.Shorts[0];
+        h.Repo.Shorts[shortDto.Id] = shortDto with
+        {
+            OutputMediaId = ShortVideoMediaId,
+            ThumbnailMediaId = ShortThumbMediaId,
+            Status = VideoShortStatuses.Rendered,
+        };
+
+        var createdDrafts = (await h.ShortsService.CreateShortDraftsAsync(
+            WorkspaceA, project.Id, shortDto.Id,
+            new CreateVideoShortDraftsCommand([PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.GoogleBusiness]))).Value!;
+        var li = createdDrafts.Single(d => d.Platform == PostPlatforms.LinkedIn);
+        var fb = createdDrafts.Single(d => d.Platform == PostPlatforms.Facebook);
+        var gbp = createdDrafts.Single(d => d.Platform == PostPlatforms.GoogleBusiness);
+
+        // 1. Transient IBrandBrainStore profile/rule errors fail closed and keep all drafts locked.
+        h.Brand.RulesFailure = Result<IReadOnlyList<BrandPolicyRule>>.Failure("Brand rules offline.", StoreFailureCodes.StoreUnavailable);
+        var rulesDownRes = await h.ShortsService.OnYouTubePublishedAsync(WorkspaceA, project.Id, "dQw4w9WgXcQ", ct: CancellationToken.None);
+        Assert.False(rulesDownRes.IsSuccess);
+        Assert.Equal(VideoFailureCodes.StoreUnavailable, rulesDownRes.ErrorCode);
+        Assert.True(h.Drafts.Drafts[li.Id].AwaitingYouTubeUrl);
+        Assert.True(h.Drafts.Drafts[fb.Id].AwaitingYouTubeUrl);
+        Assert.True(h.Drafts.Drafts[gbp.Id].AwaitingYouTubeUrl);
+        h.Brand.RulesFailure = null;
+
+        h.Brand.ProfileFailure = Result<BrandProfile>.Failure("Brand profile offline.", StoreFailureCodes.StoreUnavailable);
+        var profileDownRes = await h.ShortsService.OnYouTubePublishedAsync(WorkspaceA, project.Id, "dQw4w9WgXcQ", ct: CancellationToken.None);
+        Assert.False(profileDownRes.IsSuccess);
+        Assert.Equal(VideoFailureCodes.StoreUnavailable, profileDownRes.ErrorCode);
+        Assert.True(h.Drafts.Drafts[fb.Id].AwaitingYouTubeUrl);
+        h.Brand.ProfileFailure = null;
+
+        // 2. When Facebook caption fails UnifiedCopyGuardrail, AwaitingYouTubeUrl MUST remain true and ValidationReport.Passed == false,
+        //    while valid sibling drafts (LinkedIn, GBP) still unlock cleanly.
+        h.Brand.Rules.Add(new BrandPolicyRule(
+            Guid.NewGuid(), WorkspaceA, BrandProfileA, BrandPolicyRuleTypes.BannedPhrase,
+            PostPlatforms.Facebook, "Stop losing leads", "Replace hype claim on Facebook.", BrandPolicySeverities.Blocker,
+            true, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch));
+
+        var resolved = await h.ShortsService.OnYouTubePublishedAsync(WorkspaceA, project.Id, "dQw4w9WgXcQ", ct: CancellationToken.None);
+        Assert.False(resolved.IsSuccess);
+        Assert.Equal(VideoFailureCodes.InvalidRequest, resolved.ErrorCode);
+
+        var fbAfter = h.Drafts.Drafts[fb.Id];
+        Assert.True(fbAfter.AwaitingYouTubeUrl);
+        Assert.NotNull(fbAfter.ValidationReport);
+        Assert.False(fbAfter.ValidationReport!.Value.GetProperty("passed").GetBoolean());
+
+        Assert.False(h.Drafts.Drafts[li.Id].AwaitingYouTubeUrl);
+        Assert.False(h.Drafts.Drafts[gbp.Id].AwaitingYouTubeUrl);
+
+        // 3. DraftPosts.ScheduleAsync refuses scheduling the failed Facebook draft even with allowWithoutYouTubeUrl: true,
+        //    and also refuses any standalone draft whose stored ValidationReport has passed == false,
+        //    while still allowing legacy drafts with ValidationReport == null.
+        var future = h.Clock.GetUtcNow().AddHours(2);
+        var postsController = h.PublishingPostsController(OwnerUser);
+        var overrideBlocked = Assert.IsType<ObjectResult>(await postsController.Schedule(
+            new PostsController.SchedulePostRequest(fbAfter.Id, Guid.NewGuid(), future, AllowWithoutYouTubeUrl: true),
+            CancellationToken.None));
+        Assert.Equal(StatusCodes.Status400BadRequest, overrideBlocked.StatusCode);
+
+        var directRefusal = await h.DraftPosts.ScheduleAsync(
+            WorkspaceA, fbAfter, Guid.NewGuid(), future, youTube: null, CancellationToken.None, allowWithoutYouTubeUrl: true);
+        Assert.False(directRefusal.IsSuccess);
+        Assert.Equal(StoreFailureCodes.InvalidRequest, directRefusal.ErrorCode);
+
+        var legacyDraft = fb with { Id = Guid.NewGuid(), AwaitingYouTubeUrl = false, ValidationReport = null };
+        var legacyAllowed = await h.DraftPosts.ScheduleAsync(
+            WorkspaceA, legacyDraft, Guid.NewGuid(), future, youTube: null, CancellationToken.None);
+        Assert.True(legacyAllowed.IsSuccess, legacyAllowed.Error);
     }
 }
