@@ -35,6 +35,12 @@ public sealed class VideoRenderJobService(
         DateTimeOffset ExpiresAt,
         long MaxBytes);
 
+    /// <summary>Short-lived signed fetch URL returned to a workspace member for a workspace-owned video, thumbnail, or brand asset.</summary>
+    public sealed record MediaFetchUrlView(
+        Guid MediaId,
+        string Url,
+        DateTimeOffset ExpiresAt);
+
     private readonly VideoGuardrailValidator _validator = validator ?? new VideoGuardrailValidator();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
@@ -334,6 +340,75 @@ public sealed class VideoRenderJobService(
         }
 
         return Result<RenderJobDto>.Success(job);
+    }
+
+    public async Task<Result<MediaFetchUrlView>> GetMediaFetchUrlAsync(
+        Guid workspaceId,
+        Guid mediaId,
+        CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty)
+            return Result<MediaFetchUrlView>.Failure("A workspace id is required.", VideoFailureCodes.InvalidRequest);
+        if (mediaId == Guid.Empty)
+            return Result<MediaFetchUrlView>.Failure("A media id is required.", VideoFailureCodes.InvalidRequest);
+
+        if (uploadTokenSigner is null || mediaSettings is not { Configured: true, BaseUrl: not null, SigningKey: not null })
+            return Result<MediaFetchUrlView>.Failure(RepurposingMediaSettings.Unconfigured, VideoFailureCodes.NotConfigured);
+
+        var owned = await WorkspaceOwnsMediaAsync(workspaceId, mediaId, ct).ConfigureAwait(false);
+        if (!owned.IsSuccess)
+        {
+            return Result<MediaFetchUrlView>.Failure(
+                owned.Error ?? "Video media ownership could not be verified.",
+                owned.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
+        if (!owned.Value)
+            return Result<MediaFetchUrlView>.Failure("Video media not found.", VideoFailureCodes.NotFound);
+
+        var fetch = uploadTokenSigner.CreateFetchAddress(workspaceId, mediaId);
+        return Result<MediaFetchUrlView>.Success(new MediaFetchUrlView(mediaId, fetch.Address.AbsoluteUri, fetch.ExpiresAt));
+    }
+
+    private async Task<Result<bool>> WorkspaceOwnsMediaAsync(Guid workspaceId, Guid mediaId, CancellationToken ct)
+    {
+        var projects = await repo.ListProjectsAsync(workspaceId, status: null, ct).ConfigureAwait(false);
+        if (!projects.IsSuccess)
+        {
+            return Result<bool>.Failure(
+                projects.Error ?? "Video projects could not be loaded.",
+                projects.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
+        if (projects.Value!.Any(p => p.WorkspaceId == workspaceId && (p.LongFormMediaId == mediaId || p.ThumbnailMediaId == mediaId)))
+            return Result<bool>.Success(true);
+
+        var jobs = await repo.ListRenderJobsAsync(workspaceId, projectId: null, ct).ConfigureAwait(false);
+        if (!jobs.IsSuccess)
+        {
+            return Result<bool>.Failure(
+                jobs.Error ?? "Render jobs could not be loaded.",
+                jobs.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
+        if (jobs.Value!.Any(j => j.WorkspaceId == workspaceId && (j.OutputMediaId == mediaId || j.ThumbnailMediaId == mediaId)))
+            return Result<bool>.Success(true);
+
+        var brand = await repo.GetBrandAsync(workspaceId, ct).ConfigureAwait(false);
+        if (brand.IsSuccess)
+        {
+            var b = brand.Value!;
+            if (b.WorkspaceId == workspaceId && (b.LogoMediaId == mediaId || b.FaviconMediaId == mediaId || b.WatermarkMediaId == mediaId))
+                return Result<bool>.Success(true);
+        }
+        else if (brand.ErrorCode != VideoFailureCodes.NotFound)
+        {
+            return Result<bool>.Failure(
+                brand.Error ?? "Tenant brand could not be loaded.",
+                brand.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
+        return Result<bool>.Success(false);
     }
 
     // ----- Render Worker Protocol -----

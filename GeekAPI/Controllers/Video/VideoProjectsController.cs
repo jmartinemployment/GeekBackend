@@ -3,6 +3,7 @@ using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Workspaces;
 using GeekAPI.Services.ContentCreator.MultiAgent;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Video;
 using GeekApplication.Interfaces.ContentCreator;
@@ -592,6 +593,24 @@ public sealed class VideoProjectsController(
         return found.IsSuccess
             ? Ok(found.Value)
             : VideoFailure(this, found.Error, found.ErrorCode);
+    }
+
+    [HttpGet("/api/geek-video/media/{mediaId:guid}/url")]
+    public async Task<IActionResult> GetMediaUrl(Guid mediaId, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (mediaId == Guid.Empty)
+            return VideoFailure(this, "A media id is required.", VideoFailureCodes.InvalidRequest);
+        if (renderJobService is null)
+            return VideoFailure(this, RepurposingMediaSettings.Unconfigured, VideoFailureCodes.NotConfigured);
+
+        var resolved = await renderJobService.GetMediaFetchUrlAsync(workspace!.Id, mediaId, ct);
+        return resolved.IsSuccess
+            ? Ok(resolved.Value)
+            : VideoFailure(this, resolved.Error, resolved.ErrorCode);
     }
 
     [HttpGet("/api/geek-video/tools-pages")]

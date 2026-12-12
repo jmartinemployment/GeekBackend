@@ -3,15 +3,19 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using GeekAPI;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Video;
 using GeekAPI.HttpClients;
+using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.Social.Content;
 using GeekAPI.Services.Video;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Video;
@@ -48,6 +52,27 @@ public sealed class VideoToolsPagesAndJobReadTests
     private static readonly Guid StrangerUser = Guid.Parse("44444444-0000-0000-0000-000000000304");
     private static readonly Guid WorkspaceA = Guid.Parse("aaaaaaaa-0000-0000-0000-00000000030a");
     private static readonly Guid WorkspaceB = Guid.Parse("bbbbbbbb-0000-0000-0000-00000000030b");
+    private static readonly ECDsa MediaSigningKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    private static readonly string MediaSigningKeyBase64 = Convert.ToBase64String(MediaSigningKey.ExportPkcs8PrivateKey());
+    private static readonly ECDsaSecurityKey MediaPublicKey = new(ECDsa.Create(MediaSigningKey.ExportParameters(false)));
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private static RepurposingMediaSettings ConfiguredMediaSettings() => RepurposingMediaSettings.From(
+        name => name switch
+        {
+            RepurposingMediaSettings.UrlVariable => "https://geek-media.geekatyourspot.com",
+            RepurposingMediaSettings.ApiKeyVariable => "media-internal-key",
+            RepurposingMediaSettings.SigningKeyVariable => MediaSigningKeyBase64,
+            _ => null,
+        },
+        () => [RepurposingMediaSettings.Caller]);
+
+    private static RepurposingMediaSettings UnconfiguredMediaSettings() =>
+        RepurposingMediaSettings.From(_ => null, () => []);
 
     private static ClaimsPrincipal Principal(Guid userId, string scope = VideoAuthConstants.ManageScope, string? role = null)
     {
@@ -103,16 +128,24 @@ public sealed class VideoToolsPagesAndJobReadTests
         public Dictionary<Guid, RenderJobDto> Jobs { get; } = new();
         public Dictionary<Guid, VideoProjectDto> Projects { get; } = new();
         public Dictionary<Guid, VideoShortDto> Shorts { get; } = new();
+        public Dictionary<Guid, TenantBrandDto> Brands { get; } = new();
 
         public Task<Result<RenderJobDto>> GetRenderJobAsync(Guid workspaceId, Guid jobId, CancellationToken ct = default) =>
             Task.FromResult(Jobs.TryGetValue(jobId, out var job) && job.WorkspaceId == workspaceId
                 ? Result<RenderJobDto>.Success(job)
                 : Result<RenderJobDto>.Failure("Render job not found.", VideoFailureCodes.NotFound));
 
-        public Task<Result<TenantBrandDto>> GetBrandAsync(Guid workspaceId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<TenantBrandDto>> GetBrandAsync(Guid workspaceId, CancellationToken ct = default) =>
+            Task.FromResult(Brands.TryGetValue(workspaceId, out var brand)
+                ? Result<TenantBrandDto>.Success(brand)
+                : Result<TenantBrandDto>.Failure("Tenant brand not found.", VideoFailureCodes.NotFound));
         public Task<Result<TenantBrandDto>> UpsertBrandAsync(Guid workspaceId, UpsertTenantBrandCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<PublicTenantThemeDto>> ResolveBrandByHostAsync(string host, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<VideoProjectDto>>> ListProjectsAsync(Guid workspaceId, string? status = null, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<VideoProjectDto>>> ListProjectsAsync(Guid workspaceId, string? status = null, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<VideoProjectDto>>.Success(
+                Projects.Values
+                    .Where(p => p.WorkspaceId == workspaceId && (status is null || string.Equals(p.Status, status, StringComparison.Ordinal)))
+                    .ToList()));
         public Task<Result<VideoProjectDto>> GetProjectAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) =>
             Task.FromResult(Projects.TryGetValue(projectId, out var project) && project.WorkspaceId == workspaceId
                 ? Result<VideoProjectDto>.Success(project)
@@ -132,7 +165,11 @@ public sealed class VideoToolsPagesAndJobReadTests
         public Task<Result<VideoShortDto>> UpdateShortAsync(Guid workspaceId, Guid projectId, Guid shortId, UpdateVideoShortCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<bool>> DeleteShortAsync(Guid workspaceId, Guid projectId, Guid shortId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RenderJobDto>> EnqueueRenderJobAsync(Guid workspaceId, EnqueueRenderJobCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<RenderJobDto>>> ListRenderJobsAsync(Guid workspaceId, Guid? projectId = null, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<RenderJobDto>>> ListRenderJobsAsync(Guid workspaceId, Guid? projectId = null, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<RenderJobDto>>.Success(
+                Jobs.Values
+                    .Where(j => j.WorkspaceId == workspaceId && (projectId is null || j.VideoProjectId == projectId.Value))
+                    .ToList()));
         public Task<Result<RenderJobDto>> CancelRenderJobAsync(Guid workspaceId, Guid jobId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RenderJobDto?>> ClaimNextRenderJobAsync(ClaimNextRenderJobCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RenderJobDto>> ClaimRenderJobAsync(Guid jobId, ClaimRenderJobCommand command, CancellationToken ct = default) => throw new NotSupportedException();
@@ -234,7 +271,8 @@ public sealed class VideoToolsPagesAndJobReadTests
         ClaimsPrincipal user,
         SitePages? sitePages = null,
         IGccOwnProjectRepository? ownProjects = null,
-        string queryString = "")
+        string queryString = "",
+        VideoRenderJobService? renderJobService = null)
     {
         var http = new DefaultHttpContext { User = user };
         if (!string.IsNullOrEmpty(queryString))
@@ -244,6 +282,7 @@ public sealed class VideoToolsPagesAndJobReadTests
             repo,
             workspaces,
             members: workspaces,
+            renderJobService: renderJobService,
             sitePages: sitePages,
             ownProjects: ownProjects)
         {
@@ -317,7 +356,8 @@ public sealed class VideoToolsPagesAndJobReadTests
         StubWorkspaces workspaces,
         StubOwnProjects ownProjects,
         SitePages sitePages,
-        VideoShortsService? shortsService = null)
+        VideoShortsService? shortsService = null,
+        VideoRenderJobService? renderJobService = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.WebHost.UseTestServer();
@@ -329,6 +369,8 @@ public sealed class VideoToolsPagesAndJobReadTests
         builder.Services.AddSingleton(sitePages);
         if (shortsService is not null)
             builder.Services.AddSingleton(shortsService);
+        if (renderJobService is not null)
+            builder.Services.AddSingleton(renderJobService);
 
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddScheme<AuthenticationSchemeOptions, TestBearerAuthHandler>(JwtBearerDefaults.AuthenticationScheme, _ => { });
@@ -688,6 +730,212 @@ public sealed class VideoToolsPagesAndJobReadTests
             var drafts = await jsonRes.Content.ReadFromJsonAsync<List<AgentRunDraft>>(GeekApiJsonOptions.ForBinding());
             Assert.NotNull(drafts);
             Assert.Equal(4, drafts!.Count);
+        }
+    }
+
+    [Fact]
+    public async Task GetMediaUrl_returns_200_with_signed_url_for_workspace_owned_project_job_and_brand_media()
+    {
+        var repo = new StubVideoRepo();
+        var workspaces = new StubWorkspaces();
+        var now = new DateTimeOffset(2026, 12, 12, 16, 0, 0, TimeSpan.Zero);
+        var clock = new FixedClock(now);
+        var mediaSettings = ConfiguredMediaSettings();
+        var signer = new MediaUploadTokenSigner(mediaSettings, clock);
+        var renderJobService = new VideoRenderJobService(repo, uploadTokenSigner: signer, mediaSettings: mediaSettings, workspaces: workspaces, clock: clock);
+
+        var projectId = Guid.NewGuid();
+        var longFormMediaId = Guid.NewGuid();
+        var thumbnailMediaId = Guid.NewGuid();
+        var shortId = Guid.NewGuid();
+        var shortJobId = Guid.NewGuid();
+        var shortOutputMediaId = Guid.NewGuid();
+        var brandLogoMediaId = Guid.NewGuid();
+
+        repo.Projects[projectId] = new VideoProjectDto(
+            projectId, WorkspaceA, VideoSourceTypes.SitePage, null, "page-1",
+            "https://geekatyourspot.com/tools/marketing/zapier", "Zapier Guide",
+            VideoContentAngles.ToolOverview, VideoProjectStatuses.Rendered, 1,
+            longFormMediaId, thumbnailMediaId, 90_000, null, null, null, null, OwnerUserA, now, now);
+
+        repo.Jobs[shortJobId] = new RenderJobDto(
+            shortJobId, WorkspaceA, projectId, shortId, RenderJobTypes.ShortRepurpose,
+            new RenderSpecDto(shortJobId, WorkspaceA, projectId, shortId, RenderJobTypes.ShortRepurpose),
+            RenderJobStatuses.Ready, 100, "mac-m4", null, null,
+            shortOutputMediaId, null, null, now, now, now);
+
+        repo.Brands[WorkspaceA] = new TenantBrandDto(
+            WorkspaceA, "alpha", null, "Alpha Video",
+            brandLogoMediaId, null, null, new ThemeTokensDto(),
+            VideoBrandRules.DefaultVoiceId, VideoBrandRules.DefaultFps, VideoBrandRules.DefaultResolution,
+            new Dictionary<string, string>(), now);
+
+        var ownerCtrl = BuildController(repo, workspaces, Principal(OwnerUserA), renderJobService: renderJobService);
+        var reviewerCtrl = BuildController(repo, workspaces, Principal(ReviewerUserA), renderJobService: renderJobService);
+        var expectedExpiry = DateTimeOffset.FromUnixTimeSeconds((now + MediaFetchToken.Lifetime).ToUnixTimeSeconds());
+        var tokenHandler = new JsonWebTokenHandler();
+
+        async Task AssertSignedAsync(VideoProjectsController ctrl, Guid mediaId)
+        {
+            var ok = Assert.IsType<OkObjectResult>(await ctrl.GetMediaUrl(mediaId, CancellationToken.None));
+            var view = Assert.IsType<VideoRenderJobService.MediaFetchUrlView>(ok.Value);
+            Assert.Equal(mediaId, view.MediaId);
+            Assert.StartsWith("https://geek-media.geekatyourspot.com/m/", view.Url, StringComparison.Ordinal);
+            Assert.Equal(expectedExpiry, view.ExpiresAt);
+
+            var token = view.Url["https://geek-media.geekatyourspot.com/m/".Length..];
+            var validation = await tokenHandler.ValidateTokenAsync(token, new TokenValidationParameters
+            {
+                ValidateIssuer = true,
+                ValidIssuer = MediaUploadToken.Issuer,
+                ValidateAudience = true,
+                ValidAudience = MediaFetchToken.Audience,
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = MediaPublicKey,
+                ValidateLifetime = false,
+            });
+            Assert.True(validation.IsValid);
+            Assert.Equal(WorkspaceA.ToString("D"), validation.Claims[MediaUploadToken.WorkspaceClaim].ToString());
+            Assert.Equal(mediaId.ToString("D"), validation.Claims[MediaUploadToken.MediaClaim].ToString());
+        }
+
+        await AssertSignedAsync(ownerCtrl, longFormMediaId);
+        await AssertSignedAsync(ownerCtrl, thumbnailMediaId);
+        await AssertSignedAsync(ownerCtrl, shortOutputMediaId);
+        await AssertSignedAsync(ownerCtrl, brandLogoMediaId);
+        await AssertSignedAsync(reviewerCtrl, longFormMediaId);
+
+        // Verify HTTP route binding, auth policy, and camelCase JSON response
+        var ownProjects = new StubOwnProjects();
+        var sitePages = new SitePages(ownProjects, new StubSiteCrawls(), new StubCrawlPages(), new StubRagClient());
+        await using var app = await StartTestApiAsync(repo, workspaces, ownProjects, sitePages, renderJobService: renderJobService);
+        var client = app.GetTestClient();
+        var route = $"/api/geek-video/media/{longFormMediaId:D}/url";
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(route)).StatusCode);
+
+        using (var wrongScopeReq = new HttpRequestMessage(HttpMethod.Get, route))
+        {
+            wrongScopeReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", $"{OwnerUserA:D}|profile");
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(wrongScopeReq)).StatusCode);
+        }
+
+        using (var okReq = new HttpRequestMessage(HttpMethod.Get, route))
+        {
+            okReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", $"{OwnerUserA:D}|{VideoAuthConstants.ManageScope}");
+            using var res = await client.SendAsync(okReq);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.Equal(longFormMediaId, doc.RootElement.GetProperty("mediaId").GetGuid());
+            Assert.StartsWith("https://geek-media.geekatyourspot.com/m/", doc.RootElement.GetProperty("url").GetString(), StringComparison.Ordinal);
+            Assert.Equal(expectedExpiry, doc.RootElement.GetProperty("expiresAt").GetDateTimeOffset());
+        }
+    }
+
+    [Fact]
+    public async Task GetMediaUrl_returns_404_for_cross_tenant_or_unknown_media()
+    {
+        var repo = new StubVideoRepo();
+        var workspaces = new StubWorkspaces();
+        var now = new DateTimeOffset(2026, 12, 12, 16, 0, 0, TimeSpan.Zero);
+        var clock = new FixedClock(now);
+        var mediaSettings = ConfiguredMediaSettings();
+        var signer = new MediaUploadTokenSigner(mediaSettings, clock);
+        var renderJobService = new VideoRenderJobService(repo, uploadTokenSigner: signer, mediaSettings: mediaSettings, workspaces: workspaces, clock: clock);
+
+        var projectId = Guid.NewGuid();
+        var longFormMediaId = Guid.NewGuid();
+        var shortOutputMediaId = Guid.NewGuid();
+        var brandLogoMediaId = Guid.NewGuid();
+
+        repo.Projects[projectId] = new VideoProjectDto(
+            projectId, WorkspaceA, VideoSourceTypes.SitePage, null, "page-1",
+            "https://geekatyourspot.com/tools/marketing/zapier", "Zapier Guide",
+            VideoContentAngles.ToolOverview, VideoProjectStatuses.Rendered, 1,
+            longFormMediaId, null, 90_000, null, null, null, null, OwnerUserA, now, now);
+
+        var jobId = Guid.NewGuid();
+        repo.Jobs[jobId] = new RenderJobDto(
+            jobId, WorkspaceA, projectId, Guid.NewGuid(), RenderJobTypes.ShortRepurpose,
+            new RenderSpecDto(jobId, WorkspaceA, projectId, null, RenderJobTypes.ShortRepurpose),
+            RenderJobStatuses.Ready, 100, "mac-m4", null, null,
+            shortOutputMediaId, null, null, now, now, now);
+
+        repo.Brands[WorkspaceA] = new TenantBrandDto(
+            WorkspaceA, "alpha", null, "Alpha Video",
+            brandLogoMediaId, null, null, new ThemeTokensDto(),
+            VideoBrandRules.DefaultVoiceId, VideoBrandRules.DefaultFps, VideoBrandRules.DefaultResolution,
+            new Dictionary<string, string>(), now);
+
+        // Cross-tenant owner B must get 404 not_found for every Workspace A asset
+        var otherCtrl = BuildController(repo, workspaces, Principal(OwnerUserB), renderJobService: renderJobService);
+        foreach (var mediaId in new[] { longFormMediaId, shortOutputMediaId, brandLogoMediaId })
+        {
+            var cross = Assert.IsType<ObjectResult>(await otherCtrl.GetMediaUrl(mediaId, CancellationToken.None));
+            Assert.Equal(StatusCodes.Status404NotFound, cross.StatusCode);
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(cross.Value));
+            Assert.Equal(VideoFailureCodes.NotFound, doc.RootElement.GetProperty("code").GetString());
+        }
+
+        // Same-workspace owner requesting an unknown mediaId gets 404 not_found
+        var ownerCtrl = BuildController(repo, workspaces, Principal(OwnerUserA), renderJobService: renderJobService);
+        var unknown = Assert.IsType<ObjectResult>(await ownerCtrl.GetMediaUrl(Guid.NewGuid(), CancellationToken.None));
+        Assert.Equal(StatusCodes.Status404NotFound, unknown.StatusCode);
+        using var unknownDoc = JsonDocument.Parse(JsonSerializer.Serialize(unknown.Value));
+        Assert.Equal(VideoFailureCodes.NotFound, unknownDoc.RootElement.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task GetMediaUrl_enforces_workspace_rbac_before_mediaId_validation()
+    {
+        var repo = new StubVideoRepo();
+        var workspaces = new StubWorkspaces();
+        var mediaSettings = ConfiguredMediaSettings();
+        var signer = new MediaUploadTokenSigner(mediaSettings, TimeProvider.System);
+        var renderJobService = new VideoRenderJobService(repo, uploadTokenSigner: signer, mediaSettings: mediaSettings, workspaces: workspaces);
+
+        // ClientGuest lacks ViewRunsAndDrafts -> 403 even when mediaId == Guid.Empty
+        var guestCtrl = BuildController(repo, workspaces, Principal(ClientGuestUserA), renderJobService: renderJobService);
+        var guestRefusal = Assert.IsType<ObjectResult>(await guestCtrl.GetMediaUrl(Guid.Empty, CancellationToken.None));
+        Assert.Equal(StatusCodes.Status403Forbidden, guestRefusal.StatusCode);
+
+        // Stranger has no workspace membership -> 403 even when mediaId == Guid.Empty
+        var strangerCtrl = BuildController(repo, workspaces, Principal(StrangerUser), renderJobService: renderJobService);
+        var strangerRefusal = Assert.IsType<ObjectResult>(await strangerCtrl.GetMediaUrl(Guid.Empty, CancellationToken.None));
+        Assert.Equal(StatusCodes.Status403Forbidden, strangerRefusal.StatusCode);
+
+        // Authorized workspace member with Guid.Empty -> 400 invalid_request
+        var ownerCtrl = BuildController(repo, workspaces, Principal(OwnerUserA), renderJobService: renderJobService);
+        var invalid = Assert.IsType<ObjectResult>(await ownerCtrl.GetMediaUrl(Guid.Empty, CancellationToken.None));
+        Assert.Equal(StatusCodes.Status400BadRequest, invalid.StatusCode);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(invalid.Value));
+        Assert.Equal(VideoFailureCodes.InvalidRequest, doc.RootElement.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task GetMediaUrl_returns_503_not_configured_when_media_signing_is_not_configured()
+    {
+        var repo = new StubVideoRepo();
+        var workspaces = new StubWorkspaces();
+        var unconfiguredSettings = UnconfiguredMediaSettings();
+        var unconfiguredSigner = new MediaUploadTokenSigner(unconfiguredSettings, TimeProvider.System);
+        var unconfiguredService = new VideoRenderJobService(repo, uploadTokenSigner: unconfiguredSigner, mediaSettings: unconfiguredSettings, workspaces: workspaces);
+
+        var ownerCtrlUnconfigured = BuildController(repo, workspaces, Principal(OwnerUserA), renderJobService: unconfiguredService);
+        var unconfiguredResult = Assert.IsType<ObjectResult>(await ownerCtrlUnconfigured.GetMediaUrl(Guid.NewGuid(), CancellationToken.None));
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, unconfiguredResult.StatusCode);
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(unconfiguredResult.Value)))
+        {
+            Assert.Equal(VideoFailureCodes.NotConfigured, doc.RootElement.GetProperty("code").GetString());
+        }
+
+        // Also when renderJobService is not wired at all
+        var ownerCtrlNullService = BuildController(repo, workspaces, Principal(OwnerUserA), renderJobService: null);
+        var nullServiceResult = Assert.IsType<ObjectResult>(await ownerCtrlNullService.GetMediaUrl(Guid.NewGuid(), CancellationToken.None));
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, nullServiceResult.StatusCode);
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(nullServiceResult.Value)))
+        {
+            Assert.Equal(VideoFailureCodes.NotConfigured, doc.RootElement.GetProperty("code").GetString());
         }
     }
 }
