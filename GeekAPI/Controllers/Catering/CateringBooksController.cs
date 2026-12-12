@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace GeekAPI.Controllers.Catering;
 
-/// <summary>Geek Accounting (AccountGo): the customer an account bills to, and the invoice sent for a job revision.</summary>
+/// <summary>Geek-Accounting (AccountGo): the customer an account bills to, and the invoice sent for a job revision.</summary>
 [ApiController]
 [Route("api/catering")]
 [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
@@ -30,7 +30,7 @@ public sealed class CateringBooksController(CateringBooksService books) : Contro
     private IActionResult ToAction<T>(Result<T> result)
     {
         if (result.IsSuccess) return Ok(result.Value);
-        var message = string.IsNullOrWhiteSpace(result.Error) ? "Geek Accounting failed." : result.Error;
+        var message = string.IsNullOrWhiteSpace(result.Error) ? "Geek-Accounting failed." : result.Error;
         return result.ErrorCode switch
         {
             CateringFailureCodes.NotFound => NotFound(message),

@@ -11,7 +11,7 @@ using GeekApplication.Results;
 namespace GeekAPI.HttpClients;
 
 /// <summary>
-/// Where GeekAPI reaches Geek Accounting (AccountGo). Read from the environment once at start.
+/// Where GeekAPI reaches Geek-Accounting (AccountGo). Read from the environment once at start.
 /// GEEK_ACCOUNTING_URL and GEEK_ACCOUNTING_KEY both set, or neither. The rest are optional.
 /// </summary>
 public sealed record AccountGoSettings(
@@ -112,7 +112,7 @@ public sealed class HttpAccountGoBooks(
             return Result<string>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
         var id = saved.Value!["id"]?.GetValue<string>();
         return string.IsNullOrWhiteSpace(id)
-            ? Result<string>.Failure("Geek Accounting saved the customer and answered no id.", CateringFailureCodes.StoreUnavailable)
+            ? Result<string>.Failure("Geek-Accounting saved the customer and answered no id.", CateringFailureCodes.StoreUnavailable)
             : Result<string>.Success(id);
     }
 
@@ -144,7 +144,7 @@ public sealed class HttpAccountGoBooks(
             return Result<AccountGoInvoiceRef>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
         var id = saved.Value!["id"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(id))
-            return Result<AccountGoInvoiceRef>.Failure("Geek Accounting saved the invoice and answered no id.", CateringFailureCodes.StoreUnavailable);
+            return Result<AccountGoInvoiceRef>.Failure("Geek-Accounting saved the invoice and answered no id.", CateringFailureCodes.StoreUnavailable);
         var number = saved.Value["no"] is JsonValue no && no.TryGetValue<string>(out var text) ? text : null;
         return Result<AccountGoInvoiceRef>.Success(new AccountGoInvoiceRef(id, number));
     }
@@ -152,7 +152,7 @@ public sealed class HttpAccountGoBooks(
     private async Task<Result<JsonObject>> PostAsync(string path, JsonObject body, CancellationToken ct)
     {
         if (!settings.IsConfigured)
-            return Result<JsonObject>.Failure("Geek Accounting is not connected to GeekAPI (GEEK_ACCOUNTING_URL).", CateringFailureCodes.StoreUnavailable);
+            return Result<JsonObject>.Failure("Geek-Accounting is not connected to GeekAPI (GEEK_ACCOUNTING_URL).", CateringFailureCodes.StoreUnavailable);
         try
         {
             var session = await sessions.GetAsync(MintAsync, renew: false, ct).ConfigureAwait(false);
@@ -166,12 +166,12 @@ public sealed class HttpAccountGoBooks(
             {
                 var code = status == HttpStatusCode.BadRequest ? CateringFailureCodes.InvalidRequest : CateringFailureCodes.StoreUnavailable;
                 if (code == CateringFailureCodes.StoreUnavailable)
-                    logger.LogError("Geek Accounting answered {Status} for POST {Path}.", (int)status, path);
-                return Result<JsonObject>.Failure($"Geek Accounting refused the request ({(int)status}): {Trim(text)}", code);
+                    logger.LogError("Geek-Accounting answered {Status} for POST {Path}.", (int)status, path);
+                return Result<JsonObject>.Failure($"Geek-Accounting refused the request ({(int)status}): {Trim(text)}", code);
             }
             return JsonNode.Parse(text) is JsonObject parsed
                 ? Result<JsonObject>.Success(parsed)
-                : Result<JsonObject>.Failure("Geek Accounting answered a body that is not an object.", CateringFailureCodes.StoreUnavailable);
+                : Result<JsonObject>.Failure("Geek-Accounting answered a body that is not an object.", CateringFailureCodes.StoreUnavailable);
         }
         catch (AccountGoSessionException ex)
         {
@@ -179,17 +179,17 @@ public sealed class HttpAccountGoBooks(
         }
         catch (HttpRequestException ex)
         {
-            logger.LogError(ex, "Geek Accounting unreachable for POST {Path}.", path);
-            return Result<JsonObject>.Failure("Geek Accounting is unreachable.", CateringFailureCodes.StoreUnavailable);
+            logger.LogError(ex, "Geek-Accounting unreachable for POST {Path}.", path);
+            return Result<JsonObject>.Failure("Geek-Accounting is unreachable.", CateringFailureCodes.StoreUnavailable);
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
-            logger.LogError("Geek Accounting timed out for POST {Path}.", path);
-            return Result<JsonObject>.Failure("Geek Accounting timed out.", CateringFailureCodes.StoreUnavailable);
+            logger.LogError("Geek-Accounting timed out for POST {Path}.", path);
+            return Result<JsonObject>.Failure("Geek-Accounting timed out.", CateringFailureCodes.StoreUnavailable);
         }
         catch (JsonException)
         {
-            return Result<JsonObject>.Failure("Geek Accounting answered a body that did not parse.", CateringFailureCodes.StoreUnavailable);
+            return Result<JsonObject>.Failure("Geek-Accounting answered a body that did not parse.", CateringFailureCodes.StoreUnavailable);
         }
     }
 
@@ -215,14 +215,14 @@ public sealed class HttpAccountGoBooks(
         var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            logger.LogError("Geek Accounting refused the catering session ({Status}).", (int)response.StatusCode);
-            throw new AccountGoSessionException($"Geek Accounting refused the catering session ({(int)response.StatusCode}): {Trim(text)}");
+            logger.LogError("Geek-Accounting refused the catering session ({Status}).", (int)response.StatusCode);
+            throw new AccountGoSessionException($"Geek-Accounting refused the catering session ({(int)response.StatusCode}): {Trim(text)}");
         }
         var parsed = JsonNode.Parse(text) as JsonObject
-            ?? throw new AccountGoSessionException("Geek Accounting answered a session that is not an object.");
+            ?? throw new AccountGoSessionException("Geek-Accounting answered a session that is not an object.");
         var token = parsed["accessToken"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(token))
-            throw new AccountGoSessionException("Geek Accounting answered a session with no access token.");
+            throw new AccountGoSessionException("Geek-Accounting answered a session with no access token.");
         var slugs = (parsed["organizations"] as JsonArray ?? [])
             .OfType<JsonObject>()
             .Select(org => org["slug"]?.GetValue<string>())
@@ -234,8 +234,8 @@ public sealed class HttpAccountGoBooks(
             : slugs.FirstOrDefault();
         if (orgSlug is null)
             throw new AccountGoSessionException(settings.OrgSlug is null
-                ? $"{settings.ActorEmail} has no Geek Accounting workspace."
-                : $"{settings.ActorEmail} is not a member of the Geek Accounting workspace {settings.OrgSlug}.");
+                ? $"{settings.ActorEmail} has no Geek-Accounting workspace."
+                : $"{settings.ActorEmail} is not a member of the Geek-Accounting workspace {settings.OrgSlug}.");
         return new AccountGoSession(token, orgSlug, clock.GetUtcNow().Add(SessionLifetime));
     }
 

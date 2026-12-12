@@ -5,7 +5,7 @@ using GeekApplication.Results;
 namespace GeekAPI.Services.Catering;
 
 /// <summary>
-/// Sends catering's customers and invoices to Geek Accounting (AccountGo) and keeps the ids it answers.
+/// Sends catering's customers and invoices to Geek-Accounting (AccountGo) and keeps the ids it answers.
 /// A catering account becomes one AccountGo customer. A job revision becomes at most one draft AccountGo invoice.
 /// </summary>
 public sealed class CateringBooksService(
@@ -15,7 +15,7 @@ public sealed class CateringBooksService(
     TimeProvider clock,
     ILogger<CateringBooksService> logger)
 {
-    private const string NotConnected = "Geek Accounting is not connected to GeekAPI (GEEK_ACCOUNTING_URL and GEEK_ACCOUNTING_KEY).";
+    private const string NotConnected = "Geek-Accounting is not connected to GeekAPI (GEEK_ACCOUNTING_URL and GEEK_ACCOUNTING_KEY).";
 
     /// <summary>The account's AccountGo customer, created there the first time it is needed.</summary>
     public async Task<Result<CateringAccount>> LinkAccountAsync(Guid accountId, CancellationToken ct = default)
@@ -30,11 +30,11 @@ public sealed class CateringBooksService(
 
         var created = await books.CreateCustomerAsync(new AccountGoCustomerDraft(account.Value.Name, account.Value.BillingEmail), ct);
         if (!created.IsSuccess || created.Value is null)
-            return Result<CateringAccount>.Failure(created.Error ?? "Geek Accounting did not create the customer.", created.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            return Result<CateringAccount>.Failure(created.Error ?? "Geek-Accounting did not create the customer.", created.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
 
         var linked = await ledger.LinkAccountGoCustomerAsync(accountId, new LinkAccountGoCustomerCommand(created.Value), ct);
         if (!linked.IsSuccess)
-            logger.LogError("Geek Accounting customer {CustomerId} was created for catering account {AccountId} and not recorded: {Error}",
+            logger.LogError("Geek-Accounting customer {CustomerId} was created for catering account {AccountId} and not recorded: {Error}",
                 created.Value, accountId, linked.Error);
         return linked;
     }
@@ -54,12 +54,12 @@ public sealed class CateringBooksService(
         }
         var documents = await ledger.ListBooksDocumentsAsync(fulfillmentId, ct);
         if (!documents.IsSuccess || documents.Value is null)
-            return Result<CateringJobBooks>.Failure(documents.Error ?? "The job's Geek Accounting records could not be read.", documents.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            return Result<CateringJobBooks>.Failure(documents.Error ?? "The job's Geek-Accounting records could not be read.", documents.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
         return Result<CateringJobBooks>.Success(new CateringJobBooks(books.IsConfigured, customerId, documents.Value));
     }
 
     /// <summary>
-    /// Creates a draft invoice in Geek Accounting for the job's current revision. Staff issue it there.
+    /// Creates a draft invoice in Geek-Accounting for the job's current revision. Staff issue it there.
     /// A revision already sent is refused, so a double click does not make two invoices.
     /// </summary>
     public async Task<Result<CateringBooksDocument>> SendInvoiceAsync(Guid fulfillmentId, CancellationToken ct = default)
@@ -77,10 +77,10 @@ public sealed class CateringBooksService(
 
         var sent = await ledger.ListBooksDocumentsAsync(fulfillmentId, ct);
         if (!sent.IsSuccess || sent.Value is null)
-            return Result<CateringBooksDocument>.Failure(sent.Error ?? "The job's Geek Accounting records could not be read.", sent.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            return Result<CateringBooksDocument>.Failure(sent.Error ?? "The job's Geek-Accounting records could not be read.", sent.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
         if (sent.Value.FirstOrDefault(x => x.Kind == CateringBooksKinds.Invoice && x.Revision == job.Value.Revision) is { } already)
             return Result<CateringBooksDocument>.Failure(
-                $"Revision {already.Revision} was already sent to Geek Accounting as {already.AccountGoNumber ?? already.AccountGoId}.",
+                $"Revision {already.Revision} was already sent to Geek-Accounting as {already.AccountGoNumber ?? already.AccountGoId}.",
                 CateringFailureCodes.Conflict);
 
         var money = await ledger.JobMoneyAsync(fulfillmentId, ct);
@@ -89,7 +89,7 @@ public sealed class CateringBooksService(
 
         var account = await LinkAccountAsync(accountId, ct);
         if (!account.IsSuccess || account.Value?.AccountGoCustomerId is not { } customerId)
-            return Result<CateringBooksDocument>.Failure(account.Error ?? "The job's account is not a Geek Accounting customer.", account.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            return Result<CateringBooksDocument>.Failure(account.Error ?? "The job's account is not a Geek-Accounting customer.", account.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
 
         var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
         var draft = CateringBooksInvoices.Build(job.Value, money.Value, customerId, books.TaxId, today);
@@ -98,16 +98,16 @@ public sealed class CateringBooksService(
 
         var created = await books.CreateDraftInvoiceAsync(draft.Value, ct);
         if (!created.IsSuccess || created.Value is null)
-            return Result<CateringBooksDocument>.Failure(created.Error ?? "Geek Accounting did not create the invoice.", created.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            return Result<CateringBooksDocument>.Failure(created.Error ?? "Geek-Accounting did not create the invoice.", created.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
 
         var saved = await ledger.SaveBooksDocumentAsync(new SaveCateringBooksDocumentCommand(
             fulfillmentId, job.Value.Revision, CateringBooksKinds.Invoice, created.Value.Id, created.Value.Number), ct);
         if (!saved.IsSuccess)
         {
-            logger.LogError("Geek Accounting invoice {InvoiceId} was created for job {JobId} revision {Revision} and not recorded: {Error}",
+            logger.LogError("Geek-Accounting invoice {InvoiceId} was created for job {JobId} revision {Revision} and not recorded: {Error}",
                 created.Value.Id, fulfillmentId, job.Value.Revision, saved.Error);
             return Result<CateringBooksDocument>.Failure(
-                $"Geek Accounting created draft invoice {created.Value.Number ?? created.Value.Id}, and catering could not record it: {saved.Error}",
+                $"Geek-Accounting created draft invoice {created.Value.Number ?? created.Value.Id}, and catering could not record it: {saved.Error}",
                 saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
         }
         return saved;

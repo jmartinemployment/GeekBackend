@@ -214,7 +214,7 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
     {
         var customerId = Blank(command.AccountGoCustomerId);
         if (customerId is null)
-            return Result<CateringAccount>.Failure("A Geek Accounting customer id is required.", CateringFailureCodes.InvalidRequest);
+            return Result<CateringAccount>.Failure("A Geek-Accounting customer id is required.", CateringFailureCodes.InvalidRequest);
         var row = await db.Accounts.FirstOrDefaultAsync(x => x.Id == accountId, ct);
         if (row is null)
             return Result<CateringAccount>.Failure("That account does not exist.", CateringFailureCodes.NotFound);
@@ -222,7 +222,7 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             return Result<CateringAccount>.Success(MapAccount(row));
         if (row.AccountGoCustomerId is not null)
             return Result<CateringAccount>.Failure(
-                $"That account already bills to Geek Accounting customer {row.AccountGoCustomerId}.",
+                $"That account already bills to Geek-Accounting customer {row.AccountGoCustomerId}.",
                 CateringFailureCodes.Conflict);
         var taken = await db.Accounts.AsNoTracking().AnyAsync(x =>
             x.Id != accountId && x.LocationId == row.LocationId && x.AccountGoCustomerId == customerId, ct);
@@ -246,19 +246,19 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
     public async Task<Result<CateringBooksDocument>> SaveBooksDocumentAsync(SaveCateringBooksDocumentCommand command, CancellationToken ct = default)
     {
         if (command.Kind != CateringBooksKinds.Invoice)
-            return Result<CateringBooksDocument>.Failure("Only an invoice is sent to Geek Accounting.", CateringFailureCodes.InvalidRequest);
+            return Result<CateringBooksDocument>.Failure("Only an invoice is sent to Geek-Accounting.", CateringFailureCodes.InvalidRequest);
         if (command.Revision < 1)
-            return Result<CateringBooksDocument>.Failure("A Geek Accounting record needs the job revision it was sent for.", CateringFailureCodes.InvalidRequest);
+            return Result<CateringBooksDocument>.Failure("A Geek-Accounting record needs the job revision it was sent for.", CateringFailureCodes.InvalidRequest);
         var accountGoId = Blank(command.AccountGoId);
         if (accountGoId is null)
-            return Result<CateringBooksDocument>.Failure("A Geek Accounting record needs its AccountGo id.", CateringFailureCodes.InvalidRequest);
+            return Result<CateringBooksDocument>.Failure("A Geek-Accounting record needs its AccountGo id.", CateringFailureCodes.InvalidRequest);
         if (!await db.Fulfillments.AsNoTracking().AnyAsync(x => x.Id == command.FulfillmentId, ct))
             return Result<CateringBooksDocument>.Failure("That job does not exist.", CateringFailureCodes.NotFound);
         var existing = await db.AccountGoDocuments.AsNoTracking().FirstOrDefaultAsync(x =>
             x.FulfillmentId == command.FulfillmentId && x.Kind == command.Kind && x.Revision == command.Revision, ct);
         if (existing is not null)
             return Result<CateringBooksDocument>.Failure(
-                $"Revision {command.Revision} of this job was already sent to Geek Accounting as {existing.AccountGoNumber ?? existing.AccountGoId}.",
+                $"Revision {command.Revision} of this job was already sent to Geek-Accounting as {existing.AccountGoNumber ?? existing.AccountGoId}.",
                 CateringFailureCodes.Conflict);
         var row = new CateringAccountGoDocumentRow
         {

@@ -270,7 +270,7 @@ builder.Services.AddSingleton<GeekAPI.Services.Catering.CateringLiveEvents>();
 // file routes answering 503 rather than stopping GeekAPI.
 builder.Services.AddSingleton(sp => new GeekAPI.Services.Catering.CateringFileStorage(
     GeekApplication.Storage.CateringStorageSettings.FromEnvironment(), sp.GetRequiredService<TimeProvider>()));
-// Geek Accounting (AccountGo), reached over its HTTP API. Unset GEEK_ACCOUNTING_URL leaves it disconnected; the routes then say so.
+// Geek-Accounting (AccountGo), reached over its HTTP API. Unset GEEK_ACCOUNTING_URL leaves it disconnected; the routes then say so.
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
 builder.Services.AddSingleton(GeekAPI.HttpClients.AccountGoSettings.FromEnvironment());
 builder.Services.AddSingleton<GeekAPI.HttpClients.AccountGoSessionCache>();

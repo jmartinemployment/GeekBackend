@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GeekBackend.Tests.Catering;
 
-/// <summary>Catering's customers and invoices in Geek Accounting (AccountGo). No network, no database.</summary>
+/// <summary>Catering's customers and invoices in Geek-Accounting (AccountGo). No network, no database.</summary>
 public class CateringBooksTests
 {
     private static readonly DateOnly Today = new(2026, 12, 6);

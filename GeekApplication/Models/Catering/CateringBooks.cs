@@ -4,7 +4,7 @@ using GeekApplication.Results;
 namespace GeekApplication.Models.Catering;
 
 /// <summary>
-/// Geek Accounting (AccountGo) keeps the customer and the invoice. Catering keeps the job and the AccountGo ids that point at them.
+/// Geek-Accounting (AccountGo) keeps the customer and the invoice. Catering keeps the job and the AccountGo ids that point at them.
 /// </summary>
 public static class CateringBooksKinds
 {
@@ -30,14 +30,14 @@ public sealed record SaveCateringBooksDocumentCommand(
     string AccountGoId,
     string? AccountGoNumber);
 
-/// <summary>What GeekAPI answers for a job: whether Geek Accounting is connected, and what has been sent to it.</summary>
+/// <summary>What GeekAPI answers for a job: whether Geek-Accounting is connected, and what has been sent to it.</summary>
 public sealed record CateringJobBooks(bool Connected, string? AccountGoCustomerId, IReadOnlyList<CateringBooksDocument> Documents);
 
 public sealed record AccountGoCustomerDraft(string Name, string? Email);
 
 public sealed record AccountGoInvoiceLineDraft(string Description, decimal Quantity, decimal UnitAmount, string? TaxId);
 
-/// <summary>A draft invoice. Staff review and issue it in Geek Accounting; a draft does not post to the ledger.</summary>
+/// <summary>A draft invoice. Staff review and issue it in Geek-Accounting; a draft does not post to the ledger.</summary>
 public sealed record AccountGoInvoiceDraft(
     string CustomerId,
     DateOnly InvoiceDate,
@@ -52,7 +52,7 @@ public static class CateringBooksInvoices
     /// <summary>
     /// One invoice line per job line, at the price saved on the job. The delivery fee is its own line with no tax,
     /// as the job balance charges it. A tax-exempt account with a certificate that applies gets no tax on any line.
-    /// Otherwise a job the location taxes needs the Geek Accounting tax to put on its lines; without it nothing is sent.
+    /// Otherwise a job the location taxes needs the Geek-Accounting tax to put on its lines; without it nothing is sent.
     /// </summary>
     public static Result<AccountGoInvoiceDraft> Build(
         CateringJob job,
@@ -64,7 +64,7 @@ public static class CateringBooksInvoices
         if (job.Lines.Count == 0)
             return Result<AccountGoInvoiceDraft>.Failure("This job has no lines to invoice.", CateringFailureCodes.InvalidRequest);
         if (string.IsNullOrWhiteSpace(accountGoCustomerId))
-            return Result<AccountGoInvoiceDraft>.Failure("This job's account is not a Geek Accounting customer yet.", CateringFailureCodes.InvalidRequest);
+            return Result<AccountGoInvoiceDraft>.Failure("This job's account is not a Geek-Accounting customer yet.", CateringFailureCodes.InvalidRequest);
 
         string? taxId = null;
         if (!money.TaxExemptApplies && money.TaxCents > 0)
@@ -72,7 +72,7 @@ public static class CateringBooksInvoices
             taxId = string.IsNullOrWhiteSpace(accountGoTaxId) ? null : accountGoTaxId.Trim();
             if (taxId is null)
                 return Result<AccountGoInvoiceDraft>.Failure(
-                    "This job is taxed, and GeekAPI has no Geek Accounting tax to put on its lines (GEEK_ACCOUNTING_TAX_ID).",
+                    "This job is taxed, and GeekAPI has no Geek-Accounting tax to put on its lines (GEEK_ACCOUNTING_TAX_ID).",
                     CateringFailureCodes.InvalidRequest);
         }
 
