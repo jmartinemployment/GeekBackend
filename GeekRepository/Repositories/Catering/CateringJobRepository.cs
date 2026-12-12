@@ -337,10 +337,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         if (status == CateringJobStatuses.Completed)
         {
             // Completed means nothing is owed (1.3); the stepper's Complete is the same rule, sooner than the next local day.
-            var money = await new CateringLedgerRepository(db, TimeProvider.System).JobMoneyAsync(id, ct);
-            if (!money.IsSuccess) return CateringJobWrite.Fail(money.Error ?? "The balance could not be read.", money.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
-            if (money.Value!.BalanceDueCents > 0)
-                return CateringJobWrite.Fail($"The job still owes ${money.Value.BalanceDueCents / 100m:0.00}. It completes when that is paid.", CateringFailureCodes.InvalidRequest);
+            if (await CompletionBalanceAsync(id, ct) is not int owed)
+                return CateringJobWrite.Fail("The balance could not be read.", CateringFailureCodes.StoreUnavailable);
+            if (owed > 0)
+                return CateringJobWrite.Fail($"The booking still owes ${owed / 100m:0.00}. It completes when that is paid.", CateringFailureCodes.InvalidRequest);
         }
         db.Entry(row).Property(x => x.Version).OriginalValue = version;
         row.Status = status;
@@ -894,6 +894,13 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         if (row is null) return null;
         var lines = await db.FulfillmentLines.AsNoTracking().Where(x => x.FulfillmentId == id).OrderBy(x => x.SortOrder).ToListAsync(ct);
         var names = await NamesAsync([row.AccountGoCustomerId], [row.AccountGoContactId], ct);
+        // Sprint 3.5: the booking's parts, in deliver-by order, and whether the client sees a subtotal per part.
+        IReadOnlyList<CateringPart> parts = row.BookingId is Guid bookingId
+            ? await db.Fulfillments.AsNoTracking().Where(x => x.BookingId == bookingId).OrderBy(x => x.DeliverByAt)
+                .Select(x => new CateringPart(x.Id, x.PartName, x.DeliverByAt, x.Status, x.Revision)).ToListAsync(ct)
+            : [new CateringPart(row.Id, row.PartName, row.DeliverByAt, row.Status, row.Revision)];
+        var showSubtotals = row.BookingId is Guid b
+            && await db.Bookings.AsNoTracking().Where(x => x.Id == b).Select(x => x.ShowPartSubtotals).FirstOrDefaultAsync(ct);
         return new CateringJob(
             row.Id,
             row.LocationId,
@@ -920,7 +927,11 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 ? await db.DeliveryZones.AsNoTracking().Where(x => x.Id == zoneId).Select(x => x.Name).FirstOrDefaultAsync(ct)
                 : null,
             row.DeliveryFeeCents,
-            NotesOf(row.ClientNote, row.DriverNote, row.InternalNote, row.DietaryNeeds));
+            NotesOf(row.ClientNote, row.DriverNote, row.InternalNote, row.DietaryNeeds),
+            row.BookingId,
+            row.PartName,
+            parts,
+            showSubtotals);
     }
 
     private static CateringEventNotes NotesOf(string? client, string? driver, string? @internal, string? needs) =>
@@ -1256,6 +1267,117 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         foreach (var gone in before.Where(x => !now.ContainsKey(x.CateringItemId)))
             yield return new CateringFieldChange($"{CateringFieldChanges.LinePrefix}{gone.CateringItemId}", gone.Name,
                 Value(gone.Quantity, gone.UnitPriceCents, gone.Status), null);
+    }
+
+    /// <summary>
+    /// "Add a part" (Sprint 3.5): the next fulfillment on the booking. It takes the current part's customer, service, guests, venue, zone
+    /// and notes and its own clocks; it starts at revision 1 with no lines. A draft booking's part is a draft; otherwise it is confirmed.
+    /// </summary>
+    public async Task<Result<CateringJob>> AddPartAsync(Guid id, AddCateringPartCommand command, CancellationToken ct = default)
+    {
+        var name = BlankToNull(command.PartName);
+        var currentName = BlankToNull(command.CurrentPartName);
+        if (name is null) return Result<CateringJob>.Failure("Name the part, such as Lunch.", CateringFailureCodes.InvalidRequest);
+        if (name.Length > 60 || currentName is { Length: > 60 }) return Result<CateringJob>.Failure("A part name is at most 60 characters.", CateringFailureCodes.InvalidRequest);
+        if (command.KitchenReadyAt == default || command.DriverPickupAt == default || command.DeliverByAt == default || command.ServeEndAt == default)
+            return Result<CateringJob>.Failure("The four clocks are required.", CateringFailureCodes.InvalidRequest);
+        var source = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (source is null) return Result<CateringJob>.Failure("That job does not exist.", CateringFailureCodes.NotFound);
+        if (source.Status is CateringJobStatuses.Cancelled or CateringJobStatuses.Completed)
+            return Result<CateringJob>.Failure($"A {source.Status} job takes no new part.", CateringFailureCodes.InvalidRequest);
+
+        var now = DateTime.UtcNow;
+        if (source.BookingId is null)
+        {
+            // An earlier job without a booking gets one, so its parts share it.
+            var booking = new CateringBookingRow
+            {
+                Id = Guid.NewGuid(), LocationId = source.LocationId, AccountGoCustomerId = source.AccountGoCustomerId,
+                AccountGoContactId = source.AccountGoContactId, CreatedAt = now,
+            };
+            db.Bookings.Add(booking);
+            source.BookingId = booking.Id;
+        }
+        // Naming the current part is a label, not a promise: it does not bump its revision.
+        if (source.PartName is null && currentName is not null) source.PartName = currentName;
+        var part = new CateringFulfillmentRow
+        {
+            Id = Guid.NewGuid(),
+            LocationId = source.LocationId,
+            BookingId = source.BookingId,
+            AccountGoCustomerId = source.AccountGoCustomerId,
+            AccountGoContactId = source.AccountGoContactId,
+            PartName = name,
+            Channel = source.Channel,
+            ServiceStyle = source.ServiceStyle,
+            GuestCount = source.GuestCount,
+            Venue = source.Venue,
+            DeliveryZoneId = source.DeliveryZoneId,
+            DeliveryFeeCents = source.DeliveryFeeCents,
+            DietaryNotes = source.DietaryNotes,
+            ClientNote = source.ClientNote,
+            DriverNote = source.DriverNote,
+            InternalNote = source.InternalNote,
+            DietaryNeeds = source.DietaryNeeds,
+            KitchenReadyAt = Utc(command.KitchenReadyAt),
+            DriverPickupAt = Utc(command.DriverPickupAt),
+            DeliverByAt = Utc(command.DeliverByAt),
+            ServeEndAt = Utc(command.ServeEndAt),
+            Status = source.Status == CateringJobStatuses.Draft ? CateringJobStatuses.Draft : CateringJobStatuses.Confirmed,
+            Revision = 1,
+            CreatedAt = now,
+        };
+        db.Fulfillments.Add(part);
+        db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
+        {
+            Id = Guid.NewGuid(),
+            FulfillmentId = part.Id,
+            Revision = 1,
+            Summary = $"Added {name} as a part of the booking.",
+            CreatedAt = now,
+            Changes = CateringFieldChanges.ToJson([new CateringFieldChange("partName", "Part", null, name)]),
+        });
+        await db.SaveChangesAsync(ct);
+        return Result<CateringJob>.Success((await LoadJobAsync(part.Id, ct))!);
+    }
+
+    /// <summary>The whole booking's money (Sprint 3.5): each part's total (a cancelled part counts nothing), payments across it, the balance.</summary>
+    public async Task<Result<CateringBookingMoney>> BookingMoneyAsync(Guid bookingId, CancellationToken ct = default)
+    {
+        var booking = await db.Bookings.AsNoTracking().FirstOrDefaultAsync(x => x.Id == bookingId, ct);
+        if (booking is null) return Result<CateringBookingMoney>.Failure("That booking does not exist.", CateringFailureCodes.NotFound);
+        var parts = await db.Fulfillments.AsNoTracking().Where(x => x.BookingId == bookingId).OrderBy(x => x.DeliverByAt).ToListAsync(ct);
+        var money = await MoneyOfAsync(parts, ct);
+        var applied = await db.Payments.AsNoTracking().Where(x => x.BookingId == bookingId && x.VoidedAt == null).SumAsync(x => (int?)x.AmountCents, ct) ?? 0;
+        var list = parts.Select(x => new CateringPartMoney(x.Id, x.PartName, x.Status, x.Status == CateringJobStatuses.Cancelled ? 0 : money[x.Id].Total)).ToList();
+        var total = list.Sum(x => x.TotalCents);
+        return Result<CateringBookingMoney>.Success(new CateringBookingMoney(bookingId, list, total, applied, CateringBalances.Due(total, applied), booking.ShowPartSubtotals));
+    }
+
+    public async Task<Result<CateringBookingMoney>> UpdateBookingAsync(Guid bookingId, UpdateCateringBookingCommand command, CancellationToken ct = default)
+    {
+        var booking = await db.Bookings.FirstOrDefaultAsync(x => x.Id == bookingId, ct);
+        if (booking is null) return Result<CateringBookingMoney>.Failure("That booking does not exist.", CateringFailureCodes.NotFound);
+        booking.ShowPartSubtotals = command.ShowPartSubtotals;
+        await db.SaveChangesAsync(ct);
+        return await BookingMoneyAsync(bookingId, ct);
+    }
+
+    /// <summary>
+    /// What a part still owes for completing (Sprint 3.5): a part completes when the booking owes nothing, so a booking with several
+    /// parts answers its balance; a single job answers its own.
+    /// </summary>
+    internal async Task<int?> CompletionBalanceAsync(Guid fulfillmentId, CancellationToken ct)
+    {
+        var row = await db.Fulfillments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == fulfillmentId, ct);
+        if (row is null) return null;
+        if (row.BookingId is Guid bookingId && await db.Fulfillments.AsNoTracking().CountAsync(x => x.BookingId == bookingId, ct) > 1)
+        {
+            var booking = await BookingMoneyAsync(bookingId, ct);
+            return booking.IsSuccess ? booking.Value!.BalanceCents : null;
+        }
+        var money = await new CateringLedgerRepository(db, TimeProvider.System).JobMoneyAsync(fulfillmentId, ct);
+        return money.IsSuccess ? money.Value!.BalanceDueCents : null;
     }
 
     /// <summary>A job's revisions, newest first (Sprint 3.1).</summary>

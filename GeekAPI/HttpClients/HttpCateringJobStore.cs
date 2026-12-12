@@ -36,6 +36,15 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default) =>
         Send<CateringJob>(HttpMethod.Post, "repo/catering/jobs/storefront", command, null, ct);
 
+    public Task<Result<CateringJob>> AddPartAsync(Guid id, AddCateringPartCommand command, CancellationToken ct = default) =>
+        Send<CateringJob>(HttpMethod.Post, $"repo/catering/jobs/{id}/parts", command, null, ct);
+
+    public Task<Result<CateringBookingMoney>> BookingMoneyAsync(Guid bookingId, CancellationToken ct = default) =>
+        Send<CateringBookingMoney>(HttpMethod.Get, $"repo/catering/bookings/{bookingId}/money", null, null, ct);
+
+    public Task<Result<CateringBookingMoney>> UpdateBookingAsync(Guid bookingId, UpdateCateringBookingCommand command, CancellationToken ct = default) =>
+        Send<CateringBookingMoney>(HttpMethod.Put, $"repo/catering/bookings/{bookingId}", command, null, ct);
+
     public Task<Result<IReadOnlyList<CateringRevisionEntry>>> HistoryAsync(Guid id, CancellationToken ct = default) =>
         SendList<CateringRevisionEntry>(HttpMethod.Get, $"repo/catering/jobs/{id}/history", null, null, ct);
 

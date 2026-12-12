@@ -20,6 +20,30 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
     public async Task<IActionResult> ListJobs([FromQuery] string? status, [FromQuery] string? channel, [FromQuery] string? q, CancellationToken ct) =>
         q is { Length: > 100 } ? BadRequest("A search is at most 100 characters.") : ToAction(await store.ListJobsAsync(status, channel, q, ct));
 
+    /// <summary>"Add a part" (Sprint 3.5): the next fulfillment on the job's booking, with its own clocks.</summary>
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
+    [HttpPost("jobs/{id:guid}/parts")]
+    public async Task<IActionResult> AddPart(Guid id, [FromBody] AddCateringPartCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A part is required.");
+        var result = await store.AddPartAsync(id, command, ct);
+        if (!result.IsSuccess) return ToAction(result);
+        SetEtag(result.Value!.Version);
+        return Created($"/api/catering/jobs/{result.Value.Id}", result.Value);
+    }
+
+    /// <summary>The whole booking's money (Sprint 3.5).</summary>
+    [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
+    [HttpGet("bookings/{bookingId:guid}/money")]
+    public async Task<IActionResult> BookingMoney(Guid bookingId, CancellationToken ct) => ToAction(await store.BookingMoneyAsync(bookingId, ct));
+
+    /// <summary>Whether the client sees a subtotal per part (Sprint 3.5).</summary>
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [HttpPut("bookings/{bookingId:guid}")]
+    public async Task<IActionResult> UpdateBooking(Guid bookingId, [FromBody] UpdateCateringBookingCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A booking setting is required.") : ToAction(await store.UpdateBookingAsync(bookingId, command, ct));
+
     /// <summary>History (Sprint 3.1): the job's revisions, newest first, with who saved each and what changed.</summary>
     [Authorize(Policy = CateringAuthConstants.SalesOrKitchenPolicy)]
     [HttpGet("jobs/{id:guid}/history")]

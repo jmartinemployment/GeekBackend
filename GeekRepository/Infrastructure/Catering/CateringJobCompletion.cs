@@ -37,9 +37,9 @@ public static class CateringJobCompletion
         if (proof is null) return false;
         var zone = await db.Locations.AsNoTracking().Where(x => x.Id == job.LocationId).Select(x => x.TimeZone).FirstOrDefaultAsync(ct);
         if (CompletesAt(zone, proof.DeliveredAt) is not { } completesAt) return false;
-        var money = await new CateringLedgerRepository(db, clock).JobMoneyAsync(fulfillmentId, ct);
-        if (!money.IsSuccess) return false;
-        if (!CateringProduction.Completes(job.Status, clock.GetUtcNow().UtcDateTime, completesAt, money.Value!.BalanceDueCents)) return false;
+        // A part completes when its booking owes nothing (Sprint 3.5); a single job, when it does.
+        if (await new CateringJobRepository(db).CompletionBalanceAsync(fulfillmentId, ct) is not int owed) return false;
+        if (!CateringProduction.Completes(job.Status, clock.GetUtcNow().UtcDateTime, completesAt, owed)) return false;
         job.Status = CateringJobStatuses.Completed;
         await db.SaveChangesAsync(ct);
         return true;

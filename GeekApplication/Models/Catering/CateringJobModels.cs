@@ -93,7 +93,12 @@ public sealed record CateringJob(
     Guid? DeliveryZoneId,
     string? DeliveryZoneName,
     int DeliveryFeeCents,
-    CateringEventNotes? EventNotes = null);
+    CateringEventNotes? EventNotes = null,
+    /// <summary>Sprint 3.5: the booking, this part's name, every part on the booking (this one too), and the client subtotal setting.</summary>
+    Guid? BookingId = null,
+    string? PartName = null,
+    IReadOnlyList<CateringPart>? Parts = null,
+    bool ShowPartSubtotals = true);
 
 /// <summary>A proposal version. A short quote request's draft leaves unknown fields null until staff fill them in (1.5).</summary>
 public sealed record CateringProposal(

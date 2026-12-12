@@ -19,6 +19,15 @@ public interface ICateringJobStore
     /// <summary>A guest checkout. Same fulfillment as a phone order, with channel storefront, and no account required.</summary>
     Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default);
 
+    /// <summary>"Add a part" (Sprint 3.5): the next fulfillment on the job's booking.</summary>
+    Task<Result<CateringJob>> AddPartAsync(Guid id, AddCateringPartCommand command, CancellationToken ct = default);
+
+    /// <summary>The whole booking's money across its parts (Sprint 3.5).</summary>
+    Task<Result<CateringBookingMoney>> BookingMoneyAsync(Guid bookingId, CancellationToken ct = default);
+
+    /// <summary>Whether the client sees a subtotal per part (Sprint 3.5).</summary>
+    Task<Result<CateringBookingMoney>> UpdateBookingAsync(Guid bookingId, UpdateCateringBookingCommand command, CancellationToken ct = default);
+
     /// <summary>Cancel with a reason (Sprint 3.2); the cancellation is a revision that keeps the reason.</summary>
     Task<CateringJobWrite> CancelJobAsync(Guid id, uint version, string? reason, CancellationToken ct = default);
 

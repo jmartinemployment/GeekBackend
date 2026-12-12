@@ -36,6 +36,17 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Created($"/repo/catering/jobs/{result.Value.Id}", result.Value);
     }
 
+    [HttpPost("jobs/{id:guid}/parts")]
+    public async Task<IActionResult> AddPart(Guid id, [FromBody] AddCateringPartCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A part is required.") : ToAction(await store.AddPartAsync(id, command, ct));
+
+    [HttpGet("bookings/{bookingId:guid}/money")]
+    public async Task<IActionResult> BookingMoney(Guid bookingId, CancellationToken ct) => ToAction(await store.BookingMoneyAsync(bookingId, ct));
+
+    [HttpPut("bookings/{bookingId:guid}")]
+    public async Task<IActionResult> UpdateBooking(Guid bookingId, [FromBody] UpdateCateringBookingCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A booking setting is required.") : ToAction(await store.UpdateBookingAsync(bookingId, command, ct));
+
     [HttpGet("jobs/{id:guid}/history")]
     public async Task<IActionResult> History(Guid id, CancellationToken ct) => ToAction(await store.HistoryAsync(id, ct));
 

@@ -118,6 +118,8 @@ public sealed class CateringBookingRow : ICateringTenantRow
     /// <summary>The Geek-Accounting contact (cont_...) for this booking.</summary>
     public string? AccountGoContactId { get; set; }
     public DateTime CreatedAt { get; set; }
+    /// <summary>Whether the client sees a subtotal per part (0173, Sprint 3.5). The booking total always shows.</summary>
+    public bool ShowPartSubtotals { get; set; } = true;
 
     /// <summary>Postgres xmin. Not a column in 0104.</summary>
     public uint Version { get; set; }
@@ -218,6 +220,8 @@ public sealed class CateringFulfillmentRow : ICateringTenantRow
     public Guid Id { get; set; }
     public Guid LocationId { get; set; }
     public Guid? BookingId { get; set; }
+    /// <summary>The part's name on a booking with several parts (0173, Sprint 3.5): "Breakfast", "Lunch".</summary>
+    public string? PartName { get; set; }
     /// <summary>Earlier data only (0164).</summary>
     public Guid? AccountId { get; set; }
     /// <summary>Earlier data only (0164).</summary>
