@@ -47,4 +47,16 @@ public interface ICateringLedgerStore
 
     /// <summary>One row per job, kind and revision. A second save for the same revision is a conflict.</summary>
     Task<Result<CateringBooksDocument>> SaveBooksDocumentAsync(SaveCateringBooksDocumentCommand command, CancellationToken ct = default);
+
+    /// <summary>A booking's Geek-Accounting documents, oldest first (Sprint 4.7).</summary>
+    Task<Result<IReadOnlyList<CateringBookingInvoice>>> BookingInvoicesAsync(Guid bookingId, CancellationToken ct = default) =>
+        Task.FromResult(Result<IReadOnlyList<CateringBookingInvoice>>.Success([]));
+
+    /// <summary>Records a booking's new Geek-Accounting document, and maps it to the part it was sent from for events (Sprint 4.7).</summary>
+    Task<Result<CateringBookingInvoice>> RecordBookingInvoiceAsync(RecordCateringBookingInvoiceCommand command, CancellationToken ct = default) =>
+        Task.FromResult(Result<CateringBookingInvoice>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    /// <summary>A draft's new coverage after its lines were replaced, or a document catering voided (Sprint 4.7).</summary>
+    Task<Result<CateringBookingInvoice>> UpdateBookingInvoiceAsync(Guid id, UpdateCateringBookingInvoiceCommand command, CancellationToken ct = default) =>
+        Task.FromResult(Result<CateringBookingInvoice>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
 }

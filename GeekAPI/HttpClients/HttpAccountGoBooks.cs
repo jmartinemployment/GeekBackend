@@ -261,7 +261,86 @@ public sealed class HttpAccountGoBooks(
         return Result<AccountGoAllocation>.Success(new AccountGoAllocation(applied, left));
     }
 
-    public async Task<Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default)
+    public Task<Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default) =>
+        SaveInvoiceAsync(null, invoice, ct);
+
+    public Task<Result<AccountGoInvoiceRef>> ReplaceDraftInvoiceAsync(string invoiceId, AccountGoInvoiceDraft invoice, CancellationToken ct = default) =>
+        SaveInvoiceAsync(invoiceId, invoice, ct);
+
+    public async Task<Result<AccountGoGrantState>> GrantAsync(CancellationToken ct = default)
+    {
+        var read = await SendJsonAsync(HttpMethod.Get, "api/integrations/geek-cater/grant", null, ct).ConfigureAwait(false);
+        if (!read.IsSuccess) return Result<AccountGoGrantState>.Failure(read.Error!, read.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        int Int(string name) => read.Value![name] is JsonValue v && v.TryGetValue<int>(out var i) ? i : 1;
+        var can = read.Value!["canRunInvoiceLifecycle"] is JsonValue c && c.TryGetValue<bool>(out var b) && b;
+        return Result<AccountGoGrantState>.Success(new AccountGoGrantState(Int("consentVersion"), Int("currentConsentVersion"), can));
+    }
+
+    public async Task<Result<AccountGoInvoiceState>> GetInvoiceAsync(string invoiceId, CancellationToken ct = default)
+    {
+        var read = await SendJsonAsync(HttpMethod.Get, $"api/Sales/SalesInvoice?id={Uri.EscapeDataString(invoiceId)}", null, ct).ConfigureAwait(false);
+        if (!read.IsSuccess) return Result<AccountGoInvoiceState>.Failure(read.Error!, read.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        var row = read.Value!;
+        decimal Money(string name) => row[name] is JsonValue v && v.TryGetValue<decimal>(out var d) ? d : 0m;
+        string? Text(string name) => row[name] is JsonValue v && v.TryGetValue<string>(out var t) ? t : null;
+        return Result<AccountGoInvoiceState>.Success(new AccountGoInvoiceState(
+            invoiceId, Text("no"), Text("status") ?? "Draft", Money("totalAmountAfterTax"), Money("paidAmount"), Money("creditedAmount"), Money("balanceDue")));
+    }
+
+    public async Task<Result<AccountGoInvoiceRef>> IssueInvoiceAsync(string invoiceId, CancellationToken ct = default)
+    {
+        var issued = await PostAsync($"api/Sales/IssueSalesInvoice?id={Uri.EscapeDataString(invoiceId)}", new JsonObject(), ct).ConfigureAwait(false);
+        if (!issued.IsSuccess) return Result<AccountGoInvoiceRef>.Failure(issued.Error!, issued.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        var number = issued.Value!["no"] is JsonValue no && no.TryGetValue<string>(out var text) ? text : null;
+        return Result<AccountGoInvoiceRef>.Success(new AccountGoInvoiceRef(invoiceId, number));
+    }
+
+    public async Task<Result<bool>> VoidInvoiceAsync(string invoiceId, DateOnly date, CancellationToken ct = default)
+    {
+        var voided = await PostAsync(
+            $"api/Sales/VoidSalesInvoice?id={Uri.EscapeDataString(invoiceId)}&date={date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}", new JsonObject(), ct)
+            .ConfigureAwait(false);
+        return voided.IsSuccess ? Result<bool>.Success(true) : Result<bool>.Failure(voided.Error!, voided.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
+
+    public async Task<Result<string>> PostCreditNoteAsync(AccountGoCreditDraft credit, decimal applyAmount, CancellationToken ct = default)
+    {
+        var lines = new JsonArray();
+        foreach (var line in credit.Lines)
+        {
+            lines.Add(new JsonObject
+            {
+                ["taxId"] = line.TaxId,
+                ["isShippingLine"] = false,
+                ["description"] = line.Description,
+                ["quantity"] = 1m,
+                ["unitPrice"] = line.Amount,
+                ["discountAmount"] = 0m,
+            });
+        }
+        var draft = await PostAsync("api/sales/credits/drafts", new JsonObject
+        {
+            ["customerId"] = credit.CustomerId,
+            ["sourceSalesInvoiceHeaderId"] = credit.SourceInvoiceId,
+            ["date"] = credit.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["kind"] = 1, // PriceOrServiceAdjustment
+            ["returnGoodsWithoutRestock"] = false,
+            ["reason"] = credit.Reason,
+            ["sourceReference"] = credit.Reason,
+            ["lines"] = lines,
+        }, ct).ConfigureAwait(false);
+        if (!draft.IsSuccess) return Result<string>.Failure(draft.Error!, draft.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        var id = draft.Value!["id"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(id)) return Result<string>.Failure("Geek-Accounting saved the credit note and answered no id.", CateringFailureCodes.StoreUnavailable);
+        var posted = await PostAsync($"api/sales/credits/{Uri.EscapeDataString(id)}/post", new JsonObject
+        {
+            ["applyToSourceInvoiceAmount"] = applyAmount,
+            ["submitAndPost"] = true,
+        }, ct).ConfigureAwait(false);
+        return posted.IsSuccess ? Result<string>.Success(id) : Result<string>.Failure(posted.Error!, posted.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
+
+    private async Task<Result<AccountGoInvoiceRef>> SaveInvoiceAsync(string? invoiceId, AccountGoInvoiceDraft invoice, CancellationToken ct)
     {
         var lines = new JsonArray();
         foreach (var line in invoice.Lines)
@@ -287,6 +366,8 @@ public sealed class HttpAccountGoBooks(
             ["status"] = "Draft",
             ["salesInvoiceLines"] = lines,
         };
+        // Sprint 4.7: an id replaces that draft's lines (the lines it had and these do not name go).
+        if (invoiceId is not null) body["id"] = invoiceId;
         var saved = await PostAsync("api/Sales/SaveSalesInvoice", body, ct).ConfigureAwait(false);
         if (!saved.IsSuccess)
             return Result<AccountGoInvoiceRef>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);

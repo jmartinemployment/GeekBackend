@@ -38,4 +38,26 @@ public interface IAccountGoBooks
 
     /// <summary>Creates a draft invoice and answers its AccountGo id (inv_...) and number.</summary>
     Task<Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default);
+
+    // Sprint 4.7, the invoice lifecycle. Issuing, voiding and credit notes need the owner's newer consent (GrantAsync).
+
+    Task<Result<AccountGoGrantState>> GrantAsync(CancellationToken ct = default) =>
+        Task.FromResult(Result<AccountGoGrantState>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    Task<Result<AccountGoInvoiceState>> GetInvoiceAsync(string invoiceId, CancellationToken ct = default) =>
+        Task.FromResult(Result<AccountGoInvoiceState>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    /// <summary>Replaces a draft invoice's lines: the lines it had go, these take their place.</summary>
+    Task<Result<AccountGoInvoiceRef>> ReplaceDraftInvoiceAsync(string invoiceId, AccountGoInvoiceDraft invoice, CancellationToken ct = default) =>
+        Task.FromResult(Result<AccountGoInvoiceRef>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    Task<Result<AccountGoInvoiceRef>> IssueInvoiceAsync(string invoiceId, CancellationToken ct = default) =>
+        Task.FromResult(Result<AccountGoInvoiceRef>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    Task<Result<bool>> VoidInvoiceAsync(string invoiceId, DateOnly date, CancellationToken ct = default) =>
+        Task.FromResult(Result<bool>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    /// <summary>A credit note against an invoice, posted and applied to it as far as its balance allows. Returns the credit note's id.</summary>
+    Task<Result<string>> PostCreditNoteAsync(AccountGoCreditDraft credit, decimal applyAmount, CancellationToken ct = default) =>
+        Task.FromResult(Result<string>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
 }

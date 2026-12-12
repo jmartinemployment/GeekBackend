@@ -46,6 +46,17 @@ public sealed class CateringLedgerController(ICateringLedgerStore store) : Contr
         return result.IsSuccess ? Created($"/repo/catering/payments/{result.Value!.Id}", result.Value) : ToAction(result);
     }
 
+    [HttpGet("bookings/{bookingId:guid}/invoices")]
+    public async Task<IActionResult> BookingInvoices(Guid bookingId, CancellationToken ct) => ToAction(await store.BookingInvoicesAsync(bookingId, ct));
+
+    [HttpPost("booking-invoices")]
+    public async Task<IActionResult> RecordBookingInvoice([FromBody] RecordCateringBookingInvoiceCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A document is required.") : ToAction(await store.RecordBookingInvoiceAsync(command, ct));
+
+    [HttpPut("booking-invoices/{id:guid}")]
+    public async Task<IActionResult> UpdateBookingInvoice(Guid id, [FromBody] UpdateCateringBookingInvoiceCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A change is required.") : ToAction(await store.UpdateBookingInvoiceAsync(id, command, ct));
+
     [HttpGet("payments/unsent")]
     public async Task<IActionResult> UnsentPayments(CancellationToken ct) => ToAction(await store.UnsentPaymentsAsync(ct));
 

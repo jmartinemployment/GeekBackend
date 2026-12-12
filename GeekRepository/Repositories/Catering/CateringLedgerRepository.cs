@@ -435,6 +435,56 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         return Result<CateringBooksDocument>.Success(MapBooksDocument(row));
     }
 
+    public async Task<Result<IReadOnlyList<CateringBookingInvoice>>> BookingInvoicesAsync(Guid bookingId, CancellationToken ct = default)
+    {
+        var rows = await db.BookingInvoices.AsNoTracking().Where(x => x.BookingId == bookingId).OrderBy(x => x.CreatedAt).ToListAsync(ct);
+        IReadOnlyList<CateringBookingInvoice> list = rows.Select(MapBookingInvoice).ToList();
+        return Result<IReadOnlyList<CateringBookingInvoice>>.Success(list);
+    }
+
+    public async Task<Result<CateringBookingInvoice>> RecordBookingInvoiceAsync(RecordCateringBookingInvoiceCommand command, CancellationToken ct = default)
+    {
+        var accountGoId = Blank(command.AccountGoId);
+        if (accountGoId is null)
+            return Result<CateringBookingInvoice>.Failure("A Geek-Accounting record needs its id.", CateringFailureCodes.InvalidRequest);
+        if (command.Kind is not (CateringInvoiceKinds.Invoice or CateringInvoiceKinds.Delta or CateringInvoiceKinds.Credit))
+            return Result<CateringBookingInvoice>.Failure("A booking document is an invoice, a delta invoice or a credit note.", CateringFailureCodes.InvalidRequest);
+        var now = clock.GetUtcNow().UtcDateTime;
+        var row = new CateringBookingInvoiceRow
+        {
+            Id = Guid.NewGuid(), BookingId = command.BookingId, AccountGoId = accountGoId, Number = Blank(command.Number), Kind = command.Kind,
+            CoveredCents = command.CoveredCents, Groups = CateringInvoiceLifecycle.GroupsJson(command.Groups), Revisions = command.Revisions, CreatedAt = now,
+        };
+        db.BookingInvoices.Add(row);
+        // Events name Geek-Accounting documents, not bookings: the part it was sent from maps them back (receipts, balances).
+        if (!await db.AccountGoDocuments.AnyAsync(x => x.AccountGoId == accountGoId, ct))
+        {
+            db.AccountGoDocuments.Add(new CateringAccountGoDocumentRow
+            {
+                Id = Guid.NewGuid(), FulfillmentId = command.FulfillmentId, Revision = Math.Max(1, command.Revision), Kind = command.Kind,
+                AccountGoId = accountGoId, AccountGoNumber = Blank(command.Number), CreatedAt = now,
+            });
+        }
+        await db.SaveChangesAsync(ct);
+        return Result<CateringBookingInvoice>.Success(MapBookingInvoice(row));
+    }
+
+    public async Task<Result<CateringBookingInvoice>> UpdateBookingInvoiceAsync(Guid id, UpdateCateringBookingInvoiceCommand command, CancellationToken ct = default)
+    {
+        var row = await db.BookingInvoices.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null) return Result<CateringBookingInvoice>.Failure("That booking document does not exist.", CateringFailureCodes.NotFound);
+        if (command.CoveredCents is int covered) row.CoveredCents = covered;
+        if (command.Groups is { } groups) row.Groups = CateringInvoiceLifecycle.GroupsJson(groups);
+        if (command.Revisions is { } revisions) row.Revisions = revisions;
+        if (command.Voided && row.VoidedAt is null) row.VoidedAt = clock.GetUtcNow().UtcDateTime;
+        await db.SaveChangesAsync(ct);
+        return Result<CateringBookingInvoice>.Success(MapBookingInvoice(row));
+    }
+
+    private static CateringBookingInvoice MapBookingInvoice(CateringBookingInvoiceRow row) => new(
+        row.Id, row.BookingId, row.AccountGoId, row.Number, row.Kind, row.CoveredCents, CateringInvoiceLifecycle.GroupsOf(row.Groups), row.Revisions,
+        row.CreatedAt, row.VoidedAt);
+
     private static CateringBooksDocument MapBooksDocument(CateringAccountGoDocumentRow row) => new(
         row.Id,
         row.FulfillmentId,

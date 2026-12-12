@@ -37,6 +37,15 @@ public sealed class HttpCateringLedgerStore(HttpClient http, ILogger<HttpCaterin
     public Task<Result<CateringPayment>> RecordPaymentAsync(Guid fulfillmentId, RecordCateringPaymentCommand command, CancellationToken ct = default) =>
         Send<CateringPayment>(HttpMethod.Post, $"repo/catering/jobs/{fulfillmentId}/payments", command, ct);
 
+    public Task<Result<IReadOnlyList<CateringBookingInvoice>>> BookingInvoicesAsync(Guid bookingId, CancellationToken ct = default) =>
+        SendList<CateringBookingInvoice>(HttpMethod.Get, $"repo/catering/bookings/{bookingId}/invoices", null, ct);
+
+    public Task<Result<CateringBookingInvoice>> RecordBookingInvoiceAsync(RecordCateringBookingInvoiceCommand command, CancellationToken ct = default) =>
+        Send<CateringBookingInvoice>(HttpMethod.Post, "repo/catering/booking-invoices", command, ct);
+
+    public Task<Result<CateringBookingInvoice>> UpdateBookingInvoiceAsync(Guid id, UpdateCateringBookingInvoiceCommand command, CancellationToken ct = default) =>
+        Send<CateringBookingInvoice>(HttpMethod.Put, $"repo/catering/booking-invoices/{id}", command, ct);
+
     public Task<Result<IReadOnlyList<CateringUnsentPayment>>> UnsentPaymentsAsync(CancellationToken ct = default) =>
         SendList<CateringUnsentPayment>(HttpMethod.Get, "repo/catering/payments/unsent", null, ct);
 

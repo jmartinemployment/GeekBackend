@@ -417,3 +417,20 @@ public sealed class CateringInstallmentRow : ICateringTenantRow
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
 }
+
+/// <summary>A Geek-Accounting document of a booking (0179, Sprint 4.7): invoice, delta invoice or credit note.</summary>
+public sealed class CateringBookingInvoiceRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid BookingId { get; set; }
+    public string AccountGoId { get; set; } = "";
+    public string? Number { get; set; }
+    public string Kind { get; set; } = "";
+    public int CoveredCents { get; set; }
+    /// <summary>jsonb list of CateringInvoiceGroup.</summary>
+    public string Groups { get; set; } = "[]";
+    public string Revisions { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? VoidedAt { get; set; }
+}

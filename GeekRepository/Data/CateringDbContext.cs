@@ -47,6 +47,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
     public DbSet<CateringInstallmentRow> Installments => Set<CateringInstallmentRow>();
+    public DbSet<CateringBookingInvoiceRow> BookingInvoices => Set<CateringBookingInvoiceRow>();
 
     /// <summary>The business this request acts for (Sprint 4.2: its default tax and tax mapping).</summary>
     public Guid? ActiveBusinessId => tenant.BusinessId;
@@ -177,6 +178,13 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
         modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
         modelBuilder.Entity<CateringBusinessRow>().Property(x => x.DefaultCharges).HasColumnType("jsonb");
+        // The invoice lifecycle (0179, Sprint 4.7).
+        modelBuilder.Entity<CateringBookingInvoiceRow>(e =>
+        {
+            e.ToTable("booking_invoices", "geek_catering");
+            e.HasKey(x => new { x.BusinessId, x.Id });
+            e.Property(x => x.Groups).HasColumnType("jsonb");
+        });
         // The payment schedule (0176, Sprint 4.3).
         modelBuilder.Entity<CateringInstallmentRow>(e =>
         {

@@ -107,5 +107,33 @@ public static class CateringBooksInvoices
             job.TaxPointDate ?? DateOnly.FromDateTime(job.DeliverByAt)));
     }
 
+    /// <summary>
+    /// The booking's invoice (Sprint 4.7): every live part's lines and charges as its money carries them, each part's lines named by the
+    /// part when the booking has more than one, at the tax each was saved with. The tax point is the earliest part's.
+    /// </summary>
+    public static Result<AccountGoInvoiceDraft> BuildBooking(
+        IReadOnlyList<(CateringJob Job, CateringJobMoney Money)> parts,
+        string accountGoCustomerId,
+        DateOnly today)
+    {
+        if (parts.Count == 0) return Result<AccountGoInvoiceDraft>.Failure("This booking has no part to invoice.", CateringFailureCodes.InvalidRequest);
+        var named = parts.Count > 1;
+        var lines = new List<AccountGoInvoiceLineDraft>();
+        foreach (var (job, money) in parts)
+        {
+            var built = Build(job, money, accountGoCustomerId, null, today);
+            if (!built.IsSuccess) return built;
+            var label = job.PartName ?? job.DeliverByAt.ToString("MMM d", CultureInfo.InvariantCulture);
+            lines.AddRange(built.Value!.Lines.Select(line => named ? line with { Description = $"{label}: {line.Description}" } : line));
+        }
+        var first = parts.OrderBy(p => p.Job.DeliverByAt).First().Job;
+        var bookingId = first.BookingId ?? first.Id;
+        var notes = string.Join("\n", parts.Select(p =>
+            $"{(named ? $"{p.Job.PartName ?? "Part"}: " : "")}{p.Job.ServiceStyle}, {p.Job.GuestCount} guests, deliver by {p.Job.DeliverByAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC. {p.Job.Venue}".Trim()));
+        return Result<AccountGoInvoiceDraft>.Success(new AccountGoInvoiceDraft(
+            accountGoCustomerId.Trim(), today, $"Catering booking {bookingId.ToString("N")[..8]}", notes, lines,
+            parts.Select(p => p.Job.TaxPointDate ?? DateOnly.FromDateTime(p.Job.DeliverByAt)).Min()));
+    }
+
     private static decimal Dollars(int cents) => cents / 100m;
 }
