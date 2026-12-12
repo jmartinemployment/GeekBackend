@@ -182,7 +182,8 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
                 job.DeliverByAt,
                 job.DietaryNotes,
                 CateringProduction.Expand(jobLines, here),
-                job.LocationId);
+                job.LocationId,
+                CateringEventNotes.NeedsOf(job.DietaryNeeds));
         }).ToList();
         return Result<IReadOnlyList<CateringKitchenStop>>.Success(stops);
     }
@@ -221,10 +222,12 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
             job.Version,
             job.DriverPickupAt,
             job.DeliverByAt,
-            job.DietaryNotes,
+            // The kitchen note is the kitchen's (Sprint 2.5); the driver sees the driver and setup note.
+            null,
             lines.Where(x => x.FulfillmentId == job.Id).OrderBy(x => x.SortOrder).Select(MapLine).ToList(),
             proofs.Where(x => x.FulfillmentId == job.Id).Select(MapProof).FirstOrDefault(),
-            job.LocationId)).ToList();
+            job.LocationId,
+            job.DriverNote)).ToList();
         return Result<IReadOnlyList<CateringDriverStop>>.Success(stops);
     }
 
@@ -355,8 +358,7 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
             .ToList();
     }
 
-    private static CateringLine MapLine(CateringFulfillmentLineRow row) => new(
-        row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents);
+    private static CateringLine MapLine(CateringFulfillmentLineRow row) => CateringJobRepository.ToLine(row);
 
     private static CateringStation MapStation(CateringStationRow row) => new(row.Id, row.LocationId, row.Name, row.SortOrder);
 

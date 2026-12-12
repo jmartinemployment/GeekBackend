@@ -12,7 +12,8 @@ public sealed record CateringPdfDocument(
     int GuestCount,
     string ServiceStyle,
     string Venue,
-    string? DietaryNotes,
+    /// <summary>The notes this paper prints, from <see cref="CateringEventNotes.ForPaper"/> (Sprint 2.5).</summary>
+    IReadOnlyList<string> Notes,
     DateTime KitchenReadyAt,
     DateTime DriverPickupAt,
     DateTime DeliverByAt,
@@ -53,8 +54,8 @@ public static class CateringPdf
                     column.Item().Text($"Driver pickup {Stamp(document.DriverPickupAt)}");
                     column.Item().Text($"Deliver by {Stamp(document.DeliverByAt)}");
                     column.Item().Text($"Serve end {Stamp(document.ServeEndAt)}");
-                    if (!string.IsNullOrWhiteSpace(document.DietaryNotes))
-                        column.Item().Text(document.DietaryNotes);
+                    foreach (var note in document.Notes)
+                        column.Item().Text(note);
                     if (document.ProposalMoney is { } money)
                     {
                         // 1.6: what the client accepts, from the snapshot frozen at Send.
@@ -81,8 +82,17 @@ public static class CateringPdf
                     }
                     else
                     {
+                        var staffPaper = document.Kind != CateringDocumentKinds.Invoice;
                         foreach (var line in document.Lines)
-                            column.Item().Text($"{line.Quantity} × {line.Name} · {Money(line.UnitPriceCents)}");
+                        {
+                            var status = staffPaper && line.Status == CateringLineStatuses.Internal ? " · internal" : "";
+                            column.Item().Text($"{line.Quantity} × {line.Name} · {Money(line.UnitPriceCents)}{status}");
+                            // A line's kitchen note prints on the kitchen sheet; its client note on the invoice (Sprint 2.4).
+                            if (document.Kind == CateringDocumentKinds.BeoKitchen && !string.IsNullOrWhiteSpace(line.KitchenNote))
+                                column.Item().Text($"  Kitchen: {line.KitchenNote}").Italic();
+                            if (!staffPaper && !string.IsNullOrWhiteSpace(line.ClientNote))
+                                column.Item().Text($"  {line.ClientNote}").Italic();
+                        }
                     }
                     if (document.Kind == CateringDocumentKinds.Invoice)
                     {
@@ -101,7 +111,7 @@ public static class CateringPdf
         int revision,
         string venue,
         DateTime deliverBy,
-        string? dietaryNotes,
+        IReadOnlyList<string> notes,
         IReadOnlyList<CateringKitchenTask> tasks)
     {
         return Document.Create(container =>
@@ -117,8 +127,8 @@ public static class CateringPdf
                     column.Spacing(8);
                     column.Item().Text(venue);
                     column.Item().Text($"Deliver by {Stamp(deliverBy)}");
-                    if (!string.IsNullOrWhiteSpace(dietaryNotes))
-                        column.Item().Text(dietaryNotes);
+                    foreach (var note in notes)
+                        column.Item().Text(note);
                     foreach (var task in tasks)
                         column.Item().Text($"{task.StationName} · {task.Quantity} {task.Unit} · {task.Name}");
                 });

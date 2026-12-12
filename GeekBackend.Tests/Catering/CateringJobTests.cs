@@ -219,8 +219,8 @@ public class CateringJobTests
     public void A_label_is_a_pdf_and_a_different_revision_is_a_different_file()
     {
         var tasks = new[] { new CateringKitchenTask("Cold", 1, "Sandwich", 10m, "each", true) };
-        var first = GeekAPI.Services.Catering.CateringPdf.RenderLabels(1, "Hall", DateTime.UnixEpoch, null, tasks);
-        var second = GeekAPI.Services.Catering.CateringPdf.RenderLabels(2, "Hall", DateTime.UnixEpoch, null, tasks);
+        var first = GeekAPI.Services.Catering.CateringPdf.RenderLabels(1, "Hall", DateTime.UnixEpoch, [], tasks);
+        var second = GeekAPI.Services.Catering.CateringPdf.RenderLabels(2, "Hall", DateTime.UnixEpoch, [], tasks);
         Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(first[..5]));
         Assert.NotEqual(first, second);
     }
@@ -267,7 +267,7 @@ public class CateringJobTests
             10,
             "drop_off",
             "Hall",
-            null,
+            [],
             DateTime.UnixEpoch,
             DateTime.UnixEpoch,
             DateTime.UnixEpoch,

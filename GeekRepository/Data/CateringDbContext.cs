@@ -167,6 +167,9 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.HasIndex(x => new { x.BookingId, x.VersionNumber }).IsUnique();
             e.HasOne<CateringBookingRow>().WithMany().HasForeignKey(x => x.BookingId).OnDelete(DeleteBehavior.Restrict);
         });
+        // Dietary needs (0170, Sprint 2.5).
+        modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
+        modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.DietaryNeeds).HasColumnType("jsonb");
         modelBuilder.Entity<CateringProposalLineRow>(e =>
         {
             e.ToTable("proposal_lines", Schema);

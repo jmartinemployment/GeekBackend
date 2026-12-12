@@ -30,4 +30,7 @@ public static class CateringMenuLists
     public static bool IsKnownList(string? list) => list is Us or UkEu;
 
     public static IReadOnlyList<(string Key, string Label)> AllergensOf(string? list) => list == UkEu ? UkEuAllergens : UsAllergens;
+
+    /// <summary>Whether <paramref name="key"/> is on either allergen list (a need keeps its allergen when the business changes lists).</summary>
+    public static bool IsAllergen(string key) => UsAllergens.Any(a => a.Key == key) || UkEuAllergens.Any(a => a.Key == key);
 }

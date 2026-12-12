@@ -167,6 +167,12 @@ public sealed class CateringProposalVersionRow : ICateringTenantRow
     public DateTime? ServeEndAt { get; set; }
     public string? Venue { get; set; }
     public string? DietaryNotes { get; set; }
+    /// <summary>Notes by destination (0170, Sprint 2.5). DietaryNotes is the kitchen note.</summary>
+    public string? ClientNote { get; set; }
+    public string? DriverNote { get; set; }
+    public string? InternalNote { get; set; }
+    /// <summary>jsonb list of {guests, need, allergen}.</summary>
+    public string DietaryNeeds { get; set; } = "[]";
 
     /// <summary>The delivery zone the version quotes (0159). A pickup has none.</summary>
     public Guid? DeliveryZoneId { get; set; }
@@ -224,6 +230,12 @@ public sealed class CateringFulfillmentRow : ICateringTenantRow
     public int GuestCount { get; set; }
     public string Venue { get; set; } = "";
     public string? DietaryNotes { get; set; }
+    /// <summary>Notes by destination (0170, Sprint 2.5). DietaryNotes is the kitchen note.</summary>
+    public string? ClientNote { get; set; }
+    public string? DriverNote { get; set; }
+    public string? InternalNote { get; set; }
+    /// <summary>jsonb list of {guests, need, allergen}.</summary>
+    public string DietaryNeeds { get; set; } = "[]";
     public DateTime KitchenReadyAt { get; set; }
     public DateTime DriverPickupAt { get; set; }
     public DateTime DeliverByAt { get; set; }

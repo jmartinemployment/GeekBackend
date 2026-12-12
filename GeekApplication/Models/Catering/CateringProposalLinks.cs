@@ -45,7 +45,9 @@ public sealed record CateringPublicProposal(
     uint BookingVersion,
     IReadOnlyList<CateringLine> Lines,
     CateringProposalMoney? Money = null,
-    string? Terms = null);
+    string? Terms = null,
+    string? ClientNote = null,
+    IReadOnlyList<CateringDietaryNeed>? DietaryNeeds = null);
 
 /// <summary>
 /// A sent proposal's money (1.6), from what was frozen on the version at Send: the food subtotal from its line prices, the delivery

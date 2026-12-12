@@ -87,7 +87,8 @@ public sealed record CateringJob(
     IReadOnlyList<CateringLine> Lines,
     Guid? DeliveryZoneId,
     string? DeliveryZoneName,
-    int DeliveryFeeCents);
+    int DeliveryFeeCents,
+    CateringEventNotes? EventNotes = null);
 
 /// <summary>A proposal version. A short quote request's draft leaves unknown fields null until staff fill them in (1.5).</summary>
 public sealed record CateringProposal(
@@ -108,7 +109,8 @@ public sealed record CateringProposal(
     int? DeliveryFeeCents = null,
     int? TaxRatePpm = null,
     string? Terms = null,
-    DateTime? SentAt = null);
+    DateTime? SentAt = null,
+    CateringEventNotes? EventNotes = null);
 
 public sealed record CateringQuoteSummary(
     Guid Id,
@@ -177,7 +179,8 @@ public sealed record CateringEventCommand(
     IReadOnlyList<CateringLineInput> Lines,
     Guid? DeliveryZoneId,
     string? CustomerId = null,
-    string? ContactId = null);
+    string? ContactId = null,
+    CateringEventNotes? EventNotes = null);
 
 public sealed record UpdateCateringJobCommand(
     int GuestCount,
@@ -188,7 +191,8 @@ public sealed record UpdateCateringJobCommand(
     DateTime DriverPickupAt,
     DateTime DeliverByAt,
     DateTime ServeEndAt,
-    string Status);
+    string Status,
+    CateringEventNotes? EventNotes = null);
 
 public sealed record CateringJobWrite(CateringJob? Job, string? Error, string? ErrorCode)
 {

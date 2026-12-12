@@ -62,7 +62,7 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             current.GuestCount!.Value,
             current.ServiceStyle!,
             current.Venue ?? "",
-            current.DietaryNotes,
+            CateringEventNotes.ForPaper(CateringDocumentKinds.Proposal, current.DietaryNotes, current.EventNotes),
             current.KitchenReadyAt!.Value,
             current.DriverPickupAt!.Value,
             current.DeliverByAt!.Value,
@@ -103,7 +103,8 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             null,
             job.Value.Revision,
             CateringDocumentKinds.Label,
-            CateringPdf.RenderLabels(job.Value.Revision, job.Value.Venue, job.Value.DeliverByAt, job.Value.DietaryNotes, tasks)), ct);
+            CateringPdf.RenderLabels(job.Value.Revision, job.Value.Venue, job.Value.DeliverByAt,
+                CateringEventNotes.ForPaper(CateringDocumentKinds.Label, job.Value.DietaryNotes, job.Value.EventNotes), tasks)), ct);
         return saved.IsSuccess
             ? Result<CateringDocumentInfo>.Success(saved.Value!)
             : Result<CateringDocumentInfo>.Failure(saved.Error ?? "The label PDF was not stored.", saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
@@ -125,12 +126,15 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             job.GuestCount,
             job.ServiceStyle,
             job.Venue,
-            job.DietaryNotes,
+            CateringEventNotes.ForPaper(kind, job.DietaryNotes, job.EventNotes),
             job.KitchenReadyAt,
             job.DriverPickupAt,
             job.DeliverByAt,
             job.ServeEndAt,
-            job.Lines.Where(line => CateringLineStatuses.InTotal(line.Status)).ToList(),
+            // The invoice is the client's: included lines without kitchen notes. The staff sheets show what is made, internal lines too.
+            kind == CateringDocumentKinds.Invoice
+                ? CateringLineStatuses.ForClient(job.Lines.Where(line => CateringLineStatuses.InTotal(line.Status)))
+                : job.Lines.Where(line => CateringLineStatuses.Made(line.Status)).ToList(),
             money.SubtotalCents,
             money.AppliedCents,
             money.BalanceDueCents,

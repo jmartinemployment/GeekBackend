@@ -69,7 +69,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     private async Task<Result<CateringJob>> CreateFulfillmentAsync(CateringEventCommand command, string channel, string summary, CancellationToken ct)
     {
-        var error = ValidateEvent(command, requireContact: false);
+        var notes = CateringEventNotes.None;
+        var error = ValidateEvent(command, requireContact: false) ?? CateringEventNotes.Check(command.EventNotes, out notes);
         if (error is not null)
             return Result<CateringJob>.Failure(error, CateringFailureCodes.InvalidRequest);
         // GeekAPI finds or creates the customer in Geek-Accounting first; an order always has one (P2.3).
@@ -107,6 +108,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             GuestCount = command.GuestCount,
             Venue = command.Venue.Trim(),
             DietaryNotes = BlankToNull(command.DietaryNotes),
+            ClientNote = notes.Client,
+            DriverNote = notes.Driver,
+            InternalNote = notes.Internal,
+            DietaryNeeds = CateringEventNotes.NeedsJson(notes.DietaryNeeds),
             KitchenReadyAt = Utc(command.KitchenReadyAt),
             DriverPickupAt = Utc(command.DriverPickupAt),
             DeliverByAt = Utc(command.DeliverByAt),
@@ -132,7 +137,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     public async Task<CateringJobWrite> UpdateJobAsync(Guid id, uint version, UpdateCateringJobCommand command, CancellationToken ct = default)
     {
-        var error = ValidateUpdate(command);
+        var updateNotes = CateringEventNotes.None;
+        var error = ValidateUpdate(command) ?? CateringEventNotes.Check(command.EventNotes, out updateNotes);
         if (error is not null)
             return CateringJobWrite.Fail(error, CateringFailureCodes.InvalidRequest);
 
@@ -149,7 +155,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             return CateringJobWrite.Fail(quantityError, CateringFailureCodes.InvalidRequest);
 
         var guestChanged = row.GuestCount != command.GuestCount;
-        var summary = ChangeSummary(row, command, guestChanged);
+        var summary = ChangeSummary(row, command, guestChanged, command.EventNotes is null ? null : updateNotes);
         db.Entry(row).Property(x => x.Version).OriginalValue = version;
         if (summary is null)
             return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
@@ -163,6 +169,13 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         }
         row.Venue = command.Venue.Trim();
         row.DietaryNotes = BlankToNull(command.DietaryNotes);
+        if (command.EventNotes is not null)
+        {
+            row.ClientNote = updateNotes.Client;
+            row.DriverNote = updateNotes.Driver;
+            row.InternalNote = updateNotes.Internal;
+            row.DietaryNeeds = CateringEventNotes.NeedsJson(updateNotes.DietaryNeeds);
+        }
         row.KitchenReadyAt = Utc(command.KitchenReadyAt);
         row.DriverPickupAt = Utc(command.DriverPickupAt);
         row.DeliverByAt = Utc(command.DeliverByAt);
@@ -273,7 +286,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
     {
         var customerId = BlankToNull(command.CustomerId);
         // A quote for a customer that exists names it; otherwise it is a lead that keeps who asked until it is sent or confirmed.
-        var error = ValidateEvent(command, requireContact: customerId is null);
+        var notes = CateringEventNotes.None;
+        var error = ValidateEvent(command, requireContact: customerId is null) ?? CateringEventNotes.Check(command.EventNotes, out notes);
         if (error is not null)
             return Result<CateringQuote>.Failure(error, CateringFailureCodes.InvalidRequest);
         var built = await BuildFreshLinesAsync(command, ct);
@@ -305,7 +319,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             RequesterCompany = customerId is null ? BlankToNull(command.AccountName) : null,
             CreatedAt = now,
         };
-        var proposal = NewProposal(booking.Id, 1, command, CateringProposalStatuses.Draft, now);
+        var proposal = NewProposal(booking.Id, 1, command, notes, CateringProposalStatuses.Draft, now);
         db.Bookings.Add(booking);
         db.Leads.Add(lead);
         db.ProposalVersions.Add(proposal);
@@ -393,7 +407,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     public async Task<CateringQuoteWrite> ReviseQuoteAsync(Guid leadId, uint version, CateringEventCommand command, CancellationToken ct = default)
     {
-        var error = ValidateEvent(command, requireContact: false);
+        var notes = CateringEventNotes.None;
+        var error = ValidateEvent(command, requireContact: false) ?? CateringEventNotes.Check(command.EventNotes, out notes);
         if (error is not null)
             return CateringQuoteWrite.Fail(error, CateringFailureCodes.InvalidRequest);
         var lead = await db.Leads.AsNoTracking().FirstOrDefaultAsync(x => x.Id == leadId, ct);
@@ -416,7 +431,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
         db.Entry(draft).Property(x => x.Version).OriginalValue = version;
         draft.Status = CateringProposalStatuses.Superseded;
-        var proposal = NewProposal(lead.BookingId, draft.VersionNumber + 1, command, CateringProposalStatuses.Draft, DateTime.UtcNow);
+        var proposal = NewProposal(lead.BookingId, draft.VersionNumber + 1, command, notes, CateringProposalStatuses.Draft, DateTime.UtcNow);
         db.ProposalVersions.Add(proposal);
         AddProposalLines(proposal.Id, built.Lines!);
         try
@@ -468,6 +483,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             GuestCount = draft.GuestCount!.Value,
             Venue = draft.Venue ?? "",
             DietaryNotes = draft.DietaryNotes,
+            ClientNote = draft.ClientNote,
+            DriverNote = draft.DriverNote,
+            InternalNote = draft.InternalNote,
+            DietaryNeeds = draft.DietaryNeeds,
             KitchenReadyAt = draft.KitchenReadyAt!.Value,
             DriverPickupAt = draft.DriverPickupAt!.Value,
             DeliverByAt = draft.DeliverByAt!.Value,
@@ -609,6 +628,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             GuestCount = draft.GuestCount!.Value,
             Venue = draft.Venue ?? "",
             DietaryNotes = draft.DietaryNotes,
+            ClientNote = draft.ClientNote,
+            DriverNote = draft.DriverNote,
+            InternalNote = draft.InternalNote,
+            DietaryNeeds = draft.DietaryNeeds,
             KitchenReadyAt = draft.KitchenReadyAt!.Value,
             DriverPickupAt = draft.DriverPickupAt!.Value,
             DeliverByAt = draft.DeliverByAt!.Value,
@@ -689,7 +712,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             version.GuestCount!.Value,
             version.ServiceStyle!,
             version.Venue ?? "",
-            version.DietaryNotes,
+            null,
             version.KitchenReadyAt!.Value,
             version.DriverPickupAt!.Value,
             version.DeliverByAt!.Value,
@@ -697,7 +720,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             booking.Version,
             mapped,
             CateringProposalMoney.Of(mapped, version.DeliveryFeeCents ?? 0, version.TaxRatePpm, version.GuestCount!.Value),
-            version.Terms);
+            version.Terms,
+            // The client sees the client note and the dietary needs; never the kitchen, driver or internal note (Sprint 2.5).
+            version.ClientNote,
+            CateringEventNotes.NeedsOf(version.DietaryNeeds));
     }
 
     private async Task<CateringJob?> LoadJobAsync(Guid id, CancellationToken ct)
@@ -731,8 +757,12 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             row.DeliveryZoneId is Guid zoneId
                 ? await db.DeliveryZones.AsNoTracking().Where(x => x.Id == zoneId).Select(x => x.Name).FirstOrDefaultAsync(ct)
                 : null,
-            row.DeliveryFeeCents);
+            row.DeliveryFeeCents,
+            NotesOf(row.ClientNote, row.DriverNote, row.InternalNote, row.DietaryNeeds));
     }
+
+    private static CateringEventNotes NotesOf(string? client, string? driver, string? @internal, string? needs) =>
+        new(client, driver, @internal, CateringEventNotes.NeedsOf(needs));
 
     private async Task<CateringQuote?> LoadQuoteAsync(Guid leadId, CancellationToken ct)
     {
@@ -779,7 +809,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 current.DeliveryFeeCents,
                 current.TaxRatePpm,
                 current.Terms,
-                current.SentAt),
+                current.SentAt,
+                NotesOf(current.ClientNote, current.DriverNote, current.InternalNote, current.DietaryNeeds)),
             lead.EventDate is null && lead.ApproximateGuests is null && lead.ServiceStyle is null && lead.Budget is null && lead.Message is null
                 ? null
                 : new CateringQuoteRequest(lead.EventDate, lead.ApproximateGuests, lead.ServiceStyle, lead.Budget, lead.Message),
@@ -949,13 +980,20 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         return null;
     }
 
-    private static string? ChangeSummary(CateringFulfillmentRow row, UpdateCateringJobCommand command, bool guestChanged)
+    private static string? ChangeSummary(CateringFulfillmentRow row, UpdateCateringJobCommand command, bool guestChanged, CateringEventNotes? cleanNotes)
     {
         var parts = new List<string>();
         if (guestChanged) parts.Add($"Guest count {row.GuestCount} to {command.GuestCount}. Quantities that follow the guest count recomputed. Typed quantities and prices unchanged.");
         if (row.ServiceStyle != command.ServiceStyle) parts.Add($"Service style {row.ServiceStyle} to {command.ServiceStyle}.");
         if (row.Venue != command.Venue.Trim()) parts.Add("Venue changed.");
-        if (BlankToNull(row.DietaryNotes) != BlankToNull(command.DietaryNotes)) parts.Add("Dietary notes changed.");
+        if (BlankToNull(row.DietaryNotes) != BlankToNull(command.DietaryNotes)) parts.Add("Kitchen note changed.");
+        if (cleanNotes is { } notes)
+        {
+            if (row.ClientNote != notes.Client) parts.Add("Client note changed.");
+            if (row.DriverNote != notes.Driver) parts.Add("Driver and setup note changed.");
+            if (row.InternalNote != notes.Internal) parts.Add("Internal note changed.");
+            if (row.DietaryNeeds != CateringEventNotes.NeedsJson(notes.DietaryNeeds)) parts.Add("Dietary needs changed.");
+        }
         if (row.KitchenReadyAt != Utc(command.KitchenReadyAt)
             || row.DriverPickupAt != Utc(command.DriverPickupAt)
             || row.DeliverByAt != Utc(command.DeliverByAt)
@@ -967,7 +1005,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         return parts.Count == 0 ? null : string.Join(" ", parts);
     }
 
-    private static CateringProposalVersionRow NewProposal(Guid bookingId, int number, CateringEventCommand command, string status, DateTime now) => new()
+    private static CateringProposalVersionRow NewProposal(Guid bookingId, int number, CateringEventCommand command, CateringEventNotes notes, string status, DateTime now) => new()
     {
         Id = Guid.NewGuid(),
         BookingId = bookingId,
@@ -980,6 +1018,10 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         ServeEndAt = Utc(command.ServeEndAt),
         Venue = command.Venue.Trim(),
         DietaryNotes = BlankToNull(command.DietaryNotes),
+        ClientNote = notes.Client,
+        DriverNote = notes.Driver,
+        InternalNote = notes.Internal,
+        DietaryNeeds = CateringEventNotes.NeedsJson(notes.DietaryNeeds),
         DeliveryZoneId = command.ServiceStyle == CateringServiceStyles.Pickup ? null : command.DeliveryZoneId,
         Status = status,
         CreatedAt = now,
