@@ -153,8 +153,11 @@ public sealed class DraftPosts(
 
     private static string? ResolveFirstCommentText(AgentRunDraft draft, string? explicitFirstCommentText)
     {
-        if (!string.IsNullOrWhiteSpace(explicitFirstCommentText))
-            return explicitFirstCommentText.Trim();
+        if (explicitFirstCommentText is not null)
+        {
+            var trimmed = explicitFirstCommentText.Trim();
+            return trimmed.Length > 0 ? trimmed : null;
+        }
 
         if (!FirstCommentStatuses.SupportedForPlatform(draft.Platform))
             return null;

@@ -1284,4 +1284,47 @@ public sealed class VideoShortsAndYouTubeUrlTests
             WorkspaceA, legacyDraft, Guid.NewGuid(), future, youTube: null, CancellationToken.None);
         Assert.True(legacyAllowed.IsSuccess, legacyAllowed.Error);
     }
+
+    [Fact]
+    public async Task Schedule_distinguishes_omitted_firstCommentText_from_explicitly_cleared_firstCommentText()
+    {
+        var h = new Harness();
+        var future = h.Clock.GetUtcNow().AddHours(2);
+        const string storedComment = "Watch the full walkthrough: https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        var preflight = JsonSerializer.SerializeToElement(new { videoShortId = "short-1", firstCommentText = storedComment });
+
+        var draft = (await h.Drafts.CreateStandaloneAsync(
+            WorkspaceA,
+            new CreateStandaloneDraftCommand(
+                PostPlatforms.LinkedIn,
+                PostTypes.ShortVideo,
+                "Fast Invoice Quotes",
+                "Small businesses save hours every week with clean workflows.",
+                ShortVideoMediaId,
+                RenderPreflightJson: preflight,
+                AwaitingYouTubeUrl: false),
+            CancellationToken.None)).Value!;
+
+        var postsController = h.PublishingPostsController(OwnerUser);
+
+        // 1) Omitted firstCommentText (null) falls back to draft.RenderPreflightJson["firstCommentText"].
+        var omittedRes = Assert.IsType<OkObjectResult>(await postsController.Schedule(
+            new PostsController.SchedulePostRequest(draft.Id, Guid.NewGuid(), future, FirstCommentText: null),
+            CancellationToken.None));
+        var omittedPost = Assert.IsType<Post>(omittedRes.Value);
+        Assert.Equal(storedComment, omittedPost.FirstCommentText);
+
+        // 2) Explicitly cleared firstCommentText ("") schedules with FirstCommentText == null even when stored fallback exists.
+        var clearedRes = Assert.IsType<OkObjectResult>(await postsController.Schedule(
+            new PostsController.SchedulePostRequest(draft.Id, Guid.NewGuid(), future, FirstCommentText: ""),
+            CancellationToken.None));
+        var clearedPost = Assert.IsType<Post>(clearedRes.Value);
+        Assert.Null(clearedPost.FirstCommentText);
+
+        // 3) Whitespace-only firstCommentText also explicitly clears rather than falling back.
+        var whitespaceRes = await h.DraftPosts.ScheduleAsync(
+            WorkspaceA, draft, Guid.NewGuid(), future, youTube: null, CancellationToken.None, firstCommentText: "   ");
+        Assert.True(whitespaceRes.IsSuccess, whitespaceRes.Error);
+        Assert.Null(whitespaceRes.Value!.FirstCommentText);
+    }
 }
