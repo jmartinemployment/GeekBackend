@@ -16,6 +16,12 @@ public sealed class CateringLocationRow : ICateringTenantRow
     /// <summary>IANA time zone (0152). Null until set; nothing assumes one.</summary>
     public string? TimeZone { get; set; }
 
+    /// <summary>Minutes from kitchen ready to driver pickup (0154). Null until set.</summary>
+    public int? LoadingBufferMinutes { get; set; }
+
+    /// <summary>jsonb {serviceStyle: minutes} (0154): each style's default serve duration. A style not named derives nothing.</summary>
+    public string ServeMinutes { get; set; } = "{}";
+
     /// <summary>Postgres xmin. Not a column in 0111. Every update's WHERE names the xmin the caller read.</summary>
     public uint Version { get; set; }
 }
@@ -30,6 +36,10 @@ public sealed class CateringDeliveryZoneRow : ICateringTenantRow
     public string Name { get; set; } = "";
     public int MinimumSubtotalCents { get; set; }
     public int FeeCents { get; set; }
+
+    /// <summary>Minutes from driver pickup to deliver-by (0154). Null until set.</summary>
+    public int? TravelMinutes { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }
 

@@ -149,6 +149,8 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
             return Result<CateringDeliveryZone>.Failure("A zone name is required.", CateringFailureCodes.InvalidRequest);
         if (command.MinimumSubtotalCents < 0 || command.FeeCents < 0)
             return Result<CateringDeliveryZone>.Failure("A zone minimum and fee cannot be negative.", CateringFailureCodes.InvalidRequest);
+        if (command.TravelMinutes is < 0 or > 1440)
+            return Result<CateringDeliveryZone>.Failure("Travel is 0 to 1440 minutes, or empty.", CateringFailureCodes.InvalidRequest);
         if (!await db.Locations.AsNoTracking().AnyAsync(x => x.Id == command.LocationId, ct))
             return Result<CateringDeliveryZone>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
         if (await db.DeliveryZones.AsNoTracking().AnyAsync(x => x.LocationId == command.LocationId && x.Name == name, ct))
@@ -161,6 +163,7 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
             Name = name,
             MinimumSubtotalCents = command.MinimumSubtotalCents,
             FeeCents = command.FeeCents,
+            TravelMinutes = command.TravelMinutes,
             CreatedAt = DateTime.UtcNow,
         };
         db.DeliveryZones.Add(row);
@@ -202,10 +205,56 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
     }
 
     private static CateringLocation ToLocation(CateringLocationRow row) =>
-        new(row.Id, row.Name, row.TaxRatePpm, row.DailyGuestCap, row.Version, row.TimeZone);
+        new(row.Id, row.Name, row.TaxRatePpm, row.DailyGuestCap, row.Version, row.TimeZone, row.LoadingBufferMinutes, ServeMinutesOf(row.ServeMinutes));
+
+    private static IReadOnlyDictionary<string, int> ServeMinutesOf(string json) =>
+        System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(string.IsNullOrWhiteSpace(json) ? "{}" : json) ?? [];
+
+    public async Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default)
+    {
+        var serve = command.ServeMinutes ?? new Dictionary<string, int>();
+        if (command.LoadingBufferMinutes is < 0 or > 1440)
+            return CateringLocationWrite.Fail("A loading buffer is 0 to 1440 minutes, or empty.", CateringFailureCodes.InvalidRequest);
+        if (serve.Keys.Any(style => !CateringServiceStyles.IsKnown(style)))
+            return CateringLocationWrite.Fail($"Serve durations name a service style: {string.Join(", ", CateringServiceStyles.All)}.", CateringFailureCodes.InvalidRequest);
+        if (serve.Values.Any(minutes => minutes is < 1 or > 1440))
+            return CateringLocationWrite.Fail("A serve duration is 1 to 1440 minutes.", CateringFailureCodes.InvalidRequest);
+
+        var row = await db.Locations.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null)
+            return CateringLocationWrite.Fail("That location does not exist.", CateringFailureCodes.NotFound);
+        db.Entry(row).Property(x => x.Version).OriginalValue = version;
+        row.LoadingBufferMinutes = command.LoadingBufferMinutes;
+        row.ServeMinutes = System.Text.Json.JsonSerializer.Serialize(serve);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+            return current is null
+                ? CateringLocationWrite.Fail("That location does not exist.", CateringFailureCodes.NotFound)
+                : CateringLocationWrite.Stale(ToLocation(current));
+        }
+        return CateringLocationWrite.Ok(ToLocation(row));
+    }
+
+    public async Task<Result<CateringDeliveryZone>> UpdateZoneAsync(Guid id, UpdateCateringDeliveryZoneCommand command, CancellationToken ct = default)
+    {
+        if (command.TravelMinutes is < 0 or > 1440)
+            return Result<CateringDeliveryZone>.Failure("Travel is 0 to 1440 minutes, or empty.", CateringFailureCodes.InvalidRequest);
+        var row = await db.DeliveryZones.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null)
+            return Result<CateringDeliveryZone>.Failure("That zone does not exist.", CateringFailureCodes.NotFound);
+        row.TravelMinutes = command.TravelMinutes;
+        await db.SaveChangesAsync(ct);
+        return Result<CateringDeliveryZone>.Success(ToZone(row));
+    }
 
     private static CateringDeliveryZone ToZone(CateringDeliveryZoneRow row) =>
-        new(row.Id, row.LocationId, row.Name, row.MinimumSubtotalCents, row.FeeCents);
+        new(row.Id, row.LocationId, row.Name, row.MinimumSubtotalCents, row.FeeCents, row.TravelMinutes);
 
     private static CateringItem ToModel(CateringItemRow row) => new(
         row.Id,

@@ -84,12 +84,21 @@ public sealed class HttpCateringMenuStore(HttpClient http, ILogger<HttpCateringM
         }
     }
 
-    public async Task<CateringLocationWrite> UpdateLocationAsync(Guid id, uint version, UpdateCateringLocationCommand command, CancellationToken ct = default)
+    public Task<CateringLocationWrite> UpdateLocationAsync(Guid id, uint version, UpdateCateringLocationCommand command, CancellationToken ct = default) =>
+        PutLocationAsync($"repo/catering/locations/{id}", id, version, command, ct);
+
+    public Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default) =>
+        PutLocationAsync($"repo/catering/locations/{id}/clocks", id, version, command, ct);
+
+    public Task<Result<CateringDeliveryZone>> UpdateZoneAsync(Guid id, UpdateCateringDeliveryZoneCommand command, CancellationToken ct = default) =>
+        SendAsync<CateringDeliveryZone>(HttpMethod.Put, $"repo/catering/zones/{id}", command, null, ct);
+
+    private async Task<CateringLocationWrite> PutLocationAsync(string path, Guid id, uint version, object command, CancellationToken ct)
     {
         HttpResponseMessage response;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Put, $"repo/catering/locations/{id}");
+            using var request = new HttpRequestMessage(HttpMethod.Put, path);
             request.Headers.TryAddWithoutValidation("If-Match", $"\"{version.ToString(CultureInfo.InvariantCulture)}\"");
             request.Content = new StringContent(JsonSerializer.Serialize(command, JsonOpts), Encoding.UTF8, "application/json");
             response = await http.SendAsync(request, ct).ConfigureAwait(false);

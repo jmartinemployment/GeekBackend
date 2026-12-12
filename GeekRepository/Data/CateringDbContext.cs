@@ -68,6 +68,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         {
             e.ToTable("locations", Schema);
             e.HasKey(x => x.Id);
+            e.Property(x => x.ServeMinutes).HasColumnType("jsonb");
         });
         modelBuilder.Entity<CateringDeliveryZoneRow>(e =>
         {

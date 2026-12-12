@@ -46,6 +46,8 @@ public class CateringGuestHostTests
         public Task<CateringLocationWrite> UpdateLocationAsync(Guid id, uint version, UpdateCateringLocationCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<CateringDeliveryZone>> CreateZoneAsync(CreateCateringDeliveryZoneCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<CateringDeliveryZone>> DeleteZoneAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<CateringDeliveryZone>> UpdateZoneAsync(Guid id, UpdateCateringDeliveryZoneCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private static readonly CateringLocation OnlyOfA = new(Guid.NewGuid(), "Bayside kitchen", null, null, 1);

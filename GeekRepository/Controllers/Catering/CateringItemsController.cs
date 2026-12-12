@@ -80,6 +80,31 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
         return Ok(write.Location);
     }
 
+    [HttpPut("locations/{id:guid}/clocks")]
+    public async Task<IActionResult> UpdateLocationClocks(Guid id, [FromBody] UpdateCateringLocationClocksCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("The clock rules are required.");
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the location version.");
+        var write = await store.UpdateLocationClocksAsync(id, version, command, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Location is not null)
+        {
+            SetEtag(write.Location.Version);
+            return Conflict(write.Location);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringLocation>.Failure(write.Error ?? "The clock rules update failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Location!.Version);
+        return Ok(write.Location);
+    }
+
+    [HttpPut("zones/{id:guid}")]
+    public async Task<IActionResult> UpdateZone(Guid id, [FromBody] UpdateCateringDeliveryZoneCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A zone is required.");
+        return ToAction(await store.UpdateZoneAsync(id, command, ct));
+    }
+
     [HttpGet("zones")]
     public async Task<IActionResult> ListZones([FromQuery] Guid locationId, CancellationToken ct) =>
         ToAction(await store.ListZonesAsync(locationId, ct));

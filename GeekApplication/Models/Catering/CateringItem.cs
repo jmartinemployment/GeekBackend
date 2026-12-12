@@ -20,7 +20,15 @@ public sealed record CateringItem(
 /// <see cref="DailyGuestCap"/> null means the today view does not warn. <see cref="Version"/> is Postgres xmin.
 /// </summary>
 /// <summary>TimeZone is the location's IANA zone (1.1); null until someone sets it.</summary>
-public sealed record CateringLocation(Guid Id, string Name, int? TaxRatePpm, int? DailyGuestCap, uint Version, string? TimeZone = null);
+public sealed record CateringLocation(
+    Guid Id, string Name, int? TaxRatePpm, int? DailyGuestCap, uint Version, string? TimeZone = null,
+    int? LoadingBufferMinutes = null, IReadOnlyDictionary<string, int>? ServeMinutes = null);
+
+/// <summary>
+/// The clock rules a location keeps (1.2): minutes between kitchen ready and driver pickup, and each service style's default serve
+/// duration. An unset rule derives nothing; that clock is typed by hand.
+/// </summary>
+public sealed record UpdateCateringLocationClocksCommand(int? LoadingBufferMinutes, IReadOnlyDictionary<string, int>? ServeMinutes);
 
 /// <summary>A null TimeZone leaves the stored zone as it is; once set, a zone is changed, never cleared.</summary>
 public sealed record UpdateCateringLocationCommand(int? TaxRatePpm, int? DailyGuestCap, string? TimeZone = null);
@@ -37,9 +45,12 @@ public sealed record CateringLocationWrite(CateringLocation? Location, string? E
         new(current, "The location changed. Reload it and try again.", CateringFailureCodes.Conflict);
 }
 
-public sealed record CateringDeliveryZone(Guid Id, Guid LocationId, string Name, int MinimumSubtotalCents, int FeeCents);
+/// <summary>TravelMinutes (1.2): driver pickup is deliver-by minus these. Null until set.</summary>
+public sealed record CateringDeliveryZone(Guid Id, Guid LocationId, string Name, int MinimumSubtotalCents, int FeeCents, int? TravelMinutes = null);
 
-public sealed record CreateCateringDeliveryZoneCommand(Guid LocationId, string Name, int MinimumSubtotalCents, int FeeCents);
+public sealed record UpdateCateringDeliveryZoneCommand(int? TravelMinutes);
+
+public sealed record CreateCateringDeliveryZoneCommand(Guid LocationId, string Name, int MinimumSubtotalCents, int FeeCents, int? TravelMinutes = null);
 
 /// <summary>An update. On conflict, <see cref="Item"/> is the row that won and <see cref="ErrorCode"/> is <c>conflict</c>.</summary>
 public sealed record CateringWrite(CateringItem? Item, string? Error, string? ErrorCode)

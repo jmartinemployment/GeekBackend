@@ -25,4 +25,10 @@ public interface ICateringMenuStore
     Task<Result<CateringDeliveryZone>> CreateZoneAsync(CreateCateringDeliveryZoneCommand command, CancellationToken ct = default);
 
     Task<Result<CateringDeliveryZone>> DeleteZoneAsync(Guid id, CancellationToken ct = default);
+
+    /// <summary>Sets a location's clock rules (1.2), under the same If-Match version as every location write.</summary>
+    Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default);
+
+    /// <summary>Sets a zone's travel minutes (1.2); null clears them.</summary>
+    Task<Result<CateringDeliveryZone>> UpdateZoneAsync(Guid id, UpdateCateringDeliveryZoneCommand command, CancellationToken ct = default);
 }
