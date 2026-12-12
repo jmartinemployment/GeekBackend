@@ -135,6 +135,9 @@ builder.Services.AddHttpClient(nameof(GeekRepository.Infrastructure.Catering.Cat
 builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringFileExpiryHandler>();
 // 1.3: a recorded proof schedules the job's completion for the start of the next local day.
 builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringJobCompletionHandler>();
+// 4.8: an installment's due moment asks GeekAPI to refresh Today (GEEK_API_URL, GEEK_API_KEY).
+builder.Services.AddHttpClient(nameof(GeekRepository.Infrastructure.Catering.CateringInstallmentDueHandler));
+builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringInstallmentDueHandler>();
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
 builder.Services.AddDbContext<GeekRepository.Data.CateringDbContext>(options => options
     .UseNpgsql(connectionString)

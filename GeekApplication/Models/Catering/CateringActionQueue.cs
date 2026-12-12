@@ -13,7 +13,9 @@ public sealed record CateringActionRow(
     DateTime DueAt,
     string Status,
     uint Version,
-    int BalanceCents);
+    int BalanceCents,
+    /// <summary>Sprint 4.8: the installment's label ("Deposit", "Balance") on an installment row.</summary>
+    string? Installment = null);
 
 public static class CateringActionKinds
 {
@@ -25,4 +27,10 @@ public static class CateringActionKinds
 
     /// <summary>Delivered with a balance → Open billing.</summary>
     public const string Collect = "collect";
+
+    /// <summary>Sprint 4.8: an installment falls due today → Open billing.</summary>
+    public const string InstallmentDue = "installment_due";
+
+    /// <summary>Sprint 4.8: an installment's due date passed unpaid → Open billing.</summary>
+    public const string InstallmentPastDue = "installment_past_due";
 }

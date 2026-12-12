@@ -3,6 +3,7 @@ using GeekApplication.Models.Catering;
 using GeekApplication.Results;
 using GeekRepository.Data;
 using GeekRepository.Data.Entities.Catering;
+using GeekRepository.Infrastructure.Catering;
 using Microsoft.EntityFrameworkCore;
 
 namespace GeekRepository.Repositories.Catering;
@@ -1452,6 +1453,26 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             queue.Add(new CateringActionRow(kind, row.Id, row.LocationId, client, row.GuestCount, row.DeliverByAt, row.Status, row.Version,
                 kind == CateringActionKinds.Collect ? money[row.Id].Balance : 0));
         }
+        // Sprint 4.8: a deposit or balance that is due or past due, from the moment it falls due.
+        var dueBookings = await db.Installments.AsNoTracking().Where(x => x.DueAt <= now).Select(x => x.BookingId).Distinct().ToListAsync(ct);
+        foreach (var bookingId in dueBookings)
+        {
+            var parts = await db.Fulfillments.AsNoTracking().Where(x => x.BookingId == bookingId && x.Status != CateringJobStatuses.Cancelled)
+                .OrderBy(x => x.DeliverByAt).ToListAsync(ct);
+            if (parts.Count == 0 || (locationId is Guid where && parts.All(x => x.LocationId != where))) continue;
+            var schedule = await ScheduleAsync(bookingId, ct);
+            if (!schedule.IsSuccess) continue;
+            var first = parts[0];
+            var partNames = await NamesAsync([first.AccountGoCustomerId], [first.AccountGoContactId], ct);
+            var client = NameOf(partNames.Customers, first.AccountGoCustomerId) ?? NameOf(partNames.Contacts, first.AccountGoContactId) ?? first.Venue;
+            foreach (var installment in schedule.Value!.Installments.Where(i => i.State is CateringInstallmentStates.Due or CateringInstallmentStates.PastDue))
+            {
+                queue.Add(new CateringActionRow(
+                    installment.State == CateringInstallmentStates.PastDue ? CateringActionKinds.InstallmentPastDue : CateringActionKinds.InstallmentDue,
+                    first.Id, first.LocationId, client, first.GuestCount, installment.DueAt, first.Status, first.Version,
+                    installment.AmountCents - installment.PaidCents, installment.Label));
+            }
+        }
         IReadOnlyList<CateringActionRow> sorted = queue.OrderBy(x => x.DueAt).ToList();
         return Result<IReadOnlyList<CateringActionRow>>.Success(sorted);
     }
@@ -1518,6 +1539,28 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             }
         }
         await db.SaveChangesAsync(ct);
+
+        // Sprint 4.8: each unpaid installment's due moment is a step of its own; a paid or removed one has none.
+        if (db.ActiveBusinessId is Guid business && db.Database.IsRelational())
+        {
+            var scheduler = new CateringScheduler(db, CateringTenant.For(business));
+            var covered = paid;
+            foreach (var installment in plan.OrderBy(x => x.Number))
+            {
+                var key = CateringInstallmentDue.DedupeKey(installment.Id);
+                if (covered >= installment.AmountCents)
+                {
+                    covered -= installment.AmountCents;
+                    await scheduler.CancelAsync(CateringInstallmentDue.JobKind, key, ct);
+                    continue;
+                }
+                covered = 0;
+                await scheduler.ScheduleAsync(CateringInstallmentDue.JobKind, new CateringInstallmentDue.Payload(id, installment.Id),
+                    new DateTimeOffset(DateTime.SpecifyKind(installment.DueAt, DateTimeKind.Utc)), key, ct);
+            }
+            foreach (var gone in stored.Where(r => plan.All(p => p.Id != r.Id)))
+                await scheduler.CancelAsync(CateringInstallmentDue.JobKind, CateringInstallmentDue.DedupeKey(gone.Id), ct);
+        }
     }
 
     private static CateringPlannedInstallment ToPlanned(CateringInstallmentRow row) =>

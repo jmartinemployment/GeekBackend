@@ -89,3 +89,36 @@ public class CateringScheduleTests
         Assert.Equal(112_500, after.BalanceCents);
     }
 }
+
+/// <summary>Sprint 4.8: a past-due installment on Today, and a payment removes it.</summary>
+public class CateringPastDueTests
+{
+    [Fact]
+    public async Task A_past_due_deposit_is_a_today_row_until_it_is_paid()
+    {
+        var db = new CateringDbContext(new DbContextOptionsBuilder<CateringDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options,
+            new CateringTenant { BusinessId = Guid.NewGuid() });
+        var location = new CateringLocationRow { Id = Guid.NewGuid(), Name = "Miami", TimeZone = "America/New_York",
+            DepositRules = CateringDepositRule.ToJson([new CateringDepositRule(null, null, 250_000, 3)]) };
+        var item = new CateringItemRow { Id = Guid.NewGuid(), LocationId = location.Id, Name = "Tray", PricingMode = "fixed", UnitPriceCents = 100_000 };
+        db.AddRange(location, item);
+        db.BooksCustomers.Add(new CateringBooksCustomerRow { CustomerId = "cus_bay", Name = "Bayview Law" });
+        db.SaveChanges();
+        var store = new CateringJobRepository(db);
+        var at = DateTime.UtcNow.AddDays(10);
+        var job = (await store.CreatePhoneJobAsync(new CateringEventCommand(location.Id, null, "Ana", null, null, null, null, CateringServiceStyles.Pickup, 10,
+            "Counter", null, at, at, at, at, [new CateringLineInput(item.Id, 1)], null, "cus_bay"))).Value!;
+
+        // The deposit fell due two days ago.
+        var deposit = await db.Installments.FirstAsync(x => x.Kind == CateringInstallmentKinds.Deposit);
+        deposit.DueAt = DateTime.UtcNow.AddDays(-2);
+        await db.SaveChangesAsync();
+
+        var row = Assert.Single((await store.ActionQueueAsync(location.Id, null)).Value!, r => r.Kind == CateringActionKinds.InstallmentPastDue);
+        Assert.Equal(("Bayview Law", 25_000, "Deposit"), (row.ClientName, row.BalanceCents, row.Installment));
+
+        var paid = await new CateringLedgerRepository(db, TimeProvider.System).RecordPaymentAsync(job.Id, new RecordCateringPaymentCommand(25_000, "deposit"));
+        Assert.True(paid.IsSuccess, paid.Error);
+        Assert.DoesNotContain((await store.ActionQueueAsync(location.Id, null)).Value!, r => r.Kind == CateringActionKinds.InstallmentPastDue);
+    }
+}

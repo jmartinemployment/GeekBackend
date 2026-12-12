@@ -98,8 +98,11 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
                         """, ct);
                     return Result<CateringBooksEventResult>.Success(new(false, []));
 
+                case CateringBooksEventTypes.AllocationCreated:
+                    return Result<CateringBooksEventResult>.Success(new(false, await MirrorAllocationAsync(data, ct)));
+
                 default:
-                    // receipt.recorded and allocation.created are recorded; Geek-Accounting follows a payment with the invoice's own balance event.
+                    // receipt.recorded is recorded; the allocation that puts a receipt on an invoice is what counts it against a booking.
                     return Result<CateringBooksEventResult>.Success(new(false, []));
             }
         }
@@ -176,6 +179,33 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
         CateringBooksEventTypes.InvoicePaid => "paid",
         _ => "issued",
     };
+
+    /// <summary>
+    /// Sprint 4.3 and 4.8: a receipt recorded in Geek-Accounting (cash, check, ACH) and allocated to a job's invoice is a payment of that
+    /// booking here too, so its schedule and Today follow without a reload. A receipt catering itself sent is already its payment.
+    /// Returns the job whose screens change.
+    /// </summary>
+    private async Task<IReadOnlyList<Guid>> MirrorAllocationAsync(JsonElement data, CancellationToken ct)
+    {
+        var receiptId = Text(data, "receiptId");
+        var invoiceId = Text(data, "invoiceId");
+        var amount = Cents(data, "amount") ?? 0;
+        if (receiptId is null || invoiceId is null || amount <= 0) return [];
+        if (await db.Payments.AsNoTracking().AnyAsync(x => x.AccountGoReceiptId == receiptId, ct)) return [];
+        var job = await db.AccountGoDocuments.AsNoTracking().Where(x => x.AccountGoId == invoiceId)
+            .Select(x => (Guid?)x.FulfillmentId).FirstOrDefaultAsync(ct);
+        if (job is not Guid fulfillmentId) return [];
+        var booking = await db.Fulfillments.AsNoTracking().Where(x => x.Id == fulfillmentId).Select(x => x.BookingId).FirstOrDefaultAsync(ct);
+        if (booking is not Guid bookingId) return [];
+        db.Payments.Add(new GeekRepository.Data.Entities.Catering.CateringPaymentRow
+        {
+            Id = Guid.NewGuid(), BookingId = bookingId, FulfillmentId = fulfillmentId, AmountCents = checked((int)amount),
+            Purpose = CateringPaymentPurposes.Balance, CreatedAt = DateTime.UtcNow, AccountGoReceiptId = receiptId, AccountGoUnappliedCents = 0,
+        });
+        await db.SaveChangesAsync(ct);
+        await new CateringJobRepository(db).RecalculateScheduleAsync(bookingId, ct);
+        return [fulfillmentId];
+    }
 
     private static DateOnly? Day(JsonElement data, string name) =>
         Text(data, name) is { Length: >= 10 } text
