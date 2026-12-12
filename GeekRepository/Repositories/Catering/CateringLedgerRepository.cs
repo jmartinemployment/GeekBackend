@@ -287,8 +287,32 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
             return Result<CateringPayment>.Failure("That payment does not exist.", CateringFailureCodes.NotFound);
         if (row.VoidedAt is not null)
             return Result<CateringPayment>.Failure("That payment is already void.", CateringFailureCodes.InvalidRequest);
+        // P2.4: the money is in the books; it is reversed there, never only here.
+        if (row.AccountGoReceiptId is not null)
+            return Result<CateringPayment>.Failure(
+                $"This payment is receipt {row.AccountGoReceiptId} in Geek-Accounting. Reverse it there.", CateringFailureCodes.Conflict);
         row.VoidedAt = clock.GetUtcNow().UtcDateTime;
         row.VoidReason = reason;
+        await db.SaveChangesAsync(ct);
+        return Result<CateringPayment>.Success(MapPayment(row));
+    }
+
+    public async Task<Result<CateringPayment>> SetPaymentBooksAsync(Guid paymentId, SetCateringPaymentBooksCommand command, CancellationToken ct = default)
+    {
+        var receiptId = Blank(command.ReceiptId);
+        if (receiptId is null)
+            return Result<CateringPayment>.Failure("A Geek-Accounting receipt id is required.", CateringFailureCodes.InvalidRequest);
+        var row = await db.Payments.FirstOrDefaultAsync(x => x.Id == paymentId, ct);
+        if (row is null)
+            return Result<CateringPayment>.Failure("That payment does not exist.", CateringFailureCodes.NotFound);
+        if (command.UnappliedCents < 0 || command.UnappliedCents > row.AmountCents)
+            return Result<CateringPayment>.Failure("The unapplied amount is not part of this payment.", CateringFailureCodes.InvalidRequest);
+        if (row.AccountGoReceiptId is { } existing && existing != receiptId)
+            return Result<CateringPayment>.Failure($"This payment is already receipt {existing} in Geek-Accounting.", CateringFailureCodes.Conflict);
+        if (row.AccountGoUnappliedCents is int before && command.UnappliedCents > before)
+            return Result<CateringPayment>.Failure("An applied amount is never un-applied here.", CateringFailureCodes.Conflict);
+        row.AccountGoReceiptId = receiptId;
+        row.AccountGoUnappliedCents = command.UnappliedCents;
         await db.SaveChangesAsync(ct);
         return Result<CateringPayment>.Success(MapPayment(row));
     }
@@ -420,7 +444,9 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         row.Purpose,
         row.VoidedAt,
         row.VoidReason,
-        row.CreatedAt);
+        row.CreatedAt,
+        row.AccountGoReceiptId,
+        row.AccountGoUnappliedCents);
 
     private static CateringDocumentInfo MapDocument(CateringDocumentRow row) => new(
         row.Id,

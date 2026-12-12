@@ -70,9 +70,17 @@ public sealed record CateringPayment(
     string Purpose,
     DateTime? VoidedAt,
     string? VoidReason,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    string? AccountGoReceiptId = null,
+    int? AccountGoUnappliedCents = null);
 
 public sealed record RecordCateringPaymentCommand(int AmountCents, string Purpose);
+
+/// <summary>
+/// The payment's receipt in Geek-Accounting (P2.4) and how much of it is not applied to an invoice yet. A payment takes its receipt once;
+/// the unapplied amount only goes down.
+/// </summary>
+public sealed record SetCateringPaymentBooksCommand(string ReceiptId, int UnappliedCents);
 
 public sealed record VoidCateringPaymentCommand(string Reason);
 

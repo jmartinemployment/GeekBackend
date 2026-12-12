@@ -18,7 +18,7 @@ namespace GeekBackend.Tests.Catering;
 /// Track P2.3: customers and contacts live in Geek-Accounting. A job or a sent quote names a Geek-Accounting customer; a quote request is a
 /// lead that keeps only what the guest typed until then; nothing works for a business that has not connected Geek-Accounting.
 /// </summary>
-public class CateringCustomersTests
+public partial class CateringCustomersTests
 {
     [Fact]
     public async Task Without_Geek_Accounting_connected_nothing_is_created_and_staff_are_told_to_connect()
@@ -173,6 +173,8 @@ public class CateringCustomersTests
         public CateringLedgerRepository Ledger { get; }
         public CateringJobRepository Jobs { get; }
         public CateringCustomers Customers { get; }
+        public Copy BooksCopy { get; }
+        public CateringDeposits Deposits { get; }
 
         public World(bool connected = true)
         {
@@ -192,8 +194,10 @@ public class CateringCustomersTests
             var business = new CateringBusiness(businessId, "Brickell Table Catering", "brickell", null, null, "{}", DateTime.UtcNow,
                 Accounting: connected ? new CateringAccountingLink("ws_1", "brickell", "Brickell", DateTime.UtcNow, "admin") : null);
             var businesses = Fake<ICateringBusinessStore>.With(nameof(ICateringBusinessStore.GetAsync), _ => Result<CateringBusiness>.Success(business));
-            Customers = new CateringCustomers(Books, businesses, new CateringBusinessContext { BusinessId = businessId }, Ledger, Jobs, new Copy(Db),
+            BooksCopy = new Copy(Db);
+            Customers = new CateringCustomers(Books, businesses, new CateringBusinessContext { BusinessId = businessId }, Ledger, Jobs, BooksCopy,
                 NullLogger<CateringCustomers>.Instance);
+            Deposits = new CateringDeposits(Books, Jobs, Ledger, BooksCopy, Customers, TimeProvider.System, NullLogger<CateringDeposits>.Instance);
         }
     }
 
@@ -201,6 +205,26 @@ public class CateringCustomersTests
     private sealed class FakeBooks : IAccountGoBooks
     {
         private readonly Dictionary<string, SeedBooksCustomerCommand> customers = [];
+        /// <summary>Receipts: what is left to apply. Invoices: their balance. Both in dollars, as Geek-Accounting keeps them.</summary>
+        public Dictionary<string, decimal> Receipts { get; } = [];
+        public Dictionary<string, decimal> InvoiceBalances { get; } = [];
+
+        public Task<Result<string>> SaveReceiptAsync(AccountGoReceiptDraft receipt, CancellationToken ct = default)
+        {
+            var id = $"rcpt_{Receipts.Count + 1}";
+            Calls.Add($"receipt {id}: {receipt.CustomerId} {receipt.Amount:0.00}");
+            Receipts[id] = receipt.Amount;
+            return Task.FromResult(Result<string>.Success(id));
+        }
+
+        public Task<Result<AccountGoAllocation>> ApplyReceiptAsync(string customerId, string receiptId, string invoiceId, DateOnly date, CancellationToken ct = default)
+        {
+            var applied = Math.Min(Receipts[receiptId], InvoiceBalances.GetValueOrDefault(invoiceId));
+            Receipts[receiptId] -= applied;
+            InvoiceBalances[invoiceId] -= applied;
+            Calls.Add($"apply {receiptId} to {invoiceId}: {applied:0.00}");
+            return Task.FromResult(Result<AccountGoAllocation>.Success(new AccountGoAllocation(applied, Receipts[receiptId])));
+        }
         private int nextContact;
         public List<string> Calls { get; } = [];
         public bool IsConfigured => true;
@@ -234,6 +258,8 @@ public class CateringCustomersTests
     /// <summary>The event-fed copy, written through EF (the repository's raw SQL needs Postgres).</summary>
     private sealed class Copy(CateringDbContext db) : ICateringBooksEventStore
     {
+        public Dictionary<Guid, List<CateringBooksInvoice>> Invoices { get; } = [];
+
         public async Task<Result<bool>> SeedCustomerAsync(SeedBooksCustomerCommand command, CancellationToken ct = default)
         {
             var row = await db.BooksCustomers.FirstOrDefaultAsync(x => x.CustomerId == command.CustomerId, ct);
@@ -257,7 +283,8 @@ public class CateringCustomersTests
         }
 
         public Task<Result<CateringBooksEventResult>> ApplyAsync(CateringBooksEvent booksEvent, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<CateringBooksInvoice>>> JobInvoicesAsync(Guid fulfillmentId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<CateringBooksInvoice>>> JobInvoicesAsync(Guid fulfillmentId, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<CateringBooksInvoice>>.Success(Invoices.GetValueOrDefault(fulfillmentId) ?? []));
     }
 
     /// <summary>An interface whose named async method answers the given result; any other call fails the test.</summary>

@@ -69,6 +69,10 @@ public sealed class CateringPaymentRow : ICateringTenantRow
     public DateTime? VoidedAt { get; set; }
     public string? VoidReason { get; set; }
     public DateTime CreatedAt { get; set; }
+    /// <summary>The payment's receipt in Geek-Accounting, credited to the customer's advances (0165, P2.4).</summary>
+    public string? AccountGoReceiptId { get; set; }
+    /// <summary>How much of that receipt is not applied to an invoice yet.</summary>
+    public int? AccountGoUnappliedCents { get; set; }
 }
 
 public sealed class CateringDocumentRow : ICateringTenantRow

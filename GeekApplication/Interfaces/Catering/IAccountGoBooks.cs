@@ -24,6 +24,12 @@ public interface IAccountGoBooks
     /// <summary>Creates (no id) or changes one of the customer's contacts through ClientContact, and answers the customer.</summary>
     Task<Result<SeedBooksCustomerCommand>> SaveContactAsync(string customerId, SaveCateringContactCommand contact, CancellationToken ct = default);
 
+    /// <summary>Records a receipt credited to the customer's advances (P2.4) and answers its id (rcpt_...).</summary>
+    Task<Result<string>> SaveReceiptAsync(AccountGoReceiptDraft receipt, CancellationToken ct = default);
+
+    /// <summary>Applies as much of the receipt to the issued invoice as both allow.</summary>
+    Task<Result<AccountGoAllocation>> ApplyReceiptAsync(string customerId, string receiptId, string invoiceId, DateOnly date, CancellationToken ct = default);
+
     /// <summary>Creates a draft invoice and answers its AccountGo id (inv_...) and number.</summary>
     Task<Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default);
 }

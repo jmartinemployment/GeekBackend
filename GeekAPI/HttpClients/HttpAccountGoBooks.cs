@@ -196,6 +196,41 @@ public sealed class HttpAccountGoBooks(
 
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
+    public async Task<Result<string>> SaveReceiptAsync(AccountGoReceiptDraft receipt, CancellationToken ct = default)
+    {
+        var body = new JsonObject
+        {
+            ["customerId"] = receipt.CustomerId,
+            ["receiptDate"] = receipt.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["amount"] = receipt.Amount,
+            ["referenceNo"] = Blank(receipt.ReferenceNo),
+            ["memo"] = Blank(receipt.Memo),
+        };
+        var saved = await PostAsync("api/Sales/SaveReceipt", body, ct).ConfigureAwait(false);
+        if (!saved.IsSuccess) return Result<string>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        return Str(saved.Value!["id"]) is { } id
+            ? Result<string>.Success(id)
+            : Result<string>.Failure("Geek-Accounting saved the receipt and answered no id.", CateringFailureCodes.StoreUnavailable);
+    }
+
+    public async Task<Result<AccountGoAllocation>> ApplyReceiptAsync(string customerId, string receiptId, string invoiceId, DateOnly date, CancellationToken ct = default)
+    {
+        var body = new JsonObject
+        {
+            ["customerId"] = customerId,
+            ["receiptId"] = receiptId,
+            ["date"] = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["allocationLines"] = new JsonArray { new JsonObject { ["invoiceId"] = invoiceId, ["allocateAvailable"] = true } },
+        };
+        var saved = await PostAsync("api/Sales/SaveAllocation", body, ct).ConfigureAwait(false);
+        if (!saved.IsSuccess) return Result<AccountGoAllocation>.Failure(saved.Error!, saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        var applied = saved.Value!["allocations"] is JsonArray list
+            ? list.OfType<JsonObject>().Sum(a => a["amount"] is JsonValue v && v.TryGetValue<decimal>(out var d) ? d : 0m)
+            : 0m;
+        var left = saved.Value["unallocated"] is JsonValue u && u.TryGetValue<decimal>(out var rest) ? rest : 0m;
+        return Result<AccountGoAllocation>.Success(new AccountGoAllocation(applied, left));
+    }
+
     public async Task<Result<AccountGoInvoiceRef>> CreateDraftInvoiceAsync(AccountGoInvoiceDraft invoice, CancellationToken ct = default)
     {
         var lines = new JsonArray();

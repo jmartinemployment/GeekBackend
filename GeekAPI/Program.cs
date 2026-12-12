@@ -289,6 +289,7 @@ builder.Services.AddHttpClient<GeekAPI.HttpClients.HttpAccountGoConnections>(cli
 builder.Services.AddSingleton(GeekAPI.Services.Catering.CateringSecretProtector.FromEnvironment());
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringBooksService>();
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringCustomers>();
+builder.Services.AddScoped<GeekAPI.Services.Catering.CateringDeposits>();
 builder.Services.AddVideoServices();
 // The voice AI behind the consent step: GeekAPI's configured default LLM provider (LlmProviders__DefaultProvider), no default.
 builder.Services.AddReceptionistRelay();

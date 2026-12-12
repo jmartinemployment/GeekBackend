@@ -45,6 +45,12 @@ public sealed record AccountGoInvoiceDraft(
     string Notes,
     IReadOnlyList<AccountGoInvoiceLineDraft> Lines);
 
+/// <summary>Money taken before (or without) an invoice: a receipt credited to the customer's advances (P2.4). Dollars.</summary>
+public sealed record AccountGoReceiptDraft(string CustomerId, DateOnly Date, decimal Amount, string? ReferenceNo, string? Memo);
+
+/// <summary>What one allocation applied to the invoice, and what is left on the receipt. Dollars.</summary>
+public sealed record AccountGoAllocation(decimal Applied, decimal Unallocated);
+
 public sealed record AccountGoInvoiceRef(string Id, string? Number);
 
 public static class CateringBooksInvoices

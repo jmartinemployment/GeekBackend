@@ -11,7 +11,7 @@ namespace GeekAPI.Controllers.Catering;
 [ApiController]
 [Route("api/catering")]
 [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
-public sealed class CateringLedgerController(ICateringLedgerStore store, CateringDocumentIssuer documents) : ControllerBase
+public sealed class CateringLedgerController(ICateringLedgerStore store, CateringDocumentIssuer documents, CateringDeposits deposits) : ControllerBase
 {
     [HttpGet("jobs/{id:guid}/money")]
     public async Task<IActionResult> Money(Guid id, CancellationToken ct) => ToAction(await store.JobMoneyAsync(id, ct));
@@ -22,8 +22,16 @@ public sealed class CateringLedgerController(ICateringLedgerStore store, Caterin
         if (command is null) return BadRequest("A payment is required.");
         var result = await store.RecordPaymentAsync(id, command, ct);
         if (!result.IsSuccess) return ToAction(result);
-        return Created($"/api/catering/payments/{result.Value!.Id}", result.Value);
+        // P2.4: the payment is also a receipt in Geek-Accounting, applied to the job's invoice once it is issued. When that fails the
+        // payment still stands; the job shows it is not in Geek-Accounting yet, with a way to send it again.
+        var sent = await deposits.SendAsync(id, result.Value!.Id, skipWhenNotConnected: true, ct);
+        return Created($"/api/catering/payments/{result.Value.Id}", sent.IsSuccess ? sent.Value : result.Value);
     }
+
+    /// <summary>Sends a payment that has not reached Geek-Accounting again, and applies it if the job's invoice is issued (P2.4).</summary>
+    [HttpPost("jobs/{id:guid}/payments/{paymentId:guid}/books")]
+    public async Task<IActionResult> SendPaymentToBooks(Guid id, Guid paymentId, CancellationToken ct) =>
+        ToAction(await deposits.SendAsync(id, paymentId, skipWhenNotConnected: false, ct));
 
     [HttpPost("payments/{id:guid}/void")]
     public async Task<IActionResult> VoidPayment(Guid id, [FromBody] VoidCateringPaymentCommand? command, CancellationToken ct)
@@ -64,6 +72,7 @@ public sealed class CateringLedgerController(ICateringLedgerStore store, Caterin
             CateringFailureCodes.NotFound => NotFound(message),
             CateringFailureCodes.InvalidRequest => BadRequest(message),
             CateringFailureCodes.Conflict => Conflict(message),
+            CateringFailureCodes.NotConnected => StatusCode(StatusCodes.Status412PreconditionFailed, message),
             _ => StatusCode(StatusCodes.Status503ServiceUnavailable, message),
         };
     }

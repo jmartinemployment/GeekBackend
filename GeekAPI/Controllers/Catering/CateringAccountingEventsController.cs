@@ -25,7 +25,8 @@ public sealed class CateringAccountingEventsController(
     CateringLiveEvents live,
     CateringBusinessContext active,
     TimeProvider clock,
-    ILogger<CateringAccountingEventsController> logger) : ControllerBase
+    ILogger<CateringAccountingEventsController> logger,
+    GeekAPI.Services.Catering.CateringDeposits? deposits = null) : ControllerBase
 {
     private const int MaxBody = 256 * 1024;
 
@@ -86,7 +87,13 @@ public sealed class CateringAccountingEventsController(
         if (!applied.Value!.Duplicate)
         {
             if (applied.Value.JobIds.Count == 0) await live.PublishAsync(businessId, "BooksChanged", null, CateringLiveEvents.Today);
-            foreach (var job in applied.Value.JobIds) await live.PublishAsync(businessId, "BooksChanged", job, CateringLiveEvents.Today);
+            foreach (var job in applied.Value.JobIds)
+            {
+                // P2.4: an invoice the job sent is issued or changed; deposits waiting as customer advances are applied to it now.
+                if (deposits is not null && await deposits.ApplyAsync(job, ct) is { IsSuccess: false } apply)
+                    logger.LogWarning("Deposits of job {JobId} were not applied after {Type}: {Error}", job, booksEvent.Type, apply.Error);
+                await live.PublishAsync(businessId, "BooksChanged", job, CateringLiveEvents.Today);
+            }
         }
         return NoContent();
     }
