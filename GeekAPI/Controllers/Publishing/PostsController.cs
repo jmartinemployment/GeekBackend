@@ -95,7 +95,7 @@ public sealed class PostsController(
         if (draftPosts.Refusal(draft) is { } cannot) return Failure(this, cannot, StoreFailureCodes.InvalidRequest);
 
         YouTubeSettings? youTube = null;
-        if (PostTypes.IsYouTubeShort(draft.PostType, draft.Platform))
+        if (PostTypes.IsYouTubeVideo(draft.PostType, draft.Platform))
         {
             var answers = request.YouTube;
             if (YouTubeShortRules.AnswersProblem(answers?.Privacy, answers?.MadeForKids, answers?.AlteredContent) is { } unanswered)
@@ -104,7 +104,7 @@ public sealed class PostsController(
         }
         else if (request.YouTube is not null)
         {
-            return Failure(this, $"Only a YouTube Short is asked YouTube's questions; this draft is a {draft.PostType} for {draft.Platform}.",
+            return Failure(this, $"Only a YouTube video is asked YouTube's questions; this draft is a {draft.PostType} for {draft.Platform}.",
                 StoreFailureCodes.InvalidRequest);
         }
 

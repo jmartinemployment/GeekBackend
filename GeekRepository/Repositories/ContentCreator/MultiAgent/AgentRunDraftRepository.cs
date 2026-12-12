@@ -55,7 +55,9 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         validation_report::text AS ValidationReport,
         validation_content_hash AS ValidationContentHash,
         carousel_spec_json::text AS CarouselSpecJson,
-        render_preflight_json::text AS RenderPreflightJson
+        render_preflight_json::text AS RenderPreflightJson,
+        source_video_project_id AS SourceVideoProjectId,
+        awaiting_youtube_url AS AwaitingYouTubeUrl
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -1052,6 +1054,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         }
         if (draft.MediaId == Guid.Empty) return "A media id cannot be empty.";
         if (draft.PostType == PostTypes.ShortVideo && draft.MediaId is null) return "A Short names its file on the media server.";
+        if (draft.PostType == PostTypes.VideoLongForm && draft.MediaId is null) return "A YouTube video names its file on the media server.";
         if (draft.PostType == PostTypes.CarouselPdf && draft.MediaId is null) return "A carousel names its PDF on the media server.";
         if (draft.PostType == PostTypes.Graphic && draft.MediaId is null) return "A graphic names its file on the media server.";
         if (PostLinks.Problem(draft.LinkUrl) is { } linkProblem) return linkProblem;
@@ -1105,11 +1108,14 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public string? ValidationContentHash { get; init; }
         public string? CarouselSpecJson { get; init; }
         public string? RenderPreflightJson { get; init; }
+        public Guid? SourceVideoProjectId { get; init; }
+        public bool AwaitingYouTubeUrl { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
             Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId, ReviewState, Utc(ReviewedAt),
             PlannedFor, PostKind, Campaign, Variant, Callout, Tool, UseCase, Utc(PlannedAt), PublishState, Utc(PublishAt), PostId, PublishNote,
-            WrittenFor, ParseJson(ValidationReport), ValidationContentHash, ParseJson(CarouselSpecJson), ParseJson(RenderPreflightJson));
+            WrittenFor, ParseJson(ValidationReport), ValidationContentHash, ParseJson(CarouselSpecJson), ParseJson(RenderPreflightJson),
+            SourceVideoProjectId, AwaitingYouTubeUrl);
     }
 }

@@ -235,7 +235,9 @@ public sealed class StoreValidationTests
         Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost) with { LinkUrl = "https://site.test/a page" },
         Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost) with { LinkUrl = "/close-faster" },
         Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost) with { LinkUrl = "https://site.test/" + new string('a', 2031) },
-        Post(PostPlatforms.LinkedIn, PostTypes.ShortVideo, media: Media),
+        Post(PostPlatforms.LinkedIn, PostTypes.ShortVideo),
+        Post(PostPlatforms.Facebook, PostTypes.VideoLongForm, media: Media),
+        Post(PostPlatforms.YouTube, PostTypes.VideoLongForm),
         Post(PostPlatforms.LinkedIn, PostTypes.ShortScript),
         Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf),
         Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, slides: EmptyObject),
@@ -285,7 +287,9 @@ public sealed class StoreValidationTests
         Assert.True(PostTypes.Fits(PostTypes.ShortVideo, PostPlatforms.YouTube));
         Assert.True(PostTypes.Fits(PostTypes.ShortVideo, PostPlatforms.Facebook));
         Assert.True(PostTypes.Fits(PostTypes.ShortVideo, PostPlatforms.Instagram));
-        Assert.False(PostTypes.Fits(PostTypes.ShortVideo, PostPlatforms.LinkedIn));
+        Assert.True(PostTypes.Fits(PostTypes.ShortVideo, PostPlatforms.LinkedIn));
+        Assert.True(PostTypes.Fits(PostTypes.VideoLongForm, PostPlatforms.YouTube));
+        Assert.False(PostTypes.Fits(PostTypes.VideoLongForm, PostPlatforms.LinkedIn));
         Assert.False(PostTypes.Fits(PostTypes.Article, PostPlatforms.YouTube));
         Assert.True(PostTypes.Fits(PostTypes.AuthorityPost, PostPlatforms.Facebook));
         Assert.False(PostTypes.Fits(PostTypes.AuthorityPost, PostPlatforms.Instagram));
@@ -585,7 +589,7 @@ public sealed class StoreValidationTests
     {
         var refused = await Posts().CreateAsync(Workspace, LinkedInPost() with { YouTube = new YouTubeSettings(YouTubePrivacies.Public, false, false) });
 
-        Assert.StartsWith("Only a YouTube Short is asked YouTube's questions", refused.Error, StringComparison.Ordinal);
+        Assert.StartsWith("Only a YouTube video is asked YouTube's questions", refused.Error, StringComparison.Ordinal);
     }
 
     private const string PostBody = """

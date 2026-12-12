@@ -163,6 +163,8 @@ public static class PostTypes
     public const string CarouselPdf = "carousel_pdf";
     public const string CarouselImages = "carousel_images";
     public const string ShortVideo = "short_video";
+    /// <summary>A 16:9 long-form video published to a YouTube channel.</summary>
+    public const string VideoLongForm = "video_long_form";
     /// <summary>A talking-head script to record; the recording is uploaded and starts a video run.</summary>
     public const string ShortScript = "short_script";
 
@@ -172,13 +174,13 @@ public static class PostTypes
     /// </summary>
     public const string Graphic = "graphic";
 
-    public static readonly IReadOnlyList<string> All = [Article, AuthorityPost, CarouselPdf, CarouselImages, ShortVideo, ShortScript, Graphic];
+    public static readonly IReadOnlyList<string> All = [Article, AuthorityPost, CarouselPdf, CarouselImages, ShortVideo, VideoLongForm, ShortScript, Graphic];
 
     /// <summary>
     /// The kinds that are sent to a network, the only kinds a post is. An article and a video script stay drafts, as does a graphic on
     /// an ad place (<see cref="PostPlatforms.Posted"/>).
     /// </summary>
-    public static readonly IReadOnlyList<string> Publishable = [AuthorityPost, CarouselPdf, CarouselImages, ShortVideo, Graphic];
+    public static readonly IReadOnlyList<string> Publishable = [AuthorityPost, CarouselPdf, CarouselImages, ShortVideo, VideoLongForm, Graphic];
 
     /// <summary>Whether <paramref name="postType"/> is a slide deck carousel (LinkedIn PDF or Instagram multi-image).</summary>
     public static bool IsCarousel(string postType) => postType is CarouselPdf or CarouselImages;
@@ -194,6 +196,10 @@ public static class PostTypes
     public static bool IsYouTubeShort(string postType, string platform) =>
         postType == ShortVideo && platform == PostPlatforms.YouTube;
 
+    /// <summary>Whether the post is a YouTube video (Short or long-form) requiring YouTube's three explicit answers (<see cref="YouTubeSettings"/>).</summary>
+    public static bool IsYouTubeVideo(string postType, string platform) =>
+        platform == PostPlatforms.YouTube && postType is ShortVideo or VideoLongForm;
+
     /// <summary>
     /// Whether a draft of <paramref name="postType"/> may be written for <paramref name="platform"/>: the places a run's kinds go to
     /// (<c>AgentRunPlaces.Taking</c>), with the article on LinkedIn and the script kept under YouTube as they always were. The
@@ -205,7 +211,8 @@ public static class PostTypes
         CarouselImages => platform == PostPlatforms.Instagram,
         AuthorityPost => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook,
         ShortScript => platform == PostPlatforms.YouTube,
-        ShortVideo => platform is PostPlatforms.YouTube or PostPlatforms.Facebook or PostPlatforms.Instagram,
+        ShortVideo => platform is PostPlatforms.YouTube or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.LinkedIn,
+        VideoLongForm => platform == PostPlatforms.YouTube,
         Graphic => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.MetaAds or PostPlatforms.GoogleAds
             or PostPlatforms.GoogleBusiness,
         _ => false,
@@ -218,7 +225,7 @@ public static class PostTypes
     public const string GraphicWordsAreDrawn = "A graphic's words, and an ad's, go with the files drawn from them, so they are not edited.";
 
     /// <summary>Whether a draft of <paramref name="postType"/> names its file on the media server, which it must.</summary>
-    public static bool NamesItsFile(string postType) => postType is ShortVideo or CarouselPdf or Graphic;
+    public static bool NamesItsFile(string postType) => postType is ShortVideo or VideoLongForm or CarouselPdf or Graphic;
 }
 
 /// <summary>Who can see a YouTube Short (videos.insert <c>status.privacyStatus</c>). The person chooses; nothing is assumed.</summary>

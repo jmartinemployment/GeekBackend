@@ -970,7 +970,7 @@ public class DraftsAndPostsRoutesTests
             Request(carousel.Id, Guid.NewGuid(), DateTimeOffset.UtcNow.AddHours(3), new(YouTubePrivacies.Public, false, false)), default);
 
         Assert.Equal(400, StatusOf(refused));
-        Assert.StartsWith("Only a YouTube Short is asked YouTube's questions", ErrorOf(refused), StringComparison.Ordinal);
+        Assert.StartsWith("Only a YouTube video is asked YouTube's questions", ErrorOf(refused), StringComparison.Ordinal);
         Assert.Empty(posts.Created);
     }
 

@@ -341,6 +341,14 @@ public static partial class MediaPreflightInspector
                 }
             }
         }
+        else if (input.PostType == PostTypes.ShortVideo)
+        {
+            checks.Add("linkedin_video_specs");
+            if (input.RequireMediaId && input.MediaId is null)
+                violations.Add(new MediaPreflightViolation("LI_VIDEO_REQUIRED", "A LinkedIn short video requires a video file on the media server."));
+            if (string.IsNullOrWhiteSpace(input.BodyText))
+                violations.Add(new MediaPreflightViolation("LI_TEXT_REQUIRED", "A LinkedIn post requires text."));
+        }
         else
         {
             checks.Add("linkedin_text_present");
@@ -356,7 +364,12 @@ public static partial class MediaPreflightInspector
     {
         checks.Add("youtube_metadata_specs");
         if (input.RequireMediaId && input.MediaId is null)
-            violations.Add(new MediaPreflightViolation("YT_MEDIA_REQUIRED", "A YouTube Short requires a video file on the media server."));
+        {
+            var mediaMsg = input.PostType == PostTypes.VideoLongForm
+                ? "A YouTube video requires a video file on the media server."
+                : "A YouTube Short requires a video file on the media server.";
+            violations.Add(new MediaPreflightViolation("YT_MEDIA_REQUIRED", mediaMsg));
+        }
 
         if (YouTubeShortRules.TitleProblem(input.Title) is { } titleProblem)
             violations.Add(new MediaPreflightViolation("YT_TITLE_INVALID", titleProblem));

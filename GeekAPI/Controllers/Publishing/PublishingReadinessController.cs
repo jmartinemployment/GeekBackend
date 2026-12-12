@@ -189,7 +189,7 @@ public sealed class PublishingReadinessController(
         var projectMaxUploads = Math.Max(1, cfg.ProjectMaxUploadsPerDay);
         var projectMaxUnits = Math.Max(1, cfg.ProjectMaxUnitsPerDay);
         var workspaceMaxUploads = Math.Max(1, Math.Min(cfg.WorkspaceMaxUploadsPerDay, projectMaxUploads));
-        var workspaceMaxUnits = Math.Max(1, Math.Min(cfg.WorkspaceMaxUnitsPerDay, projectMaxUnits));
+        var workspaceMaxUnits = cfg.WorkspaceMaxUnitsFor(workspaceId);
         var uploadUnitCost = Math.Max(1, cfg.UploadUnitCost);
         var day = YouTubeQuotaGuard.QuotaDayFor((clock ?? TimeProvider.System).GetUtcNow());
         var dayText = day.ToString("yyyy-MM-dd");

@@ -106,10 +106,10 @@ public sealed class SmartQueueService(
             if (draftPosts.Refusal(draft) is { } refusal)
                 return Result<AdvanceSmartQueueResult>.Failure(refusal, StoreFailureCodes.InvalidRequest);
 
-            if (PostTypes.IsYouTubeShort(draft.PostType, draft.Platform))
+            if (PostTypes.IsYouTubeVideo(draft.PostType, draft.Platform))
             {
                 return Result<AdvanceSmartQueueResult>.Failure(
-                    "YouTube Shorts require explicit privacy, Made for Kids, and Altered Content answers in Planner before scheduling.",
+                    "YouTube videos require explicit privacy, Made for Kids, and Altered Content answers in Planner before scheduling.",
                     StoreFailureCodes.InvalidRequest);
             }
 

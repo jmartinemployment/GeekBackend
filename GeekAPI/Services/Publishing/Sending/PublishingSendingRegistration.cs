@@ -1,4 +1,5 @@
 using GeekAPI.Services.Scheduling;
+using GeekAPI.Services.Social.LinkedIn;
 
 namespace GeekAPI.Services.Publishing.Sending;
 
@@ -21,9 +22,15 @@ public static class PublishingSendingRegistration
         services.AddOptions<YouTubeQuotaOptions>();
         services.AddScoped<YouTubeQuotaGuard>();
         services.AddHttpClient<LinkedInDocumentUploader>(client => client.Timeout = LinkedInDocumentUploader.Timeout).RemoveAllLoggers();
+        if (!services.Any(d => d.ServiceType == typeof(LinkedInMediaUploader)))
+        {
+            services.AddHttpClient<LinkedInMediaUploader>(client => client.Timeout = TimeSpan.FromMinutes(5)).RemoveAllLoggers();
+        }
         services.AddSingleton<IPostPublisher, LinkedInPostPublisher>();
         services.AddSingleton<IPostPublisher, LinkedInCarouselPublisher>();
+        services.AddSingleton<IPostPublisher, LinkedInShortVideoPublisher>();
         services.AddSingleton<IPostPublisher, YouTubeShortPublisher>();
+        services.AddSingleton<IPostPublisher, YouTubeLongFormPublisher>();
         services.AddSingleton<IPostPublisher, InstagramReelPublisher>();
         services.AddSingleton<IPostPublisher, FacebookReelPublisher>();
         services.AddSingleton<IPostPublisher, LinkedInGraphicPublisher>();

@@ -120,6 +120,67 @@ public sealed partial class YouTubeClient
         OpenAsync(ThumbnailPath, $"uploadType=resumable&videoId={Uri.EscapeDataString(videoId)}", null, fileBytes, contentType, accessToken,
             YouTubeOptions.ScreenOrigin, ct);
 
+    /// <summary>
+    /// Uploads a custom JPEG or PNG thumbnail for <paramref name="videoId"/> via <c>POST /upload/youtube/v3/thumbnails/set?uploadType=resumable</c>
+    /// followed by a <c>PUT</c> of the image bytes to the returned Google upload session URI. One attempt.
+    /// </summary>
+    public async Task<Result<bool>> SetThumbnailAsync(
+        string videoId, byte[] imageBytes, string contentType, SocialToken accessToken, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(imageBytes);
+        var valid = SocialVideoUploadValidator.Validate(new SocialThumbnailRequest
+        {
+            VideoId = videoId,
+            ContentType = contentType,
+            FileBytes = imageBytes.LongLength,
+        });
+        if (!valid.IsSuccess)
+            return Result<bool>.Failure(valid.Error!, valid.ErrorCode!);
+
+        var opened = await OpenAsync(
+            ThumbnailPath,
+            $"uploadType=resumable&videoId={Uri.EscapeDataString(videoId)}",
+            null,
+            imageBytes.LongLength,
+            contentType,
+            accessToken,
+            origin: null,
+            ct).ConfigureAwait(false);
+        if (!opened.IsSuccess)
+            return Result<bool>.Failure(opened.Error!, opened.ErrorCode!);
+
+        using var put = new HttpRequestMessage(HttpMethod.Put, opened.Value!)
+        {
+            Content = new ByteArrayContent(imageBytes),
+        };
+        put.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+        put.Content.Headers.ContentLength = imageBytes.LongLength;
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(put, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            return Result<bool>.Failure("Google could not be reached to upload the thumbnail.", SocialFailureCodes.PlatformUnavailable);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result<bool>.Failure("Google did not answer in time while uploading the thumbnail.", SocialFailureCodes.PlatformUnavailable);
+        }
+
+        using (response)
+        {
+            if (response.IsSuccessStatusCode)
+                return Result<bool>.Success(true);
+
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var (described, word) = Refusal(response, body);
+            return Result<bool>.Failure(described, CodeFor(response.StatusCode, word));
+        }
+    }
+
     private async Task<Result<Uri>> OpenAsync(
         string path, string query, string? json, long fileBytes, string contentType, SocialToken accessToken, string? origin, CancellationToken ct)
     {

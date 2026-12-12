@@ -26,6 +26,21 @@ public sealed class YouTubeQuotaOptions
 
     /// <summary>YouTube Data API v3 <c>videos.insert</c> unit cost (official Google quota cost: 1,600 units).</summary>
     public int UploadUnitCost { get; set; } = 1_600;
+
+    /// <summary>
+    /// Optional per-workspace daily API unit cap overrides (e.g. raising a primary workspace to 8,000 units/day
+    /// while leaving all other workspaces at <see cref="WorkspaceMaxUnitsPerDay"/>), clamped to <see cref="ProjectMaxUnitsPerDay"/>.
+    /// </summary>
+    public Dictionary<Guid, int> WorkspaceOverrides { get; set; } = new();
+
+    /// <summary>Effective daily unit cap for <paramref name="workspaceId"/>, clamped to <see cref="ProjectMaxUnitsPerDay"/>.</summary>
+    public int WorkspaceMaxUnitsFor(Guid workspaceId)
+    {
+        var configured = WorkspaceOverrides is not null && WorkspaceOverrides.TryGetValue(workspaceId, out var overrideUnits) && overrideUnits > 0
+            ? overrideUnits
+            : WorkspaceMaxUnitsPerDay;
+        return Math.Max(1, Math.Min(configured, Math.Max(1, ProjectMaxUnitsPerDay)));
+    }
 }
 
 /// <summary>
@@ -60,7 +75,7 @@ public sealed class YouTubeQuotaGuard(
             ProjectMaxUploads: Math.Max(1, cfg.ProjectMaxUploadsPerDay),
             ProjectMaxUnits: Math.Max(1, cfg.ProjectMaxUnitsPerDay),
             WorkspaceMaxUploads: Math.Max(1, Math.Min(cfg.WorkspaceMaxUploadsPerDay, cfg.ProjectMaxUploadsPerDay)),
-            WorkspaceMaxUnits: Math.Max(1, Math.Min(cfg.WorkspaceMaxUnitsPerDay, cfg.ProjectMaxUnitsPerDay)));
+            WorkspaceMaxUnits: cfg.WorkspaceMaxUnitsFor(workspaceId));
 
         var reserved = await store.ReserveAsync(command, ct).ConfigureAwait(false);
         if (!reserved.IsSuccess)
@@ -107,7 +122,7 @@ public sealed class YouTubeQuotaGuard(
             ProjectMaxUploads: Math.Max(1, cfg.ProjectMaxUploadsPerDay),
             ProjectMaxUnits: Math.Max(1, cfg.ProjectMaxUnitsPerDay),
             WorkspaceMaxUploads: Math.Max(1, Math.Min(cfg.WorkspaceMaxUploadsPerDay, cfg.ProjectMaxUploadsPerDay)),
-            WorkspaceMaxUnits: Math.Max(1, Math.Min(cfg.WorkspaceMaxUnitsPerDay, cfg.ProjectMaxUnitsPerDay)));
+            WorkspaceMaxUnits: cfg.WorkspaceMaxUnitsFor(workspaceId));
 
         var reserved = await store.ReserveAsync(command, ct).ConfigureAwait(false);
         if (!reserved.IsSuccess)

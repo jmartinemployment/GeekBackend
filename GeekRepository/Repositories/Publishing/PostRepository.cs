@@ -93,8 +93,8 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         if (workspaceId == Guid.Empty) return Invalid<Post>("A workspace is required.");
         if (NewPostProblem(command) is { } problem) return Invalid<Post>(problem);
 
-        var youTubeShort = PostTypes.IsYouTubeShort(command.PostType, command.Platform);
-        if (youTubeShort)
+        var youTubeVideo = PostTypes.IsYouTubeVideo(command.PostType, command.Platform);
+        if (youTubeVideo)
         {
             if (command.YouTube is null) return Invalid<Post>(YouTubeShortRules.PrivacyQuestion);
             if (YouTubeShortRules.AnswersProblem(command.YouTube.Privacy, command.YouTube.MadeForKids, command.YouTube.AlteredContent) is { } answerProblem)
@@ -103,7 +103,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         }
         else if (command.YouTube is not null)
         {
-            return Invalid<Post>($"Only a YouTube Short is asked YouTube's questions; this post is a {command.PostType} for {command.Platform}.");
+            return Invalid<Post>($"Only a YouTube video is asked YouTube's questions; this post is a {command.PostType} for {command.Platform}.");
         }
 
         try
@@ -197,9 +197,9 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
                     command.AccountId,
                     ScheduledFor = scheduledFor,
                     lead,
-                    YouTubePrivacy = youTubeShort ? command.YouTube!.Privacy : null,
-                    YouTubeMadeForKids = youTubeShort ? command.YouTube!.MadeForKids : (bool?)null,
-                    YouTubeAlteredContent = youTubeShort ? command.YouTube!.AlteredContent : (bool?)null,
+                    YouTubePrivacy = youTubeVideo ? command.YouTube!.Privacy : null,
+                    YouTubeMadeForKids = youTubeVideo ? command.YouTube!.MadeForKids : (bool?)null,
+                    YouTubeAlteredContent = youTubeVideo ? command.YouTube!.AlteredContent : (bool?)null,
                     command.LinkUrl,
                     FirstCommentText = firstComment,
                     FirstCommentStatus = firstCommentStatus,
@@ -286,6 +286,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         }
         if (post.MediaId == Guid.Empty) return "A media id cannot be empty.";
         if (post.PostType == PostTypes.ShortVideo && post.MediaId is null) return "A Short names its file on the media server.";
+        if (post.PostType == PostTypes.VideoLongForm && post.MediaId is null) return "A YouTube video names its file on the media server.";
         if (post.PostType == PostTypes.Graphic && post.MediaId is null) return "A graphic names its file on the media server.";
         if (PostLinks.Problem(post.LinkUrl) is { } linkProblem) return linkProblem;
         // A LinkedIn PDF carousel is sent as the PDF its draft names; nothing draws one at send time.

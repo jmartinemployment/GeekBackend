@@ -29,7 +29,7 @@ public sealed class StoreSchemaParityTests
     private const string RestructureName = "0113_content_creator_runs_and_publishing_posts.sql";
 
     /// <summary>Scripts after 0113 that change the moved tables: their added columns and re-added checks are the schema as it now stands.</summary>
-    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql", "0126_logos_folder.sql", DailyPostsName, "0128_daily_post_plans_landing_url.sql", "0129_daily_post_rotation.sql", "0130_google_business_accounts.sql", "0131_campaign_drafts.sql", "0132_post_metrics.sql", "0133_draft_publish_state.sql", "0134_daily_draft_planned_at.sql", "0135_draft_written_for.sql", "0137_publishing_hardening_and_v1_bridge.sql", "0138_workspace_rbac_and_approvals.sql", "0139_publishing_polish_and_quota.sql", "0140_brand_design_tokens_and_carousel_specs.sql", "0143_inbox_triage_and_reply_drafts.sql", "0147_google_business_posts.sql"];
+    private static readonly string[] LaterScriptNames = ["0115_geek_social_demo.sql", ShortFormName, DemoDataName, "0121_post_failure_kind.sql", "0122_workspace_operator.sql", "0123_workspace_logos.sql", "0124_account_rules.sql", "0125_draft_graphic.sql", "0126_logos_folder.sql", DailyPostsName, "0128_daily_post_plans_landing_url.sql", "0129_daily_post_rotation.sql", "0130_google_business_accounts.sql", "0131_campaign_drafts.sql", "0132_post_metrics.sql", "0133_draft_publish_state.sql", "0134_daily_draft_planned_at.sql", "0135_draft_written_for.sql", "0137_publishing_hardening_and_v1_bridge.sql", "0138_workspace_rbac_and_approvals.sql", "0139_publishing_polish_and_quota.sql", "0140_brand_design_tokens_and_carousel_specs.sql", "0143_inbox_triage_and_reply_drafts.sql", "0147_google_business_posts.sql", "0153_publishing_long_form_and_linkedin_video.sql"];
 
     private const string DailyPostsName = "0127_daily_post_drafts.sql";
 
@@ -462,8 +462,8 @@ public sealed class StoreSchemaParityTests
         var drafts = NetworkPairs("ck_agent_run_drafts_platform_fits");
         var posts = NetworkPairs("ck_posts_platform_fits");
 
-        Assert.Equal(15, drafts.Count);
-        Assert.Equal(11, posts.Count);
+        Assert.Equal(17, drafts.Count);
+        Assert.Equal(13, posts.Count);
         foreach (var type in PostTypes.All)
             foreach (var platform in PostPlatforms.All)
             {

@@ -70,10 +70,13 @@ public sealed class RepurposingPublishersRegistrationTests
                 (SocialAccountPlatforms.LinkedInMember, PostTypes.AuthorityPost),
                 (SocialAccountPlatforms.LinkedInMember, PostTypes.CarouselPdf),
                 (SocialAccountPlatforms.LinkedInMember, PostTypes.Graphic),
+                (SocialAccountPlatforms.LinkedInMember, PostTypes.ShortVideo),
                 (SocialAccountPlatforms.LinkedInOrganization, PostTypes.AuthorityPost),
                 (SocialAccountPlatforms.LinkedInOrganization, PostTypes.CarouselPdf),
                 (SocialAccountPlatforms.LinkedInOrganization, PostTypes.Graphic),
+                (SocialAccountPlatforms.LinkedInOrganization, PostTypes.ShortVideo),
                 (SocialAccountPlatforms.YouTube, PostTypes.ShortVideo),
+                (SocialAccountPlatforms.YouTube, PostTypes.VideoLongForm),
             }.OrderBy(p => p.Item1, StringComparer.Ordinal).ThenBy(p => p.Item2, StringComparer.Ordinal),
             sent.Select(pair => (pair.account, pair.type)).OrderBy(p => p.account, StringComparer.Ordinal).ThenBy(p => p.type, StringComparer.Ordinal));
 
@@ -103,6 +106,7 @@ public sealed class RepurposingPublishersRegistrationTests
 
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<AccountTokenProvider>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<LinkedInDocumentUploader>());
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<LinkedInMediaUploader>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<VpsMediaPushClient>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<IVpsMediaClient>());
     }
