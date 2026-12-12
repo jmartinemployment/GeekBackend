@@ -51,12 +51,20 @@ public sealed class CateringPublicController(
 
     [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
     [HttpPost("orders")]
-    public async Task<IActionResult> Order([FromBody] CateringEventCommand? command, CancellationToken ct)
+    public async Task<IActionResult> Order([FromBody] CateringGuestOrderCommand? order, CancellationToken ct)
     {
-        if (command is null) return BadRequest("An order is required.");
-        var location = await LocationAsync(command.LocationId == Guid.Empty ? null : command.LocationId, ct);
+        if (order is null) return BadRequest("An order is required.");
+        var location = await LocationAsync(order.LocationId == Guid.Empty ? null : order.LocationId, ct);
         if (location.Error is not null) return location.Error;
-        var result = await jobs.CreateStorefrontJobAsync(command with { LocationId = location.Id }, ct);
+        // 1.4: the server finds the zone from the ZIP and sets the clocks from the location's rules; the guest sends neither.
+        var locations = await menu.ListLocationsAsync(ct);
+        if (!locations.IsSuccess) return ToAction(locations);
+        var place = locations.Value!.First(l => l.Id == location.Id);
+        var zones = await menu.ListZonesAsync(place.Id, ct);
+        if (!zones.IsSuccess) return ToAction(zones);
+        var (command, refusal) = CateringGuestOrders.ToEvent(order, place, zones.Value!);
+        if (refusal is not null) return BadRequest(refusal);
+        var result = await jobs.CreateStorefrontJobAsync(command!, ct);
         if (!result.IsSuccess) return ToAction(result);
         var issued = await documents.IssueFulfillmentAsync(result.Value!.Id, ct);
         if (!issued.IsSuccess)

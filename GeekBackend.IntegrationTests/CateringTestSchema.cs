@@ -15,7 +15,7 @@ internal static class CateringTestSchema
         "0103_geek_catering_schema.sql", "0104_geek_catering_jobs.sql", "0106_geek_catering_proposal_links.sql",
         "0107_geek_catering_documents.sql", "0108_geek_catering_production.sql", "0111_geek_catering_location_settings.sql",
         "0112_geek_catering_delivery_fee.sql", "0120_geek_catering_account_go_links.sql", "0148_geek_catering_tenancy.sql",
-        "0149_geek_catering_hosts.sql", "0150_geek_catering_scheduled_jobs.sql", "0151_geek_catering_files.sql", "0152_geek_catering_location_time_zone.sql", "0154_geek_catering_clock_rules.sql", "0155_geek_catering_delivered_completed.sql", "0156_geek_catering_zone_postal_codes.sql",
+        "0149_geek_catering_hosts.sql", "0150_geek_catering_scheduled_jobs.sql", "0151_geek_catering_files.sql", "0152_geek_catering_location_time_zone.sql", "0154_geek_catering_clock_rules.sql", "0155_geek_catering_delivered_completed.sql", "0156_geek_catering_zone_postal_codes.sql", "0157_geek_catering_demo_clock_rules.sql",
     ];
 
     private static readonly SemaphoreSlim Gate = new(1, 1);
