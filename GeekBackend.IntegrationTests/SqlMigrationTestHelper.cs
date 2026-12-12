@@ -4,6 +4,33 @@ namespace GeekBackend.IntegrationTests;
 
 internal static class SqlMigrationTestHelper
 {
+    /// <summary>
+    /// The advisory lock every script runner in the tests holds while it applies scripts. Test classes run in parallel, and two
+    /// runners creating schema_migrations or the same tables at once collide in pg_class.
+    /// </summary>
+    public const long LockKey = 0x6765656B5F73716C; // "geek_sql"
+
+    /// <summary>Takes <see cref="LockKey"/> on this session and gives it back on dispose, before the pool keeps the connection.</summary>
+    public static async Task<IAsyncDisposable> LockAsync(NpgsqlConnection conn)
+    {
+        await using (var take = new NpgsqlCommand("SELECT pg_advisory_lock(@k)", conn))
+        {
+            take.Parameters.AddWithValue("k", LockKey);
+            await take.ExecuteNonQueryAsync();
+        }
+        return new Release(conn);
+    }
+
+    private sealed class Release(NpgsqlConnection conn) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await using var give = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", conn);
+            give.Parameters.AddWithValue("k", LockKey);
+            await give.ExecuteNonQueryAsync();
+        }
+    }
+
     public static async Task ApplyAsync()
     {
         var connectionString = IntegrationTestConfig.DatabaseUrl
@@ -20,6 +47,9 @@ internal static class SqlMigrationTestHelper
 
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync();
+
+        // One script runner at a time across test classes running in parallel, released before the connection goes back to the pool.
+        await using var scriptLock = await SqlMigrationTestHelper.LockAsync(conn);
 
         await using (var cmd = new NpgsqlCommand(
             """

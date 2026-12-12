@@ -30,6 +30,8 @@ internal static class CateringTestSchema
             var sqlDir = Path.Combine(AppContext.BaseDirectory, "Migrations", "Sql");
             await using var conn = new NpgsqlConnection(IntegrationTestConfig.DatabaseUrl!);
             await conn.OpenAsync();
+            // One script runner at a time across test classes running in parallel, released before the connection goes back to the pool.
+            await using var scriptLock = await SqlMigrationTestHelper.LockAsync(conn);
             // The same ledger SqlMigrationTestHelper keeps, so a script either of them applied is never run again.
             await using (var create = new NpgsqlCommand("""
                 CREATE TABLE IF NOT EXISTS schema_migrations (
