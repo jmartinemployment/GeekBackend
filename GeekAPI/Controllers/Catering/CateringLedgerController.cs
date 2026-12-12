@@ -23,6 +23,8 @@ public sealed class CateringLedgerController(
     [HttpGet("jobs/{id:guid}/money")]
     public async Task<IActionResult> Money(Guid id, CancellationToken ct) => ToAction(await store.JobMoneyAsync(id, ct));
 
+    // Sprint 3.7: a payment can add or clear an "owes" row on Today's action queue.
+    [PublishCateringChange("JobChanged", JobIdFrom.Route, CateringLiveEvents.Today)]
     [HttpPost("jobs/{id:guid}/payments")]
     public async Task<IActionResult> RecordPayment(Guid id, [FromBody] RecordCateringPaymentCommand? command, CancellationToken ct)
     {
@@ -52,6 +54,7 @@ public sealed class CateringLedgerController(
     public async Task<IActionResult> SendPaymentToBooks(Guid id, Guid paymentId, CancellationToken ct) =>
         ToAction(await deposits.SendAsync(id, paymentId, skipWhenNotConnected: false, ct));
 
+    [PublishCateringChange("JobChanged", JobIdFrom.None, CateringLiveEvents.Today)]
     [HttpPost("payments/{id:guid}/void")]
     public async Task<IActionResult> VoidPayment(Guid id, [FromBody] VoidCateringPaymentCommand? command, CancellationToken ct)
     {
