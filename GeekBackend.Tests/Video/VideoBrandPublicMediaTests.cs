@@ -77,6 +77,13 @@ public sealed class VideoBrandPublicMediaTests
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer"));
     }
 
+    private static string? ErrorMessageOf(ObjectResult result)
+    {
+        var json = JsonSerializer.Serialize(result.Value);
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.TryGetProperty("error", out var error) ? error.GetString() : null;
+    }
+
     private static string? ErrorCodeOf(ObjectResult result)
     {
         var json = JsonSerializer.Serialize(result.Value);
@@ -391,10 +398,15 @@ public sealed class VideoBrandPublicMediaTests
 
         var unconfiguredController = CreateController(repo, workspaces, UnconfiguredMedia());
 
-        // Valid logo returns 503 not_configured.
+        // Valid logo returns 503 not_configured with a neutral message (never leaking env var names).
         var unconfigured = Assert.IsType<ObjectResult>(await unconfiguredController.GetPublicMedia(logoA, "studio.alpha.test", CancellationToken.None));
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, unconfigured.StatusCode);
         Assert.Equal(VideoFailureCodes.NotConfigured, ErrorCodeOf(unconfigured));
+        var errorMessage = ErrorMessageOf(unconfigured);
+        Assert.Equal("Public brand media storage is currently unavailable.", errorMessage);
+        Assert.DoesNotContain(RepurposingMediaSettings.UrlVariable, errorMessage!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(RepurposingMediaSettings.SigningKeyVariable, errorMessage!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(RepurposingMediaSettings.ApiKeyVariable, errorMessage!, StringComparison.OrdinalIgnoreCase);
 
         // Non-logo still returns 404 even when unconfigured.
         var nonLogo = Assert.IsType<ObjectResult>(await unconfiguredController.GetPublicMedia(watermarkA, "studio.alpha.test", CancellationToken.None));
@@ -581,12 +593,17 @@ public sealed class VideoBrandPublicMediaTests
         Assert.Equal(StatusCodes.Status400BadRequest, nullBody.StatusCode);
         Assert.Equal(VideoFailureCodes.InvalidRequest, ErrorCodeOf(nullBody));
 
-        // Bad filenames (empty, path-only, control characters, > 255 chars) -> 400.
+        // Bad filenames (empty, path-only, dot-only, control characters, > 255 chars) -> 400.
         foreach (var badName in new[]
         {
             null,
             "",
             "   ",
+            ".",
+            "..",
+            "folder/.",
+            "folder/..",
+            @"folder\..",
             "folder/only/",
             "bad\nlogo.png",
             "bad\0logo.png",

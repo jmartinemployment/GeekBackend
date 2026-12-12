@@ -199,7 +199,7 @@ public sealed class VideoBrandController(
             return BrandFailure(this, "Public brand media not found.", VideoFailureCodes.NotFound);
 
         if (uploadTokenSigner is null || mediaSettings is not { Configured: true, BaseUrl: not null, SigningKey: not null })
-            return BrandFailure(this, RepurposingMediaSettings.Unconfigured, VideoFailureCodes.NotConfigured);
+            return BrandFailure(this, "Public brand media storage is currently unavailable.", VideoFailureCodes.NotConfigured);
 
         var fetch = uploadTokenSigner.CreateFetchAddress(theme.WorkspaceId, mediaId);
         return Ok(new VideoRenderJobService.MediaFetchUrlView(mediaId, fetch.Address.AbsoluteUri, fetch.ExpiresAt));
@@ -210,6 +210,7 @@ public sealed class VideoBrandController(
         if (filename is null) return null;
         var name = filename.Replace('\\', '/');
         name = name[(name.LastIndexOf('/') + 1)..].Trim();
+        if (name is "." or "..") return null;
         return name.Length is > 0 and <= MediaUploadToken.MaxNameCharacters && !name.Any(char.IsControl)
             ? name
             : null;

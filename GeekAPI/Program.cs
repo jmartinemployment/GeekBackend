@@ -72,12 +72,21 @@ builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
 
 var corsOrigins = CorsOriginParser.GetAllowedOrigins();
 builder.Services.AddCors(options =>
+{
     options.AddDefaultPolicy(policy =>
         policy
             .SetIsOriginAllowed(CorsOriginParser.IsOriginAllowed)
             .AllowAnyMethod()
             .AllowAnyHeader()
-            .AllowCredentials()));
+            .AllowCredentials());
+    // VideoHub authenticates strictly via single-use ticket or X-API-Key (never cookies),
+    // so browser clients connect with withCredentials: false from any platform or custom white-label origin.
+    options.AddPolicy("VideoRealtimeHub", policy =>
+        policy
+            .AllowAnyOrigin()
+            .AllowAnyMethod()
+            .AllowAnyHeader());
+});
 
 var repoUrl = Environment.GetEnvironmentVariable("REPO_URL") ?? "http://localhost:5050";
 // GeekAPI proves who it is to GeekRepository with a token it signs on every request, and with nothing else: GeekRepository
@@ -571,7 +580,8 @@ app.MapHub<GeekAPI.Controllers.Catering.Hubs.CateringHub>(GeekAPI.Controllers.Ca
 
 // Geek-Video's live screens and render worker: WebSockets or Server-Sent Events only. Long polling is off, so nothing polls.
 app.MapHub<GeekAPI.Controllers.Video.Hubs.VideoHub>(GeekAPI.Controllers.Video.Hubs.VideoHub.Path,
-    options => options.Transports = HttpTransportType.WebSockets | HttpTransportType.ServerSentEvents);
+    options => options.Transports = HttpTransportType.WebSockets | HttpTransportType.ServerSentEvents)
+    .RequireCors("VideoRealtimeHub");
 
 // Workflow: loads persisted projects/clients from GeekRepository at startup.
 await app.HydrateWorkflowAsync();

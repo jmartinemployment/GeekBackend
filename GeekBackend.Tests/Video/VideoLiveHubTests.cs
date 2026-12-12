@@ -12,12 +12,14 @@ using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 using GeekBackend.Tests.Middleware;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace GeekBackend.Tests.Video;
@@ -427,11 +429,58 @@ public sealed class VideoLiveHubTests : IDisposable
         Assert.Contains("AddVideoServices()", program, StringComparison.Ordinal);
         var mapStart = program.IndexOf("MapHub<GeekAPI.Controllers.Video.Hubs.VideoHub>", StringComparison.Ordinal);
         Assert.True(mapStart >= 0, "VideoHub is not mapped in GeekAPI/Program.cs.");
-        var mapEnd = program.IndexOf(");", mapStart, StringComparison.Ordinal);
+        var mapEnd = program.IndexOf(';', mapStart);
         var mapCall = program[mapStart..mapEnd];
         Assert.Contains("HttpTransportType.WebSockets | HttpTransportType.ServerSentEvents", mapCall, StringComparison.Ordinal);
         Assert.DoesNotContain("LongPolling", mapCall, StringComparison.Ordinal);
+        Assert.Contains(".RequireCors(\"VideoRealtimeHub\")", mapCall, StringComparison.Ordinal);
+        Assert.Contains("options.AddPolicy(\"VideoRealtimeHub\"", program, StringComparison.Ordinal);
         Assert.Equal("/hubs/video-realtime", VideoHub.Path);
+    }
+
+    [Fact]
+    public async Task VideoHub_negotiate_cors_preflight_allows_custom_white_label_origin_without_credentials()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddCors(options =>
+        {
+            options.AddDefaultPolicy(policy =>
+                policy
+                    .WithOrigins("https://only-primary.example")
+                    .AllowAnyMethod()
+                    .AllowAnyHeader()
+                    .AllowCredentials());
+            options.AddPolicy("VideoRealtimeHub", policy =>
+                policy
+                    .AllowAnyOrigin()
+                    .AllowAnyMethod()
+                    .AllowAnyHeader());
+        });
+        builder.Services.AddSignalR();
+        builder.Services.AddDataProtection();
+        builder.Services.AddSingleton<VideoLiveTickets>();
+        builder.Services.AddSingleton<VideoLiveEvents>();
+
+        await using var app = builder.Build();
+        app.UseCors();
+        app.MapHub<VideoHub>(VideoHub.Path,
+            options => options.Transports = HttpTransportType.WebSockets | HttpTransportType.ServerSentEvents)
+            .RequireCors("VideoRealtimeHub");
+        await app.StartAsync();
+
+        var client = app.GetTestClient();
+        using var preflight = new HttpRequestMessage(HttpMethod.Options, $"{VideoHub.Path}/negotiate?negotiateVersion=1");
+        preflight.Headers.Add("Origin", "https://studio.custom-tenant.example");
+        preflight.Headers.Add("Access-Control-Request-Method", "POST");
+        preflight.Headers.Add("Access-Control-Request-Headers", "x-requested-with,x-signalr-user-agent,authorization");
+
+        using var response = await client.SendAsync(preflight);
+
+        Assert.Equal(System.Net.HttpStatusCode.NoContent, response.StatusCode);
+        Assert.True(response.Headers.TryGetValues("Access-Control-Allow-Origin", out var allowOrigin));
+        Assert.Equal("*", Assert.Single(allowOrigin));
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Credentials"));
     }
 
     [Fact]
