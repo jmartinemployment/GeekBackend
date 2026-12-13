@@ -223,6 +223,8 @@ public sealed class CateringProposalLineRow : ICateringTenantRow
     public decimal TaxRate { get; set; }
     /// <summary>The item's unit cost when the line was saved (0177, Sprint 4.5).</summary>
     public int? UnitCostCents { get; set; }
+    /// <summary>jsonb list of CateringLineChoice (0184, Sprint 5.3): the picks as the line saved them.</summary>
+    public string Choices { get; set; } = "[]";
 }
 
 public sealed class CateringFulfillmentRow : ICateringTenantRow
@@ -294,6 +296,8 @@ public sealed class CateringFulfillmentLineRow : ICateringTenantRow
     public decimal TaxRate { get; set; }
     /// <summary>The item's unit cost when the line was saved (0177, Sprint 4.5).</summary>
     public int? UnitCostCents { get; set; }
+    /// <summary>jsonb list of CateringLineChoice (0184, Sprint 5.3): the picks as the line saved them.</summary>
+    public string Choices { get; set; } = "[]";
 }
 
 public sealed class CateringFulfillmentRevisionRow : ICateringTenantRow

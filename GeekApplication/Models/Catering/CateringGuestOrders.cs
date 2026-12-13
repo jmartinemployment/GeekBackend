@@ -92,7 +92,7 @@ public static class CateringGuestOrders
             DeliverByAt: deliverBy,
             ServeEndAt: serveEnd,
             // A guest chooses items and quantities only; price, status and notes are the caterer's (Sprint 2.4).
-            Lines: order.Lines.Select(line => new CateringLineInput(line.CateringItemId, line.Quantity)).ToList(),
+            Lines: order.Lines.Select(line => new CateringLineInput(line.CateringItemId, line.Quantity, Choices: line.Choices)).ToList(),
             DeliveryZoneId: zone?.Id), null);
     }
 
@@ -114,7 +114,11 @@ public static class CateringGuestOrders
             var quantity = item.PricingMode == CateringPricingModes.PerPerson
                 ? (int)Math.Ceiling(order.GuestCount / (double)Math.Max(1, item.Servings ?? 1))
                 : Math.Max(0, line.Quantity ?? 0);
-            total += (long)quantity * item.UnitPriceCents;
+            var change = line.Choices is { Count: > 0 } picks
+                ? picks.SelectMany(p => (item.ChoiceGroups ?? []).Where(g => g.Id == p.GroupId).SelectMany(g => g.Options.Where(o => p.OptionIds.Contains(o.Id))))
+                    .Sum(o => o.PriceChangeCents)
+                : 0;
+            total += (long)quantity * (item.UnitPriceCents + change);
         }
         return (int)Math.Min(total, int.MaxValue);
     }

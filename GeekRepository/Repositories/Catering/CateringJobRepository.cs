@@ -132,7 +132,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         var customerId = BlankToNull(command.CustomerId);
         if (customerId is null)
             return Result<CateringJob>.Failure("Choose the customer, or enter a new one.", CateringFailureCodes.InvalidRequest);
-        var built = await BuildFreshLinesAsync(command, ct);
+        var built = await BuildFreshLinesAsync(command, ct, strictChoices: channel == CateringChannels.Storefront);
         if (built.Error is not null)
             return Result<CateringJob>.Failure(built.Error, built.Code ?? CateringFailureCodes.InvalidRequest);
 
@@ -247,7 +247,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 Id = x.Id, CateringItemId = x.CateringItemId, Name = x.Name, PricingMode = x.PricingMode, Servings = x.Servings,
                 Quantity = x.Quantity, UnitPriceCents = x.UnitPriceCents, SortOrder = x.SortOrder, FollowsGuests = x.FollowsGuests,
                 Status = x.Status, Section = x.Section, ClientNote = x.ClientNote, KitchenNote = x.KitchenNote,
-                AccountGoTaxId = x.AccountGoTaxId, TaxRate = x.TaxRate, UnitCostCents = x.UnitCostCents,
+                AccountGoTaxId = x.AccountGoTaxId, TaxRate = x.TaxRate, UnitCostCents = x.UnitCostCents, Choices = x.Choices,
             }).ToList();
             var built = await BuildRevisedLinesAsync(asEvent, previous, ct);
             if (built.Error is not null)
@@ -694,6 +694,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 AccountGoTaxId = line.AccountGoTaxId,
                 TaxRate = line.TaxRate,
                 UnitCostCents = line.UnitCostCents,
+                Choices = line.Choices,
             });
         }
         db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
@@ -845,6 +846,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 AccountGoTaxId = line.AccountGoTaxId,
                 TaxRate = line.TaxRate,
                 UnitCostCents = line.UnitCostCents,
+                Choices = line.Choices,
             });
         }
         db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
@@ -1140,7 +1142,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         return Result<CateringLastOrder>.Success(new CateringLastOrder((await LoadJobAsync(id, ct))!, count));
     }
 
-    private async Task<Built> BuildFreshLinesAsync(CateringEventCommand command, CancellationToken ct)
+    private async Task<Built> BuildFreshLinesAsync(CateringEventCommand command, CancellationToken ct, bool strictChoices = false)
     {
         var inputs = command.Lines ?? [];
         if (inputs.Count == 0) return Built.Fail("Choose at least one menu item.", CateringFailureCodes.InvalidRequest);
@@ -1164,8 +1166,13 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             if (bound is not null) return Built.Fail(bound, CateringFailureCodes.InvalidRequest);
             var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
             if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
-            lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, input.UnitPriceCents ?? item.UnitPriceCents,
-                follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint), item.UnitCostCents));
+            // Sprint 5.3: the picks, and what they add to the unit price. A guest must complete every group; staff may save it unfinished.
+            var choiceError = CateringChoices.Resolve(item.Name, CateringChoices.GroupsOf(item.ChoiceGroups), input.Choices, strictChoices, out var choices);
+            if (choiceError is not null) return Built.Fail(choiceError, CateringFailureCodes.InvalidRequest);
+            lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity,
+                input.UnitPriceCents ?? item.UnitPriceCents + CateringChoices.PriceChange(choices),
+                follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint), item.UnitCostCents,
+                CateringChoices.ToJson(choices)));
         }
         return Built.Ok(lines);
     }
@@ -1196,17 +1203,30 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 var requested = input.Quantity ?? (kept.FollowsGuests ? null : kept.Quantity);
                 var quantityError = QuantityFor(kept.PricingMode, kept.Servings, command.GuestCount, requested, out var quantity, out var follows);
                 if (quantityError is not null) return Built.Fail(quantityError, CateringFailureCodes.InvalidRequest);
-                if (byId.TryGetValue(kept.CateringItemId, out var stillThere))
+                byId.TryGetValue(kept.CateringItemId, out var stillThere);
+                if (stillThere is not null)
                 {
                     var bound = Bound(kept.Name, stillThere.MinQty, stillThere.MaxQty, quantity);
                     if (bound is not null) return Built.Fail(bound, CateringFailureCodes.InvalidRequest);
                 }
                 var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
                 if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
+                // Sprint 5.3: a kept line keeps its picks unless new ones are sent; new picks move the price by the difference.
+                var keptChoices = CateringChoices.LineOf(kept.Choices);
+                var choicesJson = kept.Choices;
+                var price = input.UnitPriceCents ?? kept.UnitPriceCents;
+                if (input.Choices is not null)
+                {
+                    var groups = stillThere is not null ? CateringChoices.GroupsOf(stillThere.ChoiceGroups) : [];
+                    var choiceError = CateringChoices.Resolve(kept.Name, groups, input.Choices, strict: false, out var picked);
+                    if (choiceError is not null) return Built.Fail(choiceError, CateringFailureCodes.InvalidRequest);
+                    choicesJson = CateringChoices.ToJson(picked);
+                    if (input.UnitPriceCents is null) price = kept.UnitPriceCents - CateringChoices.PriceChange(keptChoices) + CateringChoices.PriceChange(picked);
+                }
                 // A kept line keeps the tax it was saved with (Sprint 4.2).
-                lines.Add(new BuiltLine(kept.CateringItemId, kept.Name, kept.PricingMode, kept.Servings, quantity, input.UnitPriceCents ?? kept.UnitPriceCents,
+                lines.Add(new BuiltLine(kept.CateringItemId, kept.Name, kept.PricingMode, kept.Servings, quantity, price,
                     follows, status, section, clientNote, kitchenNote, kept.AccountGoTaxId is { } keptTax ? new CateringTaxRef(keptTax, kept.TaxRate) : null,
-                    kept.UnitCostCents));
+                    kept.UnitCostCents, choicesJson));
             }
             else
             {
@@ -1217,8 +1237,12 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 if (bound is not null) return Built.Fail(bound, CateringFailureCodes.InvalidRequest);
                 var extras = LineExtras(input, out var status, out var section, out var clientNote, out var kitchenNote);
                 if (extras is not null) return Built.Fail(extras, CateringFailureCodes.InvalidRequest);
-                lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity, input.UnitPriceCents ?? item.UnitPriceCents,
-                    follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint), item.UnitCostCents));
+                var choiceError = CateringChoices.Resolve(item.Name, CateringChoices.GroupsOf(item.ChoiceGroups), input.Choices, strict: false, out var choices);
+                if (choiceError is not null) return Built.Fail(choiceError, CateringFailureCodes.InvalidRequest);
+                lines.Add(new BuiltLine(item.Id, item.Name, item.PricingMode, item.Servings, quantity,
+                    input.UnitPriceCents ?? item.UnitPriceCents + CateringChoices.PriceChange(choices),
+                    follows, status, section, clientNote, kitchenNote, taxes.ForFood(item.TaxCategory, taxPoint), item.UnitCostCents,
+                    CateringChoices.ToJson(choices)));
             }
         }
         return Built.Ok(lines);
@@ -1698,6 +1722,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 AccountGoTaxId = line.Tax?.Id,
                 TaxRate = line.Tax?.Rate ?? 0,
                 UnitCostCents = line.UnitCostCents,
+                Choices = line.Choices,
             });
         }
     }
@@ -1726,6 +1751,7 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
                 AccountGoTaxId = line.Tax?.Id,
                 TaxRate = line.Tax?.Rate ?? 0,
                 UnitCostCents = line.UnitCostCents,
+                Choices = line.Choices,
             });
         }
     }
@@ -1752,7 +1778,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     internal static CateringLine ToLine(CateringFulfillmentLineRow row) =>
         new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents,
-            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate, row.UnitCostCents);
+            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate, row.UnitCostCents,
+            CateringChoices.LineOf(row.Choices));
 
     private static DateTime Utc(DateTime value) =>
         value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
@@ -1764,7 +1791,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
     }
 
     private sealed record BuiltLine(Guid ItemId, string Name, string PricingMode, int? Servings, int Quantity, int UnitPriceCents,
-        bool FollowsGuests, string Status, string? Section, string? ClientNote, string? KitchenNote, CateringTaxRef? Tax = null, int? UnitCostCents = null);
+        bool FollowsGuests, string Status, string? Section, string? ClientNote, string? KitchenNote, CateringTaxRef? Tax = null, int? UnitCostCents = null,
+        string Choices = "[]");
 
     /// <summary>The business's tax copy and mapping (Sprint 4.2).</summary>
     private async Task<CateringTaxResolver> TaxesAsync(CancellationToken ct)
@@ -1814,7 +1842,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
 
     internal static CateringLine ToLine(CateringProposalLineRow row) =>
         new(row.Id, row.CateringItemId, row.Name, row.PricingMode, row.Servings, row.Quantity, row.UnitPriceCents,
-            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate, row.UnitCostCents);
+            row.FollowsGuests, row.Status, row.Section, row.ClientNote, row.KitchenNote, row.AccountGoTaxId, row.TaxRate, row.UnitCostCents,
+            CateringChoices.LineOf(row.Choices));
 
     private sealed record Built(List<BuiltLine>? Lines, string? Error, string? Code)
     {

@@ -227,6 +227,9 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         });
         modelBuilder.Entity<CateringFulfillmentLineRow>().Property(x => x.TaxRate).HasColumnType("numeric(9,4)");
         modelBuilder.Entity<CateringProposalLineRow>().Property(x => x.TaxRate).HasColumnType("numeric(9,4)");
+        modelBuilder.Entity<CateringProposalLineRow>().Property(x => x.Choices).HasColumnType("jsonb");
+        modelBuilder.Entity<CateringFulfillmentLineRow>().Property(x => x.Choices).HasColumnType("jsonb");
+        modelBuilder.Entity<CateringItemRow>().Property(x => x.ChoiceGroups).HasColumnType("jsonb");
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.ChargeTaxes).HasColumnType("jsonb");
         modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.ChargeTaxes).HasColumnType("jsonb");
         // Charges (0174, Sprint 4.1).

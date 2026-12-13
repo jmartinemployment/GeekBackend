@@ -21,7 +21,9 @@ public sealed record CateringLine(
     string? TaxId = null,
     decimal TaxRate = 0,
     /// <summary>Sprint 4.5: the unit cost snapshot from the item when the line was saved; staff-only.</summary>
-    int? UnitCostCents = null);
+    int? UnitCostCents = null,
+    /// <summary>Sprint 5.3: every choice group the item had, with what this line picked ("Sides: Arroz chaufa, Yuca frita").</summary>
+    IReadOnlyList<CateringLineChoice>? Choices = null);
 
 /// <summary>
 /// A line as the line editor sends it (Sprint 2.4). A per-person line with no Quantity follows the guest count; typing a Quantity
@@ -34,7 +36,9 @@ public sealed record CateringLineInput(
     string? Status = null,
     string? Section = null,
     string? ClientNote = null,
-    string? KitchenNote = null);
+    string? KitchenNote = null,
+    /// <summary>Sprint 5.3: picks per choice group. Null keeps a saved line's picks.</summary>
+    IReadOnlyList<CateringLinePick>? Choices = null);
 
 public static class CateringLineStatuses
 {

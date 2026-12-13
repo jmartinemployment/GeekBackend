@@ -66,6 +66,8 @@ public static class CateringPdf
                             {
                                 var optional = line.Status == CateringLineStatuses.Optional ? "Optional · " : "";
                                 column.Item().Text($"{optional}{line.Name} · {line.Quantity} × {Money(line.UnitPriceCents)} · {Money(line.Quantity * line.UnitPriceCents)}");
+                                // Sprint 5.3: the picks under the line, "Sides: Arroz chaufa, Yuca frita".
+                                foreach (var choice in line.Choices ?? []) column.Item().Text($"  {choice.Text}");
                                 if (!string.IsNullOrWhiteSpace(line.ClientNote)) column.Item().Text(line.ClientNote).Italic();
                             }
                         }
@@ -87,6 +89,8 @@ public static class CateringPdf
                         {
                             var status = staffPaper && line.Status == CateringLineStatuses.Internal ? " · internal" : "";
                             column.Item().Text($"{line.Quantity} × {line.Name} · {Money(line.UnitPriceCents)}{status}");
+                            foreach (var choice in line.Choices ?? [])
+                                column.Item().Text(staffPaper && !choice.Complete ? $"  {choice.Text} ({choice.Progress})" : $"  {choice.Text}");
                             // A line's kitchen note prints on the kitchen sheet; its client note on the invoice (Sprint 2.4).
                             if (document.Kind == CateringDocumentKinds.BeoKitchen && !string.IsNullOrWhiteSpace(line.KitchenNote))
                                 column.Item().Text($"  Kitchen: {line.KitchenNote}").Italic();
