@@ -303,6 +303,21 @@ public sealed class VideoProjectsController(
             this, workspaces, members, WorkspacePermission.DeleteDrafts, ct);
         if (refusal is not null) return refusal;
 
+        if (IsDemoWorkspace(workspace!))
+        {
+            var existingProject = await repo.GetProjectAsync(workspace!.Id, id, ct);
+            if (!existingProject.IsSuccess)
+                return VideoFailure(this, existingProject.Error, existingProject.ErrorCode);
+
+            if (IsSeededDemoSampleProject(existingProject.Value!))
+            {
+                return VideoFailure(
+                    this,
+                    "Demo sample projects cannot be deleted.",
+                    VideoFailureCodes.DemoPreviewOnly);
+            }
+        }
+
         var deleted = await repo.DeleteProjectAsync(workspace!.Id, id, ct);
         if (!deleted.IsSuccess)
             return Failure(this, deleted.Error, deleted.ErrorCode);
@@ -414,8 +429,8 @@ public sealed class VideoProjectsController(
         if (storyboardGenerator is null)
             return VideoFailure(this, "Storyboard generator is not configured.", VideoFailureCodes.NotConfigured);
 
-        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
-        var ragOwnerId = workspace.OwnerUserId != Guid.Empty ? workspace.OwnerUserId : userId;
+        var isDemo = IsDemoWorkspace(workspace!);
+        var ragOwnerId = workspace!.OwnerUserId != Guid.Empty ? workspace.OwnerUserId : userId;
         var isOperator = workspace.OperatorSince is not null || RepurposingRagAccess.HoldsOperatorRole(User);
         var viewer = RepurposingRagAccess.ViewerOf(ragOwnerId, isOperator);
 
@@ -434,7 +449,7 @@ public sealed class VideoProjectsController(
             this, workspaces, members, WorkspacePermission.StartRuns, ct);
         if (refusal is not null) return refusal;
 
-        if (workspace!.Demo || DemoSignIn.Of(User) == true)
+        if (IsDemoWorkspace(workspace!))
         {
             return VideoFailure(
                 this,
@@ -638,6 +653,13 @@ public sealed class VideoProjectsController(
             return VideoFailure(this, "A project id and a Short id are required.", VideoFailureCodes.InvalidRequest);
         if (request is null)
             return VideoFailure(this, "A Short update payload is required.", VideoFailureCodes.InvalidRequest);
+        if (IsDemoWorkspace(workspace!) && request.Status is not null)
+        {
+            return VideoFailure(
+                this,
+                "Demo workspaces are preview-only and cannot change Short status.",
+                VideoFailureCodes.DemoPreviewOnly);
+        }
         if (shortsService is null)
             return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
 
@@ -669,7 +691,8 @@ public sealed class VideoProjectsController(
                 CaptionStyle: request.CaptionStyle,
                 CtaText: request.CtaText,
                 Status: request.Status,
-                ExpectedUpdatedAt: expectedUpdatedAt),
+                ExpectedUpdatedAt: expectedUpdatedAt,
+                OutputMediaId: null),
             ct);
         return updated.IsSuccess
             ? Ok(updated.Value)
@@ -685,6 +708,22 @@ public sealed class VideoProjectsController(
 
         if (id == Guid.Empty || shortId == Guid.Empty)
             return VideoFailure(this, "A project id and a Short id are required.", VideoFailureCodes.InvalidRequest);
+
+        if (IsDemoWorkspace(workspace!))
+        {
+            var existingProject = await repo.GetProjectAsync(workspace!.Id, id, ct);
+            if (!existingProject.IsSuccess)
+                return VideoFailure(this, existingProject.Error, existingProject.ErrorCode);
+
+            if (IsSeededDemoSampleProject(existingProject.Value!))
+            {
+                return VideoFailure(
+                    this,
+                    "Demo sample Shorts cannot be deleted.",
+                    VideoFailureCodes.DemoPreviewOnly);
+            }
+        }
+
         if (shortsService is null)
             return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
 
@@ -1115,6 +1154,10 @@ public sealed class VideoProjectsController(
 
     private bool IsDemoWorkspace(Workspace workspace) =>
         workspace.Demo || DemoSignIn.Of(User) == true;
+
+    private static bool IsSeededDemoSampleProject(VideoProjectDto project) =>
+        string.Equals(project.Status, VideoProjectStatuses.DemoPreviewOnly, StringComparison.Ordinal)
+        || string.Equals(project.SourcePageId, VideoDemoWorkspaceSeeder.SampleSourcePageId, StringComparison.Ordinal);
 
     private static bool HasRestrictedDemoProjectMutation(UpdateVideoProjectCommand command) =>
         command.LongFormMediaId is not null

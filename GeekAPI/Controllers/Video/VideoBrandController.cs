@@ -8,6 +8,7 @@ using GeekApplication.Models.Video;
 using GeekApplication.Models.Workspaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 
 using static GeekAPI.Controllers.Workspaces.StoreAnswers;
 
@@ -27,7 +28,9 @@ public sealed class VideoBrandController(
     IWorkspaceStore workspaces,
     IWorkspaceMemberStore? members = null,
     MediaUploadTokenSigner? uploadTokenSigner = null,
-    RepurposingMediaSettings? mediaSettings = null) : ControllerBase
+    RepurposingMediaSettings? mediaSettings = null,
+    VideoDemoWorkspaceSeeder? demoSeeder = null,
+    ILogger<VideoBrandController>? logger = null) : ControllerBase
 {
     public const long MaxBrandAssetBytes = 15L * 1024 * 1024;
 
@@ -58,9 +61,12 @@ public sealed class VideoBrandController(
     [HttpGet("brand")]
     public async Task<IActionResult> GetBrand(CancellationToken ct)
     {
-        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+        var (workspace, _, userId, refusal) = await WorkspaceMemberOfAsync(
             this, workspaces, members, WorkspacePermission.ViewWorkspace, ct);
         if (refusal is not null) return refusal;
+
+        if (IsDemoWorkspace(workspace!))
+            await TryEnsureDemoSeededAsync(workspace!.Id, userId, ct);
 
         return Answer(this, await repo.GetBrandAsync(workspace!.Id, ct));
     }
@@ -75,7 +81,7 @@ public sealed class VideoBrandController(
             this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
 
-        if (workspace!.Demo || DemoSignIn.Of(User) == true)
+        if (IsDemoWorkspace(workspace!))
         {
             if (!string.IsNullOrWhiteSpace(command.CustomDomain))
             {
@@ -102,7 +108,7 @@ public sealed class VideoBrandController(
             this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
 
-        if (workspace!.Demo || DemoSignIn.Of(User) == true)
+        if (IsDemoWorkspace(workspace!))
         {
             return BrandFailure(
                 this,
@@ -216,6 +222,35 @@ public sealed class VideoBrandController(
 
         var fetch = uploadTokenSigner.CreateFetchAddress(theme.WorkspaceId, mediaId);
         return Ok(new VideoRenderJobService.MediaFetchUrlView(mediaId, fetch.Address.AbsoluteUri, fetch.ExpiresAt));
+    }
+
+    private bool IsDemoWorkspace(Workspace workspace) =>
+        workspace.Demo || DemoSignIn.Of(User) == true;
+
+    private async Task TryEnsureDemoSeededAsync(Guid workspaceId, Guid userId, CancellationToken ct)
+    {
+        if (demoSeeder is null) return;
+
+        try
+        {
+            var seeded = await demoSeeder.EnsureSeededAsync(workspaceId, userId, ct);
+            if (!seeded.IsSuccess)
+            {
+                logger?.LogWarning(
+                    "Best-effort demo workspace seeding failed on brand read for workspace {WorkspaceId}: {Code} {Error}",
+                    workspaceId,
+                    seeded.ErrorCode,
+                    seeded.Error);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Best-effort demo workspace seeding threw on brand read for workspace {WorkspaceId}.", workspaceId);
+        }
     }
 
     private static string? SanitizeFilename(string? filename)

@@ -551,6 +551,11 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
             row.Status = command.Status;
         }
 
+        if (command.OutputMediaId == Guid.Empty)
+            return VideoRepoSupport.Invalid("outputMediaId cannot be an empty guid.");
+        if (command.OutputMediaId is { } outputMediaId)
+            row.OutputMediaId = outputMediaId;
+
         var nextUpdated = TruncateToMicroseconds(DateTime.UtcNow);
         if (nextUpdated <= originalUpdatedAt)
             nextUpdated = DateTime.SpecifyKind(originalUpdatedAt, DateTimeKind.Utc).AddTicks(10);

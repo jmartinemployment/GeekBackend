@@ -13,11 +13,15 @@ namespace GeekAPI.Services.Video;
 public sealed class DemoVideoSeedGate
 {
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
-    private readonly ConcurrentDictionary<Guid, byte> _completed = new();
+    private readonly ConcurrentDictionary<Guid, string> _completed = new();
 
     public bool IsCompleted(Guid workspaceId) => _completed.ContainsKey(workspaceId);
 
-    public void MarkCompleted(Guid workspaceId) => _completed[workspaceId] = 0;
+    public bool IsCompleted(Guid workspaceId, string fingerprint) =>
+        _completed.TryGetValue(workspaceId, out var recorded)
+        && string.Equals(recorded, fingerprint, StringComparison.Ordinal);
+
+    public void MarkCompleted(Guid workspaceId, string fingerprint = "") => _completed[workspaceId] = fingerprint;
 
     public void ClearCompleted(Guid workspaceId) => _completed.TryRemove(workspaceId, out _);
 
@@ -74,7 +78,9 @@ public sealed class VideoDemoWorkspaceSeeder(
         if (workspaceId == Guid.Empty)
             return Result<VideoProjectDto>.Failure("A workspace id is required.", VideoFailureCodes.InvalidRequest);
 
-        if (_gate.IsCompleted(workspaceId))
+        var fingerprint = SampleFingerprint();
+
+        if (_gate.IsCompleted(workspaceId, fingerprint))
         {
             var fastCheck = await repo.ListProjectsAsync(workspaceId, status: null, ct).ConfigureAwait(false);
             if (!fastCheck.IsSuccess)
@@ -84,8 +90,11 @@ public sealed class VideoDemoWorkspaceSeeder(
                     fastCheck.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
             }
 
-            if (FindSampleProject(fastCheck.Value!) is { } alreadySeeded)
+            if (FindSampleProject(fastCheck.Value!) is { } alreadySeeded
+                && !NeedsProjectMediaReconciliation(alreadySeeded))
+            {
                 return Result<VideoProjectDto>.Success(alreadySeeded);
+            }
 
             _gate.ClearCompleted(workspaceId);
         }
@@ -106,6 +115,26 @@ public sealed class VideoDemoWorkspaceSeeder(
         if (FindSampleProject(doubleCheck.Value!) is { } existing)
         {
             project = existing;
+            if (NeedsProjectMediaReconciliation(project))
+            {
+                var updatedProjectResult = await repo.UpdateProjectAsync(
+                    workspaceId,
+                    project.Id,
+                    new UpdateVideoProjectCommand(
+                        ExpectedVersion: project.Version,
+                        LongFormMediaId: _samples.LongFormMediaId,
+                        ThumbnailMediaId: _samples.ThumbnailMediaId),
+                    ct).ConfigureAwait(false);
+
+                if (!updatedProjectResult.IsSuccess)
+                {
+                    return Result<VideoProjectDto>.Failure(
+                        updatedProjectResult.Error ?? "Sample demo project media could not be updated.",
+                        updatedProjectResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+                }
+
+                project = updatedProjectResult.Value!;
+            }
         }
         else
         {
@@ -210,7 +239,8 @@ public sealed class VideoDemoWorkspaceSeeder(
                 existingShorts.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
         }
 
-        var existingShortTitles = existingShorts.Value!
+        var currentShorts = existingShorts.Value!.ToList();
+        var existingShortTitles = currentShorts
             .Select(s => s.Title.Trim())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -244,6 +274,10 @@ public sealed class VideoDemoWorkspaceSeeder(
                 Status: shortStatus),
         };
 
+        var seededShortTitles = shortCommands
+            .Select(c => c.Title.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var shortCmd in shortCommands)
         {
             if (existingShortTitles.Contains(shortCmd.Title.Trim()))
@@ -257,12 +291,49 @@ public sealed class VideoDemoWorkspaceSeeder(
                     createdShort.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
             }
 
+            currentShorts.Add(createdShort.Value!);
             existingShortTitles.Add(shortCmd.Title.Trim());
         }
 
-        _gate.MarkCompleted(workspaceId);
+        if (_samples.ShortMediaId is { } configuredShortMediaId
+            && !currentShorts.Any(s => s.OutputMediaId == configuredShortMediaId))
+        {
+            var targets = currentShorts
+                .Where(s => seededShortTitles.Contains(s.Title.Trim()))
+                .ToList();
+            if (targets.Count == 0)
+                targets = currentShorts;
+
+            foreach (var existingShort in targets)
+            {
+                var updatedShort = await repo.UpdateShortAsync(
+                    workspaceId,
+                    project.Id,
+                    existingShort.Id,
+                    new UpdateVideoShortCommand(
+                        Status: VideoShortStatuses.Rendered,
+                        ExpectedUpdatedAt: existingShort.UpdatedAt,
+                        OutputMediaId: configuredShortMediaId),
+                    ct).ConfigureAwait(false);
+                if (!updatedShort.IsSuccess)
+                {
+                    return Result<VideoProjectDto>.Failure(
+                        updatedShort.Error ?? "Sample demo Short media could not be updated.",
+                        updatedShort.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+                }
+            }
+        }
+
+        _gate.MarkCompleted(workspaceId, fingerprint);
         return Result<VideoProjectDto>.Success(project);
     }
+
+    private string SampleFingerprint() =>
+        $"{_samples.SampleWorkspaceId:D}|{_samples.LongFormMediaId:D}|{_samples.ShortMediaId:D}|{_samples.ThumbnailMediaId:D}";
+
+    private bool NeedsProjectMediaReconciliation(VideoProjectDto project) =>
+        (_samples.LongFormMediaId is { } longFormId && project.LongFormMediaId != longFormId)
+        || (_samples.ThumbnailMediaId is { } thumbId && project.ThumbnailMediaId != thumbId);
 
     private async Task EnsureDefaultBrandAsync(Guid workspaceId, CancellationToken ct)
     {

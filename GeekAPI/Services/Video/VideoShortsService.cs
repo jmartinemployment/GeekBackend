@@ -233,6 +233,9 @@ public sealed partial class VideoShortsService(
             return Fail<VideoShortDto>("A Short id is required.", VideoFailureCodes.InvalidRequest);
         ArgumentNullException.ThrowIfNull(command);
 
+        // Public Short updates cannot inject or spoof rendered OutputMediaId.
+        command = command with { OutputMediaId = null };
+
         if (command.CropMode is not null)
         {
             var existingShortRes = await repo.GetShortAsync(workspaceId, projectId, shortId, ct).ConfigureAwait(false);

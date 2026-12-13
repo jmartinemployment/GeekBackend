@@ -252,7 +252,8 @@ public sealed record UpdateVideoShortCommand(
     string? CaptionStyle = null,
     string? CtaText = null,
     string? Status = null,
-    DateTimeOffset? ExpectedUpdatedAt = null);
+    DateTimeOffset? ExpectedUpdatedAt = null,
+    Guid? OutputMediaId = null);
 
 public sealed record PlanShortsCommand(
     IReadOnlyList<IReadOnlyList<string>>? SceneGroups = null,
