@@ -570,7 +570,7 @@ public sealed class VideoProjectsController(
         if (renderJobService is null)
         {
             return isDemo
-                ? RenderFailure("Demo workspaces are preview-only and cannot queue video renders.", VideoFailureCodes.DemoPreviewOnly, demoSamples?.LongFormMediaId)
+                ? RenderFailure("Demo workspaces are preview-only and cannot queue video renders.", VideoFailureCodes.DemoPreviewOnly, isDemo: true, demoSamples?.LongFormMediaId)
                 : VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
         }
 
@@ -581,7 +581,7 @@ public sealed class VideoProjectsController(
         var queued = await renderJobService.EnqueueLongFormRenderAsync(workspace!.Id, id, isDemo, effectiveScenePadMs, ct);
         return queued.IsSuccess
             ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
-            : RenderFailure(queued.Error, queued.ErrorCode, demoSamples?.LongFormMediaId);
+            : RenderFailure(queued.Error, queued.ErrorCode, isDemo, demoSamples?.LongFormMediaId);
     }
 
     [HttpGet("{id:guid}/shorts")]
@@ -720,13 +720,13 @@ public sealed class VideoProjectsController(
         else if (renderJobService is not null)
             queued = await renderJobService.EnqueueShortRenderAsync(workspace!.Id, id, shortId, isDemo, effectiveScenePadMs, ct);
         else if (isDemo)
-            return RenderFailure("Demo workspaces are preview-only and cannot queue video renders.", VideoFailureCodes.DemoPreviewOnly, demoSamples?.ShortMediaId);
+            return RenderFailure("Demo workspaces are preview-only and cannot queue video renders.", VideoFailureCodes.DemoPreviewOnly, isDemo: true, demoSamples?.ShortMediaId);
         else
             return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
 
         return queued.IsSuccess
             ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
-            : RenderFailure(queued.Error, queued.ErrorCode, demoSamples?.ShortMediaId);
+            : RenderFailure(queued.Error, queued.ErrorCode, isDemo, demoSamples?.ShortMediaId);
     }
 
     [HttpPost("{id:guid}/youtube-draft")]
@@ -819,14 +819,14 @@ public sealed class VideoProjectsController(
         if (renderJobService is null)
         {
             return isDemo
-                ? RenderFailure("Demo workspaces are preview-only and cannot queue video renders.", VideoFailureCodes.DemoPreviewOnly, demoSamples?.LongFormMediaId)
+                ? RenderFailure("Demo workspaces are preview-only and cannot queue video renders.", VideoFailureCodes.DemoPreviewOnly, isDemo: true, demoSamples?.LongFormMediaId)
                 : VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
         }
 
         var queued = await renderJobService.EnqueueReExportAsync(workspace!.Id, id, isDemo, ct);
         return queued.IsSuccess
             ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
-            : RenderFailure(queued.Error, queued.ErrorCode, demoSamples?.LongFormMediaId);
+            : RenderFailure(queued.Error, queued.ErrorCode, isDemo, demoSamples?.LongFormMediaId);
     }
 
     [HttpGet("{id:guid}/jobs")]
@@ -1153,9 +1153,9 @@ public sealed class VideoProjectsController(
         }
     }
 
-    private ObjectResult RenderFailure(string? error, string? code, Guid? sampleMediaId)
+    private ObjectResult RenderFailure(string? error, string? code, bool isDemo, Guid? sampleMediaId)
     {
-        if (string.Equals(code, VideoFailureCodes.DemoPreviewOnly, StringComparison.Ordinal))
+        if (isDemo && string.Equals(code, VideoFailureCodes.DemoPreviewOnly, StringComparison.Ordinal))
         {
             var sampleThumbnailMediaId = demoSamples?.ThumbnailMediaId;
             if (sampleMediaId is not null || sampleThumbnailMediaId is not null)

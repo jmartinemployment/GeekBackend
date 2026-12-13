@@ -216,6 +216,62 @@ public sealed class VideoDemoSecurityTests
     }
 
     [Fact]
+    public async Task Seeder_recovers_from_partial_storyboard_and_short_failures_without_duplicates_and_serializes_initial_seed()
+    {
+        var repo = new InMemoryVideoRepo
+        {
+            FailStoryboardUpsertCount = 1,
+            FailSecondShortCreateCount = 1,
+        };
+        var validator = new VideoGuardrailValidator();
+        var samples = SampleOptions();
+        var gate = new DemoVideoSeedGate();
+        var seeder = new VideoDemoWorkspaceSeeder(repo, validator, samples, gate, new FakeTimeProvider(FixedNow));
+
+        // Attempt 1: project created, storyboard upsert fails transiently.
+        var attempt1 = await seeder.EnsureSeededAsync(DemoWorkspaceId, DemoUserId, CancellationToken.None);
+        Assert.False(attempt1.IsSuccess);
+        Assert.Equal(VideoFailureCodes.StoreUnavailable, attempt1.ErrorCode);
+        Assert.False(gate.IsCompleted(DemoWorkspaceId));
+        var projectsAfter1 = (await repo.ListProjectsAsync(DemoWorkspaceId, null, CancellationToken.None)).Value!;
+        var projectId = Assert.Single(projectsAfter1).Id;
+        Assert.False((await repo.GetStoryboardAsync(DemoWorkspaceId, projectId, CancellationToken.None)).IsSuccess);
+
+        // Attempt 2: reuses existing project, saves storyboard, creates Short #1, then Short #2 fails transiently.
+        var attempt2 = await seeder.EnsureSeededAsync(DemoWorkspaceId, DemoUserId, CancellationToken.None);
+        Assert.False(attempt2.IsSuccess);
+        Assert.Equal(VideoFailureCodes.StoreUnavailable, attempt2.ErrorCode);
+        Assert.False(gate.IsCompleted(DemoWorkspaceId));
+        Assert.Single((await repo.ListProjectsAsync(DemoWorkspaceId, null, CancellationToken.None)).Value!);
+        Assert.True((await repo.GetStoryboardAsync(DemoWorkspaceId, projectId, CancellationToken.None)).IsSuccess);
+        Assert.Single((await repo.ListShortsAsync(DemoWorkspaceId, projectId, CancellationToken.None)).Value!);
+
+        // Attempt 3: repairs only missing Short #2 without duplicating Short #1, then marks completed.
+        var attempt3 = await seeder.EnsureSeededAsync(DemoWorkspaceId, DemoUserId, CancellationToken.None);
+        Assert.True(attempt3.IsSuccess, attempt3.Error);
+        Assert.Equal(projectId, attempt3.Value!.Id);
+        Assert.True(gate.IsCompleted(DemoWorkspaceId));
+
+        var finalProjects = (await repo.ListProjectsAsync(DemoWorkspaceId, null, CancellationToken.None)).Value!;
+        Assert.Single(finalProjects);
+        var finalBoard = (await repo.GetStoryboardAsync(DemoWorkspaceId, projectId, CancellationToken.None)).Value!;
+        Assert.Equal(4, finalBoard.Scenes.Count);
+        var finalShorts = (await repo.ListShortsAsync(DemoWorkspaceId, projectId, CancellationToken.None)).Value!;
+        Assert.Equal(2, finalShorts.Count);
+        Assert.Equal(2, finalShorts.Select(s => s.Title).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(0, repo.EnqueueRenderJobCalls);
+
+        // If the sample project is later deleted, the next EnsureSeededAsync clears completion and re-seeds cleanly.
+        await repo.DeleteProjectAsync(DemoWorkspaceId, projectId, CancellationToken.None);
+        var reseeded = await seeder.EnsureSeededAsync(DemoWorkspaceId, DemoUserId, CancellationToken.None);
+        Assert.True(reseeded.IsSuccess, reseeded.Error);
+        Assert.NotEqual(projectId, reseeded.Value!.Id);
+        Assert.True((await repo.GetStoryboardAsync(DemoWorkspaceId, reseeded.Value.Id, CancellationToken.None)).IsSuccess);
+        Assert.Equal(2, (await repo.ListShortsAsync(DemoWorkspaceId, reseeded.Value.Id, CancellationToken.None)).Value!.Count);
+        Assert.Equal(0, repo.EnqueueRenderJobCalls);
+    }
+
+    [Fact]
     public async Task Seeder_never_overwrites_existing_brand_and_marks_shorts_planned_when_sample_short_not_configured()
     {
         var repo = new InMemoryVideoRepo();
@@ -448,6 +504,58 @@ public sealed class VideoDemoSecurityTests
         Assert.Equal(VideoProjectStatuses.Draft, created.Status);
         Assert.Null(created.ThumbnailMediaId);
 
+        // Non-demo workspaces must also have untrusted Status and ThumbnailMediaId stripped to null.
+        var nonDemoStore = new StubWorkspaceStore(
+            new Workspace(NonDemoWorkspaceId, RegularUserId, "Production Studio", StoreLimits.DefaultStorageQuotaBytes, FixedNow, Demo: false));
+        var nonDemoController = new VideoProjectsController(repo, nonDemoStore)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = PrincipalOf(RegularUserId, "owner@acme.test") },
+            },
+        };
+        var nonDemoCreatedRes = Assert.IsType<CreatedResult>(await nonDemoController.CreateProject(
+            new CreateVideoProjectCommand(
+                VideoSourceTypes.Script,
+                "Production Script Test",
+                Status: VideoProjectStatuses.DemoPreviewOnly,
+                ThumbnailMediaId: Guid.NewGuid()),
+            CancellationToken.None));
+        var nonDemoCreated = Assert.IsType<VideoProjectDto>(nonDemoCreatedRes.Value);
+        Assert.Equal(VideoProjectStatuses.Draft, nonDemoCreated.Status);
+        Assert.Null(nonDemoCreated.ThumbnailMediaId);
+
+        // Non-demo workspace hitting a demo_preview_only project refusal must never receive sampleMediaId.
+        var seededNonDemoPreview = (await repo.CreateProjectAsync(
+            NonDemoWorkspaceId,
+            new CreateVideoProjectCommand(
+                VideoSourceTypes.Script,
+                "Legacy Preview Project",
+                Status: VideoProjectStatuses.DemoPreviewOnly),
+            CancellationToken.None)).Value!;
+        var nonDemoRenderController = new VideoProjectsController(
+            repo,
+            nonDemoStore,
+            renderJobService: new VideoRenderJobService(repo, new VideoGuardrailValidator()),
+            demoSamples: SampleOptions())
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = PrincipalOf(RegularUserId, "owner@acme.test") },
+            },
+        };
+        var nonDemoRenderRefusal = Assert.IsType<ObjectResult>(await nonDemoRenderController.Render(seededNonDemoPreview.Id, null, CancellationToken.None));
+        Assert.Equal(StatusCodes.Status403Forbidden, nonDemoRenderRefusal.StatusCode);
+        Assert.Equal(VideoFailureCodes.DemoPreviewOnly, CodeOf(nonDemoRenderRefusal));
+        Assert.False(JsonOf(nonDemoRenderRefusal).TryGetProperty("sampleMediaId", out _));
+        Assert.False(JsonOf(nonDemoRenderRefusal).TryGetProperty("sampleThumbnailMediaId", out _));
+
+        // VideoShortsService.RenderShortAsync fails closed with demo_preview_only even when renderJobService is null.
+        var shortsWithoutRender = new VideoShortsService(repo, drafts: null, renderJobService: null);
+        var nullRenderRefusal = await shortsWithoutRender.RenderShortAsync(DemoWorkspaceId, created.Id, Guid.NewGuid(), isDemo: true, ct: CancellationToken.None);
+        Assert.False(nullRenderRefusal.IsSuccess);
+        Assert.Equal(VideoFailureCodes.DemoPreviewOnly, nullRenderRefusal.ErrorCode);
+
         var brandController = new VideoBrandController(repo, wsStore)
         {
             ControllerContext = new ControllerContext
@@ -655,6 +763,41 @@ public sealed class VideoDemoSecurityTests
         var nonDemoOwned = await renderService.GetMediaFetchUrlAsync(NonDemoWorkspaceId, SampleLongFormMediaId, isDemo: false, CancellationToken.None);
         Assert.True(nonDemoOwned.IsSuccess);
         Assert.Equal(NonDemoWorkspaceId.ToString("D"), await ExtractSignedWorkspaceClaimAsync(nonDemoOwned.Value!.Url, FixedNow));
+
+        // Demo workspace requesting a non-sample media ID returns 404 when unowned, and signs with DemoWorkspaceId (never SampleOwnerWorkspaceId) when owned.
+        var nonSampleMediaId = Guid.NewGuid();
+        var demoUnownedNonSample = await renderService.GetMediaFetchUrlAsync(DemoWorkspaceId, nonSampleMediaId, isDemo: true, CancellationToken.None);
+        Assert.False(demoUnownedNonSample.IsSuccess);
+        Assert.Equal(VideoFailureCodes.NotFound, demoUnownedNonSample.ErrorCode);
+
+        await repo.CreateProjectAsync(
+            DemoWorkspaceId,
+            new CreateVideoProjectCommand(
+                VideoSourceTypes.UploadedVideo,
+                "Demo Owned Non Sample",
+                LongFormMediaId: nonSampleMediaId),
+            CancellationToken.None);
+        var demoOwnedNonSample = await renderService.GetMediaFetchUrlAsync(DemoWorkspaceId, nonSampleMediaId, isDemo: true, CancellationToken.None);
+        Assert.True(demoOwnedNonSample.IsSuccess);
+        Assert.Equal(DemoWorkspaceId.ToString("D"), await ExtractSignedWorkspaceClaimAsync(demoOwnedNonSample.Value!.Url, FixedNow));
+
+        // VideoProjectsController.GetMediaUrl passes isDemo: true for DemoSignIn (workspace.Demo == false, demo@geekatyourspot.com).
+        var signInWsStore = new StubWorkspaceStore(
+            new Workspace(NonDemoWorkspaceId, RegularUserId, "SignIn Demo WS", StoreLimits.DefaultStorageQuotaBytes, FixedNow, Demo: false));
+        var signInController = new VideoProjectsController(
+            repo,
+            signInWsStore,
+            renderJobService: renderService,
+            demoSamples: samples)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = PrincipalOf(RegularUserId, DemoSignIn.Email) },
+            },
+        };
+        var signInUrlRes = Assert.IsType<OkObjectResult>(await signInController.GetMediaUrl(SampleLongFormMediaId, CancellationToken.None));
+        var signInUrlView = Assert.IsType<VideoRenderJobService.MediaFetchUrlView>(signInUrlRes.Value);
+        Assert.Equal(SampleOwnerWorkspaceId.ToString("D"), await ExtractSignedWorkspaceClaimAsync(signInUrlView.Url, FixedNow));
     }
 
     // ----- 7. End-to-end PostSendWork demo security test (video_long_form & short_video) -----
@@ -909,8 +1052,21 @@ public sealed class VideoDemoSecurityTests
         private readonly ConcurrentDictionary<Guid, VideoShortDto> _shorts = new();
         private readonly ConcurrentDictionary<Guid, RenderJobDto> _jobs = new();
         private int _enqueueCalls;
+        private int _storyboardUpsertFailuresRemaining;
+        private int _secondShortCreateFailuresRemaining;
+        private int _createShortCalls;
 
         public int EnqueueRenderJobCalls => Volatile.Read(ref _enqueueCalls);
+
+        public int FailStoryboardUpsertCount
+        {
+            set => _storyboardUpsertFailuresRemaining = value;
+        }
+
+        public int FailSecondShortCreateCount
+        {
+            set => _secondShortCreateFailuresRemaining = value;
+        }
 
         public Task<Result<TenantBrandDto>> GetBrandAsync(Guid workspaceId, CancellationToken ct = default) =>
             Task.FromResult(_brands.TryGetValue(workspaceId, out var brand)
@@ -1019,6 +1175,9 @@ public sealed class VideoDemoSecurityTests
 
         public Task<Result<VideoStoryboardDto>> UpsertStoryboardAsync(Guid workspaceId, Guid projectId, UpsertVideoStoryboardCommand command, CancellationToken ct = default)
         {
+            if (Interlocked.Decrement(ref _storyboardUpsertFailuresRemaining) >= 0)
+                return Task.FromResult(Result<VideoStoryboardDto>.Failure("Transient storyboard save failure.", VideoFailureCodes.StoreUnavailable));
+
             var nextVersion = _storyboards.TryGetValue(projectId, out var existing) ? existing.Version + 1 : 1;
             var dto = new VideoStoryboardDto(
                 existing?.Id ?? Guid.NewGuid(),
@@ -1059,6 +1218,10 @@ public sealed class VideoDemoSecurityTests
 
         public Task<Result<VideoShortDto>> CreateShortAsync(Guid workspaceId, Guid projectId, CreateVideoShortCommand command, CancellationToken ct = default)
         {
+            var callNumber = Interlocked.Increment(ref _createShortCalls);
+            if (callNumber == 2 && Interlocked.Decrement(ref _secondShortCreateFailuresRemaining) >= 0)
+                return Task.FromResult(Result<VideoShortDto>.Failure("Transient short create failure.", VideoFailureCodes.StoreUnavailable));
+
             var startMs = command.StartMs;
             var endMs = command.EndMs;
             if (startMs is null && endMs is null && command.DurationMs is > 0)

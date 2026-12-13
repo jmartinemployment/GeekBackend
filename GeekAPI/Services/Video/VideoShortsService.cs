@@ -301,6 +301,8 @@ public sealed partial class VideoShortsService(
         int? scenePadMs = null,
         CancellationToken ct = default)
     {
+        if (isDemo)
+            return DemoRefusal<RenderJobDto>();
         if (renderJobService is null)
             return Fail<RenderJobDto>("Render job service is not configured.", VideoFailureCodes.NotConfigured);
 

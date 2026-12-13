@@ -13,6 +13,13 @@ namespace GeekAPI.Services.Video;
 public sealed class DemoVideoSeedGate
 {
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
+    private readonly ConcurrentDictionary<Guid, byte> _completed = new();
+
+    public bool IsCompleted(Guid workspaceId) => _completed.ContainsKey(workspaceId);
+
+    public void MarkCompleted(Guid workspaceId) => _completed[workspaceId] = 0;
+
+    public void ClearCompleted(Guid workspaceId) => _completed.TryRemove(workspaceId, out _);
 
     public async Task<IDisposable> AcquireAsync(Guid workspaceId, CancellationToken ct)
     {
@@ -67,16 +74,21 @@ public sealed class VideoDemoWorkspaceSeeder(
         if (workspaceId == Guid.Empty)
             return Result<VideoProjectDto>.Failure("A workspace id is required.", VideoFailureCodes.InvalidRequest);
 
-        var fastCheck = await repo.ListProjectsAsync(workspaceId, status: null, ct).ConfigureAwait(false);
-        if (!fastCheck.IsSuccess)
+        if (_gate.IsCompleted(workspaceId))
         {
-            return Result<VideoProjectDto>.Failure(
-                fastCheck.Error ?? "Existing demo projects could not be loaded.",
-                fastCheck.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
-        }
+            var fastCheck = await repo.ListProjectsAsync(workspaceId, status: null, ct).ConfigureAwait(false);
+            if (!fastCheck.IsSuccess)
+            {
+                return Result<VideoProjectDto>.Failure(
+                    fastCheck.Error ?? "Existing demo projects could not be loaded.",
+                    fastCheck.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            }
 
-        if (FindSampleProject(fastCheck.Value!) is { } alreadySeeded)
-            return Result<VideoProjectDto>.Success(alreadySeeded);
+            if (FindSampleProject(fastCheck.Value!) is { } alreadySeeded)
+                return Result<VideoProjectDto>.Success(alreadySeeded);
+
+            _gate.ClearCompleted(workspaceId);
+        }
 
         using var lease = await _gate.AcquireAsync(workspaceId, ct).ConfigureAwait(false);
 
@@ -88,91 +100,119 @@ public sealed class VideoDemoWorkspaceSeeder(
                 doubleCheck.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
         }
 
-        if (FindSampleProject(doubleCheck.Value!) is { } existing)
-            return Result<VideoProjectDto>.Success(existing);
-
         await EnsureDefaultBrandAsync(workspaceId, ct).ConfigureAwait(false);
 
-        var createdProjectResult = await repo.CreateProjectAsync(
-            workspaceId,
-            new CreateVideoProjectCommand(
-                SourceType: VideoSourceTypes.SitePage,
-                SourceTitle: SampleProjectTitle,
-                ContentAngle: VideoContentAngles.ToolOverview,
-                SourcePageId: SampleSourcePageId,
-                SourceUrl: SampleSourceUrl,
-                CreatedByUserId: userId,
-                LongFormMediaId: _samples.LongFormMediaId,
-                DurationMs: SampleProjectDurationMs,
-                Status: VideoProjectStatuses.DemoPreviewOnly,
-                ThumbnailMediaId: _samples.ThumbnailMediaId),
-            ct).ConfigureAwait(false);
-
-        if (!createdProjectResult.IsSuccess)
+        VideoProjectDto project;
+        if (FindSampleProject(doubleCheck.Value!) is { } existing)
         {
-            return Result<VideoProjectDto>.Failure(
-                createdProjectResult.Error ?? "Sample demo project could not be created.",
-                createdProjectResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            project = existing;
+        }
+        else
+        {
+            var createdProjectResult = await repo.CreateProjectAsync(
+                workspaceId,
+                new CreateVideoProjectCommand(
+                    SourceType: VideoSourceTypes.SitePage,
+                    SourceTitle: SampleProjectTitle,
+                    ContentAngle: VideoContentAngles.ToolOverview,
+                    SourcePageId: SampleSourcePageId,
+                    SourceUrl: SampleSourceUrl,
+                    CreatedByUserId: userId,
+                    LongFormMediaId: _samples.LongFormMediaId,
+                    DurationMs: SampleProjectDurationMs,
+                    Status: VideoProjectStatuses.DemoPreviewOnly,
+                    ThumbnailMediaId: _samples.ThumbnailMediaId),
+                ct).ConfigureAwait(false);
+
+            if (!createdProjectResult.IsSuccess)
+            {
+                return Result<VideoProjectDto>.Failure(
+                    createdProjectResult.Error ?? "Sample demo project could not be created.",
+                    createdProjectResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            }
+
+            project = createdProjectResult.Value!;
         }
 
-        var project = createdProjectResult.Value!;
-
-        var scenes = BuildSampleScenes();
-        IReadOnlyList<string> tags =
-        [
-            "lead intake",
-            "small businesses",
-            "workflow automation",
-            "operations",
-        ];
-
-        var candidate = new VideoStoryboardDto(
-            Id: Guid.Empty,
-            WorkspaceId: workspaceId,
-            VideoProjectId: project.Id,
-            Title: SampleProjectTitle,
-            Description: "See how small businesses capture inbound inquiries, qualify leads automatically, and route every request into a clear daily queue without manual spreadsheet work.",
-            Tags: tags,
-            VoiceId: VideoBrandRules.DefaultVoiceId,
-            CanvasColor: VideoBrandRules.DefaultCanvasColor,
-            AspectRatio: VideoAspectRatios.Landscape16x9,
-            Fps: VideoBrandRules.DefaultFps,
-            Scenes: scenes,
-            GuardrailReport: GuardrailReportDto.Empty,
-            Version: 0,
-            UpdatedAt: _clock.GetUtcNow());
-
-        var guardrailResult = await validator.ValidateForWorkspaceAsync(workspaceId, candidate, ct).ConfigureAwait(false);
-        if (!guardrailResult.IsSuccess)
+        var existingStoryboard = await repo.GetStoryboardAsync(workspaceId, project.Id, ct).ConfigureAwait(false);
+        if (!existingStoryboard.IsSuccess)
         {
-            return Result<VideoProjectDto>.Failure(
-                guardrailResult.Error ?? "Sample demo storyboard could not be validated.",
-                guardrailResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            if (existingStoryboard.ErrorCode != VideoFailureCodes.NotFound)
+            {
+                return Result<VideoProjectDto>.Failure(
+                    existingStoryboard.Error ?? "Sample demo storyboard could not be checked.",
+                    existingStoryboard.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            }
+
+            var scenes = BuildSampleScenes();
+            IReadOnlyList<string> tags =
+            [
+                "lead intake",
+                "small businesses",
+                "workflow automation",
+                "operations",
+            ];
+
+            var candidate = new VideoStoryboardDto(
+                Id: Guid.Empty,
+                WorkspaceId: workspaceId,
+                VideoProjectId: project.Id,
+                Title: SampleProjectTitle,
+                Description: "See how small businesses capture inbound inquiries, qualify leads automatically, and route every request into a clear daily queue without manual spreadsheet work.",
+                Tags: tags,
+                VoiceId: VideoBrandRules.DefaultVoiceId,
+                CanvasColor: VideoBrandRules.DefaultCanvasColor,
+                AspectRatio: VideoAspectRatios.Landscape16x9,
+                Fps: VideoBrandRules.DefaultFps,
+                Scenes: scenes,
+                GuardrailReport: GuardrailReportDto.Empty,
+                Version: 0,
+                UpdatedAt: _clock.GetUtcNow());
+
+            var guardrailResult = await validator.ValidateForWorkspaceAsync(workspaceId, candidate, ct).ConfigureAwait(false);
+            if (!guardrailResult.IsSuccess)
+            {
+                return Result<VideoProjectDto>.Failure(
+                    guardrailResult.Error ?? "Sample demo storyboard could not be validated.",
+                    guardrailResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            }
+
+            var storyboardResult = await repo.UpsertStoryboardAsync(
+                workspaceId,
+                project.Id,
+                new UpsertVideoStoryboardCommand(
+                    ExpectedVersion: 0,
+                    Title: candidate.Title,
+                    Description: candidate.Description,
+                    Tags: candidate.Tags,
+                    VoiceId: candidate.VoiceId,
+                    CanvasColor: candidate.CanvasColor,
+                    AspectRatio: candidate.AspectRatio,
+                    Fps: candidate.Fps,
+                    Scenes: candidate.Scenes,
+                    GuardrailReport: guardrailResult.Value,
+                    ProjectStatus: VideoProjectStatuses.DemoPreviewOnly),
+                ct).ConfigureAwait(false);
+
+            if (!storyboardResult.IsSuccess)
+            {
+                return Result<VideoProjectDto>.Failure(
+                    storyboardResult.Error ?? "Sample demo storyboard could not be saved.",
+                    storyboardResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+            }
         }
 
-        var storyboardResult = await repo.UpsertStoryboardAsync(
-            workspaceId,
-            project.Id,
-            new UpsertVideoStoryboardCommand(
-                ExpectedVersion: 0,
-                Title: candidate.Title,
-                Description: candidate.Description,
-                Tags: candidate.Tags,
-                VoiceId: candidate.VoiceId,
-                CanvasColor: candidate.CanvasColor,
-                AspectRatio: candidate.AspectRatio,
-                Fps: candidate.Fps,
-                Scenes: candidate.Scenes,
-                GuardrailReport: guardrailResult.Value,
-                ProjectStatus: VideoProjectStatuses.DemoPreviewOnly),
-            ct).ConfigureAwait(false);
-
-        if (!storyboardResult.IsSuccess)
+        var existingShorts = await repo.ListShortsAsync(workspaceId, project.Id, ct).ConfigureAwait(false);
+        if (!existingShorts.IsSuccess)
         {
             return Result<VideoProjectDto>.Failure(
-                storyboardResult.Error ?? "Sample demo storyboard could not be saved.",
-                storyboardResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+                existingShorts.Error ?? "Sample demo Shorts could not be checked.",
+                existingShorts.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
         }
+
+        var existingShortTitles = existingShorts.Value!
+            .Select(s => s.Title.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var shortStatus = _samples.ShortMediaId is not null
             ? VideoShortStatuses.Rendered
@@ -206,6 +246,9 @@ public sealed class VideoDemoWorkspaceSeeder(
 
         foreach (var shortCmd in shortCommands)
         {
+            if (existingShortTitles.Contains(shortCmd.Title.Trim()))
+                continue;
+
             var createdShort = await repo.CreateShortAsync(workspaceId, project.Id, shortCmd, ct).ConfigureAwait(false);
             if (!createdShort.IsSuccess)
             {
@@ -213,8 +256,11 @@ public sealed class VideoDemoWorkspaceSeeder(
                     createdShort.Error ?? "Sample demo Short could not be created.",
                     createdShort.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
             }
+
+            existingShortTitles.Add(shortCmd.Title.Trim());
         }
 
+        _gate.MarkCompleted(workspaceId);
         return Result<VideoProjectDto>.Success(project);
     }
 
