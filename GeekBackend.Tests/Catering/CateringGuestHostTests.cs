@@ -52,6 +52,10 @@ public class CateringGuestHostTests
         public Task<Result<CateringDeliveryZone>> DeleteZoneAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<CateringLocationWrite> UpdateDepositRulesAsync(Guid id, uint version, UpdateCateringDepositRulesCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<CateringSpecialMenu>>> ListSpecialMenusAsync(Guid locationId, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<CateringSpecialMenu>>.Success([]));
+        public Task<Result<CateringSpecialMenu>> SaveSpecialMenuAsync(SaveCateringSpecialMenuCommand command, uint? version, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<CateringSpecialMenu>> DeleteSpecialMenuAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<CateringLocationWrite> UpdateOrderingAsync(Guid id, uint version, UpdateCateringOrderingCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<CateringDeliveryZone>> UpdateZoneAsync(Guid id, UpdateCateringDeliveryZoneCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
@@ -95,7 +99,7 @@ public class CateringGuestHostTests
     public async Task An_unknown_or_missing_host_is_404_and_no_business_becomes_active(string? host)
     {
         var (controller, active) = At(host);
-        Assert.IsType<NotFoundObjectResult>(await controller.Menu(null, CancellationToken.None));
+        Assert.IsType<NotFoundObjectResult>(await controller.Menu(null, null, CancellationToken.None));
         Assert.IsType<NotFoundObjectResult>(await controller.Open("any-token", CancellationToken.None));
         Assert.Null(active.BusinessId);
     }
@@ -104,12 +108,12 @@ public class CateringGuestHostTests
     public async Task Each_host_serves_its_own_business_and_a_port_or_case_does_not_matter()
     {
         var (atA, activeA) = At("BAYSIDE.geek-cater.geekatyourspot.com:443");
-        var menu = Assert.IsType<OkObjectResult>(await atA.Menu(null, CancellationToken.None));
+        var menu = Assert.IsType<OkObjectResult>(await atA.Menu(null, null, CancellationToken.None));
         Assert.Equal(A.Id, activeA.BusinessId);
         Assert.Equal(OnlyOfA.Id, Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<CateringItem>>(menu.Value)).LocationId);
 
         var (atB, activeB) = At("hilltop.geek-cater.geekatyourspot.com");
-        await atB.Menu(NorthOfB.Id, CancellationToken.None);
+        await atB.Menu(NorthOfB.Id, null, CancellationToken.None);
         Assert.Equal(B.Id, activeB.BusinessId);
     }
 
@@ -117,9 +121,9 @@ public class CateringGuestHostTests
     public async Task With_several_locations_the_guest_chooses_and_another_businesss_location_is_refused()
     {
         var (atB, _) = At("hilltop.geek-cater.geekatyourspot.com");
-        Assert.IsType<BadRequestObjectResult>(await atB.Menu(null, CancellationToken.None));
-        Assert.IsType<BadRequestObjectResult>(await atB.Menu(OnlyOfA.Id, CancellationToken.None));
-        Assert.IsType<OkObjectResult>(await atB.Menu(SouthOfB.Id, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await atB.Menu(null, null, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await atB.Menu(OnlyOfA.Id, null, CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await atB.Menu(SouthOfB.Id, null, CancellationToken.None));
 
         var business = Assert.IsType<CateringGuestBusiness>(Assert.IsType<OkObjectResult>(await atB.Business(CancellationToken.None)).Value);
         Assert.Equal(["North", "South"], business.Locations.Select(l => l.Name));

@@ -44,6 +44,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringAccountGoDocumentRow> AccountGoDocuments => Set<CateringAccountGoDocumentRow>();
     public DbSet<CateringCustomerSettingsRow> CustomerSettings => Set<CateringCustomerSettingsRow>();
     public DbSet<CateringHouseCodeRow> HouseCodes => Set<CateringHouseCodeRow>();
+    public DbSet<CateringSpecialMenuRow> SpecialMenus => Set<CateringSpecialMenuRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
     public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
@@ -80,6 +81,14 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.Key).IsUnique();
             e.HasIndex(x => x.BusinessId);
+        });
+        modelBuilder.Entity<CateringSpecialMenuRow>(e =>
+        {
+            e.ToTable("special_menus", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
+            e.Property(x => x.ItemIds).HasColumnType("jsonb");
+            e.Property(x => x.Overrides).HasColumnType("jsonb");
+            e.Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         });
         modelBuilder.Entity<CateringHouseCodeRow>(e =>
         {

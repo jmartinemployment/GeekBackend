@@ -157,6 +157,15 @@ public sealed class HttpCateringMenuStore(HttpClient http, ILogger<HttpCateringM
     public Task<Result<CateringDeliveryZone>> CreateZoneAsync(CreateCateringDeliveryZoneCommand command, CancellationToken ct = default) =>
         SendAsync<CateringDeliveryZone>(HttpMethod.Post, "repo/catering/zones", command, null, ct);
 
+    public async Task<Result<IReadOnlyList<CateringSpecialMenu>>> ListSpecialMenusAsync(Guid locationId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<CateringSpecialMenu>>(HttpMethod.Get, $"repo/catering/special-menus?locationId={locationId}", null, null, ct));
+
+    public Task<Result<CateringSpecialMenu>> SaveSpecialMenuAsync(SaveCateringSpecialMenuCommand command, uint? version, CancellationToken ct = default) =>
+        SendAsync<CateringSpecialMenu>(HttpMethod.Put, "repo/catering/special-menus", command, version?.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
+
+    public Task<Result<CateringSpecialMenu>> DeleteSpecialMenuAsync(Guid id, CancellationToken ct = default) =>
+        SendAsync<CateringSpecialMenu>(HttpMethod.Delete, $"repo/catering/special-menus/{id}", null, null, ct);
+
     public Task<Result<CateringDeliveryZone>> DeleteZoneAsync(Guid id, CancellationToken ct = default) =>
         SendAsync<CateringDeliveryZone>(HttpMethod.Delete, $"repo/catering/zones/{id}", null, null, ct);
 

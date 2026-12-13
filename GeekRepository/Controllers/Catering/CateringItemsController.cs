@@ -158,6 +158,19 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
     public async Task<IActionResult> DeleteZone(Guid id, CancellationToken ct) =>
         ToAction(await store.DeleteZoneAsync(id, ct));
 
+    [HttpGet("special-menus")]
+    public async Task<IActionResult> SpecialMenus([FromQuery] Guid locationId, CancellationToken ct) =>
+        ToAction(await store.ListSpecialMenusAsync(locationId, ct));
+
+    [HttpPut("special-menus")]
+    public async Task<IActionResult> SaveSpecialMenu([FromBody] SaveCateringSpecialMenuCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A special menu is required.")
+            : ToAction(await store.SaveSpecialMenuAsync(command, TryIfMatch(out var version) ? version : null, ct));
+
+    [HttpDelete("special-menus/{id:guid}")]
+    public async Task<IActionResult> DeleteSpecialMenu(Guid id, CancellationToken ct) =>
+        ToAction(await store.DeleteSpecialMenuAsync(id, ct));
+
     private bool TryIfMatch(out uint version)
     {
         version = 0;

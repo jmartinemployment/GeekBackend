@@ -1109,15 +1109,44 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
         if (location is null) return Result<CateringSlotDay>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
         if (string.IsNullOrWhiteSpace(location.TimeZone))
             return Result<CateringSlotDay>.Failure("Set this location's time zone in Settings first.", CateringFailureCodes.InvalidRequest);
-        return Result<CateringSlotDay>.Success(await SlotDayAsync(location, query.Date, query.Delivery, Math.Max(0, query.OrderCents), ct));
+        return Result<CateringSlotDay>.Success(await SlotDayAsync(location, query.Date, query.Delivery, Math.Max(0, query.OrderCents), ct, query.Menu));
     }
 
-    private async Task<CateringSlotDay> SlotDayAsync(CateringLocationRow location, DateOnly day, bool delivery, int orderCents, CancellationToken ct)
+    private async Task<CateringSlotDay> SlotDayAsync(CateringLocationRow location, DateOnly day, bool delivery, int orderCents, CancellationToken ct,
+        string? menu = null)
     {
         var zone = CateringTime.Zone(location.TimeZone!);
         var (start, end) = CateringTime.LocalDay(day, zone);
         var loads = await SlotLoadsAsync(location.Id, start, end, ct);
-        return CateringSlots.For(location.Id, CateringOrderingSettings.FromJson(location.Ordering), day, zone, DateTime.UtcNow, delivery, loads, orderCents);
+        var settings = CateringOrderingSettings.FromJson(location.Ordering);
+        // Sprint 5.8: the special menu that governs the day lays its overrides over the location's; through a special menu's link,
+        // a day outside its dates is closed and says when the menu is offered.
+        var specials = await SpecialMenusAsync(location.Id, day, ct);
+        var special = CateringSpecialMenus.For(specials, day, menu);
+        if (!string.IsNullOrWhiteSpace(menu) && special is null)
+        {
+            var named = specials.FirstOrDefault(m => string.Equals(m.Slug, menu.Trim(), StringComparison.OrdinalIgnoreCase))
+                ?? await SpecialMenuBySlugAsync(menu, ct);
+            var why = named is null ? "this menu is not offered" : $"this menu is offered {CateringSpecialMenus.Dates(named)}";
+            settings = settings with { BlockedDays = [.. settings.Blocked, new CateringBlockedDay(day, why)] };
+        }
+        else
+        {
+            settings = CateringSpecialMenus.Apply(settings, special);
+        }
+        return CateringSlots.For(location.Id, settings, day, zone, DateTime.UtcNow, delivery, loads, orderCents);
+    }
+
+    /// <summary>The location's special menus on a day.</summary>
+    private async Task<List<CateringSpecialMenu>> SpecialMenusAsync(Guid locationId, DateOnly day, CancellationToken ct) =>
+        (await db.SpecialMenus.AsNoTracking().Where(x => x.LocationId == locationId && x.StartsOn <= day && x.EndsOn >= day).ToListAsync(ct))
+            .Select(CateringMenuRepository.ToSpecialMenu).ToList();
+
+    private async Task<CateringSpecialMenu?> SpecialMenuBySlugAsync(string slug, CancellationToken ct)
+    {
+        var key = slug.Trim().ToLowerInvariant();
+        var row = await db.SpecialMenus.AsNoTracking().FirstOrDefaultAsync(x => x.Slug == key, ct);
+        return row is null ? null : CateringMenuRepository.ToSpecialMenu(row);
     }
 
     /// <summary>Every order due between two instants at a location, cancelled ones aside, with its food subtotal (included lines).</summary>

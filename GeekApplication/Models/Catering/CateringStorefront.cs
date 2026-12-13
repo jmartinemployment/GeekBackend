@@ -35,7 +35,7 @@ public sealed record CateringGuestCheckoutCommand(
 /// payment is taken now, as on invoice).
 /// </summary>
 public sealed record CateringStorefrontPlaceCommand(
-    CateringEventCommand Event, string? PoNumber, string? CostCenter, bool TaxExemptRequested, int? HoldMinutes);
+    CateringEventCommand Event, string? PoNumber, string? CostCenter, bool TaxExemptRequested, int? HoldMinutes, string? Menu = null);
 
 public static class CateringStorefrontOutcomes
 {

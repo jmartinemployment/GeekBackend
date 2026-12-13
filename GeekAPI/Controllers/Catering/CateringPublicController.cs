@@ -54,17 +54,46 @@ public sealed class CateringPublicController(
         return location.Error ?? ToAction(await menu.ListZonesAsync(location.Id, ct));
     }
 
+    /// <summary>
+    /// The menu a guest can order from (Sprint 2.3, 5.8): through a special menu's link (?menu=slug), only that menu's items; otherwise the
+    /// storefront's items and those of special menus still to come, which the storefront shows on their own dates.
+    /// </summary>
     [HttpGet("menu")]
-    public async Task<IActionResult> Menu([FromQuery] Guid? locationId, CancellationToken ct)
+    public async Task<IActionResult> Menu([FromQuery] Guid? locationId, [FromQuery(Name = "menu")] string? slug, CancellationToken ct)
     {
         var location = await LocationAsync(locationId, ct);
         if (location.Error is not null) return location.Error;
-        // Sprint 2.3: guests see only what is on the storefront and active, with its photo.
         var items = await menu.ListItemsAsync(location.Id, ct);
         if (!items.IsSuccess) return ToAction(items);
+        var specials = await CurrentSpecialsAsync(location.Id, ct);
+        HashSet<Guid> shown;
+        if (!string.IsNullOrWhiteSpace(slug))
+        {
+            var named = specials.FirstOrDefault(m => string.Equals(m.Slug, slug.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (named is null) return NotFound("That menu is not offered.");
+            shown = named.ItemIds.ToHashSet();
+        }
+        else
+        {
+            shown = items.Value!.Where(i => i.OnStorefront).Select(i => i.Id).ToHashSet();
+            foreach (var m in specials.Where(m => m.Mode is CateringSpecialMenuModes.Add or CateringSpecialMenuModes.Replace)) shown.UnionWith(m.ItemIds);
+        }
         // Sprint 4.5: a guest never sees what an item costs the business.
-        return Ok(items.Value!.Where(i => i.OnStorefront && i.Active).Select(i => i with { UnitCostCents = null }).Select(i =>
+        return Ok(items.Value!.Where(i => i.Active && shown.Contains(i.Id)).Select(i => i with { UnitCostCents = null }).Select(i =>
             i.PhotoKey is { } key && storage is { IsConfigured: true } ? i with { PhotoUrl = storage.View(active.BusinessId!.Value, key)?.Url } : i).ToList());
+    }
+
+    /// <summary>A guest's view of a special menu (Sprint 5.8): its name, link, dates, mode and items. Never its row version.</summary>
+    public sealed record GuestSpecialMenu(string Name, string Slug, DateOnly StartsOn, DateOnly EndsOn, string Mode, IReadOnlyList<Guid> ItemIds, string Dates);
+
+    /// <summary>The location's special menus that have not ended (Sprint 5.8), for the storefront to show on their dates.</summary>
+    [HttpGet("special-menus")]
+    public async Task<IActionResult> SpecialMenus([FromQuery] Guid? locationId, CancellationToken ct)
+    {
+        var location = await LocationAsync(locationId, ct);
+        if (location.Error is not null) return location.Error;
+        return Ok((await CurrentSpecialsAsync(location.Id, ct))
+            .Select(m => new GuestSpecialMenu(m.Name, m.Slug, m.StartsOn, m.EndsOn, m.Mode, m.ItemIds, CateringSpecialMenus.Dates(m))).ToList());
     }
 
     /// <summary>
@@ -73,12 +102,12 @@ public sealed class CateringPublicController(
     /// </summary>
     [HttpGet("slots")]
     public async Task<IActionResult> Slots([FromQuery] Guid? locationId, [FromQuery] DateOnly date, [FromQuery] bool delivery = true,
-        [FromQuery] int orderCents = 0, CancellationToken ct = default)
+        [FromQuery] int orderCents = 0, [FromQuery(Name = "menu")] string? slug = null, CancellationToken ct = default)
     {
         var location = await LocationAsync(locationId, ct);
         if (location.Error is not null) return location.Error;
         if (date == default) return BadRequest("Pick a date.");
-        var slots = await jobs.SlotsAsync(new CateringSlotQuery(location.Id, date, delivery, orderCents), ct);
+        var slots = await jobs.SlotsAsync(new CateringSlotQuery(location.Id, date, delivery, orderCents, string.IsNullOrWhiteSpace(slug) ? null : slug.Trim()), ct);
         // A location with no time zone has no slots yet: the guest is told ordering is not open, never a setting's name.
         return slots.ErrorCode == CateringFailureCodes.InvalidRequest
             ? StatusCode(StatusCodes.Status412PreconditionFailed, CateringGuestOrders.NotOpen)
@@ -126,11 +155,14 @@ public sealed class CateringPublicController(
         // Sprint 2.3: a guest orders only what the storefront shows.
         var offered = await menu.ListItemsAsync(place.Id, ct);
         if (!offered.IsSuccess) return ToAction(offered);
-        var open = offered.Value!.Where(i => i.OnStorefront && i.Active).ToDictionary(i => i.Id);
+        // Sprint 5.8: on that day, the special menu the link names, or the default storefront with its add and replace menus.
+        var day = CateringTime.LocalDate(command!.DeliverByAt, CateringTime.Zone(place.TimeZone ?? "UTC"));
+        var offeredIds = CateringSpecialMenus.Offered(offered.Value!, await CurrentSpecialsAsync(place.Id, ct), day, order.Menu);
+        var open = offered.Value!.Where(i => offeredIds.Contains(i.Id)).ToDictionary(i => i.Id);
         if (order.Lines.Any(l => !open.ContainsKey(l.CateringItemId)))
-            return BadRequest("Something in the cart is not on the menu any more. Remove it and try again.");
+            return BadRequest("Something in the cart is not on the menu for that day. Remove it, or pick another day.");
         // Sprint 5.1 and 5.2: a style the business takes online, on a day it is open, in an open slot.
-        var slotRefusal = await SlotRefusalAsync(place, command!, CateringGuestOrders.FoodCents(order, open), ct);
+        var slotRefusal = await SlotRefusalAsync(place, command!, CateringGuestOrders.FoodCents(order, open), ct, order.Menu);
         if (slotRefusal is not null) return slotRefusal;
 
         string customerId;
@@ -165,7 +197,8 @@ public sealed class CateringPublicController(
         var notes = new CateringEventNotes(null, Blank(checkout.DriverNote), null, []);
         var placed = await jobs.PlaceStorefrontOrderAsync(new CateringStorefrontPlaceCommand(
             command! with { CustomerId = customerId, ContactId = contactId, EventNotes = notes },
-            checkout.PoNumber, checkout.CostCenter, checkout.TaxExemptRequested, byCard ? CateringStorefront.HoldMinutes : null), ct);
+            checkout.PoNumber, checkout.CostCenter, checkout.TaxExemptRequested, byCard ? CateringStorefront.HoldMinutes : null,
+            string.IsNullOrWhiteSpace(order.Menu) ? null : order.Menu.Trim()), ct);
         if (!placed.IsSuccess) return ToAction(placed);
         var result = placed.Value!;
         var reply = place.QuoteReplyTime;
@@ -261,6 +294,16 @@ public sealed class CateringPublicController(
             : Ok(new { token, name = checkedCode.Value!.Name });
     }
 
+    /// <summary>The location's special menus that have not ended yet (its own today).</summary>
+    private async Task<IReadOnlyList<CateringSpecialMenu>> CurrentSpecialsAsync(Guid locationId, CancellationToken ct)
+    {
+        var all = await menu.ListSpecialMenusAsync(locationId, ct);
+        if (!all.IsSuccess) return [];
+        var zone = (await menu.ListLocationsAsync(ct)).Value?.FirstOrDefault(l => l.Id == locationId)?.TimeZone;
+        var today = CateringTime.IsValidZone(zone) ? CateringTime.LocalDate(DateTime.UtcNow, CateringTime.Zone(zone!)) : DateOnly.FromDateTime(DateTime.UtcNow);
+        return all.Value!.Where(m => m.EndsOn >= today).ToList();
+    }
+
     private static CheckoutAnswer Answer(CateringStorefrontOrder order, string? reply) =>
         new(order.Outcome, order.Job?.Id, order.GuestToken, order.Job is null ? null : CateringStorefront.Number(order.Job.Id), order.TotalCents,
             order.DueNowCents, order.HoldExpiresAt, order.NextOpen, CateringStorefront.NextStep(order.Outcome, reply));
@@ -323,7 +366,8 @@ public sealed class CateringPublicController(
     /// Why a guest cannot have this style, day and time (5.1, 5.2), as a 400 the guest can act on; null when the slot is open. A style the
     /// business does not take online points to /quote.
     /// </summary>
-    private async Task<IActionResult?> SlotRefusalAsync(CateringLocation place, CateringEventCommand command, int foodCents, CancellationToken ct)
+    private async Task<IActionResult?> SlotRefusalAsync(CateringLocation place, CateringEventCommand command, int foodCents, CancellationToken ct,
+        string? slug = null)
     {
         var settings = place.Ordering ?? CateringOrderingSettings.Default;
         if (!settings.OffersOnline(command.ServiceStyle))
@@ -331,7 +375,8 @@ public sealed class CateringPublicController(
         if (string.IsNullOrWhiteSpace(place.TimeZone))
             return StatusCode(StatusCodes.Status412PreconditionFailed, CateringGuestOrders.NotOpen);
         var day = CateringTime.LocalDate(command.DeliverByAt, CateringTime.Zone(place.TimeZone));
-        var slots = await jobs.SlotsAsync(new CateringSlotQuery(place.Id, day, command.ServiceStyle != CateringServiceStyles.Pickup, foodCents), ct);
+        var slots = await jobs.SlotsAsync(new CateringSlotQuery(place.Id, day, command.ServiceStyle != CateringServiceStyles.Pickup, foodCents,
+            string.IsNullOrWhiteSpace(slug) ? null : slug.Trim()), ct);
         if (!slots.IsSuccess) return ToAction(slots);
         if (slots.Value!.Closed is { } closed) return BadRequest($"{closed}. Pick another day.");
         var slot = CateringSlots.At(slots.Value, command.DeliverByAt);

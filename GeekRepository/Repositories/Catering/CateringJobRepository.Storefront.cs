@@ -38,10 +38,10 @@ public sealed partial class CateringJobRepository
 
         await using var tx = await BeginAsync(ct);
         await LockDayAsync(location.Id, localDay, ct);
-        var day = await SlotDayAsync(location, localDay, delivery, food, ct);
+        var day = await SlotDayAsync(location, localDay, delivery, food, ct, command.Menu);
         if (CateringSlots.At(day, deliverBy) is not { Open: true })
             return Result<CateringStorefrontOrder>.Success(new CateringStorefrontOrder(null, null, CateringStorefrontOutcomes.Full, 0, 0, null,
-                await NextOpenAsync(location, localDay, delivery, food, ct)));
+                await NextOpenAsync(location, localDay, delivery, food, ct, command.Menu)));
 
         var token = NewToken();
         DateTime? holdUntil = command.HoldMinutes is int minutes ? DateTime.UtcNow.AddMinutes(minutes) : null;
@@ -346,10 +346,11 @@ public sealed partial class CateringJobRepository
             .SumAsync(x => x.Quantity * x.UnitPriceCents, ct);
 
     /// <summary>The first open slot from the order's day through the next two weeks, for "the next open time".</summary>
-    private async Task<CateringSlot?> NextOpenAsync(CateringLocationRow location, DateOnly from, bool delivery, int food, CancellationToken ct)
+    private async Task<CateringSlot?> NextOpenAsync(CateringLocationRow location, DateOnly from, bool delivery, int food, CancellationToken ct,
+        string? menu = null)
     {
         for (var d = 0; d < 14; d++)
-            if (CateringSlots.NextOpen([await SlotDayAsync(location, from.AddDays(d), delivery, food, ct)]) is { } open)
+            if (CateringSlots.NextOpen([await SlotDayAsync(location, from.AddDays(d), delivery, food, ct, menu)]) is { } open)
                 return open;
         return null;
     }

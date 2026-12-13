@@ -15,7 +15,9 @@ public sealed record CateringGuestOrderCommand(
     string? ContactName,
     string? ContactEmail,
     string? ContactPhone,
-    string? DietaryNotes);
+    string? DietaryNotes,
+    /// <summary>Sprint 5.8: the special menu's link the guest ordered from, or null for the default storefront.</summary>
+    string? Menu = null);
 
 /// <summary>
 /// Turns a guest order into the job it becomes (1.4). The guest's time is deliver-by (the pickup time for a pickup). Driver pickup is

@@ -162,3 +162,21 @@ public sealed class CateringZonePostalCodeRow : ICateringTenantRow
     public string PostalCode { get; set; } = "";
     public DateTime CreatedAt { get; set; }
 }
+
+/// <summary>A special menu (0186, Sprint 5.8). ItemIds and Overrides are jsonb.</summary>
+public sealed class CateringSpecialMenuRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid LocationId { get; set; }
+    public string Name { get; set; } = "";
+    public string Slug { get; set; } = "";
+    public DateOnly StartsOn { get; set; }
+    public DateOnly EndsOn { get; set; }
+    public string Mode { get; set; } = "";
+    public string ItemIds { get; set; } = "[]";
+    public string Overrides { get; set; } = "{}";
+    public DateTime CreatedAt { get; set; }
+    /// <summary>Postgres xmin.</summary>
+    public uint Version { get; set; }
+}

@@ -124,7 +124,8 @@ public sealed record CateringSlotDay(Guid LocationId, DateOnly Date, IReadOnlyLi
     int LeadHours, int SlotMinutes);
 
 /// <summary>Which slots to read (5.2): the location, its local day, delivery or pickup, and this order's food subtotal when known.</summary>
-public sealed record CateringSlotQuery(Guid LocationId, DateOnly Date, bool Delivery, int OrderCents = 0, Guid? SpecialMenuId = null);
+/// <summary>Menu (Sprint 5.8) is a special menu's link: its overrides apply, and outside its dates the day is closed.</summary>
+public sealed record CateringSlotQuery(Guid LocationId, DateOnly Date, bool Delivery, int OrderCents = 0, string? Menu = null);
 
 /// <summary>What one slot already holds: orders and their food subtotals, confirmed and held.</summary>
 public sealed record CateringSlotLoad(DateTime StartsAt, int SubtotalCents);

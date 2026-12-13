@@ -212,6 +212,29 @@ public sealed class CateringItemsController(
     public async Task<IActionResult> DeleteZone(Guid id, CancellationToken ct) =>
         ToAction(await store.DeleteZoneAsync(id, ct));
 
+    /// <summary>Settings › Special menus (Sprint 5.8): a location's special menus.</summary>
+    [HttpGet("special-menus")]
+    public async Task<IActionResult> SpecialMenus([FromQuery] Guid locationId, CancellationToken ct) =>
+        locationId == Guid.Empty ? BadRequest("A location is required.") : ToAction(await store.ListSpecialMenusAsync(locationId, ct));
+
+    /// <summary>Creates a special menu, or replaces one under If-Match (its version).</summary>
+    [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
+    [HttpPut("special-menus")]
+    public async Task<IActionResult> SaveSpecialMenu([FromBody] SaveCateringSpecialMenuCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A special menu is required.");
+        uint? version = TryIfMatch(out var v) ? v : null;
+        if (command.Id is not null && version is null) return BadRequest("If-Match is required and must be the special menu's version.");
+        var saved = await store.SaveSpecialMenuAsync(command, version, ct);
+        if (saved.IsSuccess) Response.Headers.ETag = $"\"{saved.Value!.Version}\"";
+        return ToAction(saved);
+    }
+
+    [Authorize(Policy = CateringAuthConstants.AdminPolicy)]
+    [HttpDelete("special-menus/{id:guid}")]
+    public async Task<IActionResult> DeleteSpecialMenu(Guid id, CancellationToken ct) =>
+        ToAction(await store.DeleteSpecialMenuAsync(id, ct));
+
     private bool TryIfMatch(out uint version)
     {
         version = 0;

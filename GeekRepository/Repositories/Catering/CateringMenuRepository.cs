@@ -196,6 +196,80 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         return Result<CateringDeliveryZone>.Success(zone);
     }
 
+    // ----- Special menus (Sprint 5.8) -----
+
+    public async Task<Result<IReadOnlyList<CateringSpecialMenu>>> ListSpecialMenusAsync(Guid locationId, CancellationToken ct = default)
+    {
+        var rows = await db.SpecialMenus.AsNoTracking().Where(x => x.LocationId == locationId).OrderBy(x => x.StartsOn).ThenBy(x => x.Name).ToListAsync(ct);
+        return Result<IReadOnlyList<CateringSpecialMenu>>.Success(rows.Select(ToSpecialMenu).ToList());
+    }
+
+    /// <summary>Creates a special menu, or replaces one under the version the caller read (<paramref name="version"/>).</summary>
+    public async Task<Result<CateringSpecialMenu>> SaveSpecialMenuAsync(SaveCateringSpecialMenuCommand command, uint? version, CancellationToken ct = default)
+    {
+        if (CateringSpecialMenus.Check(command) is { } refusal) return Result<CateringSpecialMenu>.Failure(refusal, CateringFailureCodes.InvalidRequest);
+        if (!await db.Locations.AsNoTracking().AnyAsync(x => x.Id == command.LocationId, ct))
+            return Result<CateringSpecialMenu>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
+        var ids = command.ItemIds.ToArray();
+        if (await db.Items.AsNoTracking().CountAsync(x => ids.Contains(x.Id) && x.LocationId == command.LocationId, ct) != ids.Length)
+            return Result<CateringSpecialMenu>.Failure("An item is not on this location's menu.", CateringFailureCodes.InvalidRequest);
+        var slug = command.Slug.Trim().ToLowerInvariant();
+        if (await db.SpecialMenus.AsNoTracking().AnyAsync(x => x.Slug == slug && x.Id != (command.Id ?? Guid.Empty), ct))
+            return Result<CateringSpecialMenu>.Failure("Another special menu has that link.", CateringFailureCodes.Conflict);
+
+        CateringSpecialMenuRow row;
+        if (command.Id is Guid id)
+        {
+            var found = await db.SpecialMenus.FirstOrDefaultAsync(x => x.Id == id, ct);
+            if (found is null) return Result<CateringSpecialMenu>.Failure("That special menu does not exist.", CateringFailureCodes.NotFound);
+            if (version is null) return Result<CateringSpecialMenu>.Failure("If-Match is required to change a special menu.", CateringFailureCodes.InvalidRequest);
+            db.Entry(found).Property(x => x.Version).OriginalValue = version.Value;
+            row = found;
+        }
+        else
+        {
+            row = new CateringSpecialMenuRow { Id = Guid.NewGuid(), CreatedAt = DateTime.UtcNow };
+            db.SpecialMenus.Add(row);
+        }
+        row.LocationId = command.LocationId;
+        row.Name = command.Name.Trim();
+        row.Slug = slug;
+        row.StartsOn = command.StartsOn;
+        row.EndsOn = command.EndsOn;
+        row.Mode = command.Mode;
+        row.ItemIds = System.Text.Json.JsonSerializer.Serialize(ids);
+        row.Overrides = System.Text.Json.JsonSerializer.Serialize(command.Overrides ?? new CateringSpecialMenuOverrides(), SpecialJson);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return Result<CateringSpecialMenu>.Failure("Someone changed this special menu first. Reload it.", CateringFailureCodes.Conflict);
+        }
+        return Result<CateringSpecialMenu>.Success(ToSpecialMenu(row));
+    }
+
+    public async Task<Result<CateringSpecialMenu>> DeleteSpecialMenuAsync(Guid id, CancellationToken ct = default)
+    {
+        var row = await db.SpecialMenus.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null) return Result<CateringSpecialMenu>.Failure("That special menu does not exist.", CateringFailureCodes.NotFound);
+        var menu = ToSpecialMenu(row);
+        db.SpecialMenus.Remove(row);
+        await db.SaveChangesAsync(ct);
+        return Result<CateringSpecialMenu>.Success(menu);
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions SpecialJson = new(System.Text.Json.JsonSerializerDefaults.Web);
+
+    internal static CateringSpecialMenu ToSpecialMenu(CateringSpecialMenuRow row) =>
+        new(row.Id, row.LocationId, row.Name, row.Slug, row.StartsOn, row.EndsOn, row.Mode,
+            System.Text.Json.JsonSerializer.Deserialize<List<Guid>>(string.IsNullOrWhiteSpace(row.ItemIds) ? "[]" : row.ItemIds) ?? [],
+            System.Text.Json.JsonSerializer.Deserialize<CateringSpecialMenuOverrides>(string.IsNullOrWhiteSpace(row.Overrides) ? "{}" : row.Overrides, SpecialJson)
+                ?? new CateringSpecialMenuOverrides(),
+            row.Version);
+
     public static string? ValidateLocation(int? taxRatePpm, int? dailyGuestCap)
     {
         if (taxRatePpm is < 0 or > 1_000_000) return "A tax rate is a percent from 0 through 100.";
