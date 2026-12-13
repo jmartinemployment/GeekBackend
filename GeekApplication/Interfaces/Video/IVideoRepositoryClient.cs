@@ -119,4 +119,7 @@ public interface IVideoRepositoryClient
         Task.FromResult(Result<VideoBillingOutboxEventDto>.Failure(
             "Billing outbox is not configured on this repository.",
             VideoFailureCodes.NotConfigured));
+
+    Task<Result<DateTimeOffset?>> GetNextBillingOutboxAttemptAtAsync(CancellationToken ct = default) =>
+        Task.FromResult(Result<DateTimeOffset?>.Success(null));
 }

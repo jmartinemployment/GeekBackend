@@ -463,6 +463,8 @@ public sealed record MarkBillingOutboxFailedCommand(
     DateTimeOffset NextAttemptAt,
     bool DeadLetter = false);
 
+public sealed record BillingOutboxNextAttemptDto(DateTimeOffset? NextAttemptAt);
+
 // ----- Visual & Thumbnail Generation -----
 
 public sealed record GenerateSceneVisualCommand(

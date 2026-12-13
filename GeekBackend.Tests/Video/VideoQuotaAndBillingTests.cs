@@ -302,6 +302,7 @@ public sealed class VideoQuotaAndBillingTests
     [InlineData("/repo/video/quota", null, StatusCodes.Status400BadRequest, false)]
     [InlineData("/repo/video/billing-outbox/enqueue", null, StatusCodes.Status200OK, true)]
     [InlineData("/repo/video/billing-outbox/claim", null, StatusCodes.Status200OK, true)]
+    [InlineData("/repo/video/billing-outbox/next-attempt", null, StatusCodes.Status200OK, true)]
     public async Task Middleware_enforces_workspace_on_quota_and_allows_cross_workspace_billing_outbox(
         string path,
         string? headerValue,
@@ -755,6 +756,144 @@ public sealed class VideoQuotaAndBillingTests
         Assert.Equal(BillingOutboxStatuses.Delivered, delivered.Status);
         Assert.NotNull(delivered.DeliveredAt);
         Assert.Null(delivered.LastError);
+
+        // Next-attempt endpoint returns null once no pending rows remain.
+        var nextAfterDelivered = Assert.IsType<BillingOutboxNextAttemptDto>(Assert.IsType<OkObjectResult>(
+            await controller.GetNextBillingOutboxAttempt(CancellationToken.None)).Value);
+        Assert.Null(nextAfterDelivered.NextAttemptAt);
+    }
+
+    [Fact]
+    public async Task Dispatcher_preserves_pending_retry_schedule_across_preempting_events_startup_recovery_and_clean_shutdown()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 15, 20, 0, 0, TimeSpan.Zero));
+        var repo = new InMemoryQuotaAndOutboxRepo(clock);
+        var signal = new VideoBillingOutboxSignal();
+
+        var failFirstJobId = Guid.Empty;
+        var deliveredCount = 0;
+        var deliverySignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var handler = new StubHttpHandler(req =>
+        {
+            req.Headers.TryGetValues("webhook-id", out var ids);
+            var id = ids?.FirstOrDefault();
+            if (failFirstJobId != Guid.Empty && string.Equals(id, failFirstJobId.ToString("D"), StringComparison.Ordinal))
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+
+            Interlocked.Increment(ref deliveredCount);
+            deliverySignal.TrySetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        var options = new VideoAccountingWebhookOptions(
+            WebhookUrl: new Uri("https://accounting.example.com/webhooks/geek-video"),
+            WebhookSecret: TestWebhookSecret,
+            MaxAttempts: 5);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IVideoRepositoryClient>(repo);
+        using var provider = services.BuildServiceProvider();
+
+        var dispatcher = new VideoBillingOutboxDispatcher(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new SingleHandlerHttpClientFactory(handler),
+            options,
+            signal,
+            clock,
+            NullLogger<VideoBillingOutboxDispatcher>.Instance);
+
+        // 1. Event E1 fails at T=0 -> next_attempt_at = T+15s.
+        var job1 = repo.SeedClaimedJob(WorkspaceA, "worker-1");
+        failFirstJobId = job1.Id;
+        await repo.EnqueueBillingOutboxEventAsync(
+            VideoAccountingEventBuilder.BuildRenderCompleted(job1 with { OutputMediaId = Guid.NewGuid() }, 10_000, clock.GetUtcNow()));
+
+        var batch1 = await dispatcher.ProcessPendingOnceAsync();
+        Assert.Equal(1, batch1.FailedCount);
+        Assert.Equal(TimeSpan.FromSeconds(15), batch1.NextRetryDelay);
+
+        // At T=2s, Event E2 arrives and succeeds (preempting sleep). NextRetryDelay MUST still schedule E1 at T+15s (13s left).
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var job2 = repo.SeedClaimedJob(WorkspaceA, "worker-1");
+        await repo.EnqueueBillingOutboxEventAsync(
+            VideoAccountingEventBuilder.BuildRenderCompleted(job2 with { OutputMediaId = Guid.NewGuid() }, 20_000, clock.GetUtcNow()));
+
+        var batch2 = await dispatcher.ProcessPendingOnceAsync();
+        Assert.Equal(1, batch2.DeliveredCount);
+        Assert.Equal(0, batch2.FailedCount);
+        Assert.Equal(TimeSpan.FromSeconds(13), batch2.NextRetryDelay);
+
+        // 2. Startup recovery: 0 due events, but E1 is pending in the future (now + 13s) -> returns 13s, NOT null.
+        var startupBatch = await dispatcher.ProcessPendingOnceAsync();
+        Assert.Equal(0, startupBatch.ProcessedCount);
+        Assert.Equal(TimeSpan.FromSeconds(13), startupBatch.NextRetryDelay);
+
+        // 3. Transient failure querying next-attempt falls back cleanly instead of stranding retries.
+        repo.NextAttemptFailureCode = VideoFailureCodes.StoreUnavailable;
+        var transientFallback = await dispatcher.ProcessPendingOnceAsync();
+        Assert.Equal(TimeSpan.FromSeconds(15), transientFallback.NextRetryDelay);
+        repo.NextAttemptFailureCode = null;
+
+        // Clear E1 by letting it succeed at T=15s -> queue empty -> NextRetryDelay becomes null (zero idle polling).
+        failFirstJobId = Guid.Empty;
+        clock.Advance(TimeSpan.FromSeconds(13));
+        var clearedBatch = await dispatcher.ProcessPendingOnceAsync();
+        Assert.Equal(1, clearedBatch.DeliveredCount);
+        Assert.Null(clearedBatch.NextRetryDelay);
+
+        // 4. ExecuteAsync wakes on signal.Notify(), delivers E3, and shuts down cleanly on CancellationToken.
+        deliverySignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await dispatcher.StartAsync(CancellationToken.None);
+        try
+        {
+            var job3 = repo.SeedClaimedJob(WorkspaceA, "worker-1");
+            await repo.EnqueueBillingOutboxEventAsync(
+                VideoAccountingEventBuilder.BuildRenderCompleted(job3 with { OutputMediaId = Guid.NewGuid() }, 5_000, clock.GetUtcNow()));
+            signal.Notify();
+
+            using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await deliverySignal.Task.WaitAsync(waitCts.Token);
+            Assert.True(Volatile.Read(ref deliveredCount) >= 3);
+        }
+        finally
+        {
+            using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await dispatcher.StopAsync(stopCts.Token);
+        }
+    }
+
+    [Fact]
+    public void Migration_0187_and_EnqueueJob_advisory_lock_guard_quota_races_and_outbox_schedule()
+    {
+        // Verify forward SQL migration 0187
+        var sqlPath = Path.Combine(RepoRoot, "GeekRepository", "Migrations", "Sql", "0187_geek_video_billing_outbox_next_attempt.sql");
+        var sql = Regex.Replace(File.ReadAllText(sqlPath), @"--[^\n]*", string.Empty);
+        var normalized = Regex.Replace(sql, @"\s+", " ");
+        normalized = Regex.Replace(normalized, @"\(\s+", "(");
+        normalized = Regex.Replace(normalized, @"\s+\)", ")");
+
+        Assert.Contains("CREATE OR REPLACE FUNCTION geek_video.get_next_billing_outbox_attempt_at()", normalized, StringComparison.Ordinal);
+        Assert.Contains("RETURNS timestamptz", normalized, StringComparison.Ordinal);
+        Assert.Contains("SECURITY DEFINER", normalized, StringComparison.Ordinal);
+        Assert.Contains("SET search_path = pg_catalog, geek_video", normalized, StringComparison.Ordinal);
+        Assert.Contains("SELECT min(next_attempt_at) FROM geek_video.billing_outbox_events WHERE status = 'pending'", normalized, StringComparison.Ordinal);
+        Assert.Contains("REVOKE ALL ON FUNCTION geek_video.get_next_billing_outbox_attempt_at() FROM PUBLIC", normalized, StringComparison.Ordinal);
+        Assert.Contains("GRANT EXECUTE ON FUNCTION geek_video.get_next_billing_outbox_attempt_at() TO geek_video_app", normalized, StringComparison.Ordinal);
+
+        // Verify VideoJobsRepoController.EnqueueJob acquires per-workspace pg_advisory_xact_lock BEFORE ComputeRenderUsageAsync
+        var controllerPath = Path.Combine(RepoRoot, "GeekRepository", "Controllers", "Video", "VideoJobsRepoController.cs");
+        var controllerSource = File.ReadAllText(controllerPath);
+        var enqueueStart = controllerSource.IndexOf("public async Task<IActionResult> EnqueueJob(", StringComparison.Ordinal);
+        Assert.True(enqueueStart >= 0, "EnqueueJob method not found.");
+        var enqueueEnd = controllerSource.IndexOf("public async Task<IActionResult> ListJobs(", enqueueStart, StringComparison.Ordinal);
+        Assert.True(enqueueEnd > enqueueStart);
+        var enqueueBody = controllerSource[enqueueStart..enqueueEnd];
+
+        var lockPos = enqueueBody.IndexOf("pg_advisory_xact_lock(hashtextextended(", StringComparison.Ordinal);
+        var usagePos = enqueueBody.IndexOf("ComputeRenderUsageAsync(", StringComparison.Ordinal);
+        Assert.True(lockPos >= 0, "EnqueueJob must acquire pg_advisory_xact_lock on relational databases.");
+        Assert.True(usagePos > lockPos, "pg_advisory_xact_lock must run BEFORE ComputeRenderUsageAsync.");
     }
 
     // ----- Test Doubles -----
@@ -822,6 +961,7 @@ public sealed class VideoQuotaAndBillingTests
 
         public TenantRenderUsageDto? UsageOverride { get; set; }
         public string? OutboxEnqueueFailureCode { get; set; }
+        public string? NextAttemptFailureCode { get; set; }
         public bool ThrowOnOutboxEnqueue { get; set; }
 
         public Guid SeedProjectWithStoryboard(Guid workspaceId)
@@ -959,6 +1099,18 @@ public sealed class VideoQuotaAndBillingTests
             };
             OutboxEvents[found.RenderJobId] = failed;
             return Task.FromResult(Result<VideoBillingOutboxEventDto>.Success(failed));
+        }
+
+        public Task<Result<DateTimeOffset?>> GetNextBillingOutboxAttemptAtAsync(CancellationToken ct = default)
+        {
+            if (NextAttemptFailureCode is not null)
+                return Task.FromResult(Result<DateTimeOffset?>.Failure("Outbox unavailable.", NextAttemptFailureCode));
+
+            var next = OutboxEvents.Values
+                .Where(e => e.Status == BillingOutboxStatuses.Pending)
+                .Select(e => (DateTimeOffset?)e.NextAttemptAt)
+                .Min();
+            return Task.FromResult(Result<DateTimeOffset?>.Success(next));
         }
 
         public Task<Result<TenantBrandDto>> GetBrandAsync(Guid workspaceId, CancellationToken ct = default) =>

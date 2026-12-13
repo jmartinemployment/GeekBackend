@@ -229,4 +229,15 @@ public sealed class HttpVideoRepository(HttpClient http, ILogger<HttpVideoReposi
         ArgumentNullException.ThrowIfNull(command);
         return SendAsync<VideoBillingOutboxEventDto>(null, HttpMethod.Post, $"repo/video/billing-outbox/{eventId:D}/failed", command, ct);
     }
+
+    public async Task<Result<DateTimeOffset?>> GetNextBillingOutboxAttemptAtAsync(CancellationToken ct = default)
+    {
+        var result = await SendAsync<BillingOutboxNextAttemptDto>(
+            null, HttpMethod.Get, "repo/video/billing-outbox/next-attempt", null, ct).ConfigureAwait(false);
+        return result.IsSuccess
+            ? Result<DateTimeOffset?>.Success(result.Value!.NextAttemptAt)
+            : Result<DateTimeOffset?>.Failure(
+                result.Error ?? "Could not inspect next billing outbox attempt.",
+                result.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+    }
 }

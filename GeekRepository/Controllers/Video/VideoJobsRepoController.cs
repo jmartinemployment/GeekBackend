@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dapper;
 using GeekApplication.Models.Video;
 using GeekRepository.Auth;
 using GeekRepository.Data;
@@ -7,6 +8,7 @@ using GeekRepository.Infrastructure.Video;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace GeekRepository.Controllers.Video;
@@ -104,6 +106,14 @@ public sealed class VideoJobsRepoController(VideoDbContext db, VideoTenant tenan
         }
 
         var now = DateTime.UtcNow;
+        if (db.Database.IsRelational())
+        {
+            var lockKey = $"geek_video.quota:{workspaceId:N}";
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0))",
+                ct);
+        }
+
         var usage = await ComputeRenderUsageAsync(workspaceId, now, ct);
         if (VideoQuotaRules.CheckQuotaExceeded(usage) is { } quotaError)
             return VideoRepoSupport.TooManyRequests(quotaError);
@@ -692,6 +702,32 @@ public sealed class VideoJobsRepoController(VideoDbContext db, VideoTenant tenan
         }
 
         return Ok(VideoRepoSupport.ToBillingOutboxDto(existing));
+    }
+
+    [HttpGet("billing-outbox/next-attempt")]
+    public async Task<IActionResult> GetNextBillingOutboxAttempt(CancellationToken ct)
+    {
+        DateTime? nextAttemptUtc;
+        if (db.Database.IsRelational())
+        {
+            var conn = db.Database.GetDbConnection();
+            var tx = db.Database.CurrentTransaction?.GetDbTransaction();
+            nextAttemptUtc = await conn.ExecuteScalarAsync<DateTime?>(new CommandDefinition(
+                "SELECT geek_video.get_next_billing_outbox_attempt_at()",
+                transaction: tx,
+                cancellationToken: ct));
+        }
+        else
+        {
+            nextAttemptUtc = await db.BillingOutboxEvents
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(x => x.Status == BillingOutboxStatuses.Pending)
+                .Select(x => (DateTime?)x.NextAttemptAt)
+                .MinAsync(ct);
+        }
+
+        return Ok(new BillingOutboxNextAttemptDto(VideoRepoSupport.ToUtcOffset(nextAttemptUtc)));
     }
 
     private async Task<TenantRenderUsageDto> ComputeRenderUsageAsync(Guid workspaceId, DateTime nowUtc, CancellationToken ct)

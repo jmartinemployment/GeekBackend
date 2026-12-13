@@ -159,10 +159,7 @@ public sealed class VideoBillingOutboxDispatcher(
         }
 
         var events = claimed.Value!;
-        if (events.Count == 0)
-            return BillingOutboxBatchResult.Idle;
-
-        var client = httpClientFactory.CreateClient(HttpClientName);
+        var client = events.Count > 0 ? httpClientFactory.CreateClient(HttpClientName) : null;
         var delivered = 0;
         var failed = 0;
         var deadLettered = 0;
@@ -172,7 +169,7 @@ public sealed class VideoBillingOutboxDispatcher(
         {
             ct.ThrowIfCancellationRequested();
 
-            var (succeeded, errorMessage) = await TryDeliverEventAsync(client, ev, ct).ConfigureAwait(false);
+            var (succeeded, errorMessage) = await TryDeliverEventAsync(client!, ev, ct).ConfigureAwait(false);
             if (succeeded)
             {
                 var marked = await repo.MarkBillingOutboxDeliveredAsync(ev.Id, ct).ConfigureAwait(false);
@@ -228,12 +225,44 @@ public sealed class VideoBillingOutboxDispatcher(
             }
         }
 
+        var nextDelay = await ResolveNextRetryDelayAsync(repo, earliestRetryDelay, ct).ConfigureAwait(false);
+
         return new BillingOutboxBatchResult(
             ProcessedCount: events.Count,
             DeliveredCount: delivered,
             FailedCount: failed,
             DeadLetteredCount: deadLettered,
-            NextRetryDelay: earliestRetryDelay);
+            NextRetryDelay: nextDelay);
+    }
+
+    private async Task<TimeSpan?> ResolveNextRetryDelayAsync(
+        IVideoRepositoryClient repo,
+        TimeSpan? localRetryDelay,
+        CancellationToken ct)
+    {
+        var nextAttemptResult = await repo.GetNextBillingOutboxAttemptAtAsync(ct).ConfigureAwait(false);
+        if (!nextAttemptResult.IsSuccess)
+        {
+            if (nextAttemptResult.ErrorCode != VideoFailureCodes.NotConfigured)
+            {
+                logger?.LogWarning(
+                    "Could not resolve next pending billing outbox attempt: {Code} {Error}",
+                    nextAttemptResult.ErrorCode,
+                    nextAttemptResult.Error);
+                return localRetryDelay ?? InitialBackoff;
+            }
+
+            return localRetryDelay;
+        }
+
+        if (nextAttemptResult.Value is not { } nextAt)
+            return localRetryDelay;
+
+        var now = _clock.GetUtcNow();
+        var persistedDelay = nextAt <= now ? TimeSpan.Zero : nextAt - now;
+        return localRetryDelay is { } local && local < persistedDelay
+            ? local
+            : persistedDelay;
     }
 
     private async Task<(bool Succeeded, string? ErrorMessage)> TryDeliverEventAsync(
