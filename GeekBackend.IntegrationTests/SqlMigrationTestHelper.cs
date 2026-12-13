@@ -1,3 +1,8 @@
+extern alias GeekRepo;
+
+using GeekRepo::GeekRepository.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 
 namespace GeekBackend.IntegrationTests;
@@ -51,6 +56,10 @@ internal static class SqlMigrationTestHelper
         // One script runner at a time across test classes running in parallel, released before the connection goes back to the pool.
         await using var scriptLock = await SqlMigrationTestHelper.LockAsync(conn);
 
+        // GeekRepository applies its EF migrations before the SQL scripts (Program.cs), and later scripts build on the tables they make
+        // (0021 references public.departments). An empty test database gets them the same way, in the same order.
+        await ApplyEfMigrationsAsync(connectionString);
+
         await using (var cmd = new NpgsqlCommand(
             """
             CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -90,5 +99,43 @@ internal static class SqlMigrationTestHelper
 
             await tx.CommitAsync();
         }
+    }
+
+    private static bool efApplied;
+
+    /// <summary>
+    /// The EF contexts GeekRepository migrates at startup, in its order and with its history tables, once per test run. As at startup,
+    /// a context that fails is reported and the rest go on, except Content Creator, which GeekRepository refuses to start without.
+    /// </summary>
+    private static async Task ApplyEfMigrationsAsync(string connectionString)
+    {
+        if (efApplied) return;
+        static DbContextOptions<T> Options<T>(string conn, string? history = null, string? schema = null) where T : DbContext =>
+            new DbContextOptionsBuilder<T>()
+                .UseNpgsql(conn, npgsql => { if (history is not null) npgsql.MigrationsHistoryTable(history, schema); })
+                .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning))
+                .Options;
+
+        async Task Migrate(string name, Func<DbContext> create, bool required = false)
+        {
+            try
+            {
+                await using var db = create();
+                await db.Database.MigrateAsync();
+            }
+            catch (Exception ex) when (!required)
+            {
+                Console.WriteLine($"Test schema: {name} EF migrations did not apply ({ex.GetType().Name}: {ex.Message}); GeekRepository would continue too.");
+            }
+        }
+
+        await Migrate("Platform", () => new AppDbContext(Options<AppDbContext>(connectionString)));
+        await Migrate("ContentWriter", () => new ContentWriterDbContext(Options<ContentWriterDbContext>(connectionString)));
+        await Migrate("ContentWriterV3", () => new ContentWriterV3DbContext(Options<ContentWriterV3DbContext>(connectionString, "content_writer_v3_ef_migrations_history", "content_writer_v3")));
+        await Migrate("ContentWriterV4", () => new ContentWriterV4DbContext(Options<ContentWriterV4DbContext>(connectionString, "content_writer_v4_ef_migrations_history", "content_writer_v4")));
+        await Migrate("ContentWriterV2", () => new ContentWriterV2DbContext(Options<ContentWriterV2DbContext>(connectionString, "content_writer_v2_ef_migrations_history", "content_writer_v2")));
+        await Migrate("ContentCreator", () => new ContentCreatorDbContext(Options<ContentCreatorDbContext>(connectionString, "content_creator_ef_migrations_history", "content_creator")), required: true);
+        await Migrate("ContentCreatorV2", () => new ContentCreatorV2DbContext(Options<ContentCreatorV2DbContext>(connectionString, "content_creator_v2_ef_migrations_history", "content_creator_v2")));
+        efApplied = true;
     }
 }
