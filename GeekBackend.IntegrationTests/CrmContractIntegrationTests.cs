@@ -24,7 +24,11 @@ public sealed class CrmContractIntegrationTests
         ["timestamptz"] = "timestamp with time zone",
         ["date"] = "date",
         ["jsonb"] = "jsonb",
+        // Money, Percent, Hours and Quantity (CrmXsdContract): every numeric(p,s) is "numeric", and its precision is checked below.
         ["numeric(12,2)"] = "numeric",
+        ["numeric(5,2)"] = "numeric",
+        ["numeric(7,2)"] = "numeric",
+        ["numeric(10,2)"] = "numeric",
     };
 
     /// <summary>The schema scripts, in order. The NAICS load is data, not schema, and has its own test.</summary>
@@ -90,8 +94,13 @@ public sealed class CrmContractIntegrationTests
                 var sqlType = SqlTypeOf(column.Type);
                 if ((string)row[2]! != DataTypes[sqlType])
                     problems.Add($"{table.Table}.{column.Column}: XSD {column.Type} needs {DataTypes[sqlType]}, database has {row[2]}");
-                if (sqlType == "numeric(12,2)" && (Convert.ToInt32(row[4], System.Globalization.CultureInfo.InvariantCulture), Convert.ToInt32(row[5], System.Globalization.CultureInfo.InvariantCulture)) != (12, 2))
-                    problems.Add($"{table.Table}.{column.Column}: money must be numeric(12,2), database has ({row[4]},{row[5]})");
+                if (sqlType.StartsWith("numeric(", StringComparison.Ordinal))
+                {
+                    var parts = sqlType[8..^1].Split(',');
+                    var expected = (int.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture), int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture));
+                    if ((Convert.ToInt32(row[4], System.Globalization.CultureInfo.InvariantCulture), Convert.ToInt32(row[5], System.Globalization.CultureInfo.InvariantCulture)) != expected)
+                        problems.Add($"{table.Table}.{column.Column}: XSD {column.Type} must be {sqlType}, database has ({row[4]},{row[5]})");
+                }
                 if (((string)row[3]! == "NO") != column.Required)
                     problems.Add($"{table.Table}.{column.Column}: XSD {(column.Required ? "requires" : "allows no value for")} it, database nullable = {row[3]}");
             }
