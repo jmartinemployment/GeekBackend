@@ -256,3 +256,45 @@ public static class CateringTasks
         return command.DueOn is null ? "Choose the day it is due." : null;
     }
 }
+
+/// <summary>What a version says, for comparing it with the version before (7.4).</summary>
+public sealed record CateringVersionShape(
+    int? GuestCount,
+    string? ServiceStyle,
+    DateTime? DeliverByAt,
+    string? Venue,
+    IReadOnlyList<(string Name, int Quantity, string Status)> Lines,
+    int? TotalCents);
+
+public static class CateringVersionChanges
+{
+    /// <summary>
+    /// The Versions tab's "changes from the previous version", in words: guests, style, the event's day or time, the venue, each line
+    /// added, removed or changed in quantity or status, and the total. Empty when nothing a client would see changed.
+    /// </summary>
+    public static IReadOnlyList<string> Between(CateringVersionShape before, CateringVersionShape after)
+    {
+        var changes = new List<string>();
+        if (before.GuestCount != after.GuestCount) changes.Add($"Guests {Or(before.GuestCount)} → {Or(after.GuestCount)}");
+        if (before.ServiceStyle != after.ServiceStyle) changes.Add($"Style {Words(before.ServiceStyle)} → {Words(after.ServiceStyle)}");
+        if (before.DeliverByAt != after.DeliverByAt) changes.Add("Event day or time changed");
+        if (!string.Equals(before.Venue?.Trim(), after.Venue?.Trim(), StringComparison.Ordinal)) changes.Add("Venue changed");
+        var old = before.Lines.GroupBy(l => l.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var now = after.Lines.GroupBy(l => l.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        foreach (var line in after.Lines.Where(l => !old.ContainsKey(l.Name)).Select(l => l.Name).Distinct()) changes.Add($"Added {line}");
+        foreach (var line in before.Lines.Where(l => !now.ContainsKey(l.Name)).Select(l => l.Name).Distinct()) changes.Add($"Removed {line}");
+        foreach (var (name, line) in now)
+        {
+            if (!old.TryGetValue(name, out var was)) continue;
+            if (was.Quantity != line.Quantity) changes.Add($"{name} {was.Quantity} → {line.Quantity}");
+            if (was.Status != line.Status) changes.Add($"{name} now {line.Status}");
+        }
+        if (before.TotalCents is int a && after.TotalCents is int b && a != b)
+            changes.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Total ${a / 100m:0.00} → ${b / 100m:0.00}"));
+        return changes;
+    }
+
+    private static string Or(int? n) => n?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "not set";
+
+    private static string Words(string? style) => style is null ? "not set" : style.Replace('_', ' ');
+}

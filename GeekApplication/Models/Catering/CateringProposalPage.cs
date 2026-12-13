@@ -289,7 +289,11 @@ public sealed record CateringProposalAcceptWrite(CateringProposalAccepted? Accep
 public sealed record CateringProposalSettled(CateringJob Job, Guid LeadId, bool Confirmed, string? ClientName);
 
 /// <summary>The quote's Versions tab (6.6): each version with its status, when it was sent, whose it is, and its total.</summary>
-public sealed record CateringQuoteVersion(Guid Id, int Number, string Status, DateTime CreatedAt, DateTime? SentAt, bool ChosenByClient, int? TotalCents);
+public sealed record CateringQuoteVersion(Guid Id, int Number, string Status, DateTime CreatedAt, DateTime? SentAt, bool ChosenByClient, int? TotalCents,
+    /// <summary>Sprint 7.4: the first time a link offering this version was opened, whether the client accepted it, and what changed from the version before.</summary>
+    DateTime? ViewedAt = null,
+    bool Accepted = false,
+    IReadOnlyList<string>? Changes = null);
 
 /// <summary>One line of the quote's Activity: sent, emailed, viewed, change requested, accepted, deposit paid.</summary>
 public sealed record CateringQuoteActivity(string Kind, DateTime At, string Text);

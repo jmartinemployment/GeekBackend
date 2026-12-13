@@ -712,19 +712,30 @@ public sealed partial class CateringJobRepository
         var now = DateTime.UtcNow;
         var ids = versions.Select(v => v.Id).ToList();
         var lines = await db.ProposalLines.AsNoTracking().Where(x => ids.Contains(x.ProposalVersionId)).ToListAsync(ct);
-        var list = versions.OrderByDescending(v => v.VersionNumber).Select(v =>
-        {
-            var own = lines.Where(l => l.ProposalVersionId == v.Id).ToList();
-            int? total = MissingOf(v, own.Count).Count > 0 ? null
-                : CateringProposalMoney.Of(CateringLineStatuses.ForClient(own.Select(ToLine)), v.DeliveryFeeCents ?? 0, CateringChargeTaxes.Of(v.ChargeTaxes),
-                    v.GuestCount!.Value, CateringCharges.Of(v.Charges)).TotalCents;
-            return new CateringQuoteVersion(v.Id, v.VersionNumber, v.Status, v.CreatedAt, v.SentAt, v.ChosenByClient, total);
-        }).ToList();
-
         var links = await db.ProposalLinks.AsNoTracking().Where(x => ids.Contains(x.ProposalVersionId)).OrderByDescending(x => x.CreatedAt).ToListAsync(ct);
         var offerIds = links.Where(l => l.OfferId != null).Select(l => l.OfferId!.Value).ToList();
         var offers = await db.ProposalOffers.AsNoTracking().Where(x => offerIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, ct);
         var acceptance = await db.ProposalAcceptances.AsNoTracking().FirstOrDefaultAsync(x => x.BookingId == bookingId, ct);
+
+        // Sprint 7.4: each version's total, the first open of a link offering it, whether it was accepted, and what changed from the one before.
+        List<Guid> VersionsOf(CateringProposalLinkRow link) =>
+            link.OfferId is Guid o && offers.TryGetValue(o, out var offer)
+                ? JsonSerializer.Deserialize<List<Guid>>(offer.VersionIds, OfferJson) ?? []
+                : [link.ProposalVersionId];
+        var shapes = versions.ToDictionary(v => v.VersionNumber, v =>
+        {
+            var own = lines.Where(l => l.ProposalVersionId == v.Id).ToList();
+            return new CateringVersionShape(v.GuestCount, v.ServiceStyle, v.DeliverByAt, v.Venue,
+                own.OrderBy(l => l.SortOrder).Select(l => (l.Name, l.Quantity, l.Status)).ToList(), TotalOf(v, own));
+        });
+        var list = versions.OrderByDescending(v => v.VersionNumber).Select(v =>
+        {
+            var viewed = links.Where(l => l.FirstViewedAt != null && VersionsOf(l).Contains(v.Id)).Select(l => l.FirstViewedAt).Min();
+            var accepted = acceptance is not null && (acceptance.OfferedVersionId == v.Id || acceptance.AcceptedVersionId == v.Id);
+            var previous = shapes.TryGetValue(v.VersionNumber - 1, out var before) ? CateringVersionChanges.Between(before, shapes[v.VersionNumber]) : null;
+            return new CateringQuoteVersion(v.Id, v.VersionNumber, v.Status, v.CreatedAt, v.SentAt, v.ChosenByClient, shapes[v.VersionNumber].TotalCents,
+                UtcOrNull(viewed), accepted, previous);
+        }).ToList();
         var changes = await db.ProposalChangeRequests.AsNoTracking().Where(x => x.BookingId == bookingId).OrderByDescending(x => x.CreatedAt).ToListAsync(ct);
         var number = versions.ToDictionary(v => v.Id, v => v.VersionNumber);
 

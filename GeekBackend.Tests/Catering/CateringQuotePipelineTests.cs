@@ -95,6 +95,17 @@ public class CateringQuotePipelineTests
         Assert.Equal("Choose the day it is due.", CateringTasks.Check(task with { DueOn = null }));
     }
 
+    [Fact]
+    public void A_versions_changes_from_the_one_before_are_in_words()
+    {
+        var at = new DateTime(2027, 3, 4, 17, 0, 0, DateTimeKind.Utc);
+        var before = new CateringVersionShape(40, "drop_off", at, "Office", [("Box lunch", 10, "included"), ("Chicha", 2, "optional")], 17_655);
+        var after = before with { GuestCount = 50, Lines = [("Box lunch", 12, "included"), ("Flan", 6, "included")], TotalCents = 25_000 };
+        Assert.Equal(["Guests 40 → 50", "Added Flan", "Removed Chicha", "Box lunch 10 → 12", "Total $176.55 → $250.00"],
+            CateringVersionChanges.Between(before, after));
+        Assert.Empty(CateringVersionChanges.Between(before, before));
+    }
+
     // ---- the repository, in memory --------------------------------------------------------------------------------------------------
 
     private sealed record World(CateringDbContext Db, CateringJobRepository Jobs, Guid Location, Guid Box);
@@ -267,6 +278,30 @@ public class CateringQuotePipelineTests
         Assert.Equal(quote.CustomerId, copy.CustomerId);
         Assert.Equal(quote.Current.Lines.Select(l => (l.Name, l.Quantity)), copy.Current.Lines.Select(l => (l.Name, l.Quantity)));
         Assert.Equal(CateringQuoteStages.New, copy.Pipeline!.Stage);
+    }
+
+    [Fact]
+    public async Task Each_version_shows_its_sent_viewed_and_accepted_marks_and_what_changed()
+    {
+        var w = Seeded();
+        var quote = await QuoteAsync(w);
+        var link = (await w.Jobs.SendProposalLinkAsync(quote.Id)).Value!;
+        await w.Jobs.OpenProposalAsync(link.Token);
+        var at = new DateTime(2027, 3, 4, 17, 0, 0, DateTimeKind.Utc);
+        var revised = await w.Jobs.ReviseQuoteAsync(quote.Id, (await w.Jobs.GetQuoteAsync(quote.Id)).Value!.Current.Version,
+            new CateringEventCommand(w.Location, null, "Dana Ruiz", "dana@example.com", null, null, null, "drop_off", 50, "1200 Brickell Ave", null,
+                at.AddMinutes(-45), at.AddMinutes(-30), at, at.AddMinutes(90), [new(w.Box, 12)], null));
+        Assert.True(revised.IsSuccess, revised.Error);
+        var versions = (await w.Jobs.GetQuoteAsync(quote.Id)).Value!.Proposal!.Versions;
+        var first = versions.Single(v => v.Number == 1);
+        var second = versions.Single(v => v.Number == 2);
+        Assert.NotNull(first.SentAt);
+        Assert.NotNull(first.ViewedAt);
+        Assert.False(first.Accepted);
+        Assert.Null(first.Changes);
+        Assert.Null(second.ViewedAt);
+        Assert.Contains("Guests 40 → 50", second.Changes!);
+        Assert.Contains("Box lunch 10 → 12", second.Changes!);
     }
 
     [Fact]
