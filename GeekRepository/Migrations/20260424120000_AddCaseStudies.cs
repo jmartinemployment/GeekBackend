@@ -216,6 +216,8 @@ public partial class AddCaseStudies : Migration
         migrationBuilder.InsertData(
             table: "departments",
             columns: new[] { "name", "slug", "description", "sort_order" },
+            // The departments entity left the model later; with its types named, a fresh database can still be built from these migrations.
+            columnTypes: new[] { "character varying(100)", "character varying(100)", "text", "integer" },
             values: new object[,]
             {
                 { "Operations",       "operations",       "Streamline and automate operational workflows.",         1 },
