@@ -43,7 +43,8 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:15-alpine
+        # Postgres 15 with pgvector: the voice scripts (0060) create the vector extension, which the plain image does not have.
+        image: pgvector/pgvector:pg15
         env:
           POSTGRES_USER: geek_test
           POSTGRES_PASSWORD: geek_test_password
