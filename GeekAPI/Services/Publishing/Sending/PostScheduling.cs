@@ -42,6 +42,12 @@ public interface IPostPublisher
 
     bool NeedsPreparation { get; }
 
+    /// <summary>
+    /// Whether Send now must wait until the preparation has happened. True for a Reel, whose video takes minutes to prepare; false
+    /// for an Instagram graphic, which its send can make and check within seconds when no preparation happened.
+    /// </summary>
+    bool SendNowWaitsForPreparation => NeedsPreparation;
+
     Task<string> PrepareAsync(PostForSending post, CancellationToken ct);
 
     Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct);
@@ -55,6 +61,9 @@ public interface IPublishSchedule
 
     /// <summary>Whether a <paramref name="postType"/> on <paramref name="network"/> is prepared ahead of its time (a Reel).</summary>
     bool NeedsPreparation(string network, string postType);
+
+    /// <summary>Whether Send now refuses a <paramref name="postType"/> on <paramref name="network"/> until it has been prepared (a Reel).</summary>
+    bool SendNowWaitsForPreparation(string network, string postType) => NeedsPreparation(network, postType);
 
     void Watch(SenderPost post);
 
@@ -129,6 +138,9 @@ public sealed class PostPublishers(IEnumerable<IPostPublisher> publishers)
     public bool NeedsPreparation(string network, string postType) =>
         _all.Any(p => p.NeedsPreparation && SocialAccountPlatforms.All.Any(a => SocialAccountPlatforms.Network(a) == network && p.Sends(a, postType)));
 
+    public bool SendNowWaitsForPreparation(string network, string postType) =>
+        _all.Any(p => p.SendNowWaitsForPreparation && SocialAccountPlatforms.All.Any(a => SocialAccountPlatforms.Network(a) == network && p.Sends(a, postType)));
+
     public IPostPublisher? For(string accountPlatform, string postType) => _all.FirstOrDefault(p => p.Sends(accountPlatform, postType));
 }
 
@@ -153,6 +165,8 @@ public sealed class PublishSchedule(IScheduler scheduler, PostPublishers publish
     public bool Sends(string network, string postType) => publishers.Sends(network, postType);
 
     public bool NeedsPreparation(string network, string postType) => publishers.NeedsPreparation(network, postType);
+
+    public bool SendNowWaitsForPreparation(string network, string postType) => publishers.SendNowWaitsForPreparation(network, postType);
 
     public void Watch(SenderPost post)
     {

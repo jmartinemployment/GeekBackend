@@ -18,8 +18,8 @@ namespace GeekBackend.Tests.Repurposing;
 /// The publishers for Stage 2's new places, each against a fake network (plans/screens.md, Stage 2 items 4 and 6). A LinkedIn text post
 /// carries its link after its words and before its tags; a LinkedIn graphic uploads the JPEG the media server holds through the Images
 /// API and posts it with its caption and link; a Facebook text post is the feed call with its link; a Facebook graphic is the photos call
-/// with the media server's fetch address and its link after the caption; an Instagram graphic is the allowance, the container, one status
-/// read and the publish, and never carries the link. A refusal is said with nothing published, an answer that proves nothing may have
+/// with the media server's fetch address and its link after the caption; an Instagram graphic is the allowance, the container (kept from its
+/// preparation, or made at its time), a bounded status check and the publish, and never carries the link. A refusal is said with nothing published, an answer that proves nothing may have
 /// published, and no token or signed address reaches a failure or a log line.
 /// </summary>
 public sealed class ShortFormPublishersTests
@@ -69,7 +69,7 @@ public sealed class ShortFormPublishersTests
         public LinkedInGraphicPublisher LinkedInGraphics() => new(Scopes);
         public FacebookTextPostPublisher FacebookPosts() => new(Scopes);
         public FacebookGraphicPublisher FacebookGraphics() => new(Scopes, _media, Signer());
-        public InstagramGraphicPublisher InstagramGraphics() => new(Scopes, _media, Signer());
+        public InstagramGraphicPublisher InstagramGraphics() => new(Scopes, _media, Signer(), TimeSpan.Zero);
 
         /// <summary>The fetch addresses the platform was handed, to show none of them reached a failure or a log line.</summary>
         public string[] FetchAddresses() => Platform.Calls
@@ -261,19 +261,26 @@ public sealed class ShortFormPublishersTests
 
     // ----- Instagram -----
 
-    private static Func<Seen, HttpResponseMessage> Instagram(string status = "FINISHED", long used = 3) => seen =>
-        seen.Address switch
+    private static Func<Seen, HttpResponseMessage> Instagram(string status = "FINISHED", long used = 3) => Instagram(_ => status, used);
+
+    private static Func<Seen, HttpResponseMessage> Instagram(Func<int, string> statusOnCheck, long used = 3)
+    {
+        var checks = 0;
+        return seen => seen.Address switch
         {
             var a when a == $"{Graph}{IgUser}/content_publishing_limit?fields=quota_usage%2Cconfig" =>
                 Answer(HttpStatusCode.OK, new { data = new[] { new { quota_usage = used, config = new { quota_total = 100, quota_duration = 86400 } } } }),
             var a when a == $"{Graph}{IgUser}/media" => Answer(HttpStatusCode.OK, new { id = Container }),
-            var a when a == $"{Graph}{Container}?fields=status_code%2Cstatus" => Answer(HttpStatusCode.OK, new { status_code = status, status, id = Container }),
+            var a when a == $"{Graph}{Container}?fields=status_code%2Cstatus" => StatusAnswer(statusOnCheck(++checks)),
             var a when a == $"{Graph}{IgUser}/media_publish" => Answer(HttpStatusCode.OK, new { id = "17950000000000099" }),
             _ => Unexpected(seen),
         };
+    }
+
+    private static HttpResponseMessage StatusAnswer(string status) => Answer(HttpStatusCode.OK, new { status_code = status, status, id = Container });
 
     [Fact]
-    public async Task An_instagram_graphic_reads_the_allowance_makes_a_container_from_the_fetch_address_reads_it_once_and_publishes_it_without_the_link()
+    public async Task An_unprepared_instagram_graphic_reads_the_allowance_makes_a_container_from_the_fetch_address_checks_it_and_publishes_it_without_the_link()
     {
         var setup = new Setup(Instagram());
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
@@ -293,17 +300,59 @@ public sealed class ShortFormPublishersTests
     }
 
     [Fact]
-    public async Task An_instagram_graphic_not_finished_when_read_fails_naming_metas_status_and_is_not_published()
+    public async Task An_instagram_graphic_still_processing_after_the_bounded_checks_fails_naming_metas_status_and_is_not_published()
     {
         var setup = new Setup(Instagram("IN_PROGRESS"));
         var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
 
         var outcome = await setup.InstagramGraphics().PublishAsync(Sending(Graphic(PostPlatforms.Instagram), account), default);
 
-        Assert.Equal("Instagram had not finished taking the graphic: its status was IN_PROGRESS: IN_PROGRESS. Nothing was published. Try Send now in a few minutes.", outcome.Error);
+        Assert.Equal("Instagram had not finished preparing the graphic after 5 checks: its status was IN_PROGRESS: IN_PROGRESS. Nothing was published. Try Send now in a few minutes.", outcome.Error);
         Assert.Equal(PostFailureKinds.StillProcessing, outcome.FailureKind);
         Assert.DoesNotContain(setup.Platform.Calls, c => c.Address.EndsWith("/media_publish", StringComparison.Ordinal));
-        Assert.Single(setup.Platform.Calls, c => c.Address.Contains("status_code", StringComparison.Ordinal));
+        Assert.Equal(InstagramContainerReadiness.MaxChecks, setup.Platform.Calls.Count(c => c.Address.Contains("status_code", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task An_instagram_graphic_still_processing_on_the_first_check_is_published_once_meta_finishes()
+    {
+        var setup = new Setup(Instagram(check => check < 3 ? "IN_PROGRESS" : "FINISHED"));
+        var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
+
+        var outcome = await setup.InstagramGraphics().PublishAsync(Sending(Graphic(PostPlatforms.Instagram), account), default);
+
+        Assert.Equal(PublishOutcome.Done("17950000000000099"), outcome);
+        Assert.Equal(3, setup.Platform.Calls.Count(c => c.Address.Contains("status_code", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task An_instagram_graphic_is_prepared_ahead_as_a_container_and_its_send_publishes_that_container_without_making_another()
+    {
+        var setup = new Setup(Instagram());
+        var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
+        var publisher = setup.InstagramGraphics();
+
+        var prepared = await publisher.PrepareAsync(Sending(Graphic(PostPlatforms.Instagram), account), default);
+        Assert.Equal(Container, prepared);
+        Assert.Equal([$"{Graph}{IgUser}/media"], setup.Platform.Calls.Select(c => c.Address));
+
+        var outcome = await publisher.PublishAsync(Sending(Graphic(PostPlatforms.Instagram) with { PlatformMediaId = prepared }, account), default);
+
+        Assert.Equal(PublishOutcome.Done("17950000000000099"), outcome);
+        Assert.Single(setup.Platform.Calls, c => c.Address == $"{Graph}{IgUser}/media");
+        Assert.Equal(Container, setup.Platform.Calls[^1].Form("creation_id"));
+    }
+
+    [Fact]
+    public async Task An_instagram_graphic_with_a_kept_id_meta_never_writes_is_not_sent()
+    {
+        var setup = new Setup(Instagram());
+        var account = setup.Rig.Seed(SocialAccountPlatforms.Instagram, IgUser);
+
+        var outcome = await setup.InstagramGraphics().PublishAsync(Sending(Graphic(PostPlatforms.Instagram) with { PlatformMediaId = "../me" }, account), default);
+
+        Assert.False(outcome.Published);
+        Assert.DoesNotContain(setup.Platform.Calls, c => c.Address.EndsWith("/media", StringComparison.Ordinal) || c.Address.EndsWith("/media_publish", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -321,7 +370,7 @@ public sealed class ShortFormPublishersTests
     // ----- Which publisher sends what -----
 
     [Fact]
-    public void Each_sends_one_kind_of_post_through_its_accounts_and_needs_no_preparation()
+    public void Each_sends_one_kind_of_post_through_its_accounts_and_only_the_instagram_graphic_is_prepared_ahead()
     {
         var setup = new Setup(Unexpected);
         IPostPublisher linkedIn = setup.LinkedInGraphics(), facebookPosts = setup.FacebookPosts(), facebookGraphics = setup.FacebookGraphics(),
@@ -334,6 +383,18 @@ public sealed class ShortFormPublishersTests
         Assert.True(instagram.Sends(SocialAccountPlatforms.Instagram, PostTypes.Graphic));
         Assert.False(facebookPosts.Sends(SocialAccountPlatforms.Instagram, PostTypes.AuthorityPost));
         Assert.False(instagram.Sends(SocialAccountPlatforms.Instagram, PostTypes.AuthorityPost));
-        Assert.False(linkedIn.NeedsPreparation || facebookPosts.NeedsPreparation || facebookGraphics.NeedsPreparation || instagram.NeedsPreparation);
+        Assert.False(linkedIn.NeedsPreparation || facebookPosts.NeedsPreparation || facebookGraphics.NeedsPreparation);
+        Assert.True(instagram.NeedsPreparation);
+        Assert.False(instagram.SendNowWaitsForPreparation);
+    }
+
+    [Fact]
+    public void An_instagram_graphic_is_prepared_ahead_but_send_now_does_not_wait_for_it()
+    {
+        var setup = new Setup(Unexpected);
+        var publishers = new PostPublishers([setup.InstagramGraphics()]);
+
+        Assert.True(publishers.NeedsPreparation(PostPlatforms.Instagram, PostTypes.Graphic));
+        Assert.False(publishers.SendNowWaitsForPreparation(PostPlatforms.Instagram, PostTypes.Graphic));
     }
 }

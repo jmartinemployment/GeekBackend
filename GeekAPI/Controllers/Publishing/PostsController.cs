@@ -176,7 +176,7 @@ public sealed class PostsController(
     /// network's id), failed (with why and its kind), or not sent (a demo workspace's post). It takes a scheduled post, or a failed one
     /// of a try-again kind (it missed its time, or the network was still processing). The post is the caller's workspace's own: another
     /// workspace's, or an unknown one, is 404. Any other post (being sent, sent, or failed in a way whose cause must be fixed) is 409 and
-    /// nothing is sent, so a second Send now never sends twice. A Reel is 409 until it has been prepared (it is prepared
+    /// nothing is sent, so a second Send now never sends twice. A Reel is 409 until it has been prepared (an Instagram graphic is not: its send makes and checks its container at once) (it is prepared
     /// <see cref="PublishTimes.PrepareLead"/> before its time), so Send now and its preparation never run at once. A post sent is
     /// forgotten by the schedule, so nothing fires at its old time.
     /// </summary>
@@ -197,7 +197,7 @@ public sealed class PostsController(
                 : $"The post is {post.Status}, not scheduled, so nothing was sent.", StoreFailureCodes.Conflict);
         }
 
-        if (publishing.NeedsPreparation(post.Platform, post.PostType) && post.PreparedAt is null)
+        if (publishing.SendNowWaitsForPreparation(post.Platform, post.PostType) && post.PreparedAt is null)
         {
             return Failure(this,
                 $"A Reel is prepared {PublishTimes.PrepareLead.TotalMinutes:0} minutes before its time, and this one has not been prepared yet, so nothing was sent. Send now opens once it has been.",

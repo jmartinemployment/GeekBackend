@@ -81,8 +81,11 @@ public sealed class RepurposingPublishersRegistrationTests
             sent.Select(pair => (pair.account, pair.type)).OrderBy(p => p.account, StringComparer.Ordinal).ThenBy(p => p.type, StringComparer.Ordinal));
 
         Assert.Equal(
-            new[] { nameof(FacebookReelPublisher), nameof(InstagramReelPublisher) },
+            new[] { nameof(FacebookReelPublisher), nameof(InstagramGraphicPublisher), nameof(InstagramReelPublisher) },
             publishers.Where(p => p.NeedsPreparation).Select(p => p.GetType().Name).OrderBy(n => n, StringComparer.Ordinal));
+        Assert.Equal(
+            new[] { nameof(FacebookReelPublisher), nameof(InstagramReelPublisher) },
+            publishers.Where(p => p.SendNowWaitsForPreparation).Select(p => p.GetType().Name).OrderBy(n => n, StringComparer.Ordinal));
     }
 
     [Fact]

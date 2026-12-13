@@ -58,11 +58,12 @@ public sealed class NoPollingSourceTests
 
         // Approved delays:
         // 1. RepurposeOrchestratorWorker.cs & Scheduler.cs: one-shot startup deploy-overlap waits.
-        // 2. InstagramCarouselPublisher.cs: sole approved external exception (bounded max-5-check Meta container status_code check).
+        // 2. InstagramContainerReadiness.cs: sole approved external exception (bounded max-5-check Meta container status_code check,
+        //    shared by the Instagram graphic and carousel sends).
         Assert.Equal(
             [
                 Path.Combine("GeekAPI", "Services", "ContentCreator", "MultiAgent", "RepurposeOrchestratorWorker.cs"),
-                Path.Combine("GeekAPI", "Services", "Publishing", "Sending", "InstagramCarouselPublisher.cs"),
+                Path.Combine("GeekAPI", "Services", "Publishing", "Sending", "InstagramContainerReadiness.cs"),
                 Path.Combine("GeekAPI", "Services", "Scheduling", "Scheduler.cs"),
             ],
             delays);
