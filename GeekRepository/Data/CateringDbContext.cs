@@ -348,6 +348,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         modelBuilder.Entity<CateringBookingRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
+        modelBuilder.Entity<CateringSpecialMenuRow>().Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
     }
 
     /// <summary>
