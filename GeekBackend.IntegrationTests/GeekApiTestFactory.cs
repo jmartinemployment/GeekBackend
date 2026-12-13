@@ -123,6 +123,11 @@ public sealed class GeekApiTestFactory : WebApplicationFactory<GeekApi::Program>
             // validates the same way ContentCreatorAuthConstants.ManagePolicy expects a real one to:
             // through the actual "Bearer" scheme the policy is pinned to, not a same-effect stand-in
             // registered under a different name.
+            // The framework's own JwtBearerPostConfigureOptions runs before the PostConfigure below and refuses a non-HTTPS authority
+            // ("http://oauth.test") unless RequireHttpsMetadata is already off, which failed every request through the real Bearer
+            // scheme (the Geek-Crawler hub's negotiate, content-creator.manage) with a 500. Configure runs before every PostConfigure.
+            services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options => options.RequireHttpsMetadata = false);
+
             services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
             {
                 options.RequireHttpsMetadata = false;
