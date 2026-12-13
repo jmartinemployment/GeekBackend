@@ -162,6 +162,12 @@ public sealed class CateringLeadRow : ICateringTenantRow
     public string? RequesterPhone { get; set; }
     public string? RequesterCompany { get; set; }
 
+    // Sprint 7 (0189): staff's stage facts, and the day a follow-up is due.
+    public DateTime? ContactedAt { get; set; }
+    public DateTime? LostAt { get; set; }
+    public string? LostReason { get; set; }
+    public DateOnly? FollowUpOn { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }
 
@@ -576,4 +582,44 @@ public sealed class CateringProposalChangeRequestRow : ICateringTenantRow
     public string Body { get; set; } = "";
     public DateTime CreatedAt { get; set; }
     public DateTime? ResolvedAt { get; set; }
+}
+
+/// <summary>A follow-up, call or note on a quote, or a stage staff set (0189, Sprint 7.4).</summary>
+public sealed class CateringLeadActivityRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid LeadId { get; set; }
+    public string Kind { get; set; } = "";
+    public string? Body { get; set; }
+    public string CreatedBy { get; set; } = "";
+    public string? CreatedByName { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>A staff member who signed in to the business (0189, Sprint 7.5), so tasks can be given to them by name.</summary>
+public sealed class CateringPersonRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public string UserId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? Email { get; set; }
+    public DateTime LastSeenAt { get; set; }
+}
+
+/// <summary>A task on a quote, a job or an account (0189, Sprint 7.5).</summary>
+public sealed class CateringTaskRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public string SubjectKind { get; set; } = "";
+    public string SubjectId { get; set; } = "";
+    public string Title { get; set; } = "";
+    public DateOnly DueOn { get; set; }
+    public string OwnerId { get; set; } = "";
+    public string OwnerName { get; set; } = "";
+    public string CreatedBy { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? DoneAt { get; set; }
+    public string? DoneBy { get; set; }
 }

@@ -50,4 +50,10 @@ public static class CateringActionKinds
 
     /// <summary>Sprint 6.4: a client asked for a change → Open quote. JobId is the quote's id; Note is what they asked.</summary>
     public const string ChangeRequested = "change_requested";
+
+    /// <summary>
+    /// Sprint 7.7: a quote's follow-up day came → Follow up. JobId is the quote's id; Note says why ("Quote not opened for 4 days",
+    /// "Opened, not answered for 2 days", or "Follow-up due" for one staff set by hand).
+    /// </summary>
+    public const string FollowUp = "follow_up";
 }

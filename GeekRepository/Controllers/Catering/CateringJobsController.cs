@@ -320,6 +320,83 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
 
     public sealed record EmailedBody(string? To);
 
+    // Sprint 7: the quote pipeline and tasks. GeekAPI passes who is acting (the token's subject and the person's name).
+
+    [HttpGet("quotes/lists")]
+    public async Task<IActionResult> QuoteLists(CancellationToken ct) => ToAction(await store.QuoteListsAsync(ct));
+
+    [HttpPut("quotes/lists")]
+    public async Task<IActionResult> UpdateQuoteLists([FromBody] UpdateCateringQuoteListsCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("The lists are required.") : ToAction(await store.UpdateQuoteListsAsync(command, ct));
+
+    [HttpPost("quotes/{id:guid}/contacted")]
+    public async Task<IActionResult> MarkContacted(Guid id, [FromBody] CateringActor? actor, CancellationToken ct) =>
+        string.IsNullOrWhiteSpace(actor?.UserId) ? BadRequest("Who is acting is required.") : ToAction(await store.MarkQuoteContactedAsync(id, actor, ct));
+
+    [HttpPost("quotes/{id:guid}/lost")]
+    public async Task<IActionResult> MarkLost(Guid id, [FromBody] LostBody? body, CancellationToken ct) =>
+        body is null || string.IsNullOrWhiteSpace(body.UserId)
+            ? BadRequest("A reason and who is acting are required.")
+            : ToAction(await store.MarkQuoteLostAsync(id, new CateringMarkLostCommand(body.Reason, body.Note), new CateringActor(body.UserId, body.Name), ct));
+
+    public sealed record LostBody(string? Reason, string? Note, string? UserId, string? Name);
+
+    [HttpPost("quotes/{id:guid}/reopen")]
+    public async Task<IActionResult> Reopen(Guid id, [FromBody] CateringActor? actor, CancellationToken ct) =>
+        string.IsNullOrWhiteSpace(actor?.UserId) ? BadRequest("Who is acting is required.") : ToAction(await store.ReopenQuoteAsync(id, actor, ct));
+
+    [HttpPut("quotes/{id:guid}/follow-up")]
+    public async Task<IActionResult> SetFollowUp(Guid id, [FromBody] CateringFollowUpCommand? command, CancellationToken ct) =>
+        ToAction(await store.SetQuoteFollowUpAsync(id, command ?? new CateringFollowUpCommand(null), ct));
+
+    [HttpPost("quotes/{id:guid}/activity")]
+    public async Task<IActionResult> LogActivity(Guid id, [FromBody] CateringQuoteActivityCommand? command, CancellationToken ct) =>
+        command is null || string.IsNullOrWhiteSpace(command.UserId)
+            ? BadRequest("What to log and who is logging it are required.")
+            : ToAction(await store.LogQuoteActivityAsync(id, command, ct));
+
+    [HttpPost("quotes/{id:guid}/duplicate")]
+    public async Task<IActionResult> Duplicate(Guid id, CancellationToken ct)
+    {
+        var result = await store.DuplicateQuoteAsync(id, ct);
+        return result.IsSuccess ? Created($"/repo/catering/quotes/{result.Value!.Id}", result.Value) : ToAction(result);
+    }
+
+    [HttpPut("people/me")]
+    public async Task<IActionResult> SeePerson([FromBody] CateringPersonCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("Who is signed in is required.") : ToAction(await store.SeePersonAsync(command, ct));
+
+    [HttpGet("people")]
+    public async Task<IActionResult> People(CancellationToken ct) => ToAction(await store.ListPeopleAsync(ct));
+
+    [HttpGet("tasks")]
+    public async Task<IActionResult> Tasks([FromQuery] string? subjectKind, [FromQuery] string? subjectId, CancellationToken ct) =>
+        string.IsNullOrWhiteSpace(subjectKind) || string.IsNullOrWhiteSpace(subjectId)
+            ? BadRequest("The record is required.")
+            : ToAction(await store.ListTasksAsync(subjectKind, subjectId, ct));
+
+    [HttpGet("tasks/mine")]
+    public async Task<IActionResult> MyTasks([FromQuery] string? userId, [FromQuery] DateOnly? through, CancellationToken ct) =>
+        string.IsNullOrWhiteSpace(userId) || through is null
+            ? BadRequest("Who is asking and the day are required.")
+            : ToAction(await store.MyTasksAsync(userId, through.Value, ct));
+
+    [HttpPost("tasks")]
+    public async Task<IActionResult> AddTask([FromBody] CateringAddTaskCommand? command, CancellationToken ct)
+    {
+        if (command is null || string.IsNullOrWhiteSpace(command.CreatedBy)) return BadRequest("A task and who is adding it are required.");
+        var result = await store.AddTaskAsync(command, ct);
+        return result.IsSuccess ? Created($"/repo/catering/tasks/{result.Value!.Id}", result.Value) : ToAction(result);
+    }
+
+    [HttpPut("tasks/{id:guid}/done")]
+    public async Task<IActionResult> SetTaskDone(Guid id, [FromBody] DoneBody? body, CancellationToken ct) =>
+        body is null || string.IsNullOrWhiteSpace(body.UserId)
+            ? BadRequest("Done and who is acting are required.")
+            : ToAction(await store.SetTaskDoneAsync(id, body.Done, body.UserId, ct));
+
+    public sealed record DoneBody(bool Done, string? UserId);
+
     private bool TryIfMatch(out uint version)
     {
         version = 0;

@@ -150,7 +150,15 @@ public sealed record CateringQuoteSummary(
     DateTime? DeliverByAt,
     uint Version,
     Guid LocationId = default,
-    DateOnly? EventDate = null);
+    DateOnly? EventDate = null,
+    /// <summary>Sprint 7.2: the stage and since when, the client's total (null while incomplete), the newest activity, the follow-up day.</summary>
+    string Stage = CateringQuoteStages.New,
+    DateTime? StageSince = null,
+    int? ValueCents = null,
+    DateTime? LastActivityAt = null,
+    DateOnly? FollowUpOn = null,
+    string? LostReason = null,
+    string? Source = null);
 
 public sealed record CateringQuote(
     Guid Id,
@@ -167,7 +175,11 @@ public sealed record CateringQuote(
     string? ContactId = null,
     CateringRequester? Requester = null,
     /// <summary>Sprint 6: the versions, the newest link, the activity, open change requests and the acceptance.</summary>
-    CateringQuoteProposalFacts? Proposal = null);
+    CateringQuoteProposalFacts? Proposal = null,
+    /// <summary>Sprint 7: the stage, follow-up and the client's earlier jobs.</summary>
+    CateringQuotePipelineFacts? Pipeline = null,
+    /// <summary>When the request or quote came in (7.4, the Request tab's "received").</summary>
+    DateTime? ReceivedAt = null);
 
 /// <summary>
 /// Who asked, as they wrote it, while a quote is still a lead (P2.3). Cleared once the customer exists in Geek-Accounting.

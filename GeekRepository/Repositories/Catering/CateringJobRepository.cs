@@ -418,40 +418,6 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
         return CateringJobWrite.Ok((await LoadJobAsync(id, ct))!);
     }
 
-    public async Task<Result<IReadOnlyList<CateringQuoteSummary>>> ListQuotesAsync(CancellationToken ct = default)
-    {
-        var drafts = await db.ProposalVersions.AsNoTracking()
-            .Where(x => x.Status == CateringProposalStatuses.Draft)
-            .OrderBy(x => x.DeliverByAt)
-            .ToListAsync(ct);
-        var bookingIds = drafts.Select(x => x.BookingId).ToArray();
-        var leads = await db.Leads.AsNoTracking().Where(x => bookingIds.Contains(x.BookingId)).ToListAsync(ct);
-        var bookings = await db.Bookings.AsNoTracking().Where(x => bookingIds.Contains(x.Id)).ToListAsync(ct);
-        var names = await NamesAsync(bookings.Select(x => x.AccountGoCustomerId), bookings.Select(x => x.AccountGoContactId), ct);
-        var leadByBooking = leads.ToDictionary(x => x.BookingId);
-        var bookingById = bookings.ToDictionary(x => x.Id);
-        IReadOnlyList<CateringQuoteSummary> items = drafts
-            .Where(x => leadByBooking.ContainsKey(x.BookingId) && bookingById.ContainsKey(x.BookingId))
-            .Select(x =>
-            {
-                var booking = bookingById[x.BookingId];
-                var lead = leadByBooking[x.BookingId];
-                return new CateringQuoteSummary(
-                    lead.Id,
-                    NameOf(names.Customers, booking.AccountGoCustomerId) ?? lead.RequesterCompany,
-                    NameOf(names.Contacts, booking.AccountGoContactId) ?? lead.RequesterName,
-                    x.VersionNumber,
-                    x.GuestCount,
-                    x.Venue,
-                    x.DeliverByAt,
-                    x.Version,
-                    booking.LocationId,
-                    leadByBooking[x.BookingId].EventDate);
-            })
-            .ToList();
-        return Result<IReadOnlyList<CateringQuoteSummary>>.Success(items);
-    }
-
     public async Task<Result<CateringQuote>> GetQuoteAsync(Guid leadId, CancellationToken ct = default)
     {
         var quote = await LoadQuoteAsync(leadId, ct);
@@ -729,6 +695,8 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
         }
 
         await RecalculateScheduleAsync(fulfillment.BookingId, ct);
+        // 7.7: a confirmed quote needs no follow-up.
+        await ClearFollowUpIfDoneAsync(leadId, ct);
         return CateringConfirmWrite.Ok((await LoadJobAsync(fulfillment.Id, ct))!);
     }
 
@@ -797,6 +765,9 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
         if (current is null) return null;
         var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == lead.BookingId, ct);
         var facts = await ProposalFactsAsync(lead.BookingId, versions, ct);
+        // Sprint 7.4: the Activity also has what staff logged, newest first.
+        facts = facts with { Activity = facts.Activity.Concat(await LeadActivityAsync(lead.Id, ct)).OrderByDescending(a => a.At).ToList() };
+        var pipeline = await PipelineFactsAsync(lead, booking, versions, ct);
         var lines = await db.ProposalLines.AsNoTracking()
             .Where(x => x.ProposalVersionId == current.Id)
             .OrderBy(x => x.SortOrder)
@@ -845,7 +816,9 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             lead.RequesterName is null && lead.RequesterEmail is null && lead.RequesterPhone is null && lead.RequesterCompany is null
                 ? null
                 : new CateringRequester(lead.RequesterName, lead.RequesterEmail, lead.RequesterPhone, lead.RequesterCompany),
-            facts);
+            facts,
+            pipeline,
+            UtcOrNull(lead.CreatedAt));
     }
 
     /// <summary>A proposal's zone, when it has one, is a zone of its location and the style is not a pickup. Its minimum is not enforced on a quote.</summary>
@@ -1425,6 +1398,8 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             queue.Add(new CateringActionRow(CateringActionKinds.ChangeRequested, lead.Id, lead.LocationId, client, version?.GuestCount ?? 0,
                 DateTime.SpecifyKind(change.CreatedAt, DateTimeKind.Utc), "open", 0, 0, null, change.Body));
         }
+        // Sprint 7.7: a quote whose follow-up day has come. JobId is the quote.
+        queue.AddRange(await FollowUpRowsAsync(locationId, ct));
         IReadOnlyList<CateringActionRow> sorted = queue.OrderBy(x => x.DueAt).ToList();
         return Result<IReadOnlyList<CateringActionRow>>.Success(sorted);
     }

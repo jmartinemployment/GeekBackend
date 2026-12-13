@@ -48,6 +48,9 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringProposalOfferRow> ProposalOffers => Set<CateringProposalOfferRow>();
     public DbSet<CateringProposalAcceptanceRow> ProposalAcceptances => Set<CateringProposalAcceptanceRow>();
     public DbSet<CateringProposalChangeRequestRow> ProposalChangeRequests => Set<CateringProposalChangeRequestRow>();
+    public DbSet<CateringLeadActivityRow> LeadActivities => Set<CateringLeadActivityRow>();
+    public DbSet<CateringPersonRow> People => Set<CateringPersonRow>();
+    public DbSet<CateringTaskRow> Tasks => Set<CateringTaskRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
     public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
@@ -71,6 +74,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.Slug).IsUnique();
             e.Property(x => x.Brand).HasColumnType("jsonb");
+            e.Property(x => x.LostReasons).HasColumnType("jsonb");
+            e.Property(x => x.LeadSources).HasColumnType("jsonb");
         });
         modelBuilder.Entity<CateringBusinessHostRow>(e =>
         {
@@ -109,6 +114,22 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         modelBuilder.Entity<CateringProposalChangeRequestRow>(e =>
         {
             e.ToTable("proposal_change_requests", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
+        });
+        // The quote pipeline and tasks (0189, Sprint 7).
+        modelBuilder.Entity<CateringLeadActivityRow>(e =>
+        {
+            e.ToTable("lead_activities", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
+        });
+        modelBuilder.Entity<CateringPersonRow>(e =>
+        {
+            e.ToTable("people", Schema);
+            e.HasKey(x => new { x.BusinessId, x.UserId });
+        });
+        modelBuilder.Entity<CateringTaskRow>(e =>
+        {
+            e.ToTable("tasks", Schema);
             e.HasKey(x => new { x.BusinessId, x.Id });
         });
         modelBuilder.Entity<CateringHouseCodeRow>(e =>

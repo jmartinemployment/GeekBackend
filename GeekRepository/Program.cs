@@ -138,6 +138,11 @@ builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringSched
 // 4.8: an installment's due moment asks GeekAPI to refresh Today (GEEK_API_URL, GEEK_API_KEY).
 builder.Services.AddHttpClient(nameof(GeekRepository.Infrastructure.Catering.CateringInstallmentDueHandler));
 builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringInstallmentDueHandler>();
+// Sprint 7.5 and 7.7: a task's due day and a quote's follow-up day refresh Today when they come.
+builder.Services.AddHttpClient(nameof(GeekRepository.Infrastructure.Catering.CateringFollowUpDueHandler));
+builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringFollowUpDueHandler>();
+builder.Services.AddHttpClient(nameof(GeekRepository.Infrastructure.Catering.CateringTaskDueHandler));
+builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringTaskDueHandler>();
 builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringStorefrontHoldHandler>();
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
 builder.Services.AddDbContext<GeekRepository.Data.CateringDbContext>(options => options

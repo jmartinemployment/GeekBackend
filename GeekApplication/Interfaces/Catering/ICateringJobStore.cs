@@ -122,4 +122,48 @@ public interface ICateringJobStore
 
     /// <summary>Records where a link was emailed (6.10).</summary>
     Task<Result<bool>> MarkProposalEmailedAsync(Guid linkId, string to, CancellationToken ct = default);
+
+    // Sprint 7: the quote pipeline and tasks.
+
+    /// <summary>The business's lost reasons, lead sources and follow-up days (Settings › Lists).</summary>
+    Task<Result<CateringQuoteLists>> QuoteListsAsync(CancellationToken ct = default);
+
+    /// <summary>Saves Settings › Lists (admins): lost reasons, lead sources and follow-up days. Null keeps a field.</summary>
+    Task<Result<CateringQuoteLists>> UpdateQuoteListsAsync(UpdateCateringQuoteListsCommand command, CancellationToken ct = default);
+
+    /// <summary>Mark a new quote contacted (7.1).</summary>
+    Task<Result<CateringQuote>> MarkQuoteContactedAsync(Guid leadId, CateringActor actor, CancellationToken ct = default);
+
+    /// <summary>Mark a quote lost with a reason from the business's list (7.1); its link stops working.</summary>
+    Task<Result<CateringQuote>> MarkQuoteLostAsync(Guid leadId, CateringMarkLostCommand command, CateringActor actor, CancellationToken ct = default);
+
+    /// <summary>Reopen a lost quote.</summary>
+    Task<Result<CateringQuote>> ReopenQuoteAsync(Guid leadId, CateringActor actor, CancellationToken ct = default);
+
+    /// <summary>Set or clear the quote's follow-up day (7.4).</summary>
+    Task<Result<CateringQuote>> SetQuoteFollowUpAsync(Guid leadId, CateringFollowUpCommand command, CancellationToken ct = default);
+
+    /// <summary>Log a follow-up, a call or a note (7.4); a follow-up or call moves the follow-up day forward (7.7).</summary>
+    Task<Result<CateringQuote>> LogQuoteActivityAsync(Guid leadId, CateringQuoteActivityCommand command, CancellationToken ct = default);
+
+    /// <summary>A new quote with the current version copied as its draft (7.4).</summary>
+    Task<Result<CateringQuote>> DuplicateQuoteAsync(Guid leadId, CancellationToken ct = default);
+
+    /// <summary>Records the signed-in person (7.5).</summary>
+    Task<Result<CateringPerson>> SeePersonAsync(CateringPersonCommand command, CancellationToken ct = default);
+
+    /// <summary>The people of the business a task can be given to (7.5).</summary>
+    Task<Result<IReadOnlyList<CateringPerson>>> ListPeopleAsync(CancellationToken ct = default);
+
+    /// <summary>A quote's, job's or account's tasks (7.5).</summary>
+    Task<Result<IReadOnlyList<CateringTask>>> ListTasksAsync(string subjectKind, string subjectId, CancellationToken ct = default);
+
+    /// <summary>The person's own open tasks due on or before a day (7.5, My tasks on Today).</summary>
+    Task<Result<IReadOnlyList<CateringTask>>> MyTasksAsync(string userId, DateOnly through, CancellationToken ct = default);
+
+    /// <summary>Adds a task (7.5).</summary>
+    Task<Result<CateringTask>> AddTaskAsync(CateringAddTaskCommand command, CancellationToken ct = default);
+
+    /// <summary>Ticks a task done, or open again (7.5).</summary>
+    Task<Result<CateringTask>> SetTaskDoneAsync(Guid id, bool done, string userId, CancellationToken ct = default);
 }

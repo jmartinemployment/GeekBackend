@@ -194,6 +194,52 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<bool>> MarkProposalEmailedAsync(Guid linkId, string to, CancellationToken ct = default) =>
         Send<bool>(HttpMethod.Put, $"repo/catering/proposal-links/{linkId}/emailed", new { to }, null, ct);
 
+    public Task<Result<CateringQuoteLists>> QuoteListsAsync(CancellationToken ct = default) =>
+        Send<CateringQuoteLists>(HttpMethod.Get, "repo/catering/quotes/lists", null, null, ct);
+
+    public Task<Result<CateringQuoteLists>> UpdateQuoteListsAsync(UpdateCateringQuoteListsCommand command, CancellationToken ct = default) =>
+        Send<CateringQuoteLists>(HttpMethod.Put, "repo/catering/quotes/lists", command, null, ct);
+
+    public Task<Result<CateringQuote>> MarkQuoteContactedAsync(Guid leadId, CateringActor actor, CancellationToken ct = default) =>
+        Send<CateringQuote>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/contacted", actor, null, ct);
+
+    public Task<Result<CateringQuote>> MarkQuoteLostAsync(Guid leadId, CateringMarkLostCommand command, CateringActor actor, CancellationToken ct = default) =>
+        Send<CateringQuote>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/lost",
+            new { reason = command.Reason, note = command.Note, userId = actor.UserId, name = actor.Name }, null, ct);
+
+    public Task<Result<CateringQuote>> ReopenQuoteAsync(Guid leadId, CateringActor actor, CancellationToken ct = default) =>
+        Send<CateringQuote>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/reopen", actor, null, ct);
+
+    public Task<Result<CateringQuote>> SetQuoteFollowUpAsync(Guid leadId, CateringFollowUpCommand command, CancellationToken ct = default) =>
+        Send<CateringQuote>(HttpMethod.Put, $"repo/catering/quotes/{leadId}/follow-up", command, null, ct);
+
+    public Task<Result<CateringQuote>> LogQuoteActivityAsync(Guid leadId, CateringQuoteActivityCommand command, CancellationToken ct = default) =>
+        Send<CateringQuote>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/activity", command, null, ct);
+
+    public Task<Result<CateringQuote>> DuplicateQuoteAsync(Guid leadId, CancellationToken ct = default) =>
+        Send<CateringQuote>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/duplicate", null, null, ct);
+
+    public Task<Result<CateringPerson>> SeePersonAsync(CateringPersonCommand command, CancellationToken ct = default) =>
+        Send<CateringPerson>(HttpMethod.Put, "repo/catering/people/me", command, null, ct);
+
+    public Task<Result<IReadOnlyList<CateringPerson>>> ListPeopleAsync(CancellationToken ct = default) =>
+        SendList<CateringPerson>(HttpMethod.Get, "repo/catering/people", null, null, ct);
+
+    public Task<Result<IReadOnlyList<CateringTask>>> ListTasksAsync(string subjectKind, string subjectId, CancellationToken ct = default) =>
+        SendList<CateringTask>(HttpMethod.Get,
+            $"repo/catering/tasks?subjectKind={Uri.EscapeDataString(subjectKind)}&subjectId={Uri.EscapeDataString(subjectId)}", null, null, ct);
+
+    public Task<Result<IReadOnlyList<CateringTask>>> MyTasksAsync(string userId, DateOnly through, CancellationToken ct = default) =>
+        SendList<CateringTask>(HttpMethod.Get,
+            $"repo/catering/tasks/mine?userId={Uri.EscapeDataString(userId)}&through={through.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}",
+            null, null, ct);
+
+    public Task<Result<CateringTask>> AddTaskAsync(CateringAddTaskCommand command, CancellationToken ct = default) =>
+        Send<CateringTask>(HttpMethod.Post, "repo/catering/tasks", command, null, ct);
+
+    public Task<Result<CateringTask>> SetTaskDoneAsync(Guid id, bool done, string userId, CancellationToken ct = default) =>
+        Send<CateringTask>(HttpMethod.Put, $"repo/catering/tasks/{id}/done", new { done, userId }, null, ct);
+
     private async Task<Result<T>> Send<T>(HttpMethod method, string path, object? body, uint? version, CancellationToken ct)
     {
         var response = await SendRaw(method, path, body, version, ct);

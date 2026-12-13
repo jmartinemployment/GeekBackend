@@ -26,6 +26,8 @@ public sealed partial class CateringJobRepository
             return Result<CateringProposalLink>.Failure("That quote does not exist.", CateringFailureCodes.NotFound);
         if (await db.ProposalAcceptances.AsNoTracking().AnyAsync(x => x.BookingId == lead.BookingId, ct))
             return Result<CateringProposalLink>.Failure("The client already accepted this proposal.", CateringFailureCodes.InvalidRequest);
+        if (lead.LostAt is not null)
+            return Result<CateringProposalLink>.Failure("This quote is marked lost. Reopen it before sending.", CateringFailureCodes.InvalidRequest);
         var versions = await db.ProposalVersions.Where(x => x.BookingId == lead.BookingId).ToListAsync(ct);
         var draft = versions.FirstOrDefault(x => x.Status == CateringProposalStatuses.Draft);
         var wanted = offer?.VersionIds is { Count: > 0 } ids ? ids.ToList() : draft is null ? [] : [draft.Id];
@@ -106,6 +108,10 @@ public sealed partial class CateringJobRepository
         };
         db.ProposalLinks.Add(link);
         await db.SaveChangesAsync(ct);
+        // 7.7: a sent quote is followed up if it is not opened within the business's days.
+        var tracked = await db.Leads.FirstAsync(x => x.Id == lead.Id, ct);
+        await MoveFollowUpForwardAsync(tracked, ct);
+        await db.SaveChangesAsync(ct);
         return Result<CateringProposalLink>.Success(new CateringProposalLink(token, offered[0].Id, offered[0].VersionNumber, link.Id, offerRow.Id,
             offered.Select(v => v.VersionNumber).ToList(), expiresAt));
     }
@@ -122,6 +128,14 @@ public sealed partial class CateringJobRepository
             link.FirstViewedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
             first = true;
+            // 7.7: the first open of the quote's newest link starts the "opened, not answered" days.
+            var bookingId = await db.ProposalVersions.AsNoTracking().Where(x => x.Id == link.ProposalVersionId).Select(x => x.BookingId).FirstAsync(ct);
+            var lead = await db.Leads.FirstOrDefaultAsync(x => x.BookingId == bookingId, ct);
+            if (lead is not null && (await StageOfAsync(lead, ct)).Stage == CateringQuoteStages.Viewed)
+            {
+                await MoveFollowUpForwardAsync(lead, ct);
+                await db.SaveChangesAsync(ct);
+            }
         }
         var page = await PageAsync(link, DateTime.UtcNow, ct);
         return page is null
@@ -266,6 +280,8 @@ public sealed partial class CateringJobRepository
         }
 
         var lead = await db.Leads.AsNoTracking().FirstAsync(x => x.BookingId == booking.Id, ct);
+        // 7.7: an accepted quote needs no follow-up.
+        await ClearFollowUpIfDoneAsync(lead.Id, ct);
         var names = await NamesAsync([booking.AccountGoCustomerId], [booking.AccountGoContactId], ct);
         var view = ViewOf(acceptance, accepted.VersionNumber, accepted.ChosenByClient, confirmed: false, paidCents: 0);
         return CateringProposalAcceptWrite.Ok(new CateringProposalAccepted(view, (await LoadJobAsync(fulfillment.Id, ct))!, lead.Id,

@@ -128,6 +128,14 @@ public sealed class CateringBusinessRow
     /// <summary>The allergen list menu items use (0168): "us" (nine major allergens) or "uk_eu" (14).</summary>
     public string AllergenList { get; set; } = "us";
 
+    /// <summary>jsonb string arrays (0189, Sprint 7.1, Settings › Lists): why a quote was lost, and where leads come from.</summary>
+    public string LostReasons { get; set; } = """["Price","Date not available","Chose another caterer","Event cancelled","No reply"]""";
+    public string LeadSources { get; set; } = """["Website","Phone","Email","Referral","Repeat client","Walk-in"]""";
+
+    /// <summary>Days a sent quote may go unopened, or an opened one unanswered, before Today asks for a follow-up (0189, 7.7).</summary>
+    public int FollowUpUnopenedDays { get; set; } = 3;
+    public int FollowUpUnansweredDays { get; set; } = 2;
+
     public DateTime CreatedAt { get; set; }
 }
 
