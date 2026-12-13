@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GeekRepository.Repositories.Catering;
 
-public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobStore
+public sealed partial class CateringJobRepository(CateringDbContext db) : ICateringJobStore
 {
     public async Task<Result<IReadOnlyList<CateringJobSummary>>> ListJobsAsync(string? status, string? channel, string? q = null, CancellationToken ct = default)
     {
@@ -122,7 +122,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
     public Task<Result<CateringJob>> CreateStorefrontJobAsync(CateringEventCommand command, CancellationToken ct = default) =>
         CreateFulfillmentAsync(command, CateringChannels.Storefront, "Storefront order.", ct);
 
-    private async Task<Result<CateringJob>> CreateFulfillmentAsync(CateringEventCommand command, string channel, string summary, CancellationToken ct)
+    private async Task<Result<CateringJob>> CreateFulfillmentAsync(CateringEventCommand command, string channel, string summary, CancellationToken ct,
+        Action<CateringBookingRow, CateringFulfillmentRow>? shape = null)
     {
         var notes = CateringEventNotes.None;
         var error = ValidateEvent(command, requireContact: false) ?? CateringEventNotes.Check(command.EventNotes, out notes) ?? CateringCharges.Check(command.Charges);
@@ -197,6 +198,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             Revision = 1,
             CreatedAt = now,
         };
+        // Sprint 5.6: a storefront checkout sets its hold, guest link and checkout facts before the first save.
+        shape?.Invoke(booking, fulfillment);
         db.Bookings.Add(booking);
         db.Fulfillments.Add(fulfillment);
         AddFulfillmentLines(fulfillment.Id, built.Lines!);
@@ -959,7 +962,8 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             showSubtotals,
             CateringCharges.Of(row.Charges),
             CateringChargeTaxes.Of(row.ChargeTaxes),
-            await TaxPointAsync(row.LocationId, row.DeliverByAt, ct));
+            await TaxPointAsync(row.LocationId, row.DeliverByAt, ct),
+            await StorefrontFactsAsync(row, ct));
     }
 
     private static CateringEventNotes NotesOf(string? client, string? driver, string? @internal, string? needs) =>
@@ -1503,8 +1507,12 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
         foreach (var row in rows)
         {
             var client = NameOf(names.Customers, row.AccountGoCustomerId) ?? NameOf(names.Contacts, row.AccountGoContactId) ?? row.Venue;
+            // Sprint 5.6 and 5.7: a storefront order held while its guest pays is nobody's action yet; one over the auto-accept limit
+            // waits for Accept or Decline.
+            if (row.Status == CateringJobStatuses.Draft && row.HoldExpiresAt is not null) continue;
             var kind = row.Status switch
             {
+                CateringJobStatuses.Draft when row.AwaitingAcceptance => CateringActionKinds.AcceptOrder,
                 CateringJobStatuses.Draft => CateringActionKinds.Confirm,
                 CateringJobStatuses.Delivered => money[row.Id].Balance > 0 ? CateringActionKinds.Collect : null,
                 _ => CateringActionKinds.Overdue,

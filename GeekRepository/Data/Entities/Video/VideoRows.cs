@@ -104,3 +104,29 @@ public sealed class RenderJobRow : IVideoTenantRow
     public DateTime UpdatedAt { get; set; }
     public DateTime? CompletedAt { get; set; }
 }
+
+public sealed class TenantRenderQuotaRow : IVideoTenantRow
+{
+    public Guid WorkspaceId { get; set; }
+    public int MaxConcurrentJobs { get; set; } = VideoQuotaRules.DefaultMaxConcurrentJobs;
+    public int DailyRenderLimit { get; set; } = VideoQuotaRules.DefaultDailyRenderLimit;
+    public int MonthlyRenderLimit { get; set; } = VideoQuotaRules.DefaultMonthlyRenderLimit;
+    public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class BillingOutboxEventRow : IVideoTenantRow
+{
+    public Guid Id { get; set; }
+    public Guid WorkspaceId { get; set; }
+    public Guid RenderJobId { get; set; }
+    public string EventType { get; set; } = "";
+    public string Subject { get; set; } = "";
+    public string PayloadJson { get; set; } = "{}";
+    public string Status { get; set; } = BillingOutboxStatuses.Pending;
+    public int Attempts { get; set; }
+    public DateTime NextAttemptAt { get; set; }
+    public DateTime? DeliveredAt { get; set; }
+    public string? LastError { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}

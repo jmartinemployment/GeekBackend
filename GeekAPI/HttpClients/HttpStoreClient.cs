@@ -23,6 +23,9 @@ public abstract class HttpStoreClient(HttpClient http, ILogger logger)
     /// <summary>Header name sent for workspace-scoped calls; subclasses targeting a different middleware header override this.</summary>
     protected virtual string HeaderName => WorkspaceHeader;
 
+    /// <summary>Allows domain store clients to recognize additional named HTTP refusal status/code pairs (e.g. 429 rate_limited).</summary>
+    protected virtual bool IsNamedRefusal(HttpStatusCode statusCode, string code) => false;
+
     private const int MessageLimit = 300;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -71,7 +74,7 @@ public abstract class HttpStoreClient(HttpClient http, ILogger logger)
                 HttpStatusCode.BadRequest => refusal.Code == StoreFailureCodes.InvalidRequest,
                 HttpStatusCode.NotFound => refusal.Code == StoreFailureCodes.NotFound,
                 HttpStatusCode.Conflict => refusal.Code is StoreFailureCodes.Conflict or StoreFailureCodes.LockLost,
-                _ => false,
+                _ => IsNamedRefusal(response.StatusCode, refusal.Code),
             };
             if (named) return Result<T>.Failure(refusal!.Message, refusal.Code);
 

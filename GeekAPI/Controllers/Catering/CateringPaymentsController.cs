@@ -148,7 +148,9 @@ public sealed class CateringPosEventsController(
     CateringBusinessContext active,
     TimeProvider clock,
     ILogger<CateringPosEventsController> logger,
-    CateringMailer? mailer = null) : ControllerBase
+    CateringMailer? mailer = null,
+    ICateringJobStore? jobs = null,
+    CateringStorefrontCheckout? storefront = null) : ControllerBase
 {
     private const int MaxBody = 256 * 1024;
 
@@ -204,6 +206,12 @@ public sealed class CateringPosEventsController(
         {
             await live.PublishAsync(businessId, posEvent.Type == CateringPosEventTypes.MerchantOnboarded ? "PaymentsChanged" : "PosChanged", null, CateringLiveEvents.Today);
             foreach (var job in applied.Value.JobIds) await live.PublishAsync(businessId, "PosChanged", job, CateringLiveEvents.Today);
+            // Sprint 5.6: a storefront order paid while its guest was away from checkout settles here the same way: confirmed, waiting, or
+            // refunded when its slot filled.
+            if (posEvent.Type == CateringPosEventTypes.PaymentCaptured && storefront is not null && jobs is not null && applied.Value.JobIds.Count > 0
+                && await jobs.GetJobAsync(applied.Value.JobIds[0], ct) is { IsSuccess: true, Value.Storefront: not null }
+                && PaymentOf(posEvent.Data) is { } paid)
+                await storefront.SettlePaidAsync(businessId, applied.Value.JobIds[0], paid, ct);
             // Track P4: the guest's receipt, once, when this event (not the capture's own answer) recorded the payment.
             if (posEvent.Type == CateringPosEventTypes.PaymentCaptured && mailer is not null && applied.Value.JobIds.Count > 0
                 && posEvent.Data.TryGetProperty("amountMinor", out var amount) && amount.TryGetInt64(out var minor))
@@ -211,5 +219,16 @@ public sealed class CateringPosEventsController(
                     posEvent.Data.TryGetProperty("methodSummary", out var method) ? method.GetString() : null, ct);
         }
         return NoContent();
+    }
+
+    /// <summary>The payment a payment.* event carries, as Geek-POS answers it.</summary>
+    private static GeekPosPayment? PaymentOf(JsonElement data)
+    {
+        static long Long(JsonElement d, string name) => d.TryGetProperty(name, out var v) && v.TryGetInt64(out var n) ? n : 0;
+        static string? Str(JsonElement d, string name) => d.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        return Guid.TryParse(Str(data, "paymentId"), out var id)
+            ? new GeekPosPayment(id, "captured", Long(data, "amountMinor"), Long(data, "refundedMinor"),
+                data.TryGetProperty("feeMinor", out var f) && f.TryGetInt64(out var fee) ? fee : null, Str(data, "methodSummary"), Str(data, "reference") ?? "")
+            : null;
     }
 }

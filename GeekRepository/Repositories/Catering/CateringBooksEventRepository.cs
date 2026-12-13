@@ -339,8 +339,9 @@ public sealed class CateringBooksEventRepository(CateringDbContext db, ICatering
             Purpose = !earlier && hasDeposit ? CateringPaymentPurposes.Deposit : CateringPaymentPurposes.Balance,
             CreatedAt = DateTime.UtcNow, PosPaymentId = paymentId, MethodSummary = Text(data, "methodSummary"),
         });
-        // Paying confirms a booking still waiting as a draft (a storefront order, a quote accepted with its deposit).
-        if (job.Status == CateringJobStatuses.Draft) job.Status = CateringJobStatuses.Confirmed;
+        // Paying confirms a booking still waiting as a draft (a quote accepted with its deposit). A storefront order is settled by its checkout instead (Sprint 5.6): it is confirmed, waits for staff, or is refunded when its slot
+        // filled while it was released.
+        if (job.Status == CateringJobStatuses.Draft && job.Channel != CateringChannels.Storefront) job.Status = CateringJobStatuses.Confirmed;
         await db.SaveChangesAsync(ct);
         await new CateringJobRepository(db).RecalculateScheduleAsync(bookingId, ct);
         return [jobId];

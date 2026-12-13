@@ -48,11 +48,11 @@ public sealed class InstagramCarouselPublisher(
 {
     public const int MinSlides = MediaPreflightInspector.InstagramCarouselMinSlides;
     public const int MaxSlides = MediaPreflightInspector.InstagramCarouselMaxSlides;
-    public const int MaxStatusChecks = 5;
+    public const int MaxStatusChecks = InstagramContainerReadiness.MaxChecks;
 
     private const string Network = "Instagram";
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
-    private readonly TimeSpan _statusCheckDelay = statusCheckDelay ?? TimeSpan.FromSeconds(2);
+    private readonly TimeSpan _statusCheckDelay = statusCheckDelay ?? InstagramContainerReadiness.DefaultDelay;
 
     public bool Sends(string accountPlatform, string postType) =>
         accountPlatform == SocialAccountPlatforms.Instagram && postType == PostTypes.CarouselImages;
@@ -188,8 +188,8 @@ public sealed class InstagramCarouselPublisher(
             if (Reels.StringOf(parent.Value, "id") is not { } parentContainerId || !Reels.IsMetaId(parentContainerId))
                 return PublishFailures.NotSent("Instagram created the carousel container without a valid container id.");
 
-            // Bounded container status check (max 5 checks, approved external no-webhook exception).
-            var ready = await WaitForContainerReadyAsync(session, parentContainerId, ct).ConfigureAwait(false);
+            // Bounded container status check (InstagramContainerReadiness, the approved external no-webhook exception).
+            var ready = await InstagramContainerReadiness.CheckAsync(session, parentContainerId, "carousel", Network, _statusCheckDelay, ct).ConfigureAwait(false);
             if (ready is not null)
                 return ready;
 
@@ -222,46 +222,6 @@ public sealed class InstagramCarouselPublisher(
                 }
             }
         }
-    }
-
-    private async Task<PublishOutcome?> WaitForContainerReadyAsync(Reels.Session session, string containerId, CancellationToken ct)
-    {
-        string? lastCode = null;
-        string? lastDetail = null;
-
-        for (var attempt = 1; attempt <= MaxStatusChecks; attempt++)
-        {
-            var status = await session.Graph.GetAsync(
-                Uri.EscapeDataString(containerId),
-                session.Token,
-                [new KeyValuePair<string, string>("fields", "status_code,status")],
-                ct).ConfigureAwait(false);
-
-            if (!status.IsSuccess)
-            {
-                await session.MarkIfAuthRefusedAsync(status.ErrorCode, status.Error, ct).ConfigureAwait(false);
-                return PublishFailures.NotSent($"Instagram did not say whether the carousel was ready. {status.Error}");
-            }
-
-            lastCode = Reels.StringOf(status.Value, "status_code");
-            lastDetail = Reels.StringOf(status.Value, "status") is { } said ? $": {said}" : string.Empty;
-
-            switch (lastCode)
-            {
-                case "FINISHED":
-                    return null;
-                case "ERROR" or "EXPIRED":
-                    return PublishFailures.Rejected($"Instagram could not prepare the carousel ({lastCode}{lastDetail}).");
-                case "PUBLISHED":
-                    return PublishFailures.MaybeSent(Network, "Instagram says the carousel container was published already.");
-            }
-
-            if (attempt < MaxStatusChecks && _statusCheckDelay > TimeSpan.Zero)
-                await Task.Delay(_statusCheckDelay, ct).ConfigureAwait(false);
-        }
-
-        return PublishFailures.StillProcessing(
-            $"Instagram had not finished preparing the carousel after {MaxStatusChecks} checks: its status was {lastCode ?? "not given"}{lastDetail}.");
     }
 
     private static List<CarouselSlide>? ParseSlides(Post post)

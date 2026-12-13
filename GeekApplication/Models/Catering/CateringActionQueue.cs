@@ -36,6 +36,9 @@ public static class CateringActionKinds
     /// <summary>Sprint 4.8: an installment's due date passed unpaid → Open billing.</summary>
     public const string InstallmentPastDue = "installment_past_due";
 
+    /// <summary>Sprint 5.7: a storefront order over the auto-accept limit → Accept or Decline (with a reason the guest is told).</summary>
+    public const string AcceptOrder = "accept_order";
+
     /// <summary>Track P3.4: a buyer opened a dispute of a payment at the provider → Open billing. BalanceCents is the disputed amount.</summary>
     public const string Dispute = "dispute";
 }

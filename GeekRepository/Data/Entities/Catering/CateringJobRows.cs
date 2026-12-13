@@ -122,6 +122,10 @@ public sealed class CateringBookingRow : ICateringTenantRow
     /// <summary>The Geek-Accounting contact (cont_...) for this booking.</summary>
     public string? AccountGoContactId { get; set; }
     public DateTime CreatedAt { get; set; }
+    /// <summary>Sprint 5.6 (0185): what the guest gave at checkout.</summary>
+    public string? PoNumber { get; set; }
+    public string? CostCenter { get; set; }
+    public bool TaxExemptRequested { get; set; }
     /// <summary>Whether the client sees a subtotal per part (0173, Sprint 3.5). The booking total always shows.</summary>
     public bool ShowPartSubtotals { get; set; } = true;
 
@@ -267,6 +271,12 @@ public sealed class CateringFulfillmentRow : ICateringTenantRow
     public int Revision { get; set; }
     public Guid? DeliveryZoneId { get; set; }
     public int DeliveryFeeCents { get; set; }
+    /// <summary>Sprint 5.6 (0185): a storefront order held for payment until this moment; null once paid, or for any other job.</summary>
+    public DateTime? HoldExpiresAt { get; set; }
+    /// <summary>Sprint 5.7 (0185): a storefront order over the auto-accept limit, waiting for staff to accept or decline it.</summary>
+    public bool AwaitingAcceptance { get; set; }
+    /// <summary>Sprint 5.6 (0185): the guest's link to the order (confirmation page, email, Order again).</summary>
+    public string? GuestToken { get; set; }
     public DateTime CreatedAt { get; set; }
     public uint Version { get; set; }
 }
@@ -484,4 +494,19 @@ public sealed class CateringEmailMessageRow : ICateringTenantRow
     public string? Detail { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>A sign-in code for a house account (0185, Sprint 5.6): its hash, its email, how many tries, and when it was used.</summary>
+public sealed class CateringHouseCodeRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public string Email { get; set; } = "";
+    public string CustomerId { get; set; } = "";
+    public string? ContactId { get; set; }
+    public string CodeHash { get; set; } = "";
+    public DateTime ExpiresAt { get; set; }
+    public int Attempts { get; set; }
+    public DateTime? UsedAt { get; set; }
+    public DateTime CreatedAt { get; set; }
 }

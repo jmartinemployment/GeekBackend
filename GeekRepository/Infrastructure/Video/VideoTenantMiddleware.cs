@@ -43,7 +43,8 @@ public sealed class VideoTenantMiddleware(RequestDelegate next)
 
         var isPublic = context.Request.Path.StartsWithSegments("/repo/video/public", StringComparison.OrdinalIgnoreCase);
         var isWorker = context.Request.Path.StartsWithSegments("/repo/video/worker", StringComparison.OrdinalIgnoreCase);
-        var requiresWorkspace = !isPublic && !isWorker;
+        var isBillingOutbox = context.Request.Path.StartsWithSegments("/repo/video/billing-outbox", StringComparison.OrdinalIgnoreCase);
+        var requiresWorkspace = !isPublic && !isWorker && !isBillingOutbox;
 
         var hasWorkspace = false;
         var workspaceId = Guid.Empty;

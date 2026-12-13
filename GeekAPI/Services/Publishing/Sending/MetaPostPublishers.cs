@@ -130,30 +130,47 @@ public sealed class FacebookGraphicPublisher(IServiceScopeFactory scopes, Repurp
 }
 
 /// <summary>
-/// A <c>graphic</c> through an Instagram professional account, in the three calls Meta's Content Publishing page lays out and GeekSocial's
-/// <c>InstagramPublisher</c> makes, without its waiting loop: the account's <c>content_publishing_limit</c> is read; <c>POST
-/// /{ig-user-id}/media</c> with <c>image_url</c> (the media server's fetch address for the JPEG, as a Reel's clip is fetched) and the
-/// caption makes a container nothing sees; <c>GET /{container-id}?fields=status_code,status</c> is read once, and only
-/// <c>FINISHED</c> goes on; then <c>POST /{ig-user-id}/media_publish</c> with <c>creation_id</c> makes the post. Instagram links no
-/// caption, so the link is not sent: the caption points to the bio. Nothing is retried (plan, "Retries": none decided).
+/// A <c>graphic</c> through an Instagram professional account, in two steps like a Reel's, because Instagram takes time to fetch and
+/// process an image after its container is made:
+/// <list type="bullet">
+/// <item>Prepare, <see cref="PublishTimes.PrepareLead"/> before its time: <c>POST /{ig-user-id}/media</c> with <c>image_url</c> (the media
+/// server's fetch address for the JPEG) and the caption makes a container nothing sees, and its id is kept.</item>
+/// <item>Publish, at its time: the kept container is used, or, when no preparation happened (a Send now, a post scheduled inside the
+/// lead, or a preparation that failed), one is made then. Its <c>status_code</c> is read through
+/// <see cref="InstagramContainerReadiness"/> (bounded, a few seconds at most), the account's <c>content_publishing_limit</c> is read, and
+/// <c>POST /{ig-user-id}/media_publish</c> with <c>creation_id</c> makes the post.</item>
+/// </list>
+/// Instagram links no caption, so the link is not sent: the caption points to the bio. Send now never waits for the preparation: a
+/// graphic is ready within seconds, so it is made and checked at once.
 /// </summary>
-/// <remarks>Not proven against Meta: Instagram graphics, like Reels, wait on Meta's advanced access for content publishing.</remarks>
-public sealed class InstagramGraphicPublisher(IServiceScopeFactory scopes, RepurposingMediaSettings media, MediaUploadTokenSigner signer) : IPostPublisher
+public sealed class InstagramGraphicPublisher(
+    IServiceScopeFactory scopes,
+    RepurposingMediaSettings media,
+    MediaUploadTokenSigner signer,
+    TimeSpan? statusCheckDelay = null) : IPostPublisher
 {
     private const string Network = "Instagram";
+    private readonly TimeSpan _statusCheckDelay = statusCheckDelay ?? InstagramContainerReadiness.DefaultDelay;
 
     public bool Sends(string accountPlatform, string postType) =>
         accountPlatform == SocialAccountPlatforms.Instagram && postType == PostTypes.Graphic;
 
-    public bool NeedsPreparation => false;
+    public bool NeedsPreparation => true;
 
-    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
+    public bool SendNowWaitsForPreparation => false;
+
+    public async Task<string> PrepareAsync(PostForSending post, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var opened = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
+        if (!opened.IsSuccess) throw new PostPreparationException(opened.Error!);
+        var container = await ContainerAsync(opened.Value!, post.Post, ct).ConfigureAwait(false);
+        return container.IsSuccess ? container.Value! : throw new PostPreparationException(container.Error!);
+    }
 
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(post.Post.BodyText)) return PublishFailures.NotSent("The graphic has no caption.");
-        var address = MetaPosts.FetchAddress(media, signer, post.Post);
-        if (!address.IsSuccess) return PublishFailures.NotSent(address.Error!);
 
         await using var scope = scopes.CreateAsyncScope();
         var opened = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
@@ -164,34 +181,21 @@ public sealed class InstagramGraphicPublisher(IServiceScopeFactory scopes, Repur
         var allowance = await InstagramAllowance.CheckAsync(session, accountPath, ct).ConfigureAwait(false);
         if (allowance is not null) return PublishFailures.NotSent(allowance);
 
-        var made = await session.Graph.PostFormAsync($"{accountPath}/media", session.Token,
-        [
-            new KeyValuePair<string, string>("image_url", address.Value!.AbsoluteUri),
-            new("caption", post.Post.BodyText.Trim()),
-        ], ct).ConfigureAwait(false);
-        if (!made.IsSuccess)
+        string containerId;
+        if (post.Post.PlatformMediaId is { } prepared)
         {
-            await session.MarkIfAuthRefusedAsync(made.ErrorCode, made.Error, ct).ConfigureAwait(false);
-            return PublishFailures.NotSent($"Instagram did not take the graphic. {made.Error}");
+            if (!Reels.IsMetaId(prepared)) return PublishFailures.NotSent("The graphic's kept Instagram container id is not one Meta writes.");
+            containerId = prepared;
         }
-        if (Reels.StringOf(made.Value, "id") is not { } containerId || !Reels.IsMetaId(containerId))
-            return PublishFailures.NotSent("Instagram answered the graphic without a container id it could be read by.");
+        else
+        {
+            var made = await ContainerAsync(session, post.Post, ct).ConfigureAwait(false);
+            if (!made.IsSuccess) return PublishFailures.NotSent(made.Error!);
+            containerId = made.Value!;
+        }
 
-        var status = await session.Graph.GetAsync(Uri.EscapeDataString(containerId), session.Token,
-            [new KeyValuePair<string, string>("fields", "status_code,status")], ct).ConfigureAwait(false);
-        if (!status.IsSuccess)
-        {
-            await session.MarkIfAuthRefusedAsync(status.ErrorCode, status.Error, ct).ConfigureAwait(false);
-            return PublishFailures.NotSent($"Instagram did not say whether the graphic was ready. {status.Error}");
-        }
-        var code = Reels.StringOf(status.Value, "status_code");
-        if (code != "FINISHED")
-        {
-            var detail = Reels.StringOf(status.Value, "status") is { } said ? $": {said}" : string.Empty;
-            return code is "ERROR" or "EXPIRED"
-                ? PublishFailures.Rejected($"Instagram could not take the graphic ({code}{detail}).")
-                : PublishFailures.StillProcessing($"Instagram had not finished taking the graphic: its status was {code ?? "not given"}{detail}.");
-        }
+        var ready = await InstagramContainerReadiness.CheckAsync(session, containerId, "graphic", Network, _statusCheckDelay, ct).ConfigureAwait(false);
+        if (ready is not null) return ready;
 
         var published = await session.Graph.PostWriteAsync($"{accountPath}/media_publish", session.Token,
             [new KeyValuePair<string, string>("creation_id", containerId)], ct).ConfigureAwait(false);
@@ -206,6 +210,28 @@ public sealed class InstagramGraphicPublisher(IServiceScopeFactory scopes, Repur
         return Reels.StringOf(published.Value, "id") is { } id && Reels.IsMetaId(id)
             ? PublishOutcome.Done(id)
             : PublishFailures.MaybeSent(Network, "Instagram accepted the graphic and returned no id for it.");
+    }
+
+    /// <summary>Makes the graphic's container from the media server's fetch address and the caption; answers its id, or why not.</summary>
+    private async Task<Result<string>> ContainerAsync(Reels.Session session, Post post, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(post.BodyText)) return Result<string>.Failure("The graphic has no caption.", SocialFailureCodes.InvalidRequest);
+        var address = MetaPosts.FetchAddress(media, signer, post);
+        if (!address.IsSuccess) return Result<string>.Failure(address.Error!, address.ErrorCode!);
+
+        var made = await session.Graph.PostFormAsync($"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/media", session.Token,
+        [
+            new KeyValuePair<string, string>("image_url", address.Value!.AbsoluteUri),
+            new("caption", post.BodyText.Trim()),
+        ], ct).ConfigureAwait(false);
+        if (!made.IsSuccess)
+        {
+            await session.MarkIfAuthRefusedAsync(made.ErrorCode, made.Error, ct).ConfigureAwait(false);
+            return Result<string>.Failure($"Instagram did not take the graphic. {made.Error}", made.ErrorCode ?? SocialFailureCodes.InvalidRequest);
+        }
+        return Reels.StringOf(made.Value, "id") is { } containerId && Reels.IsMetaId(containerId)
+            ? Result<string>.Success(containerId)
+            : Result<string>.Failure("Instagram answered the graphic without a container id it could be read by.", SocialFailureCodes.InvalidRequest);
     }
 }
 

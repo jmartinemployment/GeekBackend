@@ -83,7 +83,7 @@ public class CateringGuestHostTests
         var menus = new Menus(active, new() { [A.Id] = [OnlyOfA], [B.Id] = [NorthOfB, SouthOfB] });
         var http = new DefaultHttpContext();
         if (host is not null) http.Request.Headers[CateringPublicController.HostHeader] = host;
-        var controller = new CateringPublicController(new Hosts(), menus, null!, null!, active, Closed(active)) { ControllerContext = new ControllerContext { HttpContext = http } };
+        var controller = new CateringPublicController(new Hosts(), menus, null!, null!, active, Closed(active), null!) { ControllerContext = new ControllerContext { HttpContext = http } };
         return (controller, active);
     }
 
@@ -132,7 +132,8 @@ public class CateringGuestHostTests
     {
         var (atB, _) = At("hilltop.geek-cater.geekatyourspot.com");
         var order = new CateringGuestOrderCommand(SouthOfB.Id, false, null, null, DateTime.UtcNow.AddDays(2), 10, [], "Ana", "ana@example.com", null, null);
-        var refused = Assert.IsType<ObjectResult>(await atB.Order(order, CancellationToken.None));
+        var checkout = new CateringGuestCheckoutCommand(order, null, null, null, false, null, CateringPaymentChoices.Card);
+        var refused = Assert.IsType<ObjectResult>(await atB.Checkout(checkout, CancellationToken.None));
         Assert.Equal(StatusCodes.Status412PreconditionFailed, refused.StatusCode);
         Assert.Equal("Online ordering isn't open yet. Call us or request a quote.", refused.Value);
         Assert.DoesNotContain("Geek-Accounting", (string)refused.Value!, StringComparison.Ordinal);

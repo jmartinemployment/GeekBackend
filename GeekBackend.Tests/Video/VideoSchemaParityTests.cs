@@ -56,26 +56,33 @@ public sealed class VideoSchemaParityTests
     [Fact]
     public void Every_tenant_table_enables_and_forces_rls_and_matches_ef_model()
     {
-        var sql = Sql;
+        var sql0152 = Sql;
+        var sql0186 = Script("GeekRepository/Migrations/Sql/0186_geek_video_quotas_and_billing_outbox.sql");
+        var combinedSql = sql0152 + "\n" + sql0186;
+
         using var db = NewContext();
         var tenantTypes = db.Model.GetEntityTypes()
             .Where(t => typeof(IVideoTenantRow).IsAssignableFrom(t.ClrType))
             .ToList();
 
-        Assert.Equal(5, tenantTypes.Count);
+        Assert.Equal(7, tenantTypes.Count);
 
-        var rlsArrayMatch = Regex.Match(sql, @"FOREACH\s+tbl\s+IN\s+ARRAY\s+ARRAY\[(.*?)\]", RegexOptions.Singleline);
-        Assert.True(rlsArrayMatch.Success, "Missing FOREACH tbl IN ARRAY block for RLS setup.");
-        var rlsTables = Regex.Matches(rlsArrayMatch.Groups[1].Value, "'([a-z_]+)'")
-            .Select(m => m.Groups[1].Value)
-            .ToHashSet(StringComparer.Ordinal);
+        var rlsTables = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var migrationSql in new[] { sql0152, sql0186 })
+        {
+            var rlsArrayMatch = Regex.Match(migrationSql, @"FOREACH\s+tbl\s+IN\s+ARRAY\s+ARRAY\[(.*?)\]", RegexOptions.Singleline);
+            Assert.True(rlsArrayMatch.Success, "Missing FOREACH tbl IN ARRAY block for RLS setup.");
+            foreach (Match m in Regex.Matches(rlsArrayMatch.Groups[1].Value, "'([a-z_]+)'"))
+                rlsTables.Add(m.Groups[1].Value);
+
+            Assert.Contains("ENABLE ROW LEVEL SECURITY", migrationSql, StringComparison.Ordinal);
+            Assert.Contains("FORCE ROW LEVEL SECURITY", migrationSql, StringComparison.Ordinal);
+            Assert.Contains("CREATE POLICY tenant_isolation ON geek_video.", migrationSql, StringComparison.Ordinal);
+            Assert.Contains("USING (workspace_id = nullif(current_setting(''app.workspace_id'', true), '''')::uuid)", migrationSql, StringComparison.Ordinal);
+            Assert.Contains("WITH CHECK (workspace_id = nullif(current_setting(''app.workspace_id'', true), '''')::uuid)", migrationSql, StringComparison.Ordinal);
+        }
 
         Assert.Equal(tenantTypes.Count, rlsTables.Count);
-        Assert.Contains("ENABLE ROW LEVEL SECURITY", sql, StringComparison.Ordinal);
-        Assert.Contains("FORCE ROW LEVEL SECURITY", sql, StringComparison.Ordinal);
-        Assert.Contains("CREATE POLICY tenant_isolation ON geek_video.", sql, StringComparison.Ordinal);
-        Assert.Contains("USING (workspace_id = nullif(current_setting(''app.workspace_id'', true), '''')::uuid)", sql, StringComparison.Ordinal);
-        Assert.Contains("WITH CHECK (workspace_id = nullif(current_setting(''app.workspace_id'', true), '''')::uuid)", sql, StringComparison.Ordinal);
 
         foreach (var entity in tenantTypes)
         {
@@ -92,7 +99,7 @@ public sealed class VideoSchemaParityTests
                 .Select(p => p.GetColumnName())
                 .OrderBy(name => name, StringComparer.Ordinal)
                 .ToArray();
-            var sqlColumns = TableColumns(sql, table);
+            var sqlColumns = TableColumns(combinedSql, table);
             Assert.Equal(sqlColumns, efColumns);
         }
     }

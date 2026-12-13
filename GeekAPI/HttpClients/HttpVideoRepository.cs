@@ -1,3 +1,4 @@
+using System.Net;
 using GeekApplication.Interfaces.Video;
 using GeekApplication.Models.Video;
 using GeekApplication.Results;
@@ -14,6 +15,10 @@ public sealed class HttpVideoRepository(HttpClient http, ILogger<HttpVideoReposi
     public const string VideoWorkspaceHeader = "X-Video-Workspace";
 
     protected override string HeaderName => VideoWorkspaceHeader;
+
+    protected override bool IsNamedRefusal(HttpStatusCode statusCode, string code) =>
+        statusCode == HttpStatusCode.TooManyRequests
+        && string.Equals(code, VideoFailureCodes.RateLimited, StringComparison.Ordinal);
 
     // ----- Brand & Public Theme -----
 
@@ -183,5 +188,45 @@ public sealed class HttpVideoRepository(HttpClient http, ILogger<HttpVideoReposi
     {
         ArgumentNullException.ThrowIfNull(command);
         return SendAsync<RenderJobDto>(null, HttpMethod.Post, $"repo/video/worker/jobs/{jobId:D}/fail", command, ct);
+    }
+
+    // ----- Per-Tenant Render Quotas -----
+
+    public Task<Result<TenantRenderUsageDto>> GetRenderQuotaUsageAsync(Guid workspaceId, CancellationToken ct = default) =>
+        SendAsync<TenantRenderUsageDto>(workspaceId, HttpMethod.Get, "repo/video/quota", null, ct);
+
+    public Task<Result<TenantRenderQuotaDto>> UpsertRenderQuotaAsync(
+        Guid workspaceId, UpsertTenantRenderQuotaCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return SendAsync<TenantRenderQuotaDto>(workspaceId, HttpMethod.Put, "repo/video/quota", command, ct);
+    }
+
+    // ----- Billing Outbox Events (Cross-workspace SECURITY DEFINER) -----
+
+    public Task<Result<VideoBillingOutboxEventDto>> EnqueueBillingOutboxEventAsync(
+        EnqueueBillingOutboxEventCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return SendAsync<VideoBillingOutboxEventDto>(null, HttpMethod.Post, "repo/video/billing-outbox/enqueue", command, ct);
+    }
+
+    public async Task<Result<IReadOnlyList<VideoBillingOutboxEventDto>>> ClaimPendingBillingOutboxEventsAsync(
+        ClaimPendingBillingOutboxCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return AsReadOnly(await SendAsync<List<VideoBillingOutboxEventDto>>(
+            null, HttpMethod.Post, "repo/video/billing-outbox/claim", command, ct).ConfigureAwait(false));
+    }
+
+    public Task<Result<VideoBillingOutboxEventDto>> MarkBillingOutboxDeliveredAsync(
+        Guid eventId, CancellationToken ct = default) =>
+        SendAsync<VideoBillingOutboxEventDto>(null, HttpMethod.Post, $"repo/video/billing-outbox/{eventId:D}/delivered", null, ct);
+
+    public Task<Result<VideoBillingOutboxEventDto>> MarkBillingOutboxFailedAsync(
+        Guid eventId, MarkBillingOutboxFailedCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return SendAsync<VideoBillingOutboxEventDto>(null, HttpMethod.Post, $"repo/video/billing-outbox/{eventId:D}/failed", command, ct);
     }
 }

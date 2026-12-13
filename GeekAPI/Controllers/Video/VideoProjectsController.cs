@@ -920,6 +920,43 @@ public sealed class VideoProjectsController(
             : VideoFailure(this, found.Error, found.ErrorCode);
     }
 
+    [HttpGet("/api/geek-video/quota")]
+    public async Task<IActionResult> GetQuota(CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        var usage = await repo.GetRenderQuotaUsageAsync(workspace!.Id, ct);
+        return usage.IsSuccess
+            ? Ok(usage.Value)
+            : VideoFailure(this, usage.Error, usage.ErrorCode);
+    }
+
+    [HttpPut("/api/geek-video/quota")]
+    public async Task<IActionResult> UpsertQuota([FromBody] UpsertTenantRenderQuotaCommand? command, CancellationToken ct = default)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
+        if (refusal is not null) return refusal;
+
+        if (IsDemoWorkspace(workspace!))
+        {
+            return VideoFailure(
+                this,
+                "Demo workspaces are preview-only and cannot change render quotas.",
+                VideoFailureCodes.DemoPreviewOnly);
+        }
+
+        if (VideoQuotaRules.Validate(command) is { } validationError)
+            return VideoFailure(this, validationError, VideoFailureCodes.InvalidRequest);
+
+        var updated = await repo.UpsertRenderQuotaAsync(workspace!.Id, command!, ct);
+        return updated.IsSuccess
+            ? Ok(updated.Value)
+            : VideoFailure(this, updated.Error, updated.ErrorCode);
+    }
+
     [HttpGet("/api/geek-video/media/{mediaId:guid}/url")]
     public async Task<IActionResult> GetMediaUrl(Guid mediaId, CancellationToken ct)
     {

@@ -29,7 +29,7 @@ public class CateringRouteScopeMatrixTests
     [
         typeof(CateringItemsController), typeof(CateringJobsController), typeof(CateringLedgerController),
         typeof(CateringBooksController), typeof(CateringProductionController), typeof(CateringFilesController),
-        typeof(CateringCustomersController), typeof(CateringFrameController),
+        typeof(CateringCustomersController), typeof(CateringFrameController), typeof(CateringStorefrontOrdersController),
     ];
 
     private static IEnumerable<(string Route, MethodInfo Action)> Actions() =>

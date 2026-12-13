@@ -36,6 +36,12 @@ public static class VideoServiceRegistration
 
         services.AddScoped<VideoGuardrailValidator>();
         services.AddSingleton(sp => VideoDemoSampleOptions.FromConfiguration(sp.GetService<IConfiguration>()));
+        services.AddSingleton(sp => VideoAccountingWebhookOptions.FromConfiguration(sp.GetService<IConfiguration>()));
+        services.AddSingleton<VideoBillingOutboxSignal>();
+        services.AddHttpClient(VideoBillingOutboxDispatcher.HttpClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(15);
+        });
         services.AddSingleton<DemoVideoSeedGate>();
         services.AddSingleton(sp => new VideoDemoRateLimiter(
             sp.GetService<TimeProvider>(),
@@ -75,7 +81,8 @@ public static class VideoServiceRegistration
             sp.GetService<IWorkspaceStore>(),
             sp.GetService<TimeProvider>(),
             sp.GetService<ILogger<VideoRenderJobService>>(),
-            sp.GetService<VideoDemoSampleOptions>()));
+            sp.GetService<VideoDemoSampleOptions>(),
+            sp.GetService<VideoBillingOutboxSignal>()));
         services.AddScoped(sp => new VideoShortsService(
             sp.GetRequiredService<IVideoRepositoryClient>(),
             sp.GetService<IAgentRunDraftStore>(),
@@ -99,6 +106,7 @@ public static class VideoServiceRegistration
         services.AddScoped<IYouTubePublishHook>(sp => sp.GetRequiredService<VideoShortsService>());
         services.AddSingleton<VideoLiveTickets>();
         services.AddSingleton<VideoLiveEvents>();
+        services.AddHostedService<VideoBillingOutboxDispatcher>();
         return services;
     }
 }

@@ -116,6 +116,53 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Ok(write.Job);
     }
 
+    [HttpPost("jobs/{id:guid}/accept")]
+    public async Task<IActionResult> AcceptStorefront(Guid id, CancellationToken ct)
+    {
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the job version.");
+        return Write(await store.AcceptStorefrontAsync(id, version, ct), "The order was not accepted.");
+    }
+
+    [HttpPost("jobs/{id:guid}/decline")]
+    public async Task<IActionResult> DeclineStorefront(Guid id, [FromBody] CancelCateringJobCommand? command, CancellationToken ct)
+    {
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the job version.");
+        return Write(await store.DeclineStorefrontAsync(id, version, command?.Reason, ct), "The order was not declined.");
+    }
+
+    [HttpPost("storefront/orders")]
+    public async Task<IActionResult> PlaceStorefront([FromBody] CateringStorefrontPlaceCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("An order is required.") : ToAction(await store.PlaceStorefrontOrderAsync(command, ct));
+
+    [HttpPost("storefront/orders/{id:guid}/confirm")]
+    public async Task<IActionResult> ConfirmStorefront(Guid id, CancellationToken ct) => ToAction(await store.ConfirmStorefrontPaymentAsync(id, ct));
+
+    [HttpGet("storefront/orders/by-token/{token}")]
+    public async Task<IActionResult> GuestOrder(string token, CancellationToken ct) => ToAction(await store.GuestOrderAsync(token, ct));
+
+    [HttpPost("storefront/house-codes")]
+    public async Task<IActionResult> HouseCode([FromBody] CateringHouseCodeRequest? request, CancellationToken ct) =>
+        request is null ? BadRequest("An email is required.") : ToAction(await store.IssueHouseCodeAsync(request, ct));
+
+    [HttpPost("storefront/house-codes/verify")]
+    public async Task<IActionResult> VerifyHouseCode([FromBody] CateringHouseCodeCheck? check, CancellationToken ct) =>
+        check is null ? BadRequest("A code is required.") : ToAction(await store.VerifyHouseCodeAsync(check, ct));
+
+    private IActionResult Write(CateringJobWrite write, string failed)
+    {
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Job is not null)
+        {
+            SetEtag(write.Job.Version);
+            return Conflict(write.Job);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringJob>.Failure(write.Error ?? failed, write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Job!.Version);
+        return Ok(write.Job);
+    }
+
     [HttpPost("jobs/{id:guid}/production")]
     public async Task<IActionResult> MoveJob(Guid id, [FromBody] MoveCateringJobCommand? command, CancellationToken ct)
     {

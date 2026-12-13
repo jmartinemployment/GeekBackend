@@ -204,6 +204,12 @@ internal static class VideoRepoSupport
     public static ConflictObjectResult Conflict(string message, string code = VideoFailureCodes.Conflict) =>
         new(new VideoRefusal(code, message));
 
+    public static ObjectResult TooManyRequests(string message) =>
+        new(new VideoRefusal(VideoFailureCodes.RateLimited, message))
+        {
+            StatusCode = StatusCodes.Status429TooManyRequests,
+        };
+
     public static string SerializeJson<T>(T value) => JsonSerializer.Serialize(value, JsonOpts);
 
     public static T DeserializeOrDefault<T>(string? json, T fallback)
@@ -321,4 +327,26 @@ internal static class VideoRepoSupport
         ToUtcOffset(row.CreatedAt),
         ToUtcOffset(row.UpdatedAt),
         ToUtcOffset(row.CompletedAt));
+
+    public static TenantRenderQuotaDto ToQuotaDto(TenantRenderQuotaRow row) => new(
+        row.WorkspaceId,
+        row.MaxConcurrentJobs,
+        row.DailyRenderLimit,
+        row.MonthlyRenderLimit,
+        ToUtcOffset(row.UpdatedAt));
+
+    public static VideoBillingOutboxEventDto ToBillingOutboxDto(BillingOutboxEventRow row) => new(
+        row.Id,
+        row.WorkspaceId,
+        row.RenderJobId,
+        row.EventType,
+        row.Subject,
+        row.PayloadJson,
+        row.Status,
+        row.Attempts,
+        ToUtcOffset(row.NextAttemptAt),
+        ToUtcOffset(row.DeliveredAt),
+        row.LastError,
+        ToUtcOffset(row.CreatedAt),
+        ToUtcOffset(row.UpdatedAt));
 }

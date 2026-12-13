@@ -43,6 +43,25 @@ public interface ICateringJobStore
     /// <summary>Guests and jobs due on a location's local day, against its caps (Sprint 2.6).</summary>
     Task<Result<CateringCapacity>> CapacityAsync(Guid locationId, DateOnly day, CancellationToken ct = default);
 
+    /// <summary>Sprint 5.6: places a storefront order, held for payment or settled at once; Full (no job) when its slot filled first.</summary>
+    Task<Result<CateringStorefrontOrder>> PlaceStorefrontOrderAsync(CateringStorefrontPlaceCommand command, CancellationToken ct = default);
+
+    /// <summary>Sprint 5.6: the payment was captured; confirm or wait, or Full when a released hold's slot filled meanwhile.</summary>
+    Task<Result<CateringStorefrontOrder>> ConfirmStorefrontPaymentAsync(Guid id, CancellationToken ct = default);
+
+    /// <summary>Sprint 5.7: accept or decline a storefront order waiting over the auto-accept limit.</summary>
+    Task<CateringJobWrite> AcceptStorefrontAsync(Guid id, uint version, CancellationToken ct = default);
+
+    Task<CateringJobWrite> DeclineStorefrontAsync(Guid id, uint version, string? reason, CancellationToken ct = default);
+
+    /// <summary>Sprint 5.6: the guest's view of an order by its link.</summary>
+    Task<Result<CateringGuestOrderView>> GuestOrderAsync(string token, CancellationToken ct = default);
+
+    /// <summary>Sprint 5.6: a code for the house account with this email, and checking it.</summary>
+    Task<Result<CateringHouseCode>> IssueHouseCodeAsync(CateringHouseCodeRequest request, CancellationToken ct = default);
+
+    Task<Result<CateringHouseAccount>> VerifyHouseCodeAsync(CateringHouseCodeCheck check, CancellationToken ct = default);
+
     /// <summary>The storefront's slots on a local day (Sprint 5.2), each open or closed with its reason.</summary>
     Task<Result<CateringSlotDay>> SlotsAsync(CateringSlotQuery query, CancellationToken ct = default);
 

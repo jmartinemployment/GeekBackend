@@ -86,7 +86,7 @@ public sealed class CateringMailer(
     {
         if (await AlreadyAsync(job.Id, CateringEmailPurposes.OrderConfirmation, ct)) return;
         var (to, name) = await RecipientAsync(job.CustomerId, job.ContactId, job.ContactName ?? job.AccountName, ct);
-        var order = await OrderAsync(job, name, ct);
+        var order = await OrderAsync(businessId, job, name, ct);
         await SendAsync(businessId, job.Id, CateringEmailPurposes.OrderConfirmation, to, brand => CateringEmailTemplates.OrderConfirmation(brand, order), ct);
     }
 
@@ -94,7 +94,7 @@ public sealed class CateringMailer(
     public async Task OrderDeclinedAsync(Guid businessId, CateringJob job, string? reason, CancellationToken ct)
     {
         var (to, name) = await RecipientAsync(job.CustomerId, job.ContactId, job.ContactName ?? job.AccountName, ct);
-        var order = await OrderAsync(job, name, ct);
+        var order = await OrderAsync(businessId, job, name, ct);
         await SendAsync(businessId, job.Id, CateringEmailPurposes.OrderDeclined, to, brand => CateringEmailTemplates.OrderDeclined(brand, order, reason), ct);
     }
 
@@ -152,12 +152,30 @@ public sealed class CateringMailer(
             : (customer.Value.Email, fallbackName ?? customer.Value.Name);
     }
 
-    private async Task<CateringEmailOrder> OrderAsync(CateringJob job, string name, CancellationToken ct)
+    private async Task<CateringEmailOrder> OrderAsync(Guid businessId, CateringJob job, string name, CancellationToken ct)
     {
         var money = await ledger.JobMoneyAsync(job.Id, ct);
         var total = money.IsSuccess ? money.Value!.AppliedCents + money.Value.BalanceDueCents : 0;
-        return new CateringEmailOrder(name, job.DeliverByAt, await ZoneAsync(job.LocationId, ct), job.GuestCount, job.ServiceStyle, job.Venue, total);
+        // Sprint 5.6: a storefront order's email carries the guest's own page for it (and "Order again" there).
+        string? url = null;
+        if (job.Storefront?.GuestToken is { } token && await businesses.GetAsync(businessId, ct) is { IsSuccess: true } business)
+            url = new Uri(settings.GuestHost(business.Value!.Slug), $"order/confirmed/{Uri.EscapeDataString(token)}").ToString();
+        return new CateringEmailOrder(name, job.DeliverByAt, await ZoneAsync(job.LocationId, ct), job.GuestCount, job.ServiceStyle, job.Venue, total,
+            url, job.Storefront is null ? null : CateringStorefront.Number(job.Id));
     }
+
+    /// <summary>Sprint 5.7: a storefront order over the auto-accept limit is in; the business confirms it by phone.</summary>
+    public async Task OrderReceivedAsync(Guid businessId, CateringJob job, string nextStep, CancellationToken ct)
+    {
+        if (await AlreadyAsync(job.Id, CateringEmailPurposes.OrderReceived, ct)) return;
+        var (to, name) = await RecipientAsync(job.CustomerId, job.ContactId, job.ContactName ?? job.AccountName, ct);
+        var order = await OrderAsync(businessId, job, name, ct);
+        await SendAsync(businessId, job.Id, CateringEmailPurposes.OrderReceived, to, brand => CateringEmailTemplates.OrderReceived(brand, order, nextStep), ct);
+    }
+
+    /// <summary>Sprint 5.6: the code that lets a house account pay on invoice at checkout.</summary>
+    public Task HouseCodeAsync(Guid businessId, string to, string code, int minutes, CancellationToken ct) =>
+        SendAsync(businessId, null, CateringEmailPurposes.SignInCode, to, brand => CateringEmailTemplates.SignInCode(brand, code, minutes), ct);
 
     private async Task<string> ZoneAsync(Guid locationId, CancellationToken ct) =>
         (await menu.ListLocationsAsync(ct)).Value?.FirstOrDefault(l => l.Id == locationId)?.TimeZone ?? "UTC";

@@ -20,6 +20,8 @@ public static class CateringNotificationTypes
 {
     public const string PaymentRecorded = "payment_recorded";
     public const string StorefrontOrder = "storefront_order";
+    /// <summary>Sprint 5.7: a storefront order over the auto-accept limit waits for Accept or Decline.</summary>
+    public const string StorefrontWaiting = "storefront_waiting";
 }
 
 /// <summary>A notification as one person sees it: Read is their own mark.</summary>

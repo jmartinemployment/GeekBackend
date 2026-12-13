@@ -308,6 +308,7 @@ builder.Services.AddSingleton(GeekAPI.HttpClients.GeekPosSettings.FromEnvironmen
 // Track P4: catering mail through the Resend sender, from CATERING_EMAIL_DOMAIN under each business's name.
 builder.Services.AddSingleton(GeekAPI.Services.Catering.CateringEmailSettings.FromEnvironment());
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringMailer>();
+builder.Services.AddScoped<GeekAPI.Services.Catering.CateringStorefrontCheckout>();
 builder.Services.AddHttpClient(nameof(GeekAPI.HttpClients.GeekPosMachineToken), client => client.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddSingleton<GeekAPI.HttpClients.GeekPosMachineToken>();
 builder.Services.AddHttpClient<GeekAPI.HttpClients.IGeekPos, GeekAPI.HttpClients.HttpGeekPos>(client => client.Timeout = TimeSpan.FromSeconds(30));

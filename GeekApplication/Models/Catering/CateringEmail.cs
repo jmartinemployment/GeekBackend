@@ -9,6 +9,8 @@ public static class CateringEmailPurposes
 {
     public const string OrderConfirmation = "order_confirmation";
     public const string OrderDeclined = "order_declined";
+    /// <summary>Sprint 5.7: a storefront order over the auto-accept limit was received; the business confirms it by phone.</summary>
+    public const string OrderReceived = "order_received";
     public const string ProposalSent = "proposal_sent";
     public const string Receipt = "receipt";
     public const string SignInCode = "sign_in_code";
@@ -32,7 +34,9 @@ public sealed record CateringEmailRecord(
 public sealed record CateringEmailContent(string Subject, string Html, string Text);
 
 /// <summary>The order an email is about, in the guest's own words: when, how many, where, what it comes to.</summary>
-public sealed record CateringEmailOrder(string ClientName, DateTime DeliverBy, string TimeZone, int GuestCount, string ServiceStyle, string? Venue, int TotalCents);
+/// <summary>OrderUrl (Sprint 5.6) is the guest's own page for a storefront order: the confirmation, and "Order again" from it.</summary>
+public sealed record CateringEmailOrder(string ClientName, DateTime DeliverBy, string TimeZone, int GuestCount, string ServiceStyle, string? Venue, int TotalCents,
+    string? OrderUrl = null, string? Number = null);
 
 /// <summary>
 /// The catering emails (Track P4). Every one reads the business's TenantBrand (name, logo, accent, footer, reply-to) and never names
@@ -51,8 +55,21 @@ public static class CateringEmailTemplates
                 $"{brand.DisplayName} confirmed your order for {When(order)}.",
                 $"{order.GuestCount} guests · {Words(order.ServiceStyle)}{(string.IsNullOrWhiteSpace(order.Venue) ? "" : $" · {order.Venue}")}",
                 $"Total {Money(order.TotalCents)}.",
+                order.Number is null ? null : $"Order number {order.Number}. Keep this email to see your order or order it again.",
             ],
-            null, null);
+            order.OrderUrl is null ? null : "View your order", order.OrderUrl);
+
+    /// <summary>Sprint 5.7: the order is in and waits for the business; nextStep is its own promise ("We'll confirm by phone within 2 hours.").</summary>
+    public static CateringEmailContent OrderReceived(TenantBrand brand, CateringEmailOrder order, string nextStep) =>
+        Render(brand, $"{brand.DisplayName} received your order",
+            $"{order.ClientName}, your order is in.",
+            [
+                $"{brand.DisplayName} received your order for {When(order)}.",
+                $"{order.GuestCount} guests · {Words(order.ServiceStyle)}{(string.IsNullOrWhiteSpace(order.Venue) ? "" : $" · {order.Venue}")}",
+                $"Total {Money(order.TotalCents)}.",
+                nextStep,
+            ],
+            order.OrderUrl is null ? null : "View your order", order.OrderUrl);
 
     public static CateringEmailContent OrderDeclined(TenantBrand brand, CateringEmailOrder order, string? reason) =>
         Render(brand, $"{brand.DisplayName} can't take your order",
@@ -88,7 +105,7 @@ public static class CateringEmailTemplates
             [$"Enter {code} to sign in. It works once, for {minutes} minutes. If you didn't ask for it, ignore this email."],
             null, null);
 
-    private static CateringEmailContent Render(TenantBrand brand, string subject, string heading, IReadOnlyList<string> paragraphs, string? buttonText, string? buttonUrl)
+    private static CateringEmailContent Render(TenantBrand brand, string subject, string heading, IReadOnlyList<string?> paragraphs, string? buttonText, string? buttonUrl)
     {
         var accent = IsColor(brand.Accent) ? brand.Accent! : DefaultAccent;
         Func<string?, string> e = s => WebUtility.HtmlEncode(s ?? "");
@@ -100,7 +117,7 @@ public static class CateringEmailTemplates
         else
             html.Append($"<p style=\"margin:0 0 16px;font-size:20px;font-weight:bold;color:{accent}\">{e(brand.DisplayName)}</p>");
         html.Append($"<h1 style=\"margin:0 0 12px;font-size:20px;color:{accent}\">{e(heading)}</h1>");
-        foreach (var p in paragraphs) html.Append($"<p style=\"margin:0 0 12px;font-size:15px;line-height:1.5\">{e(p)}</p>");
+        foreach (var p in paragraphs.OfType<string>()) html.Append($"<p style=\"margin:0 0 12px;font-size:15px;line-height:1.5\">{e(p)}</p>");
         if (buttonText is not null && buttonUrl is not null)
             html.Append($"<p style=\"margin:20px 0\"><a href=\"{e(buttonUrl)}\" style=\"background:{accent};color:#ffffff;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:bold\">{e(buttonText)}</a></p>");
         html.Append($"<p style=\"margin:24px 0 0;font-size:12px;color:#666666\">{e(Footer(brand))}</p>");
@@ -108,7 +125,7 @@ public static class CateringEmailTemplates
 
         var text = new StringBuilder();
         text.AppendLine(brand.DisplayName).AppendLine().AppendLine(heading).AppendLine();
-        foreach (var p in paragraphs) text.AppendLine(p).AppendLine();
+        foreach (var p in paragraphs.OfType<string>()) text.AppendLine(p).AppendLine();
         if (buttonText is not null && buttonUrl is not null) text.AppendLine($"{buttonText}: {buttonUrl}").AppendLine();
         text.AppendLine(Footer(brand));
         return new CateringEmailContent(subject, html.ToString(), text.ToString());

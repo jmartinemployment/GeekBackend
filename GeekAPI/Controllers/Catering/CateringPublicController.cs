@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GeekAPI.Auth;
+using GeekAPI.HttpClients;
 using GeekAPI.Services.Catering;
 using GeekApplication.Interfaces.Catering;
 using GeekApplication.Models.Catering;
@@ -25,8 +26,11 @@ public sealed class CateringPublicController(
     CateringDocumentIssuer documents,
     CateringBusinessContext active,
     CateringCustomers customers,
+    ICateringBooksEventStore books,
     CateringFileStorage? storage = null,
-    CateringNotifications? notifications = null) : ControllerBase
+    CateringStorefrontCheckout? storefront = null,
+    IGeekPos? pos = null,
+    CateringMailer? mailer = null) : ControllerBase
 {
     public const string HostHeader = "X-Catering-Host";
 
@@ -39,7 +43,8 @@ public sealed class CateringPublicController(
         var guest = await GuestAsync(ct);
         if (guest.Error is not null) return guest.Error;
         var open = await customers.RequireConnectedAsync(ct);
-        return Ok(guest.Business! with { OrderingOpen = open.IsSuccess });
+        var cards = pos is { IsConfigured: true } && (await businesses.GetAsync(guest.Business!.BusinessId, ct)).Value?.Payments is { Ready: true };
+        return Ok(guest.Business! with { OrderingOpen = open.IsSuccess, CardPayments = cards });
     }
 
     [HttpGet("zones")]
@@ -80,13 +85,30 @@ public sealed class CateringPublicController(
             : ToAction(slots);
     }
 
-    [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
-    [HttpPost("orders")]
-    public async Task<IActionResult> Order([FromBody] CateringGuestOrderCommand? order, CancellationToken ct)
+    /// <summary>What checkout answers the guest: the outcome, the order's link and number, the money, and (by card) the payment to finish.</summary>
+    public sealed record CheckoutAnswer(string Outcome, Guid? OrderId, string? Token, string? Number, int TotalCents, int DueNowCents,
+        DateTime? HoldExpiresAt, CateringSlot? NextOpen, string NextStep, GeekPosCheckout? Payment = null, bool Refunded = false);
+
+    public sealed record CaptureBody(Guid SessionId, string? Token);
+
+    public sealed record HouseEmailBody(string? Email);
+
+    public sealed record HouseCodeBody(string? Email, string? Code);
+
+    /// <summary>
+    /// Checkout (Sprint 5.6). The order is checked as a guest order (a service the business takes online, an open day and slot, every
+    /// choice made) and placed at once. By card, its slot is held while the guest pays through Geek-POS with the business's provider;
+    /// the answer carries the payment to finish. On invoice (a house account recognized by an emailed code), it is confirmed now, or
+    /// waits for staff over the auto-accept limit. When the slot filled first, nothing is placed: 409 with the next open time.
+    /// </summary>
+    [HttpPost("checkout")]
+    public async Task<IActionResult> Checkout([FromBody] CateringGuestCheckoutCommand? checkout, CancellationToken ct)
     {
-        if (order is null) return BadRequest("An order is required.");
+        if (checkout?.Order is not { } order) return BadRequest("An order is required.");
+        if (!CateringPaymentChoices.IsKnown(checkout.Payment)) return BadRequest("Choose how to pay.");
         var location = await LocationAsync(order.LocationId == Guid.Empty ? null : order.LocationId, ct);
         if (location.Error is not null) return location.Error;
+        var businessId = active.BusinessId!.Value;
         // An order needs a customer in the business's Geek-Accounting workspace (P2.3); until it is connected, ordering is closed.
         var connected = await customers.RequireConnectedAsync(ct);
         if (!connected.IsSuccess)
@@ -110,28 +132,147 @@ public sealed class CateringPublicController(
         // Sprint 5.1 and 5.2: a style the business takes online, on a day it is open, in an open slot.
         var slotRefusal = await SlotRefusalAsync(place, command!, CateringGuestOrders.FoodCents(order, open), ct);
         if (slotRefusal is not null) return slotRefusal;
-        var customer = await customers.ResolveAsync(new CateringCustomerChoice(null, null, null, order.ContactName, order.ContactEmail, order.ContactPhone), ct);
-        if (!customer.IsSuccess)
+
+        string customerId;
+        string? contactId;
+        CateringPaymentsLink? link = null;
+        var byCard = checkout.Payment == CateringPaymentChoices.Card;
+        if (byCard)
         {
-            // A guest never sees Geek-Accounting's own words.
-            return customer.ErrorCode switch
+            if (pos is not { IsConfigured: true } || (await businesses.GetAsync(businessId, ct)).Value?.Payments is not { Ready: true } ready)
+                return StatusCode(StatusCodes.Status412PreconditionFailed, "Card payment isn't available right now. Call us to order, or request a quote.");
+            link = ready;
+            var customer = await customers.ResolveAsync(new CateringCustomerChoice(null, null, Blank(checkout.Company), order.ContactName, order.ContactEmail, order.ContactPhone), ct);
+            if (!customer.IsSuccess)
             {
-                CateringFailureCodes.NotConnected => StatusCode(StatusCodes.Status412PreconditionFailed, CateringGuestOrders.NotOpen),
-                CateringFailureCodes.InvalidRequest => BadRequest("Check your name, email and phone, then try again."),
-                _ => StatusCode(StatusCodes.Status503ServiceUnavailable, GuestTryAgain),
-            };
+                // A guest never sees Geek-Accounting's own words.
+                return customer.ErrorCode switch
+                {
+                    CateringFailureCodes.NotConnected => StatusCode(StatusCodes.Status412PreconditionFailed, CateringGuestOrders.NotOpen),
+                    CateringFailureCodes.InvalidRequest => BadRequest("Check your name, email and phone, then try again."),
+                    _ => StatusCode(StatusCodes.Status503ServiceUnavailable, GuestTryAgain),
+                };
+            }
+            (customerId, contactId) = customer.Value;
         }
-        var result = await jobs.CreateStorefrontJobAsync(command! with { CustomerId = customer.Value.CustomerId, ContactId = customer.Value.ContactId }, ct);
-        if (!result.IsSuccess) return ToAction(result);
-        // Sprint 2.1: staff hear about it in their feed at once.
-        if (notifications is not null && active.BusinessId is { } businessId)
-            await notifications.AddAsync(businessId, CateringNotificationTypes.StorefrontOrder, "Storefront order placed",
-                $"{result.Value!.GuestCount} guests · {result.Value.ContactName ?? result.Value.AccountName ?? "guest"}", result.Value.Id, null, ct);
-        var issued = await documents.IssueFulfillmentAsync(result.Value!.Id, ct);
-        if (!issued.IsSuccess)
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, $"The order is saved. The PDF was not stored. {issued.Error}");
-        return Created($"/api/catering/public/orders/{result.Value.Id}", result.Value);
+        else
+        {
+            if (storefront?.HouseAccountOf(businessId, checkout.HouseToken) is not { } house)
+                return BadRequest("Paying by invoice is for house accounts. Enter the code we emailed you, or pay by card.");
+            (customerId, contactId) = house;
+        }
+
+        var notes = new CateringEventNotes(null, Blank(checkout.DriverNote), null, []);
+        var placed = await jobs.PlaceStorefrontOrderAsync(new CateringStorefrontPlaceCommand(
+            command! with { CustomerId = customerId, ContactId = contactId, EventNotes = notes },
+            checkout.PoNumber, checkout.CostCenter, checkout.TaxExemptRequested, byCard ? CateringStorefront.HoldMinutes : null), ct);
+        if (!placed.IsSuccess) return ToAction(placed);
+        var result = placed.Value!;
+        var reply = place.QuoteReplyTime;
+        if (result.Outcome == CateringStorefrontOutcomes.Full || result.Job is null)
+            return Conflict(Answer(result, reply));
+        if (byCard)
+        {
+            var payment = await pos!.CreateCheckoutAsync(link!.MerchantId, result.DueNowCents, CateringPosEventTypes.ReferenceFor(result.Job.Id),
+                $"Order {CateringStorefront.Number(result.Job.Id)}", customerId, null, $"storefront-{result.Job.Id:N}", ct);
+            // The hold ends by itself when no payment follows, freeing the slot.
+            if (!payment.IsSuccess) return StatusCode(StatusCodes.Status502BadGateway, "We couldn't start the payment. Try again in a moment.");
+            return Ok(Answer(result, reply) with { Payment = payment.Value });
+        }
+        if (storefront is not null) await storefront.AnnounceAsync(businessId, result, ct);
+        return Created($"/api/catering/public/orders/{result.GuestToken}", Answer(result, reply));
     }
+
+    /// <summary>
+    /// The guest's card was approved in the provider's fields: capture it, and confirm the order (or set it waiting). A hold that ran out
+    /// while the guest paid is taken back when its slot still has room; otherwise the payment is refunded at once and the answer is 409
+    /// with the next open time. The order's link is the guest's proof that the order is theirs.
+    /// </summary>
+    [HttpPost("checkout/{id:guid}/capture")]
+    public async Task<IActionResult> CapturePayment(Guid id, [FromBody] CaptureBody? body, CancellationToken ct)
+    {
+        if (body is null || body.SessionId == Guid.Empty) return BadRequest("The payment is missing.");
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        var businessId = active.BusinessId!.Value;
+        var job = await jobs.GetJobAsync(id, ct);
+        if (!job.IsSuccess || job.Value?.Storefront?.GuestToken is not { } token || !SameToken(token, body.Token))
+            return NotFound("That order does not exist.");
+        if (pos is not { IsConfigured: true } || (await businesses.GetAsync(businessId, ct)).Value?.Payments is not { Ready: true } link)
+            return StatusCode(StatusCodes.Status412PreconditionFailed, "Card payment isn't available right now. Call us to order.");
+        var captured = await pos.CaptureAsync(link.MerchantId, body.SessionId, $"capture-{body.SessionId:N}", ct);
+        if (!captured.IsSuccess) return StatusCode(StatusCodes.Status402PaymentRequired, "The card was not charged. Check it, or try another card.");
+        var reply = await ReplyAsync(job.Value.LocationId, ct);
+        if (captured.Value!.Status == "pending")
+            return Accepted(new CheckoutAnswer(CateringStorefrontOutcomes.Held, id, token, CateringStorefront.Number(id), 0, 0, null, null,
+                "Your payment is processing. We'll email you as soon as it clears."));
+        var p = captured.Value;
+        await books.ApplyPosEventAsync(new CateringPosEvent($"local-{CateringPosEventTypes.PaymentCaptured}-{p.PaymentId:N}-{p.RefundedMinor}",
+            CateringPosEventTypes.PaymentCaptured, JsonSerializer.SerializeToElement(new
+            {
+                paymentId = p.PaymentId, reference = p.Reference, amountMinor = p.AmountMinor, refundedMinor = p.RefundedMinor, feeMinor = p.FeeMinor,
+                methodSummary = p.MethodSummary,
+            })), ct);
+        if (storefront is null) return StatusCode(StatusCodes.Status503ServiceUnavailable, GuestTryAgain);
+        var settled = await storefront.SettlePaidAsync(businessId, id, p, ct);
+        if (!settled.IsSuccess) return ToAction(settled);
+        var answer = Answer(settled.Value!, reply);
+        return settled.Value!.Outcome == CateringStorefrontOutcomes.Full
+            ? Conflict(answer with { Refunded = true, NextStep = "That time filled up before your payment finished. We refunded it in full. Pick another time." })
+            : Ok(answer);
+    }
+
+    /// <summary>The guest's own page for an order (Sprint 5.6): confirmation, the email's link, and "Order again".</summary>
+    [HttpGet("orders/{token}")]
+    public async Task<IActionResult> GuestOrder(string token, CancellationToken ct)
+    {
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        return ToAction(await jobs.GuestOrderAsync(token, ct));
+    }
+
+    /// <summary>
+    /// A house account asks for its code (Sprint 5.6). The answer is the same whether or not the email is on one, so nobody learns which
+    /// addresses are house accounts.
+    /// </summary>
+    [HttpPost("house-account/code")]
+    public async Task<IActionResult> HouseAccountCode([FromBody] HouseEmailBody? body, CancellationToken ct)
+    {
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        if (CateringStorefront.Email(body?.Email) is null) return BadRequest("Enter the email on your account.");
+        var issued = await jobs.IssueHouseCodeAsync(new CateringHouseCodeRequest(body!.Email!), ct);
+        if (issued.IsSuccess && mailer is not null)
+            await mailer.HouseCodeAsync(active.BusinessId!.Value, issued.Value!.Account.Email, issued.Value.Code, issued.Value.Minutes, ct);
+        return Accepted(new { message = "If that email is on a house account, we sent it a code. It works for 10 minutes." });
+    }
+
+    /// <summary>Checks the code; the answer is a two-hour token that lets this guest pay on invoice, and the account's name.</summary>
+    [HttpPost("house-account/verify")]
+    public async Task<IActionResult> HouseAccountVerify([FromBody] HouseCodeBody? body, CancellationToken ct)
+    {
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        var checkedCode = await jobs.VerifyHouseCodeAsync(new CateringHouseCodeCheck(body?.Email ?? "", body?.Code ?? ""), ct);
+        if (!checkedCode.IsSuccess) return BadRequest("That code is not right, or it has expired. Ask for a new one.");
+        var token = storefront?.HouseToken(active.BusinessId!.Value, checkedCode.Value!);
+        return token is null
+            ? StatusCode(StatusCodes.Status503ServiceUnavailable, GuestTryAgain)
+            : Ok(new { token, name = checkedCode.Value!.Name });
+    }
+
+    private static CheckoutAnswer Answer(CateringStorefrontOrder order, string? reply) =>
+        new(order.Outcome, order.Job?.Id, order.GuestToken, order.Job is null ? null : CateringStorefront.Number(order.Job.Id), order.TotalCents,
+            order.DueNowCents, order.HoldExpiresAt, order.NextOpen, CateringStorefront.NextStep(order.Outcome, reply));
+
+    private async Task<string?> ReplyAsync(Guid locationId, CancellationToken ct) =>
+        (await menu.ListLocationsAsync(ct)).Value?.FirstOrDefault(l => l.Id == locationId)?.QuoteReplyTime;
+
+    private static bool SameToken(string expected, string? given) =>
+        given is not null && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+            System.Text.Encoding.UTF8.GetBytes(expected), System.Text.Encoding.UTF8.GetBytes(given));
+
+    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     [PublishCateringChange("QuoteChanged", JobIdFrom.None, CateringLiveEvents.Today)]
     [HttpPost("quotes")]
@@ -214,7 +355,8 @@ public sealed class CateringPublicController(
         if (!locations.IsSuccess) return (null, ToAction(locations));
         // 1.6: the logo is private in the bucket; guests get a short-lived signed link to it with each page.
         var logoUrl = found.Value.LogoKey is { } logoKey && storage is { IsConfigured: true } ? storage.View(found.Value.Id, logoKey)?.Url : null;
-        return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value, logoUrl), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name, l.TimeZone, l.QuoteReplyTime)).ToList()), null);
+        return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value, logoUrl), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name, l.TimeZone, l.QuoteReplyTime,
+            (l.Ordering ?? CateringOrderingSettings.Default).Styles, (l.Ordering ?? CateringOrderingSettings.Default).LeadHours)).ToList()), null);
     }
 
     /// <summary>The business's only location, or the one the guest chose. With several and no choice, the guest is asked.</summary>

@@ -23,6 +23,8 @@ public sealed class VideoDbContext(DbContextOptions<VideoDbContext> options, IVi
     public DbSet<VideoStoryboardRow> VideoStoryboards => Set<VideoStoryboardRow>();
     public DbSet<VideoShortRow> VideoShorts => Set<VideoShortRow>();
     public DbSet<RenderJobRow> RenderJobs => Set<RenderJobRow>();
+    public DbSet<TenantRenderQuotaRow> TenantRenderQuotas => Set<TenantRenderQuotaRow>();
+    public DbSet<BillingOutboxEventRow> BillingOutboxEvents => Set<BillingOutboxEventRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -93,6 +95,22 @@ public sealed class VideoDbContext(DbContextOptions<VideoDbContext> options, IVi
                 .HasForeignKey(j => new { j.WorkspaceId, j.VideoShortId })
                 .IsRequired(false)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TenantRenderQuotaRow>(e =>
+        {
+            e.ToTable("tenant_render_quotas", Schema);
+            e.HasKey(x => x.WorkspaceId);
+            e.Property(x => x.WorkspaceId).ValueGeneratedNever();
+        });
+
+        modelBuilder.Entity<BillingOutboxEventRow>(e =>
+        {
+            e.ToTable("billing_outbox_events", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.RenderJobId).IsUnique();
+            e.HasIndex(x => new { x.WorkspaceId, x.CreatedAt, x.Id });
+            e.Property(x => x.PayloadJson).HasColumnType("jsonb");
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

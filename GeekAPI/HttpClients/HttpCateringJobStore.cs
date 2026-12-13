@@ -83,6 +83,29 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
             CateringJobWrite.Fail,
             ct);
 
+    public Task<Result<CateringStorefrontOrder>> PlaceStorefrontOrderAsync(CateringStorefrontPlaceCommand command, CancellationToken ct = default) =>
+        Send<CateringStorefrontOrder>(HttpMethod.Post, "repo/catering/storefront/orders", command, null, ct);
+
+    public Task<Result<CateringStorefrontOrder>> ConfirmStorefrontPaymentAsync(Guid id, CancellationToken ct = default) =>
+        Send<CateringStorefrontOrder>(HttpMethod.Post, $"repo/catering/storefront/orders/{id}/confirm", null, null, ct);
+
+    public Task<CateringJobWrite> AcceptStorefrontAsync(Guid id, uint version, CancellationToken ct = default) =>
+        SendWrite<CateringJob, CateringJobWrite>(HttpMethod.Post, $"repo/catering/jobs/{id}/accept", null, version,
+            CateringJobWrite.Ok, CateringJobWrite.Stale, CateringJobWrite.Fail, ct);
+
+    public Task<CateringJobWrite> DeclineStorefrontAsync(Guid id, uint version, string? reason, CancellationToken ct = default) =>
+        SendWrite<CateringJob, CateringJobWrite>(HttpMethod.Post, $"repo/catering/jobs/{id}/decline", new CancelCateringJobCommand(reason ?? ""), version,
+            CateringJobWrite.Ok, CateringJobWrite.Stale, CateringJobWrite.Fail, ct);
+
+    public Task<Result<CateringGuestOrderView>> GuestOrderAsync(string token, CancellationToken ct = default) =>
+        Send<CateringGuestOrderView>(HttpMethod.Get, $"repo/catering/storefront/orders/by-token/{Uri.EscapeDataString(token)}", null, null, ct);
+
+    public Task<Result<CateringHouseCode>> IssueHouseCodeAsync(CateringHouseCodeRequest request, CancellationToken ct = default) =>
+        Send<CateringHouseCode>(HttpMethod.Post, "repo/catering/storefront/house-codes", request, null, ct);
+
+    public Task<Result<CateringHouseAccount>> VerifyHouseCodeAsync(CateringHouseCodeCheck check, CancellationToken ct = default) =>
+        Send<CateringHouseAccount>(HttpMethod.Post, "repo/catering/storefront/house-codes/verify", check, null, ct);
+
     public Task<CateringJobWrite> MoveJobAsync(Guid id, uint version, string status, CancellationToken ct = default) =>
         SendWrite<CateringJob, CateringJobWrite>(
             HttpMethod.Post,

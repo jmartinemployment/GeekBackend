@@ -43,6 +43,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringDeliveryProofRow> DeliveryProofs => Set<CateringDeliveryProofRow>();
     public DbSet<CateringAccountGoDocumentRow> AccountGoDocuments => Set<CateringAccountGoDocumentRow>();
     public DbSet<CateringCustomerSettingsRow> CustomerSettings => Set<CateringCustomerSettingsRow>();
+    public DbSet<CateringHouseCodeRow> HouseCodes => Set<CateringHouseCodeRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
     public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
@@ -79,6 +80,11 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.Key).IsUnique();
             e.HasIndex(x => x.BusinessId);
+        });
+        modelBuilder.Entity<CateringHouseCodeRow>(e =>
+        {
+            e.ToTable("house_account_codes", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
         });
         modelBuilder.Entity<CateringLocationRow>(e =>
         {

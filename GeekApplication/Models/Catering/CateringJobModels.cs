@@ -112,7 +112,9 @@ public sealed record CateringJob(
     CateringCharges? Charges = null,
     /// <summary>Sprint 4.2: the taxes the charges were saved with, and the tax point (the event's date at its location).</summary>
     CateringChargeTaxes? ChargeTaxes = null,
-    DateOnly? TaxPointDate = null);
+    DateOnly? TaxPointDate = null,
+    /// <summary>Sprint 5.6 and 5.7: a storefront order's hold, whether it waits for staff, its guest link and checkout facts.</summary>
+    CateringStorefrontFacts? Storefront = null);
 
 /// <summary>A proposal version. A short quote request's draft leaves unknown fields null until staff fill them in (1.5).</summary>
 public sealed record CateringProposal(

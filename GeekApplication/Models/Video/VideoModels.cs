@@ -358,6 +358,111 @@ public sealed record CompleteRenderJobCommand(
 
 public sealed record FailRenderJobCommand(string WorkerId, string ErrorMessage);
 
+// ----- Per-Tenant Render Quotas & Billing Outbox -----
+
+public sealed record TenantRenderQuotaDto(
+    Guid WorkspaceId,
+    int MaxConcurrentJobs,
+    int DailyRenderLimit,
+    int MonthlyRenderLimit,
+    DateTimeOffset UpdatedAt);
+
+public sealed record UpsertTenantRenderQuotaCommand(
+    int MaxConcurrentJobs,
+    int DailyRenderLimit,
+    int MonthlyRenderLimit);
+
+public sealed record TenantRenderUsageDto(
+    Guid WorkspaceId,
+    int ActiveJobs,
+    int RendersToday,
+    int RendersThisMonth,
+    int MaxConcurrentJobs,
+    int DailyRenderLimit,
+    int MonthlyRenderLimit,
+    DateTimeOffset? QuotaUpdatedAt);
+
+public static class VideoQuotaRules
+{
+    public const int DefaultMaxConcurrentJobs = 2;
+    public const int DefaultDailyRenderLimit = 20;
+    public const int DefaultMonthlyRenderLimit = 200;
+
+    public const int MinMaxConcurrentJobs = 1;
+    public const int MaxMaxConcurrentJobs = 50;
+    public const int MinDailyRenderLimit = 1;
+    public const int MaxDailyRenderLimit = 5000;
+    public const int MinMonthlyRenderLimit = 1;
+    public const int MaxMonthlyRenderLimit = 100000;
+
+    public static string? Validate(UpsertTenantRenderQuotaCommand? command)
+    {
+        if (command is null)
+            return "A render quota payload is required.";
+        if (command.MaxConcurrentJobs is < MinMaxConcurrentJobs or > MaxMaxConcurrentJobs)
+            return $"maxConcurrentJobs must be between {MinMaxConcurrentJobs} and {MaxMaxConcurrentJobs}.";
+        if (command.DailyRenderLimit is < MinDailyRenderLimit or > MaxDailyRenderLimit)
+            return $"dailyRenderLimit must be between {MinDailyRenderLimit} and {MaxDailyRenderLimit}.";
+        if (command.MonthlyRenderLimit is < MinMonthlyRenderLimit or > MaxMonthlyRenderLimit)
+            return $"monthlyRenderLimit must be between {MinMonthlyRenderLimit} and {MaxMonthlyRenderLimit}.";
+        return null;
+    }
+
+    public static string? CheckQuotaExceeded(TenantRenderUsageDto usage)
+    {
+        if (usage.ActiveJobs >= usage.MaxConcurrentJobs)
+            return $"Concurrent render limit reached ({usage.ActiveJobs} of {usage.MaxConcurrentJobs} active jobs). Wait for a current render to finish or cancel an active job before starting another.";
+        if (usage.RendersToday >= usage.DailyRenderLimit)
+            return $"Daily render limit reached ({usage.RendersToday} of {usage.DailyRenderLimit} renders used today). Try again after UTC midnight or ask your workspace owner to adjust the daily quota.";
+        if (usage.RendersThisMonth >= usage.MonthlyRenderLimit)
+            return $"Monthly render limit reached ({usage.RendersThisMonth} of {usage.MonthlyRenderLimit} renders used this month). Ask your workspace owner to adjust the monthly quota.";
+        return null;
+    }
+}
+
+public static class BillingOutboxStatuses
+{
+    public const string Pending = "pending";
+    public const string Delivered = "delivered";
+    public const string DeadLetter = "dead_letter";
+
+    public static readonly IReadOnlyList<string> All = [Pending, Delivered, DeadLetter];
+
+    public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+}
+
+public sealed record VideoBillingOutboxEventDto(
+    Guid Id,
+    Guid WorkspaceId,
+    Guid RenderJobId,
+    string EventType,
+    string Subject,
+    string PayloadJson,
+    string Status,
+    int Attempts,
+    DateTimeOffset NextAttemptAt,
+    DateTimeOffset? DeliveredAt,
+    string? LastError,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record EnqueueBillingOutboxEventCommand(
+    Guid WorkspaceId,
+    Guid RenderJobId,
+    string EventType,
+    string Subject,
+    string PayloadJson,
+    Guid? EventId = null);
+
+public sealed record ClaimPendingBillingOutboxCommand(
+    int Limit = 20,
+    int LeaseSeconds = 60);
+
+public sealed record MarkBillingOutboxFailedCommand(
+    string Error,
+    DateTimeOffset NextAttemptAt,
+    bool DeadLetter = false);
+
 // ----- Visual & Thumbnail Generation -----
 
 public sealed record GenerateSceneVisualCommand(

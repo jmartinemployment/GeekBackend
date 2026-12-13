@@ -22,7 +22,8 @@ public sealed class VideoRenderJobService(
     IWorkspaceStore? workspaces = null,
     TimeProvider? clock = null,
     ILogger<VideoRenderJobService>? logger = null,
-    VideoDemoSampleOptions? demoSamples = null)
+    VideoDemoSampleOptions? demoSamples = null,
+    VideoBillingOutboxSignal? billingOutboxSignal = null)
 {
     public const int MaxScenePadMs = 60_000;
     public const int MinLeaseSeconds = StoreLimits.MinLeaseSeconds;
@@ -895,6 +896,8 @@ public sealed class VideoRenderJobService(
             return Fail(completed.Error ?? "Render job completion was refused.", completed.ErrorCode ?? VideoFailureCodes.LockLost);
 
         var job = completed.Value!;
+        await TryEnqueueBillingOutboxAsync(job, normalized.DurationMs, ct).ConfigureAwait(false);
+
         if (liveEvents is not null)
         {
             await liveEvents.PublishWorkspaceEventAsync(
@@ -1030,6 +1033,19 @@ public sealed class VideoRenderJobService(
         EnqueueRenderJobCommand command,
         CancellationToken ct)
     {
+        var usageResult = await repo.GetRenderQuotaUsageAsync(workspaceId, ct).ConfigureAwait(false);
+        if (usageResult.IsSuccess)
+        {
+            if (VideoQuotaRules.CheckQuotaExceeded(usageResult.Value!) is { } quotaMessage)
+                return Fail(quotaMessage, VideoFailureCodes.RateLimited);
+        }
+        else if (usageResult.ErrorCode != VideoFailureCodes.NotConfigured)
+        {
+            return Fail(
+                usageResult.Error ?? "Render quota could not be checked.",
+                usageResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+        }
+
         var enqueued = await repo.EnqueueRenderJobAsync(workspaceId, command, ct).ConfigureAwait(false);
         if (!enqueued.IsSuccess)
             return Fail(enqueued.Error ?? "Render job could not be queued.", enqueued.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
@@ -1061,6 +1077,49 @@ public sealed class VideoRenderJobService(
         }
 
         return Result<RenderJobDto>.Success(job);
+    }
+
+    private async Task TryEnqueueBillingOutboxAsync(RenderJobDto job, int? durationMs, CancellationToken ct)
+    {
+        try
+        {
+            if (workspaces is not null)
+            {
+                var wsResult = await workspaces.GetAsync(job.WorkspaceId, ct).ConfigureAwait(false);
+                if (wsResult.IsSuccess && wsResult.Value!.Demo)
+                    return;
+            }
+
+            var outboxCommand = VideoAccountingEventBuilder.BuildRenderCompleted(
+                job,
+                durationMs,
+                job.CompletedAt ?? _clock.GetUtcNow());
+
+            var enqueued = await repo.EnqueueBillingOutboxEventAsync(outboxCommand, ct).ConfigureAwait(false);
+            if (enqueued.IsSuccess)
+            {
+                billingOutboxSignal?.Notify();
+            }
+            else if (enqueued.ErrorCode != VideoFailureCodes.NotConfigured)
+            {
+                logger?.LogWarning(
+                    "Best-effort billing outbox enqueue failed for render job {JobId}: {Code} {Error}",
+                    job.Id,
+                    enqueued.ErrorCode,
+                    enqueued.Error);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Render job is already committed; do not fail completion on post-commit outbox cancellation.
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(
+                ex,
+                "Best-effort billing outbox enqueue threw for render job {JobId}.",
+                job.Id);
+        }
     }
 
     private Task PublishJobClaimedAsync(RenderJobDto job, CancellationToken ct) =>

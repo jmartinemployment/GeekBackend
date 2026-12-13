@@ -73,4 +73,50 @@ public interface IVideoRepositoryClient
     Task<Result<RenderJobDto>> CompleteRenderJobAsync(Guid jobId, CompleteRenderJobCommand command, CancellationToken ct = default);
 
     Task<Result<RenderJobDto>> FailRenderJobAsync(Guid jobId, FailRenderJobCommand command, CancellationToken ct = default);
+
+    // ----- Per-Tenant Render Quotas -----
+
+    Task<Result<TenantRenderUsageDto>> GetRenderQuotaUsageAsync(Guid workspaceId, CancellationToken ct = default) =>
+        Task.FromResult(Result<TenantRenderUsageDto>.Failure(
+            "Render quotas are not configured on this repository.",
+            VideoFailureCodes.NotConfigured));
+
+    Task<Result<TenantRenderQuotaDto>> UpsertRenderQuotaAsync(
+        Guid workspaceId,
+        UpsertTenantRenderQuotaCommand command,
+        CancellationToken ct = default) =>
+        Task.FromResult(Result<TenantRenderQuotaDto>.Failure(
+            "Render quotas are not configured on this repository.",
+            VideoFailureCodes.NotConfigured));
+
+    // ----- Billing Outbox Events (Cross-workspace SECURITY DEFINER) -----
+
+    Task<Result<VideoBillingOutboxEventDto>> EnqueueBillingOutboxEventAsync(
+        EnqueueBillingOutboxEventCommand command,
+        CancellationToken ct = default) =>
+        Task.FromResult(Result<VideoBillingOutboxEventDto>.Failure(
+            "Billing outbox is not configured on this repository.",
+            VideoFailureCodes.NotConfigured));
+
+    Task<Result<IReadOnlyList<VideoBillingOutboxEventDto>>> ClaimPendingBillingOutboxEventsAsync(
+        ClaimPendingBillingOutboxCommand command,
+        CancellationToken ct = default) =>
+        Task.FromResult(Result<IReadOnlyList<VideoBillingOutboxEventDto>>.Failure(
+            "Billing outbox is not configured on this repository.",
+            VideoFailureCodes.NotConfigured));
+
+    Task<Result<VideoBillingOutboxEventDto>> MarkBillingOutboxDeliveredAsync(
+        Guid eventId,
+        CancellationToken ct = default) =>
+        Task.FromResult(Result<VideoBillingOutboxEventDto>.Failure(
+            "Billing outbox is not configured on this repository.",
+            VideoFailureCodes.NotConfigured));
+
+    Task<Result<VideoBillingOutboxEventDto>> MarkBillingOutboxFailedAsync(
+        Guid eventId,
+        MarkBillingOutboxFailedCommand command,
+        CancellationToken ct = default) =>
+        Task.FromResult(Result<VideoBillingOutboxEventDto>.Failure(
+            "Billing outbox is not configured on this repository.",
+            VideoFailureCodes.NotConfigured));
 }
