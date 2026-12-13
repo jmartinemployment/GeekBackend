@@ -177,6 +177,30 @@ public sealed partial class VideoStoryboardGenerator(
     [GeneratedRegex(@"(?<=[.!?])\s+", RegexOptions.CultureInvariant, 250)]
     private static partial Regex SentenceBoundaryPattern();
 
+    [GeneratedRegex(@"(?<=[A-Za-z0-9])[\u2010\u2011\uFE63\uFF0D](?=[A-Za-z0-9])", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex CompoundUnicodeHyphenPattern();
+
+    [GeneratedRegex(@"(?<=\d)\s*[\u2012\u2013]\s*(?=\d)", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex NumericRangeDashPattern();
+
+    [GeneratedRegex(@"(?<=^|[.!?:;,]\s*)(?:[\u2010-\u2015\u2E3A\u2E3B\uFE58\uFE63\uFF0D\u2212]+|--+|\s+-\s+)\s*", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex LeadingOrPostPunctuationDashPattern();
+
+    [GeneratedRegex(@"\s*(?:[\u2010-\u2015\u2E3A\u2E3B\uFE58\uFE63\uFF0D\u2212]+|--+|\s+-\s+)\s*(?=$|[.!?:;,])", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex TrailingOrPrePunctuationDashPattern();
+
+    [GeneratedRegex(@"\s*(?:[\u2010-\u2015\u2E3A\u2E3B\uFE58\uFE63\uFF0D\u2212]+|--+|\s+-\s+)\s*", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex InlineBannedDashPattern();
+
+    [GeneratedRegex(@"\bSMBs\b", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex SmbsWordPattern();
+
+    [GeneratedRegex(@"\bSMB\b", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex SmbWordPattern();
+
+    [GeneratedRegex(@"[ \t]{2,}", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex MultiSpacePattern();
+
     public Task<Result<VideoStoryboardDto>> GenerateAsync(
         Guid workspaceId,
         Guid projectId,
@@ -1332,11 +1356,13 @@ public sealed partial class VideoStoryboardGenerator(
                 VideoFailureCodes.StoreUnavailable);
         }
 
-        var title = CleanText(generated.Title, project.SourceTitle);
+        var title = SanitizeGeneratedCopy(CleanText(generated.Title, project.SourceTitle));
+        if (string.IsNullOrWhiteSpace(title))
+            title = SanitizeGeneratedCopy(project.SourceTitle);
         if (title.Length > 300)
             title = title[..300].Trim();
 
-        var description = CleanText(generated.Description, string.Empty);
+        var description = SanitizeGeneratedCopy(CleanText(generated.Description, string.Empty));
         if (string.IsNullOrWhiteSpace(description))
         {
             return Result<(VideoStoryboardDto, UpsertVideoStoryboardCommand)>.Failure(
@@ -1345,7 +1371,7 @@ public sealed partial class VideoStoryboardGenerator(
         }
 
         var tags = (generated.Tags ?? [])
-            .Select(t => CleanTag(t))
+            .Select(t => SanitizeGeneratedCopy(CleanTag(t)))
             .Where(t => t.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(15)
@@ -1436,7 +1462,11 @@ public sealed partial class VideoStoryboardGenerator(
                 layers.Add(BuildBrandAssetLayer("logo_light", tenantBrand));
 
             foreach (var point in (raw.CalloutPoints ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Take(4))
-                layers.Add(new VideoSceneLayerDto(Kind: "callout", Text: point.Trim()));
+            {
+                var cleanPoint = SanitizeGeneratedCopy(point);
+                if (cleanPoint.Length > 0)
+                    layers.Add(new VideoSceneLayerDto(Kind: "callout", Text: cleanPoint));
+            }
 
             if (preset == VideoVisualPresets.CtaOutro
                 && !string.IsNullOrWhiteSpace(brandProfile?.PrimaryCtaUrl)
@@ -1445,12 +1475,16 @@ public sealed partial class VideoStoryboardGenerator(
                 layers.Add(new VideoSceneLayerDto(Kind: "callout", Text: brandProfile.PrimaryCtaUrl.Trim()));
             }
 
-            var chapterTitle = CleanText(raw.ChapterTitle, $"Scene {i + 1}");
-            var narration = raw.NarrationText.Trim();
-            var titleOverlay = string.IsNullOrWhiteSpace(raw.TitleOverlay) ? null : raw.TitleOverlay.Trim();
-            var shortHookHint = raw.ShortCandidate
-                ? (string.IsNullOrWhiteSpace(raw.ShortHookHint) ? titleOverlay ?? chapterTitle : raw.ShortHookHint.Trim())
+            var chapterTitle = SanitizeGeneratedCopy(CleanText(raw.ChapterTitle, $"Scene {i + 1}"));
+            if (string.IsNullOrWhiteSpace(chapterTitle))
+                chapterTitle = $"Scene {i + 1}";
+            var narration = SanitizeGeneratedCopy(raw.NarrationText);
+            var titleOverlayRaw = string.IsNullOrWhiteSpace(raw.TitleOverlay) ? null : SanitizeGeneratedCopy(raw.TitleOverlay);
+            var titleOverlay = string.IsNullOrWhiteSpace(titleOverlayRaw) ? null : titleOverlayRaw;
+            var shortHookRaw = raw.ShortCandidate
+                ? (string.IsNullOrWhiteSpace(raw.ShortHookHint) ? titleOverlay ?? chapterTitle : SanitizeGeneratedCopy(raw.ShortHookHint))
                 : null;
+            var shortHookHint = string.IsNullOrWhiteSpace(shortHookRaw) ? null : shortHookRaw;
 
             scenes.Add(new VideoSceneDto(
                 SceneId: $"scene-{i + 1}",
@@ -1868,6 +1902,51 @@ public sealed partial class VideoStoryboardGenerator(
     private static string CleanText(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
 
+    /// <summary>
+    /// Deterministically normalizes LLM-generated and news-derived copy so banned Unicode dashes
+    /// (em/en/non-breaking hyphens), hyphen-as-dash punctuation, and SMB abbreviations are cleaned
+    /// into natural prose before <see cref="VideoGuardrailValidator"/> runs.
+    /// </summary>
+    internal static string SanitizeGeneratedCopy(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+
+        var text = value.Trim();
+
+        // Preserve compound words that used Unicode hyphen variants (e.g., W-2, 1099-NEC, real-time).
+        text = CompoundUnicodeHyphenPattern().Replace(text, "-");
+
+        // Convert numeric en-dash / figure-dash ranges (e.g., 5–10 hours, 2025–2026) into spoken ranges.
+        text = NumericRangeDashPattern().Replace(text, " to ");
+
+        // Remove dashes adjacent to sentence boundaries or existing punctuation so we never produce ". ," or ", ,".
+        text = LeadingOrPostPunctuationDashPattern().Replace(text, string.Empty);
+        text = TrailingOrPrePunctuationDashPattern().Replace(text, string.Empty);
+
+        // Replace remaining inline banned dashes and spaced/double hyphens with a clean comma separator.
+        text = InlineBannedDashPattern().Replace(text, ", ");
+
+        // Expand SMB / SMBs to "small business" / "small businesses", preserving sentence-initial capitalization.
+        text = SmbsWordPattern().Replace(text, match =>
+            IsSentenceStart(text, match.Index) ? "Small businesses" : "small businesses");
+        text = SmbWordPattern().Replace(text, match =>
+            IsSentenceStart(text, match.Index) ? "Small business" : "small business");
+
+        text = MultiSpacePattern().Replace(text, " ");
+        return text.Trim();
+    }
+
+    private static bool IsSentenceStart(string text, int index)
+    {
+        for (var i = index - 1; i >= 0; i--)
+        {
+            var ch = text[i];
+            if (char.IsWhiteSpace(ch)) continue;
+            return ch is '.' or '!' or '?' or ':';
+        }
+        return true;
+    }
+
     private static string CleanTag(string? tag) =>
         string.IsNullOrWhiteSpace(tag) ? string.Empty : tag.Trim().TrimStart('#');
 
@@ -2219,16 +2298,17 @@ public sealed partial class VideoStoryboardGenerator(
         };
 
         var scenes = BuildScenes(rawScenes, tenantBrand, brandProfile);
-        var title = ClampText(CleanText(project.SourceTitle, article.Headline), 300);
+        var cleanHeadline = SanitizeGeneratedCopy(article.Headline);
+        var title = ClampText(SanitizeGeneratedCopy(CleanText(project.SourceTitle, cleanHeadline)), 300);
         var descriptionParts = new List<string>
         {
-            $"Verified news briefing for small businesses covering: {article.Headline}.",
-            $"Reported by {publisherText}{dateText}.",
+            $"Verified news briefing for small businesses covering: {cleanHeadline}.",
+            $"Reported by {SanitizeGeneratedCopy(publisherText)}{dateText}.",
         };
         if (!string.IsNullOrWhiteSpace(article.ResolvedUrl))
             descriptionParts.Add($"Verified source: {article.ResolvedUrl}");
         var description = string.Join(" ", descriptionParts);
-        var tags = BuildSimpleTags(article.Headline, [article.PublisherName ?? string.Empty, "news", "small businesses"]);
+        var tags = BuildSimpleTags(cleanHeadline, [SanitizeGeneratedCopy(article.PublisherName), "news", "small businesses"]);
         return (title, description, tags, scenes);
     }
 

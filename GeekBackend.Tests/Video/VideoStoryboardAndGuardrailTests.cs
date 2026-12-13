@@ -12,6 +12,7 @@ using GeekAPI.Controllers.Workspaces;
 using GeekAPI.HttpClients;
 using GeekAPI.Middleware;
 using GeekAPI.Services.ContentCreator.Generation;
+using GeekAPI.Services.ContentCreator.Guardrail;
 using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.GeekCrawler;
 using GeekAPI.Services.Social.Content;
@@ -844,9 +845,9 @@ public sealed class VideoStoryboardAndGuardrailTests
     private static string ValidGeneratedStoryboardJson(bool includeGuardrailViolations = false) =>
         JsonSerializer.Serialize(new
         {
-            title = includeGuardrailViolations ? "Zapier \u2014 Automation for SMBs" : "Zapier Automation Guide for Small Businesses",
+            title = includeGuardrailViolations ? "Zapier \u2014 Automation for SMBs with guaranteed wins" : "Zapier Automation Guide for Small Businesses",
             description = includeGuardrailViolations
-                ? "Connect apps for every SMB without writing glue code."
+                ? "Connect W\u20112 and 1099\u2011NEC apps in 5\u201310 minutes for every SMB without writing glue code."
                 : "Learn how Zapier connects your forms, CRM, and billing apps in minutes for small businesses.",
             tags = DefaultStoryboardTags,
             scenes = new object[]
@@ -1112,6 +1113,19 @@ public sealed class VideoStoryboardAndGuardrailTests
         var repo = new InMemoryVideoRepository();
         var workspaces = new StubWorkspaceStore();
         var brandStore = new StubBrandBrainStore();
+        brandStore.Rules.Add(
+            new BrandPolicyRule(
+                Guid.NewGuid(),
+                WorkspaceDemo,
+                Guid.NewGuid(),
+                BrandPolicyRuleTypes.BannedPhrase,
+                null,
+                "guaranteed",
+                "Avoid absolute guarantees in marketing claims.",
+                BrandPolicySeverities.Blocker,
+                true,
+                DateTimeOffset.UtcNow,
+                DateTimeOffset.UtcNow));
         var ownProjects = new FakeOwnProjects();
         var crawlPages = new FakeCrawlPages();
         var rag = new FakeRagClient();
@@ -1166,13 +1180,18 @@ public sealed class VideoStoryboardAndGuardrailTests
             },
         };
 
-        // Call 1 succeeds, runs VideoGuardrailValidator and records em-dash & SMB violations in GuardrailReport.
+        // Call 1 succeeds: LLM-emitted dashes and SMB abbreviations are sanitized cleanly before persistence,
+        // while workspace BrandPolicyRule blockers (like "guaranteed") are still caught by VideoGuardrailValidator.
         var first = Assert.IsType<OkObjectResult>(await demoController.GenerateStoryboard(demoProject.Id, CancellationToken.None));
         var board1 = Assert.IsType<VideoStoryboardDto>(first.Value);
         Assert.Equal(1, board1.Version);
+        Assert.Equal("Zapier, Automation for small businesses with guaranteed wins", board1.Title);
+        Assert.Equal("Connect W-2 and 1099-NEC apps in 5 to 10 minutes for every small business without writing glue code.", board1.Description);
+        Assert.Equal("Most small businesses lose hours moving leads between spreadsheets.", board1.Scenes[1].NarrationText);
+        Assert.DoesNotContain(board1.GuardrailReport.Issues, i => i.Code == CopyViolationCodes.DashCharacter || i.Code == CopyViolationCodes.HyphenAsDash);
+        Assert.DoesNotContain(board1.GuardrailReport.Issues, i => i.Code == CopyViolationCodes.BannedRegex);
         Assert.False(board1.GuardrailReport.Passed);
-        Assert.True(board1.GuardrailReport.ErrorCount >= 3);
-        Assert.Contains(board1.GuardrailReport.Issues, i => i.Field == "title");
+        Assert.Contains(board1.GuardrailReport.Issues, i => i.Field == "title" && i.Code == CopyViolationCodes.BannedPhrase);
 
         // Call 2 succeeds cleanly using expectedVersion = 1 (version increments to 2).
         var second = Assert.IsType<OkObjectResult>(await demoController.GenerateStoryboard(demoProject.Id, CancellationToken.None));
