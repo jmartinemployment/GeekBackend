@@ -111,6 +111,9 @@ public interface ICateringJobStore
     /// <summary>The deposit due on acceptance was paid (confirms the booking) or failed (Today shows it) (6.9).</summary>
     Task<Result<CateringProposalSettled>> SettleProposalDepositAsync(Guid fulfillmentId, bool paid, CancellationToken ct = default);
 
+    /// <summary>The total as the client picks (6.2), by the same rules Accept applies.</summary>
+    Task<Result<CateringProposalPrice>> PriceProposalAsync(CateringProposalPriceCommand command, CancellationToken ct = default);
+
     /// <summary>Ask for a change (6.4).</summary>
     Task<Result<CateringChangeRequest>> RequestProposalChangeAsync(CateringChangeRequestCommand command, CancellationToken ct = default);
 

@@ -147,10 +147,11 @@ public sealed partial class CateringJobRepository
         }
         var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == lead.BookingId, ct);
         var options = await OptionsAsync(chosen!, booking, CateringProposalLinkStates.Open, null, DateTime.UtcNow, preview: true, ct);
-        var names = await NamesAsync([booking.AccountGoCustomerId], [booking.AccountGoContactId], ct);
+        var (clientName, clientEmail) = await ClientOfAsync(booking, lead, ct);
         return Result<CateringProposalPageView>.Success(new CateringProposalPageView(CateringProposalLinkStates.Open, null, lead.Id, booking.Version,
-            null, chosen[0]!.ChoicesLockAt, options, null,
-            NameOf(names.Customers, booking.AccountGoCustomerId) ?? NameOf(names.Contacts, booking.AccountGoContactId) ?? lead.RequesterName, Preview: true));
+            null, chosen[0]!.ChoicesLockAt, options, null, clientName, Preview: true,
+            TimeZone: await db.Locations.AsNoTracking().Where(x => x.Id == booking.LocationId).Select(x => x.TimeZone).FirstOrDefaultAsync(ct),
+            ClientEmail: clientEmail));
     }
 
     /// <summary>
@@ -348,6 +349,73 @@ public sealed partial class CateringJobRepository
         return Result<CateringProposal>.Success(ToProposal(version, lines));
     }
 
+    /// <summary>
+    /// The total as the client picks (6.2): the option's lines with the picks applied as Accept would, and the deposit due on acceptance.
+    /// An incomplete pick is not an error here: the money is for what is picked so far, and Problem says what is still to choose.
+    /// </summary>
+    public async Task<Result<CateringProposalPrice>> PriceProposalAsync(CateringProposalPriceCommand command, CancellationToken ct = default)
+    {
+        var hash = CateringProposalLinks.Hash(command.Token);
+        var link = await db.ProposalLinks.AsNoTracking().FirstOrDefaultAsync(x => x.TokenHash == hash, ct);
+        if (link is null) return Result<CateringProposalPrice>.Failure("That link does not exist.", CateringFailureCodes.NotFound);
+        var now = DateTime.UtcNow;
+        var page = await PageAsync(link, now, ct);
+        var option = page?.Options.FirstOrDefault(o => o.Proposal.ProposalVersionId == command.VersionId);
+        if (page is null || option is null) return Result<CateringProposalPrice>.Failure("That option is not on this proposal.", CateringFailureCodes.NotFound);
+        var version = await db.ProposalVersions.AsNoTracking().FirstAsync(x => x.Id == command.VersionId, ct);
+        var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == version.BookingId, ct);
+        var problem = CateringClientPicks.Apply(option.Proposal.Lines, command.Picks, option.Groups, CateringProposalPage.CanChoose(page.State), out var lines, out _);
+        if (problem is not null)
+        {
+            // Price what is picked so far: the ticked optional lines while choices are open, and each package's valid picks.
+            var open = CateringProposalPage.CanChoose(page.State);
+            var ticked = (command.Picks?.OptionalLineIds ?? []).ToHashSet();
+            lines = Priced(option.Proposal.Lines
+                .Select(l => open && l.Status == CateringLineStatuses.Optional && ticked.Contains(l.Id) ? l with { Status = CateringLineStatuses.Included } : l)
+                .ToList(), open ? command.Picks : null, option.Groups);
+        }
+        var gratuityProblem = CateringProposalPage.Gratuity(CateringCharges.Of(version.Charges), command.GratuityPpm, out var charges, out _);
+        var money = CateringProposalMoney.Of(lines, version.DeliveryFeeCents ?? 0, CateringChargeTaxes.Of(version.ChargeTaxes), version.GuestCount!.Value,
+            gratuityProblem is null ? charges : CateringCharges.Of(version.Charges));
+        var schedule = await SchedulePreviewAsync(booking.LocationId, version.ServiceStyle!, money.TotalCents, version.DeliverByAt!.Value, now, ct);
+        return Result<CateringProposalPrice>.Success(new CateringProposalPrice(money, schedule, problem ?? gratuityProblem));
+    }
+
+    /// <summary>Each line repriced by whatever of its picks are valid so far; an invalid pick leaves the line as offered.</summary>
+    private static List<CateringLine> Priced(List<CateringLine> lines, CateringProposalPicks? picks, IReadOnlyList<CateringLineGroups> groups)
+    {
+        var result = lines.ToList();
+        foreach (var entry in picks?.Choices ?? [])
+        {
+            var index = result.FindIndex(l => l.Id == entry.LineId);
+            if (index < 0) continue;
+            var line = result[index];
+            var itemGroups = groups.FirstOrDefault(g => g.LineId == line.Id)?.Groups ?? [];
+            if (CateringChoices.Resolve(line.Name, itemGroups, entry.Picks, strict: false, out var resolved) is not null) continue;
+            var before = line.Choices ?? [];
+            result[index] = line with
+            {
+                Choices = resolved,
+                UnitPriceCents = Math.Max(0, line.UnitPriceCents - CateringChoices.PriceChange(before) + CateringChoices.PriceChange(resolved)),
+            };
+        }
+        return result;
+    }
+
+    /// <summary>The client's name and email: the Geek-Accounting contact or customer, else what the lead gave.</summary>
+    private async Task<(string? Name, string? Email)> ClientOfAsync(CateringBookingRow booking, CateringLeadRow lead, CancellationToken ct)
+    {
+        var names = await NamesAsync([booking.AccountGoCustomerId], [booking.AccountGoContactId], ct);
+        var name = NameOf(names.Contacts, booking.AccountGoContactId) ?? NameOf(names.Customers, booking.AccountGoCustomerId) ?? lead.RequesterName;
+        var email = booking.AccountGoContactId is { } contactId
+            ? await db.BooksContacts.AsNoTracking().Where(x => x.ContactId == contactId).Select(x => x.Email).FirstOrDefaultAsync(ct)
+            : null;
+        email ??= booking.AccountGoCustomerId is { } customerId
+            ? await db.BooksCustomers.AsNoTracking().Where(x => x.CustomerId == customerId).Select(x => x.Email).FirstOrDefaultAsync(ct)
+            : null;
+        return (name, email ?? lead.RequesterEmail);
+    }
+
     /// <summary>Where the link was emailed (6.10).</summary>
     public async Task<Result<bool>> MarkProposalEmailedAsync(Guid linkId, string to, CancellationToken ct = default)
     {
@@ -400,8 +468,11 @@ public sealed partial class CateringJobRepository
             if (index >= 0) ordered[index] = acceptedVersion;
         }
         var options = await OptionsAsync(ordered, booking, state, acceptedHere ? acceptance : null, now, preview: false, ct);
+        var (clientName, clientEmail) = await ClientOfAsync(booking, lead, ct);
         return new CateringProposalPageView(state, link.Id, lead.Id, booking.Version, link.ExpiresAt,
-            ordered.Select(v => v.ChoicesLockAt).FirstOrDefault(x => x is not null), options, view);
+            ordered.Select(v => v.ChoicesLockAt).FirstOrDefault(x => x is not null), options, view, clientName,
+            TimeZone: await db.Locations.AsNoTracking().Where(x => x.Id == booking.LocationId).Select(x => x.TimeZone).FirstOrDefaultAsync(ct),
+            ClientEmail: clientEmail);
     }
 
     private async Task<List<CateringProposalOption>> OptionsAsync(IReadOnlyList<CateringProposalVersionRow> versions, CateringBookingRow booking,

@@ -377,6 +377,18 @@ public sealed class CateringPublicController(
         return page.IsSuccess ? Ok(page.Value) : StatusCode(StatusCodes.Status201Created, new { accepted = write.Accepted!.Acceptance });
     }
 
+    public sealed record PriceBody(Guid VersionId, CateringProposalPicks? Picks, int? GratuityPpm);
+
+    /// <summary>The total as the client picks (6.2): the money and the deposit for these picks, by the rules Accept applies.</summary>
+    [HttpPost("proposals/{token}/price")]
+    public async Task<IActionResult> Price(string token, [FromBody] PriceBody? body, CancellationToken ct)
+    {
+        if (body is null || body.VersionId == Guid.Empty) return BadRequest("Choose an option.");
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        return ToAction(await jobs.PriceProposalAsync(new CateringProposalPriceCommand(token, body.VersionId, body.Picks, body.GratuityPpm), ct));
+    }
+
     public sealed record ChangeBody(Guid? VersionId, string? Name, string? Email, string? Message);
 
     /// <summary>Ask for a change (6.4): on the quote's Activity, in Notifications, and on an open Today without a reload.</summary>

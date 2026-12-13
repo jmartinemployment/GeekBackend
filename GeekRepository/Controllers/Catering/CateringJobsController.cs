@@ -295,6 +295,10 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
         return Created($"/repo/catering/jobs/{write.Accepted!.Job.Id}", write.Accepted);
     }
 
+    [HttpPost("proposals/price")]
+    public async Task<IActionResult> Price([FromBody] CateringProposalPriceCommand? command, CancellationToken ct) =>
+        command is null || string.IsNullOrWhiteSpace(command.Token) ? BadRequest("A link is required.") : ToAction(await store.PriceProposalAsync(command, ct));
+
     [HttpPost("proposals/changes")]
     public async Task<IActionResult> RequestChange([FromBody] CateringChangeRequestCommand? command, CancellationToken ct)
     {

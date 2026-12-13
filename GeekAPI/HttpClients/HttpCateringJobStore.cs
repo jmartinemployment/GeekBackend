@@ -182,6 +182,9 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringProposalSettled>> SettleProposalDepositAsync(Guid fulfillmentId, bool paid, CancellationToken ct = default) =>
         Send<CateringProposalSettled>(HttpMethod.Post, $"repo/catering/proposals/deposits/{fulfillmentId}?paid={(paid ? "true" : "false")}", null, null, ct);
 
+    public Task<Result<CateringProposalPrice>> PriceProposalAsync(CateringProposalPriceCommand command, CancellationToken ct = default) =>
+        Send<CateringProposalPrice>(HttpMethod.Post, "repo/catering/proposals/price", command, null, ct);
+
     public Task<Result<CateringChangeRequest>> RequestProposalChangeAsync(CateringChangeRequestCommand command, CancellationToken ct = default) =>
         Send<CateringChangeRequest>(HttpMethod.Post, "repo/catering/proposals/changes", command, null, ct);
 

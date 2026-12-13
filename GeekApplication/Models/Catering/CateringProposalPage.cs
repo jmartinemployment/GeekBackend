@@ -258,7 +258,17 @@ public sealed record CateringProposalPageView(
     CateringAcceptanceView? Acceptance,
     string? ClientName = null,
     bool FirstView = false,
-    bool Preview = false);
+    bool Preview = false,
+    /// <summary>The location's IANA zone, for the page's dates and times.</summary>
+    string? TimeZone = null,
+    /// <summary>The client's email, to prefill Ask for a change (6.4).</summary>
+    string? ClientEmail = null);
+
+/// <summary>The total as the client picks (6.2): the same rules Accept applies, for the option and picks named.</summary>
+public sealed record CateringProposalPriceCommand(string Token, Guid VersionId, CateringProposalPicks? Picks, int? GratuityPpm);
+
+/// <summary>The money and schedule for those picks, or the sentence that says what is still to choose.</summary>
+public sealed record CateringProposalPrice(CateringProposalMoney Money, CateringSchedulePreview Schedule, string? Problem);
 
 /// <summary>An accepted proposal: the record, the unconfirmed job it made, and the quote.</summary>
 public sealed record CateringProposalAccepted(CateringAcceptanceView Acceptance, CateringJob Job, Guid LeadId, string? ClientName);

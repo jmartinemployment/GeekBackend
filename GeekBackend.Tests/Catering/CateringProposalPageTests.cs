@@ -394,4 +394,30 @@ public class CateringProposalPageTests
         Assert.Equal("Offer at most three versions together.",
             (await w.Jobs.SendProposalLinkAsync(quote.Id, new CateringSendOfferCommand([Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()]))).Error);
     }
+
+    [Fact]
+    public async Task The_total_updates_as_the_client_picks_and_says_what_is_still_to_choose()
+    {
+        var w = Seeded();
+        var quote = await SendableAsync(w);
+        var link = (await w.Jobs.SendProposalLinkAsync(quote.Id)).Value!;
+        var page = (await w.Jobs.OpenProposalAsync(link.Token)).Value!;
+        var option = page.Options[0];
+        var chicha = option.Proposal.Lines.First(l => l.Name == "Chicha morada");
+        var box = option.Proposal.Lines.First(l => l.Name == "Box lunch");
+
+        var offered = (await w.Jobs.PriceProposalAsync(new(link.Token, option.Proposal.ProposalVersionId, null, null))).Value!;
+        Assert.Equal(option.Proposal.Money!.TotalCents, offered.Money.TotalCents);
+        Assert.Equal("Box lunch: choose 2 for Sides.", offered.Problem);
+
+        var oneSide = new CateringProposalPicks([chicha.Id], [new CateringLineChoicePicks(box.Id, [new CateringLinePick(Sides.Id, [Yuca.Id])])]);
+        var partial = (await w.Jobs.PriceProposalAsync(new(link.Token, option.Proposal.ProposalVersionId, oneSide, null))).Value!;
+        Assert.Equal("Box lunch: choose 2 for Sides.", partial.Problem);
+        Assert.Equal(offered.Money.SubtotalCents + 2 * 2200 + 10 * 150, partial.Money.SubtotalCents);
+
+        var done = (await w.Jobs.PriceProposalAsync(new(link.Token, option.Proposal.ProposalVersionId, TwoSides(page), null))).Value!;
+        Assert.Null(done.Problem);
+        Assert.Equal(offered.Money.SubtotalCents + 10 * 150, done.Money.SubtotalCents);
+        Assert.Equal((int)Math.Round(done.Money.TotalCents * 0.25m, MidpointRounding.AwayFromZero), done.Schedule.DepositCents);
+    }
 }
