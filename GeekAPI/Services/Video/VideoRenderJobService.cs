@@ -110,7 +110,12 @@ public sealed class VideoRenderJobService(
             BrandAssets: CloneBrandAssets(brand.BrandAssets),
             AppName: string.IsNullOrWhiteSpace(brand.AppName) ? null : brand.AppName.Trim(),
             LogoMediaId: brand.LogoMediaId,
-            WatermarkMediaId: brand.WatermarkMediaId);
+            WatermarkMediaId: brand.WatermarkMediaId,
+            AccentColor: string.IsNullOrWhiteSpace(brand.ThemeTokens.AccentColor) ? null : brand.ThemeTokens.AccentColor.Trim(),
+            SlideBackgroundColor: string.IsNullOrWhiteSpace(brand.ThemeTokens.SlideBackgroundColor) ? null : brand.ThemeTokens.SlideBackgroundColor.Trim(),
+            SourceUrl: string.IsNullOrWhiteSpace(project.SourceUrl) ? null : project.SourceUrl.Trim(),
+            FooterText: string.IsNullOrWhiteSpace(brand.ThemeTokens.FooterText) ? null : brand.ThemeTokens.FooterText.Trim(),
+            PresenterMode: string.IsNullOrWhiteSpace(brand.ThemeTokens.PresenterMode) ? null : brand.ThemeTokens.PresenterMode.Trim());
 
         return await EnqueueCompiledJobAsync(
             workspaceId,
@@ -325,7 +330,12 @@ public sealed class VideoRenderJobService(
             LocalProjectPath: localPath,
             AppName: string.IsNullOrWhiteSpace(brand.AppName) ? null : brand.AppName.Trim(),
             LogoMediaId: brand.LogoMediaId,
-            WatermarkMediaId: brand.WatermarkMediaId);
+            WatermarkMediaId: brand.WatermarkMediaId,
+            AccentColor: string.IsNullOrWhiteSpace(brand.ThemeTokens.AccentColor) ? null : brand.ThemeTokens.AccentColor.Trim(),
+            SlideBackgroundColor: string.IsNullOrWhiteSpace(brand.ThemeTokens.SlideBackgroundColor) ? null : brand.ThemeTokens.SlideBackgroundColor.Trim(),
+            SourceUrl: string.IsNullOrWhiteSpace(project.SourceUrl) ? null : project.SourceUrl.Trim(),
+            FooterText: string.IsNullOrWhiteSpace(brand.ThemeTokens.FooterText) ? null : brand.ThemeTokens.FooterText.Trim(),
+            PresenterMode: string.IsNullOrWhiteSpace(brand.ThemeTokens.PresenterMode) ? null : brand.ThemeTokens.PresenterMode.Trim());
 
         return await EnqueueCompiledJobAsync(
             workspaceId,

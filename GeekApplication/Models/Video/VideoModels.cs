@@ -10,7 +10,9 @@ public sealed record ThemeTokensDto(
     string? AccentHoverColor = null,
     string? HeadingFont = null,
     string? BodyFont = null,
-    string? FooterText = null);
+    string? FooterText = null,
+    string? SlideBackgroundColor = null,
+    string? PresenterMode = null);
 
 public sealed record TenantBrandDto(
     Guid WorkspaceId,
@@ -308,7 +310,12 @@ public sealed record RenderSpecDto(
     string? CropMode = null,
     string? AppName = null,
     Guid? LogoMediaId = null,
-    Guid? WatermarkMediaId = null);
+    Guid? WatermarkMediaId = null,
+    string? AccentColor = null,
+    string? SlideBackgroundColor = null,
+    string? SourceUrl = null,
+    string? FooterText = null,
+    string? PresenterMode = null);
 
 public sealed record RenderJobDto(
     Guid Id,
