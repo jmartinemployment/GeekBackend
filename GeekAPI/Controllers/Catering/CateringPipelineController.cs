@@ -38,6 +38,20 @@ public sealed class CateringPipelineController(ICateringJobStore store) : Contro
     public async Task<IActionResult> SaveLists([FromBody] UpdateCateringQuoteListsCommand? command, CancellationToken ct) =>
         command is null ? BadRequest("The lists are required.") : ToAction(await store.UpdateQuoteListsAsync(command, ct));
 
+    /// <summary>
+    /// /quotes/new (Sprint 7.6): staff enter a lead with the request's fields (name, email or phone, company, date, approximate guests,
+    /// style, budget, message) and where it came from. It saves the lead and its empty draft, as a guest's request on /quote does.
+    /// </summary>
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [PublishCateringChange("QuoteChanged", JobIdFrom.None, CateringLiveEvents.Today)]
+    [HttpPost("quotes/requests")]
+    public async Task<IActionResult> NewRequest([FromBody] CateringQuoteRequestCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A request is required.");
+        var result = await store.RequestQuoteAsync(command, ct);
+        return result.IsSuccess ? Created($"/api/catering/quotes/{result.Value!.Id}", result.Value) : ToAction(result);
+    }
+
     [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
     [PublishCateringChange("QuoteChanged", JobIdFrom.None, CateringLiveEvents.Today)]
     [HttpPost("quotes/{id:guid}/contacted")]

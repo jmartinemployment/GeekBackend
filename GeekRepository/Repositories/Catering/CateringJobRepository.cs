@@ -504,7 +504,7 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             Id = Guid.NewGuid(),
             BookingId = booking.Id,
             LocationId = command.LocationId,
-            Source = "Quote request",
+            Source = BlankToNull(command.Source) is { } source ? Clip(source, 60) : "Quote request",
             RequesterName = contactName,
             RequesterEmail = BlankToNull(command.ContactEmail),
             RequesterPhone = BlankToNull(command.ContactPhone),

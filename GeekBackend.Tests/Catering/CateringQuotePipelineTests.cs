@@ -318,6 +318,20 @@ public class CateringQuotePipelineTests
     }
 
     [Fact]
+    public async Task A_lead_staff_enter_with_the_request_fields_keeps_its_source_and_is_New()
+    {
+        var w = Seeded();
+        var lead = await w.Jobs.RequestQuoteAsync(new CateringQuoteRequestCommand(w.Location, "Dana Ruiz", null, "305-555-0100", "Bird Road Realty",
+            new DateOnly(2027, 3, 4), 40, "buffet", "$2,000", "Office lunch", "Referral"));
+        Assert.True(lead.IsSuccess, lead.Error);
+        Assert.Equal("Referral", lead.Value!.Source);
+        Assert.Equal(CateringQuoteStages.New, lead.Value.Pipeline!.Stage);
+        Assert.Equal("draft", lead.Value.Current.Status);
+        var guest = (await w.Jobs.RequestQuoteAsync(new CateringQuoteRequestCommand(w.Location, "Ana", "ana@example.com", null, null, null, null, null, null, null))).Value!;
+        Assert.Equal("Quote request", guest.Source);
+    }
+
+    [Fact]
     public async Task Settings_lists_save_cleaned_and_refuse_a_repeat()
     {
         var w = Seeded();

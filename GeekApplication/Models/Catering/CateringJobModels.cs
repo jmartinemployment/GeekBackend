@@ -200,7 +200,9 @@ public sealed record CateringQuoteRequestCommand(
     int? ApproximateGuests,
     string? ServiceStyle,
     string? Budget,
-    string? Message);
+    string? Message,
+    /// <summary>Sprint 7.6: where staff say the lead came from, on /quotes/new. A guest's own request on /quote is always "Quote request".</summary>
+    string? Source = null);
 
 public sealed record CateringEventCommand(
     Guid LocationId,

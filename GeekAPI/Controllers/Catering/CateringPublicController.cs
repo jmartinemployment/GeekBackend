@@ -326,7 +326,7 @@ public sealed class CateringPublicController(
         var location = await LocationAsync(command.LocationId == Guid.Empty ? null : command.LocationId, ct);
         if (location.Error is not null) return location.Error;
         // 1.5: a lead and an empty draft on /quotes. The proposal PDF is drawn once staff complete the draft.
-        var result = await jobs.RequestQuoteAsync(command with { LocationId = location.Id }, ct);
+        var result = await jobs.RequestQuoteAsync(command with { LocationId = location.Id, Source = null }, ct);
         if (!result.IsSuccess) return ToAction(result);
         return Created($"/api/catering/public/quotes/{result.Value!.Id}", new { result.Value.Id });
     }
