@@ -75,7 +75,8 @@ public static class MediaOrigins
 }
 
 /// <summary>
-/// The library folders, below its location, that the app saves a staged file into. The app joins them to the location by its own
+/// The library folders, below its location, that the app saves a staged file into. What AI made for posts goes in its own folder below
+/// its kind's (video/shorts, Images/Post graphics, Documents/Carousels), so the person's own files are not buried under it. The app joins them to the location by its own
 /// computer's rules, so a folder here is written with forward slashes. (The library's <c>Ads</c> folder is the person's own: nothing
 /// staged is saved there.)
 /// </summary>
@@ -84,14 +85,16 @@ public static class MediaLibraryFolders
     public const string Video = "video";
     public const string Shorts = "video/shorts";
     public const string Images = "Images";
+    public const string PostGraphics = "Images/Post graphics";
     public const string Documents = "Documents";
+    public const string Carousels = "Documents/Carousels";
 
     /// <summary>Where the app puts a file of <paramref name="kind"/> made by <paramref name="origin"/>.</summary>
     public static string For(string kind, string origin) => kind switch
     {
         MediaFileKinds.Video => origin == MediaOrigins.Ai ? Shorts : Video,
-        MediaFileKinds.Image => Images,
-        MediaFileKinds.Pdf => Documents,
+        MediaFileKinds.Image => origin == MediaOrigins.Ai ? PostGraphics : Images,
+        MediaFileKinds.Pdf => origin == MediaOrigins.Ai ? Carousels : Documents,
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a kind of staged file."),
     };
 }

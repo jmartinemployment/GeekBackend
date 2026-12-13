@@ -667,6 +667,8 @@ public sealed class MediaLibraryTests
         var talk = files.Put(StagedFiles.File(Workspace, name: "talk.mov", contentType: "video/quicktime")).Id;
         var ad = files.Put(StagedFiles.File(Workspace, kind: MediaFileKinds.Image, name: "ad.png", contentType: "image/png")).Id;
         var deck = files.Put(StagedFiles.File(Workspace, kind: MediaFileKinds.Pdf, origin: MediaOrigins.Ai, runId: run, name: "carousel.pdf", contentType: "application/pdf")).Id;
+        var graphic = files.Put(StagedFiles.File(Workspace, kind: MediaFileKinds.Image, origin: MediaOrigins.Ai, runId: run, name: "graphic.png", contentType: "image/png")).Id;
+        var brochure = files.Put(StagedFiles.File(Workspace, kind: MediaFileKinds.Pdf, name: "brochure.pdf", contentType: "application/pdf")).Id;
         files.Put(StagedFiles.File(Workspace, stored: false));
         files.Put(StagedFiles.File(Workspace, savedAs: "video/saved.mp4"));
         files.Put(StagedFiles.File(OtherWorkspace));
@@ -676,12 +678,14 @@ public sealed class MediaLibraryTests
 
         var view = Assert.IsType<MultiAgentMediaController.UnsavedView>(Assert.IsType<OkObjectResult>(answer).Value);
         var byId = view.Media.ToDictionary(m => m.MediaId);
-        Assert.Equal(new[] { clip, talk, ad, deck }.Order(), byId.Keys.Order());
+        Assert.Equal(new[] { clip, talk, ad, deck, graphic, brochure }.Order(), byId.Keys.Order());
         Assert.Equal((MediaFileKinds.Video, MediaOrigins.Ai, "video/shorts", "Talk.mp4 (clip 1)", "video/mp4"),
             (byId[clip].Kind, byId[clip].Origin, byId[clip].Folder, byId[clip].Name, byId[clip].ContentType));
         Assert.Equal((MediaOrigins.Person, "video", "video/quicktime"), (byId[talk].Origin, byId[talk].Folder, byId[talk].ContentType));
         Assert.Equal((MediaFileKinds.Image, "Images"), (byId[ad].Kind, byId[ad].Folder));
-        Assert.Equal((MediaFileKinds.Pdf, "Documents"), (byId[deck].Kind, byId[deck].Folder));
+        Assert.Equal((MediaFileKinds.Pdf, "Documents/Carousels"), (byId[deck].Kind, byId[deck].Folder));
+        Assert.Equal((MediaFileKinds.Image, "Images/Post graphics"), (byId[graphic].Kind, byId[graphic].Folder));
+        Assert.Equal((MediaFileKinds.Pdf, "Documents"), (byId[brochure].Kind, byId[brochure].Folder));
         Assert.All(view.Media, m =>
         {
             Assert.StartsWith("https://media.site.test/m/", m.FetchUrl, StringComparison.Ordinal);
