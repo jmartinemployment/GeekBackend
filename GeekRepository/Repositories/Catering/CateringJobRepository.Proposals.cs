@@ -92,6 +92,8 @@ public sealed partial class CateringJobRepository
             CreatedAt = now,
         };
         db.ProposalOffers.Add(offerRow);
+        // The link references the offer (proposal_links.offer_id); the model declares no navigation, so the offer is written first.
+        await db.SaveChangesAsync(ct);
         var token = CateringProposalLinks.NewToken();
         var link = new CateringProposalLinkRow
         {
