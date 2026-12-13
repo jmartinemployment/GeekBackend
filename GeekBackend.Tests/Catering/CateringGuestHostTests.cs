@@ -52,6 +52,7 @@ public class CateringGuestHostTests
         public Task<Result<CateringDeliveryZone>> DeleteZoneAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<CateringLocationWrite> UpdateDepositRulesAsync(Guid id, uint version, UpdateCateringDepositRulesCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<CateringLocationWrite> UpdateOrderingAsync(Guid id, uint version, UpdateCateringOrderingCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<CateringDeliveryZone>> UpdateZoneAsync(Guid id, UpdateCateringDeliveryZoneCommand command, CancellationToken ct = default) => throw new NotSupportedException();
     }
 

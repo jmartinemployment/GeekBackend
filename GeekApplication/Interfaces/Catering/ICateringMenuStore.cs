@@ -30,6 +30,9 @@ public interface ICateringMenuStore
     /// <summary>Settings › Deposits (Sprint 4.3): replaces the location's deposit rules.</summary>
     Task<CateringLocationWrite> UpdateDepositRulesAsync(Guid id, uint version, UpdateCateringDepositRulesCommand command, CancellationToken ct = default);
 
+    /// <summary>Settings › Ordering (Sprint 5.1): replaces the location's ordering settings.</summary>
+    Task<CateringLocationWrite> UpdateOrderingAsync(Guid id, uint version, UpdateCateringOrderingCommand command, CancellationToken ct = default);
+
     Task<CateringLocationWrite> UpdateLocationClocksAsync(Guid id, uint version, UpdateCateringLocationClocksCommand command, CancellationToken ct = default);
 
     /// <summary>Sets a zone's travel minutes (1.2); null clears them.</summary>

@@ -96,5 +96,28 @@ public static class CateringGuestOrders
             DeliveryZoneId: zone?.Id), null);
     }
 
+    /// <summary>Sprint 5.1: a style the business has not turned on for guests is requested as a quote.</summary>
+    public static string StyleNotOnline(string serviceStyle) => serviceStyle switch
+    {
+        CateringServiceStyles.Pickup => "Pickup isn't offered online. Choose delivery, or request a quote.",
+        CateringServiceStyles.DropOff => "Delivery isn't offered online. Choose pickup, or request a quote.",
+        _ => "That service is arranged by quote. Request a quote and we'll be in touch.",
+    };
+
+    /// <summary>The cart's food at menu prices, as the guest saw it: per-person items by the servings the guests need, fixed items by count.</summary>
+    public static int FoodCents(CateringGuestOrderCommand order, IReadOnlyDictionary<Guid, CateringItem> items)
+    {
+        long total = 0;
+        foreach (var line in order.Lines)
+        {
+            if (!items.TryGetValue(line.CateringItemId, out var item)) continue;
+            var quantity = item.PricingMode == CateringPricingModes.PerPerson
+                ? (int)Math.Ceiling(order.GuestCount / (double)Math.Max(1, item.Servings ?? 1))
+                : Math.Max(0, line.Quantity ?? 0);
+            total += (long)quantity * item.UnitPriceCents;
+        }
+        return (int)Math.Min(total, int.MaxValue);
+    }
+
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

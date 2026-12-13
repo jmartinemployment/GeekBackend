@@ -43,6 +43,9 @@ public interface ICateringJobStore
     /// <summary>Guests and jobs due on a location's local day, against its caps (Sprint 2.6).</summary>
     Task<Result<CateringCapacity>> CapacityAsync(Guid locationId, DateOnly day, CancellationToken ct = default);
 
+    /// <summary>The storefront's slots on a local day (Sprint 5.2), each open or closed with its reason.</summary>
+    Task<Result<CateringSlotDay>> SlotsAsync(CateringSlotQuery query, CancellationToken ct = default);
+
     /// <summary>A Geek-Accounting customer's most recent order and their order count, for "Reorder" (Sprint 2.6). NotFound when none.</summary>
     Task<Result<CateringLastOrder>> LastOrderAsync(string customerId, CancellationToken ct = default);
 

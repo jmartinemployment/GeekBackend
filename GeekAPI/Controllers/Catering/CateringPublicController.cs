@@ -62,6 +62,24 @@ public sealed class CateringPublicController(
             i.PhotoKey is { } key && storage is { IsConfigured: true } ? i with { PhotoUrl = storage.View(active.BusinessId!.Value, key)?.Url } : i).ToList());
     }
 
+    /// <summary>
+    /// The storefront's slots on a local day (Sprint 5.2): each open, or closed with its reason ("Full", "Needs 24 hours' notice",
+    /// "Closed: holiday", "Outside delivery hours"). orderCents, when the cart is known, closes a slot this order would overfill.
+    /// </summary>
+    [HttpGet("slots")]
+    public async Task<IActionResult> Slots([FromQuery] Guid? locationId, [FromQuery] DateOnly date, [FromQuery] bool delivery = true,
+        [FromQuery] int orderCents = 0, CancellationToken ct = default)
+    {
+        var location = await LocationAsync(locationId, ct);
+        if (location.Error is not null) return location.Error;
+        if (date == default) return BadRequest("Pick a date.");
+        var slots = await jobs.SlotsAsync(new CateringSlotQuery(location.Id, date, delivery, orderCents), ct);
+        // A location with no time zone has no slots yet: the guest is told ordering is not open, never a setting's name.
+        return slots.ErrorCode == CateringFailureCodes.InvalidRequest
+            ? StatusCode(StatusCodes.Status412PreconditionFailed, CateringGuestOrders.NotOpen)
+            : ToAction(slots);
+    }
+
     [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
     [HttpPost("orders")]
     public async Task<IActionResult> Order([FromBody] CateringGuestOrderCommand? order, CancellationToken ct)
@@ -86,9 +104,12 @@ public sealed class CateringPublicController(
         // Sprint 2.3: a guest orders only what the storefront shows.
         var offered = await menu.ListItemsAsync(place.Id, ct);
         if (!offered.IsSuccess) return ToAction(offered);
-        var open = offered.Value!.Where(i => i.OnStorefront && i.Active).Select(i => i.Id).ToHashSet();
-        if (order.Lines.Any(l => !open.Contains(l.CateringItemId)))
+        var open = offered.Value!.Where(i => i.OnStorefront && i.Active).ToDictionary(i => i.Id);
+        if (order.Lines.Any(l => !open.ContainsKey(l.CateringItemId)))
             return BadRequest("Something in the cart is not on the menu any more. Remove it and try again.");
+        // Sprint 5.1 and 5.2: a style the business takes online, on a day it is open, in an open slot.
+        var slotRefusal = await SlotRefusalAsync(place, command!, CateringGuestOrders.FoodCents(order, open), ct);
+        if (slotRefusal is not null) return slotRefusal;
         var customer = await customers.ResolveAsync(new CateringCustomerChoice(null, null, null, order.ContactName, order.ContactEmail, order.ContactPhone), ct);
         if (!customer.IsSuccess)
         {
@@ -155,6 +176,26 @@ public sealed class CateringPublicController(
         if (!issued.IsSuccess)
             return StatusCode(StatusCodes.Status503ServiceUnavailable, $"The proposal is accepted. The PDF was not stored. {issued.Error}");
         return Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
+    }
+
+    /// <summary>
+    /// Why a guest cannot have this style, day and time (5.1, 5.2), as a 400 the guest can act on; null when the slot is open. A style the
+    /// business does not take online points to /quote.
+    /// </summary>
+    private async Task<IActionResult?> SlotRefusalAsync(CateringLocation place, CateringEventCommand command, int foodCents, CancellationToken ct)
+    {
+        var settings = place.Ordering ?? CateringOrderingSettings.Default;
+        if (!settings.OffersOnline(command.ServiceStyle))
+            return BadRequest(CateringGuestOrders.StyleNotOnline(command.ServiceStyle));
+        if (string.IsNullOrWhiteSpace(place.TimeZone))
+            return StatusCode(StatusCodes.Status412PreconditionFailed, CateringGuestOrders.NotOpen);
+        var day = CateringTime.LocalDate(command.DeliverByAt, CateringTime.Zone(place.TimeZone));
+        var slots = await jobs.SlotsAsync(new CateringSlotQuery(place.Id, day, command.ServiceStyle != CateringServiceStyles.Pickup, foodCents), ct);
+        if (!slots.IsSuccess) return ToAction(slots);
+        if (slots.Value!.Closed is { } closed) return BadRequest($"{closed}. Pick another day.");
+        var slot = CateringSlots.At(slots.Value, command.DeliverByAt);
+        if (slot is null) return BadRequest("Pick one of the times shown.");
+        return slot.Open ? null : BadRequest($"That time is closed: {slot.Reason}. Pick another time.");
     }
 
     /// <summary>The host's business, made the active one so every store call below is scoped to it.</summary>

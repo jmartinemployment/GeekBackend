@@ -1091,7 +1091,43 @@ public sealed class CateringJobRepository(CateringDbContext db) : ICateringJobSt
             .Where(x => x.LocationId == location.Id && x.DeliverByAt >= start && x.DeliverByAt < end && x.Status != CateringJobStatuses.Cancelled)
             .Select(x => x.GuestCount)
             .ToListAsync(ct);
-        return new CateringCapacity(location.Id, day, due.Sum(), location.DailyGuestCap, due.Count, location.DailyJobCap);
+        // Sprint 5.9: the storefront's slots that day (pickup hours; a phone order hears of a blocked day or a full slot).
+        var slots = await SlotDayAsync(location, day, delivery: false, orderCents: 0, ct);
+        return new CateringCapacity(location.Id, day, due.Sum(), location.DailyGuestCap, due.Count, location.DailyJobCap, slots);
+    }
+
+    /// <summary>The storefront's slots on a local day (Sprint 5.2), each open or closed with its reason.</summary>
+    public async Task<Result<CateringSlotDay>> SlotsAsync(CateringSlotQuery query, CancellationToken ct = default)
+    {
+        var location = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == query.LocationId, ct);
+        if (location is null) return Result<CateringSlotDay>.Failure("That location does not exist.", CateringFailureCodes.NotFound);
+        if (string.IsNullOrWhiteSpace(location.TimeZone))
+            return Result<CateringSlotDay>.Failure("Set this location's time zone in Settings first.", CateringFailureCodes.InvalidRequest);
+        return Result<CateringSlotDay>.Success(await SlotDayAsync(location, query.Date, query.Delivery, Math.Max(0, query.OrderCents), ct));
+    }
+
+    private async Task<CateringSlotDay> SlotDayAsync(CateringLocationRow location, DateOnly day, bool delivery, int orderCents, CancellationToken ct)
+    {
+        var zone = CateringTime.Zone(location.TimeZone!);
+        var (start, end) = CateringTime.LocalDay(day, zone);
+        var loads = await SlotLoadsAsync(location.Id, start, end, ct);
+        return CateringSlots.For(location.Id, CateringOrderingSettings.FromJson(location.Ordering), day, zone, DateTime.UtcNow, delivery, loads, orderCents);
+    }
+
+    /// <summary>Every order due between two instants at a location, cancelled ones aside, with its food subtotal (included lines).</summary>
+    private async Task<List<CateringSlotLoad>> SlotLoadsAsync(Guid locationId, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var jobs = await db.Fulfillments.AsNoTracking()
+            .Where(x => x.LocationId == locationId && x.DeliverByAt >= start && x.DeliverByAt < end && x.Status != CateringJobStatuses.Cancelled)
+            .Select(x => new { x.Id, x.DeliverByAt })
+            .ToListAsync(ct);
+        var ids = jobs.Select(x => x.Id).ToArray();
+        var food = await db.FulfillmentLines.AsNoTracking()
+            .Where(x => ids.Contains(x.FulfillmentId) && x.Status == CateringLineStatuses.Included)
+            .GroupBy(x => x.FulfillmentId)
+            .Select(g => new { g.Key, Cents = g.Sum(x => x.Quantity * x.UnitPriceCents) })
+            .ToDictionaryAsync(x => x.Key, x => x.Cents, ct);
+        return jobs.Select(x => new CateringSlotLoad(DateTime.SpecifyKind(x.DeliverByAt, DateTimeKind.Utc), food.GetValueOrDefault(x.Id))).ToList();
     }
 
     /// <summary>The customer's most recent order, cancelled ones aside, and how many orders they have had (Sprint 2.6).</summary>

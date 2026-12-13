@@ -49,7 +49,9 @@ public sealed record CateringItemDetails(
 public sealed record CateringLocation(
     Guid Id, string Name, int? TaxRatePpm, int? DailyGuestCap, uint Version, string? TimeZone = null,
     int? LoadingBufferMinutes = null, IReadOnlyDictionary<string, int>? ServeMinutes = null, string? QuoteReplyTime = null,
-    int? DailyJobCap = null, IReadOnlyList<CateringDepositRule>? DepositRules = null);
+    int? DailyJobCap = null, IReadOnlyList<CateringDepositRule>? DepositRules = null,
+    /// <summary>Settings › Ordering (Sprint 5.1); the stated defaults until the business saves its own.</summary>
+    CateringOrderingSettings? Ordering = null);
 
 /// <summary>Settings › Deposits (Sprint 4.3): the location's deposit rules, replaced as a whole.</summary>
 public sealed record UpdateCateringDepositRulesCommand(IReadOnlyList<CateringDepositRule> Rules);

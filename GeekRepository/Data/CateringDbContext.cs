@@ -212,6 +212,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.HasKey(x => new { x.BusinessId, x.Id });
         });
         modelBuilder.Entity<CateringLocationRow>().Property(x => x.DepositRules).HasColumnType("jsonb");
+        modelBuilder.Entity<CateringLocationRow>().Property(x => x.Ordering).HasColumnType("jsonb");
         // Taxes from Geek-Accounting (0175, Sprint 4.2).
         modelBuilder.Entity<CateringBooksTaxRow>(e =>
         {

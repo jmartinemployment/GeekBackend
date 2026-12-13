@@ -80,6 +80,24 @@ public sealed class CateringItemsController(ICateringMenuStore store) : Controll
         return Ok(write.Location);
     }
 
+    [HttpPut("locations/{id:guid}/ordering")]
+    public async Task<IActionResult> UpdateOrdering(Guid id, [FromBody] UpdateCateringOrderingCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("The ordering settings are required.");
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the location version.");
+        var write = await store.UpdateOrderingAsync(id, version, command, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Location is not null)
+        {
+            SetEtag(write.Location.Version);
+            return Conflict(write.Location);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringLocation>.Failure(write.Error ?? "The ordering settings update failed.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Location!.Version);
+        return Ok(write.Location);
+    }
+
     [HttpPut("locations/{id:guid}/deposit-rules")]
     public async Task<IActionResult> UpdateDepositRules(Guid id, [FromBody] UpdateCateringDepositRulesCommand? command, CancellationToken ct)
     {

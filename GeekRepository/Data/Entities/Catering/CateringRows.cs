@@ -16,6 +16,8 @@ public sealed class CateringLocationRow : ICateringTenantRow
     public int? DailyJobCap { get; set; }
     /// <summary>jsonb list of CateringDepositRule (0176, Sprint 4.3).</summary>
     public string DepositRules { get; set; } = "[]";
+    /// <summary>jsonb CateringOrderingSettings (0183, Sprint 5.1). '{}' is the stated defaults.</summary>
+    public string Ordering { get; set; } = "{}";
 
     /// <summary>IANA time zone (0152). Null until set; nothing assumes one.</summary>
     public string? TimeZone { get; set; }

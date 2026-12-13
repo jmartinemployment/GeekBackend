@@ -4,7 +4,8 @@ namespace GeekApplication.Models.Catering;
 public sealed record CateringOrderWarning(string Code, string Message);
 
 /// <summary>A location's day against its caps (Sprint 2.6): guests and jobs due that local day, and the caps (null: no cap).</summary>
-public sealed record CateringCapacity(Guid LocationId, DateOnly Date, int Guests, int? GuestCap, int Jobs, int? JobCap);
+/// <summary>Slots (Sprint 5.9) are the day's storefront slots, so a phone order warns on a blocked day or a full slot.</summary>
+public sealed record CateringCapacity(Guid LocationId, DateOnly Date, int Guests, int? GuestCap, int Jobs, int? JobCap, CateringSlotDay? Slots = null);
 
 /// <summary>A customer's most recent order and how many they have had (Sprint 2.6), for "Reorder".</summary>
 public sealed record CateringLastOrder(CateringJob Job, int JobCount);
@@ -16,6 +17,8 @@ public static class CateringOrderWarnings
     public const string JobCap = "job_cap";
     public const string OutsideZone = "outside_zone";
     public const string ZoneMinimum = "zone_minimum";
+    public const string BlockedDay = "blocked_day";
+    public const string SlotFull = "slot_full";
 
     public const int ReasonMax = 500;
 
@@ -56,6 +59,11 @@ public static class CateringOrderWarnings
             warnings.Add(new(OutsideZone, "Outside the delivery zones."));
         if (hasZone && zoneMinimumCents is int minimum && subtotalCents < minimum)
             warnings.Add(new(ZoneMinimum, $"Under the zone minimum of ${minimum / 100m:0.00}."));
+        // Sprint 5.9: the storefront's own limits, which staff may pass with a reason.
+        if (day?.Slots?.Closed is { } closed)
+            warnings.Add(new(BlockedDay, $"A blocked day ({closed})."));
+        else if (day?.Slots is { } slots && CateringSlots.Containing(slots, deliverByUtc) is { Full: true } slot)
+            warnings.Add(new(SlotFull, $"The {CateringSlots.Clock(TimeOnly.ParseExact(slot.Time, "HH:mm"))} slot is full."));
         return warnings;
     }
 

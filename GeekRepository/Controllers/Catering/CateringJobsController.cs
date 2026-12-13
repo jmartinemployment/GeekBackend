@@ -61,6 +61,10 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
     public async Task<IActionResult> Capacity([FromQuery] Guid locationId, [FromQuery] DateOnly date, CancellationToken ct) =>
         ToAction(await store.CapacityAsync(locationId, date, ct));
 
+    [HttpPost("slots")]
+    public async Task<IActionResult> Slots([FromBody] CateringSlotQuery? query, CancellationToken ct) =>
+        query is null ? BadRequest("A slot query is required.") : ToAction(await store.SlotsAsync(query, ct));
+
     [HttpGet("customers/{customerId}/last-order")]
     public async Task<IActionResult> LastOrder(string customerId, CancellationToken ct) =>
         ToAction(await store.LastOrderAsync(customerId, ct));

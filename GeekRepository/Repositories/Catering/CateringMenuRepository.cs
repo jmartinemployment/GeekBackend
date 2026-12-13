@@ -220,10 +220,34 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
 
     private static CateringLocation ToLocation(CateringLocationRow row) =>
         new(row.Id, row.Name, row.TaxRatePpm, row.DailyGuestCap, row.Version, row.TimeZone, row.LoadingBufferMinutes, ServeMinutesOf(row.ServeMinutes), row.QuoteReplyTime,
-            row.DailyJobCap, CateringDepositRule.ListOf(row.DepositRules));
+            row.DailyJobCap, CateringDepositRule.ListOf(row.DepositRules), CateringOrderingSettings.FromJson(row.Ordering));
 
     private static IReadOnlyDictionary<string, int> ServeMinutesOf(string json) =>
         System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(string.IsNullOrWhiteSpace(json) ? "{}" : json) ?? [];
+
+    public async Task<CateringLocationWrite> UpdateOrderingAsync(Guid id, uint version, UpdateCateringOrderingCommand command, CancellationToken ct = default)
+    {
+        if (CateringOrderingSettings.Check(command?.Settings) is { } refusal)
+            return CateringLocationWrite.Fail(refusal, CateringFailureCodes.InvalidRequest);
+        var row = await db.Locations.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (row is null)
+            return CateringLocationWrite.Fail("That location does not exist.", CateringFailureCodes.NotFound);
+        db.Entry(row).Property(x => x.Version).OriginalValue = version;
+        row.Ordering = CateringOrderingSettings.ToJson(CateringOrderingSettings.Clean(command!.Settings));
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            var current = await db.Locations.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+            return current is null
+                ? CateringLocationWrite.Fail("That location does not exist.", CateringFailureCodes.NotFound)
+                : CateringLocationWrite.Stale(ToLocation(current));
+        }
+        return CateringLocationWrite.Ok(ToLocation(row));
+    }
 
     public async Task<CateringLocationWrite> UpdateDepositRulesAsync(Guid id, uint version, UpdateCateringDepositRulesCommand command, CancellationToken ct = default)
     {
