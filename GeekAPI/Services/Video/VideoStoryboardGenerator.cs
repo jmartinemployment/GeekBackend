@@ -107,6 +107,8 @@ public sealed partial class VideoStoryboardGenerator(
 {
     public const string SchemaName = "video_storyboard_v1";
     public const int MaxScriptCharacters = 25_000;
+    public const int MaxChapters = 100;
+    public const int MaxDeterministicSegments = 100;
     public const string DefaultNewsTopic = "ai-news";
     public const int DefaultNewsDays = 7;
     public const int MinNewsDays = 1;
@@ -158,6 +160,12 @@ public sealed partial class VideoStoryboardGenerator(
 
     [GeneratedRegex(@"(?:^\s{0,3}#{1,6}\s+\S|\*\*[^*\r\n]+\*\*|\[[^\]\r\n]+\]\((?:https?://|mailto:|/)[^\s)]+\))", RegexOptions.Multiline | RegexOptions.CultureInvariant, 250)]
     private static partial Regex MarkdownPattern();
+
+    [GeneratedRegex(@"\n\s*\n+", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex ParagraphBreakPattern();
+
+    [GeneratedRegex(@"(?<=[.!?])\s+", RegexOptions.CultureInvariant, 250)]
+    private static partial Regex SentenceBoundaryPattern();
 
     public Task<Result<VideoStoryboardDto>> GenerateAsync(
         Guid workspaceId,
@@ -487,6 +495,13 @@ public sealed partial class VideoStoryboardGenerator(
         if (hasChapters)
         {
             var rawChapters = command!.Chapters!;
+            if (rawChapters.Count > MaxChapters)
+            {
+                return Fail(
+                    $"chapters cannot exceed {MaxChapters} items.",
+                    VideoFailureCodes.InvalidRequest);
+            }
+
             chapterSegments = new List<UploadedChapterSegment>(rawChapters.Count);
             for (var i = 0; i < rawChapters.Count; i++)
             {
@@ -1961,7 +1976,7 @@ public sealed partial class VideoStoryboardGenerator(
     private static List<ScriptSegment> ParseScriptSegments(string rawText)
     {
         var normalized = rawText.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        var rawBlocks = Regex.Split(normalized, @"\n\s*\n+")
+        var rawBlocks = ParagraphBreakPattern().Split(normalized)
             .Select(b => b.Trim())
             .Where(b => b.Length > 0)
             .ToList();
@@ -2026,6 +2041,13 @@ public sealed partial class VideoStoryboardGenerator(
             }
         }
 
+        if (segments.Count > MaxDeterministicSegments)
+        {
+            var mergedTail = string.Join(" ", segments.Skip(MaxDeterministicSegments - 1).Select(s => s.Body));
+            var lastKept = segments[MaxDeterministicSegments - 1];
+            segments = [.. segments.Take(MaxDeterministicSegments - 1), new ScriptSegment(lastKept.Heading, mergedTail)];
+        }
+
         return segments;
     }
 
@@ -2060,7 +2082,7 @@ public sealed partial class VideoStoryboardGenerator(
 
     private static List<string> SplitSentences(string text)
     {
-        return Regex.Split(text.Trim(), @"(?<=[.!?])\s+")
+        return SentenceBoundaryPattern().Split(text.Trim())
             .Select(s => s.Trim())
             .Where(s => s.Length > 0)
             .ToList();

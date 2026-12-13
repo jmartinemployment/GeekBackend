@@ -151,6 +151,10 @@ public sealed class VideoRenderJobService(
             return Fail(shortResult.Error ?? "Video Short not found.", shortResult.ErrorCode ?? VideoFailureCodes.NotFound);
         var shortDto = shortResult.Value!;
 
+        var cropModeError = VideoShortsService.ValidateCropModeForSourceMode(shortDto.SourceMode, shortDto.CropMode);
+        if (cropModeError is not null)
+            return Fail(cropModeError, VideoFailureCodes.InvalidRequest);
+
         var brandResult = await LoadTenantBrandAsync(workspaceId, ct).ConfigureAwait(false);
         if (!brandResult.IsSuccess)
             return Fail(brandResult.Error!, brandResult.ErrorCode!);
@@ -168,6 +172,40 @@ public sealed class VideoRenderJobService(
                     VideoFailureCodes.Conflict);
             }
 
+            IReadOnlyList<VideoSceneDto>? matchedScenes = null;
+            if (shortDto.SceneIds.Count > 0)
+            {
+                var storyboardResult = await repo.GetStoryboardAsync(workspaceId, projectId, ct).ConfigureAwait(false);
+                if (!storyboardResult.IsSuccess)
+                {
+                    if (storyboardResult.ErrorCode != VideoFailureCodes.NotFound)
+                    {
+                        return Fail(
+                            storyboardResult.Error ?? "Storyboard could not be loaded.",
+                            storyboardResult.ErrorCode ?? VideoFailureCodes.StoreUnavailable);
+                    }
+                }
+                else if (storyboardResult.Value?.Scenes is { Count: > 0 } boardScenes)
+                {
+                    var byId = new Dictionary<string, VideoSceneDto>(StringComparer.Ordinal);
+                    foreach (var scene in boardScenes)
+                    {
+                        if (scene is not null && !string.IsNullOrWhiteSpace(scene.SceneId))
+                            byId.TryAdd(scene.SceneId, scene);
+                    }
+
+                    var ordered = new List<VideoSceneDto>(shortDto.SceneIds.Count);
+                    foreach (var sceneId in shortDto.SceneIds)
+                    {
+                        if (!string.IsNullOrWhiteSpace(sceneId) && byId.TryGetValue(sceneId, out var matched))
+                            ordered.Add(matched);
+                    }
+
+                    if (ordered.Count > 0)
+                        matchedScenes = CloneScenes(ordered);
+                }
+            }
+
             spec = new RenderSpecDto(
                 JobId: jobId,
                 WorkspaceId: workspaceId,
@@ -180,6 +218,7 @@ public sealed class VideoRenderJobService(
                 Fps: ResolveFps(0, brand.DefaultFps),
                 Resolution: ResolveResolution(VideoAspectRatios.Vertical9x16, null),
                 ScenePadMs: padResult.Value,
+                Scenes: matchedScenes,
                 BrandAssets: CloneBrandAssets(brand.BrandAssets),
                 CaptionStyle: shortDto.CaptionStyle,
                 CtaText: shortDto.CtaText,

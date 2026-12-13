@@ -232,8 +232,8 @@ export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoAp
   server.registerTool(
     "video_plan_shorts",
     {
-      title: "Plan Native 9:16 Shorts",
-      description: "Plan native vertical 9:16 Shorts from storyboard short-candidate scenes or explicit sceneGroups without cropping 16:9 video.",
+      title: "Plan 9:16 Vertical Shorts",
+      description: "Plan vertical 9:16 Shorts: native 9:16 scene Shorts (native_vertical) from storyboard short-candidate scenes or explicit sceneGroups without cropping 16:9 motion graphics, or video-crop Shorts (center_reframe or branded_split) for uploaded_video projects.",
       inputSchema: PlanShortsInputSchema,
     },
     async (args, extra) =>
@@ -250,7 +250,7 @@ export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoAp
     "video_render_short",
     {
       title: "Render Vertical Short",
-      description: "Queue a native 9:16 Short render job with captions and optional scenePadMs. Refuses demo workspaces with demo_preview_only.",
+      description: "Queue a 9:16 Short render job (native 9:16 scene assembly with optional scenePadMs, or center_reframe/branded_split video-crop rendering for uploaded_video Shorts) with captions. Refuses demo workspaces with demo_preview_only.",
       inputSchema: RenderShortInputSchema,
     },
     async (args, extra) =>

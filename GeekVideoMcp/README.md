@@ -131,8 +131,8 @@ Build first with `npm run build`, then configure your client to spawn `dist/src/
 | `video_update_storyboard` | Save storyboard edits with optimistic concurrency (`expectedVersion`) and return the updated `guardrailReport` immediately. |
 | `video_render_long_form` | Queue a 16:9 Long-Form render job after guardrail checks (refuses demo workspaces with `demo_preview_only`). |
 | `video_reexport_local_project` | Queue a non-destructive `re_export` render job from an existing local editor file. |
-| `video_plan_shorts` | Plan native 9:16 vertical Shorts from storyboard scenes without cropping 16:9 video. |
-| `video_render_short` | Queue a native 9:16 Short render job with captions (refuses demo workspaces with `demo_preview_only`). |
+| `video_plan_shorts` | Plan vertical 9:16 Shorts: native 9:16 scene Shorts (`native_vertical`) without cropping 16:9 motion graphics, or `center_reframe` / `branded_split` video-crop Shorts for `uploaded_video` projects. |
+| `video_render_short` | Queue a 9:16 Short render job (native 9:16 scene Shorts or `center_reframe` / `branded_split` `uploaded_video` Shorts) with captions (refuses demo workspaces with `demo_preview_only`). |
 | `video_create_youtube_draft` | Create a YouTube Long-Form publishing draft requiring explicit `privacy`, `madeForKids`, and `alteredContent` values. |
 | `video_create_short_drafts` | Create multi-platform Short drafts (`linkedin`, `facebook`, `instagram`, `google_business`) with YouTube URL dependency tracking. |
 | `video_get_job_status` | Fetch stage, progress percentage, lease state, and output media IDs for a render job. |

@@ -690,6 +690,236 @@ public sealed class VideoAdditionalInputsTests
         Assert.Equal(HttpStatusCode.OK, tokenRes.StatusCode);
     }
 
+    // ----- Sprint 5 Final Review Invariants & Video-Crop Scenes -----
+
+    [Fact]
+    public async Task Short_cropMode_sourceMode_invariant_enforced_in_UpdateShort_and_EnqueueShortRender()
+    {
+        var repo = new InMemoryVideoRepo();
+        var clock = new FakeTimeProvider(FixedNow);
+        var validator = new VideoGuardrailValidator();
+        var shortsService = new VideoShortsService(repo, guardrailValidator: validator, clock: clock);
+        var renderJobs = new VideoRenderJobService(repo, validator, clock: clock);
+
+        var mediaId = Guid.NewGuid();
+        var uploaded = (await repo.CreateProjectAsync(
+            WorkspaceA,
+            new CreateVideoProjectCommand(
+                VideoSourceTypes.UploadedVideo,
+                "Uploaded Clip",
+                LongFormMediaId: mediaId,
+                DurationMs: 60_000))).Value!;
+
+        var videoCropShort = (await repo.CreateShortAsync(
+            WorkspaceA,
+            uploaded.Id,
+            new CreateVideoShortCommand(
+                "Crop Short",
+                HookText: "Watch this workflow",
+                SourceMode: VideoShortSourceModes.VideoCrop,
+                StartMs: 0,
+                EndMs: 25_000,
+                CropMode: VideoShortCropModes.CenterReframe))).Value!;
+
+        // video_crop rejects native_vertical on UpdateShortAsync
+        var badCropUpdate = await shortsService.UpdateShortAsync(
+            WorkspaceA,
+            uploaded.Id,
+            videoCropShort.Id,
+            new UpdateVideoShortCommand(CropMode: VideoShortCropModes.NativeVertical));
+        Assert.False(badCropUpdate.IsSuccess);
+        Assert.Equal(VideoFailureCodes.InvalidRequest, badCropUpdate.ErrorCode);
+
+        // video_crop accepts branded_split on UpdateShortAsync
+        var okCropUpdate = await shortsService.UpdateShortAsync(
+            WorkspaceA,
+            uploaded.Id,
+            videoCropShort.Id,
+            new UpdateVideoShortCommand(CropMode: VideoShortCropModes.BrandedSplit));
+        Assert.True(okCropUpdate.IsSuccess, okCropUpdate.Error);
+        Assert.Equal(VideoShortCropModes.BrandedSplit, okCropUpdate.Value!.CropMode);
+
+        // native_scenes rejects center_reframe and branded_split on UpdateShortAsync
+        var scriptProject = (await repo.CreateProjectAsync(
+            WorkspaceA,
+            new CreateVideoProjectCommand(VideoSourceTypes.Script, "Native Script"))).Value!;
+        var nativeShort = (await repo.CreateShortAsync(
+            WorkspaceA,
+            scriptProject.Id,
+            new CreateVideoShortCommand(
+                "Native Short",
+                HookText: "Quick tip",
+                SourceMode: VideoShortSourceModes.NativeScenes,
+                SceneIds: ["scene-1"],
+                CropMode: VideoShortCropModes.NativeVertical))).Value!;
+
+        foreach (var forbiddenCrop in new[] { VideoShortCropModes.CenterReframe, VideoShortCropModes.BrandedSplit })
+        {
+            var badNativeUpdate = await shortsService.UpdateShortAsync(
+                WorkspaceA,
+                scriptProject.Id,
+                nativeShort.Id,
+                new UpdateVideoShortCommand(CropMode: forbiddenCrop));
+            Assert.False(badNativeUpdate.IsSuccess);
+            Assert.Equal(VideoFailureCodes.InvalidRequest, badNativeUpdate.ErrorCode);
+        }
+
+        // Defensive check in EnqueueShortRenderAsync rejects incompatible persisted cropMode vs sourceMode
+        var corruptVideoCrop = (await repo.CreateShortAsync(
+            WorkspaceA,
+            uploaded.Id,
+            new CreateVideoShortCommand(
+                "Corrupt Video Crop",
+                SourceMode: VideoShortSourceModes.VideoCrop,
+                CropMode: VideoShortCropModes.NativeVertical))).Value!;
+        var corruptVideoCropRender = await renderJobs.EnqueueShortRenderAsync(WorkspaceA, uploaded.Id, corruptVideoCrop.Id, isDemo: false);
+        Assert.False(corruptVideoCropRender.IsSuccess);
+        Assert.Equal(VideoFailureCodes.InvalidRequest, corruptVideoCropRender.ErrorCode);
+
+        var corruptNative = (await repo.CreateShortAsync(
+            WorkspaceA,
+            scriptProject.Id,
+            new CreateVideoShortCommand(
+                "Corrupt Native",
+                SourceMode: VideoShortSourceModes.NativeScenes,
+                SceneIds: ["scene-1"],
+                CropMode: VideoShortCropModes.CenterReframe))).Value!;
+        var corruptNativeRender = await renderJobs.EnqueueShortRenderAsync(WorkspaceA, scriptProject.Id, corruptNative.Id, isDemo: false);
+        Assert.False(corruptNativeRender.IsSuccess);
+        Assert.Equal(VideoFailureCodes.InvalidRequest, corruptNativeRender.ErrorCode);
+    }
+
+    [Fact]
+    public async Task EnqueueShortRenderAsync_attaches_matched_chapter_scenes_for_video_crop_and_tolerates_missing_storyboard()
+    {
+        var repo = new InMemoryVideoRepo();
+        var clock = new FakeTimeProvider(FixedNow);
+        var validator = new VideoGuardrailValidator();
+        var generator = new VideoStoryboardGenerator(repo, validator, clock: clock);
+        var renderJobs = new VideoRenderJobService(repo, validator, clock: clock);
+
+        var mediaId = Guid.NewGuid();
+        var uploadedWithBoard = (await repo.CreateProjectAsync(
+            WorkspaceA,
+            new CreateVideoProjectCommand(
+                VideoSourceTypes.UploadedVideo,
+                "Chapterized Demo",
+                LongFormMediaId: mediaId,
+                DurationMs: 90_000))).Value!;
+
+        var boardRes = await generator.GenerateAsync(
+            WorkspaceA,
+            uploadedWithBoard.Id,
+            isDemo: false,
+            viewer: null,
+            new GenerateStoryboardCommand(Chapters:
+            [
+                new TranscriptChapterInput(0, 15_000, "Intro", "Opening welcome transcript."),
+                new TranscriptChapterInput(15_000, 45_000, "Automation Setup", "Connect your intake forms in two clicks."),
+                new TranscriptChapterInput(45_000, 90_000, "Live Result", "Watch every lead sync cleanly into your tracker."),
+            ]));
+        Assert.True(boardRes.IsSuccess, boardRes.Error);
+
+        // Short references scene-3 then scene-2: RenderSpec.Scenes must preserve SceneIds order.
+        var cropShort = (await repo.CreateShortAsync(
+            WorkspaceA,
+            uploadedWithBoard.Id,
+            new CreateVideoShortCommand(
+                "Ordered Chapters Clip",
+                HookText: "Two clicks to automate intake",
+                SourceMode: VideoShortSourceModes.VideoCrop,
+                SceneIds: ["scene-3", "scene-2", "scene-missing"],
+                StartMs: 15_000,
+                EndMs: 60_000,
+                CropMode: VideoShortCropModes.BrandedSplit))).Value!;
+
+        var jobWithScenes = await renderJobs.EnqueueShortRenderAsync(WorkspaceA, uploadedWithBoard.Id, cropShort.Id, isDemo: false);
+        Assert.True(jobWithScenes.IsSuccess, jobWithScenes.Error);
+        var attachedScenes = jobWithScenes.Value!.RenderSpec.Scenes;
+        Assert.NotNull(attachedScenes);
+        Assert.Equal(["scene-3", "scene-2"], attachedScenes!.Select(s => s.SceneId).ToArray());
+        Assert.Equal("Watch every lead sync cleanly into your tracker.", attachedScenes[0].NarrationText);
+        Assert.Equal("Connect your intake forms in two clicks.", attachedScenes[1].NarrationText);
+        Assert.Equal(mediaId, jobWithScenes.Value.RenderSpec.SourceMediaId);
+        Assert.Equal(VideoShortCropModes.BrandedSplit, jobWithScenes.Value.RenderSpec.CropMode);
+
+        // Fail closed when storyboard store returns StoreUnavailable
+        repo.StoryboardReadErrorCode = VideoFailureCodes.StoreUnavailable;
+        var unavailableRes = await renderJobs.EnqueueShortRenderAsync(WorkspaceA, uploadedWithBoard.Id, cropShort.Id, isDemo: false);
+        Assert.False(unavailableRes.IsSuccess);
+        Assert.Equal(VideoFailureCodes.StoreUnavailable, unavailableRes.ErrorCode);
+        repo.StoryboardReadErrorCode = null;
+
+        // Storyboard-less uploaded_video Short (NotFound) still succeeds with Scenes == null
+        var uploadedWithoutBoard = (await repo.CreateProjectAsync(
+            WorkspaceA,
+            new CreateVideoProjectCommand(
+                VideoSourceTypes.UploadedVideo,
+                "Raw Upload Without Storyboard",
+                LongFormMediaId: mediaId,
+                DurationMs: 45_000))).Value!;
+
+        var storyboardlessShort = (await repo.CreateShortAsync(
+            WorkspaceA,
+            uploadedWithoutBoard.Id,
+            new CreateVideoShortCommand(
+                "No Storyboard Clip",
+                HookText: "Direct crop without storyboard",
+                SourceMode: VideoShortSourceModes.VideoCrop,
+                SceneIds: ["scene-1"],
+                StartMs: 5_000,
+                EndMs: 30_000,
+                CropMode: VideoShortCropModes.CenterReframe))).Value!;
+
+        var jobWithoutScenes = await renderJobs.EnqueueShortRenderAsync(WorkspaceA, uploadedWithoutBoard.Id, storyboardlessShort.Id, isDemo: false);
+        Assert.True(jobWithoutScenes.IsSuccess, jobWithoutScenes.Error);
+        Assert.Null(jobWithoutScenes.Value!.RenderSpec.Scenes);
+        Assert.Equal(mediaId, jobWithoutScenes.Value.RenderSpec.SourceMediaId);
+    }
+
+    [Fact]
+    public async Task Storyboard_generator_caps_uploaded_chapters_and_deterministic_script_segments_at_100()
+    {
+        var repo = new InMemoryVideoRepo();
+        var clock = new FakeTimeProvider(FixedNow);
+        var validator = new VideoGuardrailValidator();
+        var generator = new VideoStoryboardGenerator(repo, validator, clock: clock);
+
+        var uploaded = (await repo.CreateProjectAsync(
+            WorkspaceA,
+            new CreateVideoProjectCommand(
+                VideoSourceTypes.UploadedVideo,
+                "Many Chapters Video",
+                LongFormMediaId: Guid.NewGuid(),
+                DurationMs: 200_000))).Value!;
+
+        var tooManyChapters = Enumerable.Range(0, VideoStoryboardGenerator.MaxChapters + 1)
+            .Select(i => new TranscriptChapterInput(i * 1_000, (i + 1) * 1_000, $"Chapter {i + 1}", $"Text {i + 1}."))
+            .ToList();
+        var rejected = await generator.GenerateAsync(
+            WorkspaceA,
+            uploaded.Id,
+            isDemo: false,
+            viewer: null,
+            new GenerateStoryboardCommand(Chapters: tooManyChapters));
+        Assert.False(rejected.IsSuccess);
+        Assert.Equal(VideoFailureCodes.InvalidRequest, rejected.ErrorCode);
+
+        var scriptProject = (await repo.CreateProjectAsync(
+            WorkspaceA,
+            new CreateVideoProjectCommand(VideoSourceTypes.Script, "Many Segments Script"))).Value!;
+        var longParagraphScript = string.Join("\n\n", Enumerable.Range(1, 120).Select(i => $"Beat number {i} for small businesses."));
+        var capped = await generator.GenerateAsync(
+            WorkspaceA,
+            scriptProject.Id,
+            isDemo: false,
+            viewer: null,
+            new GenerateStoryboardCommand(ScriptText: longParagraphScript));
+        Assert.True(capped.IsSuccess, capped.Error);
+        Assert.Equal(VideoStoryboardGenerator.MaxDeterministicSegments, capped.Value!.Scenes.Count);
+        Assert.Contains("Beat number 120", capped.Value.Scenes[^1].NarrationText, StringComparison.Ordinal);
+    }
+
     // ----- Test Doubles -----
 
     private sealed class OnlyVideoProjectsControllerFeatureProvider : IApplicationFeatureProvider<ControllerFeature>
@@ -794,6 +1024,9 @@ public sealed class VideoAdditionalInputsTests
         private readonly Dictionary<Guid, VideoProjectDto> _projects = new();
         private readonly Dictionary<Guid, VideoStoryboardDto> _storyboards = new();
         private readonly Dictionary<Guid, List<VideoShortDto>> _shorts = new();
+        private readonly Dictionary<Guid, RenderJobDto> _jobs = new();
+
+        public string? StoryboardReadErrorCode { get; set; }
 
         public Task<Result<TenantBrandDto>> GetBrandAsync(Guid workspaceId, CancellationToken ct = default) =>
             Task.FromResult(Result<TenantBrandDto>.Failure("Not found.", VideoFailureCodes.NotFound));
@@ -849,10 +1082,15 @@ public sealed class VideoAdditionalInputsTests
         public Task<Result<bool>> DeleteProjectAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
-        public Task<Result<VideoStoryboardDto>> GetStoryboardAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default) =>
-            Task.FromResult(_storyboards.TryGetValue(projectId, out var sb) && sb.WorkspaceId == workspaceId
+        public Task<Result<VideoStoryboardDto>> GetStoryboardAsync(Guid workspaceId, Guid projectId, CancellationToken ct = default)
+        {
+            if (StoryboardReadErrorCode is not null)
+                return Task.FromResult(Result<VideoStoryboardDto>.Failure("Storyboard store error.", StoryboardReadErrorCode));
+
+            return Task.FromResult(_storyboards.TryGetValue(projectId, out var sb) && sb.WorkspaceId == workspaceId
                 ? Result<VideoStoryboardDto>.Success(sb)
                 : Result<VideoStoryboardDto>.Failure("Storyboard not found.", VideoFailureCodes.NotFound));
+        }
 
         public Task<Result<VideoStoryboardDto>> UpsertStoryboardAsync(Guid workspaceId, Guid projectId, UpsertVideoStoryboardCommand command, CancellationToken ct = default)
         {
@@ -887,8 +1125,16 @@ public sealed class VideoAdditionalInputsTests
             Task.FromResult(Result<IReadOnlyList<VideoShortDto>>.Success(
                 _shorts.TryGetValue(projectId, out var list) ? list.ToList() : []));
 
-        public Task<Result<VideoShortDto>> GetShortAsync(Guid workspaceId, Guid projectId, Guid shortId, CancellationToken ct = default) =>
-            throw new NotSupportedException();
+        public Task<Result<VideoShortDto>> GetShortAsync(Guid workspaceId, Guid projectId, Guid shortId, CancellationToken ct = default)
+        {
+            if (_shorts.TryGetValue(projectId, out var list))
+            {
+                var found = list.FirstOrDefault(s => s.Id == shortId && s.WorkspaceId == workspaceId);
+                if (found is not null)
+                    return Task.FromResult(Result<VideoShortDto>.Success(found));
+            }
+            return Task.FromResult(Result<VideoShortDto>.Failure("Video Short not found.", VideoFailureCodes.NotFound));
+        }
 
         public Task<Result<VideoShortDto>> CreateShortAsync(Guid workspaceId, Guid projectId, CreateVideoShortCommand command, CancellationToken ct = default)
         {
@@ -920,8 +1166,32 @@ public sealed class VideoAdditionalInputsTests
             return Task.FromResult(Result<VideoShortDto>.Success(item));
         }
 
-        public Task<Result<VideoShortDto>> UpdateShortAsync(Guid workspaceId, Guid projectId, Guid shortId, UpdateVideoShortCommand command, CancellationToken ct = default) =>
-            throw new NotSupportedException();
+        public Task<Result<VideoShortDto>> UpdateShortAsync(Guid workspaceId, Guid projectId, Guid shortId, UpdateVideoShortCommand command, CancellationToken ct = default)
+        {
+            if (_shorts.TryGetValue(projectId, out var list))
+            {
+                var idx = list.FindIndex(s => s.Id == shortId && s.WorkspaceId == workspaceId);
+                if (idx >= 0)
+                {
+                    var current = list[idx];
+                    var updated = current with
+                    {
+                        Title = command.Title ?? current.Title,
+                        HookText = command.HookText ?? current.HookText,
+                        SceneIds = command.SceneIds ?? current.SceneIds,
+                        StartMs = command.StartMs ?? current.StartMs,
+                        EndMs = command.EndMs ?? current.EndMs,
+                        CropMode = command.CropMode ?? current.CropMode,
+                        CaptionStyle = command.CaptionStyle ?? current.CaptionStyle,
+                        CtaText = command.CtaText ?? current.CtaText,
+                        UpdatedAt = FixedNow,
+                    };
+                    list[idx] = updated;
+                    return Task.FromResult(Result<VideoShortDto>.Success(updated));
+                }
+            }
+            return Task.FromResult(Result<VideoShortDto>.Failure("Video Short not found.", VideoFailureCodes.NotFound));
+        }
 
         public Task<Result<bool>> DeleteShortAsync(Guid workspaceId, Guid projectId, Guid shortId, CancellationToken ct = default)
         {
@@ -938,7 +1208,30 @@ public sealed class VideoAdditionalInputsTests
         public Task<Result<IReadOnlyList<RenderJobDto>>> ListRenderJobsAsync(Guid workspaceId, Guid? projectId = null, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RenderJobDto>> GetRenderJobAsync(Guid workspaceId, Guid jobId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RenderJobDto>> GetWorkerRenderJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<RenderJobDto>> EnqueueRenderJobAsync(Guid workspaceId, EnqueueRenderJobCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<RenderJobDto>> EnqueueRenderJobAsync(Guid workspaceId, EnqueueRenderJobCommand command, CancellationToken ct = default)
+        {
+            var id = command.JobId ?? Guid.NewGuid();
+            var job = new RenderJobDto(
+                Id: id,
+                WorkspaceId: workspaceId,
+                VideoProjectId: command.VideoProjectId,
+                VideoShortId: command.VideoShortId,
+                JobType: command.JobType,
+                RenderSpec: command.RenderSpec,
+                Status: RenderJobStatuses.Queued,
+                ProgressPct: 0,
+                WorkerId: null,
+                LeaseExpiresAt: null,
+                LocalProjectPath: command.LocalProjectPath,
+                OutputMediaId: null,
+                ThumbnailMediaId: null,
+                ErrorMessage: null,
+                CreatedAt: FixedNow,
+                UpdatedAt: FixedNow,
+                CompletedAt: null);
+            _jobs[id] = job;
+            return Task.FromResult(Result<RenderJobDto>.Success(job));
+        }
         public Task<Result<RenderJobDto?>> ClaimNextRenderJobAsync(ClaimNextRenderJobCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RenderJobDto>> ClaimRenderJobAsync(Guid jobId, ClaimRenderJobCommand command, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<RenderJobDto>> ExtendRenderJobLeaseAsync(Guid jobId, ExtendRenderJobLeaseCommand command, CancellationToken ct = default) => throw new NotSupportedException();

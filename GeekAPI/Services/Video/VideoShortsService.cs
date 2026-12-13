@@ -233,6 +233,19 @@ public sealed partial class VideoShortsService(
             return Fail<VideoShortDto>("A Short id is required.", VideoFailureCodes.InvalidRequest);
         ArgumentNullException.ThrowIfNull(command);
 
+        if (command.CropMode is not null)
+        {
+            var existingShortRes = await repo.GetShortAsync(workspaceId, projectId, shortId, ct).ConfigureAwait(false);
+            if (!existingShortRes.IsSuccess)
+                return Fail<VideoShortDto>(existingShortRes.Error ?? "Video Short not found.", existingShortRes.ErrorCode ?? VideoFailureCodes.NotFound);
+
+            var cropError = ValidateCropModeForSourceMode(existingShortRes.Value!.SourceMode, command.CropMode);
+            if (cropError is not null)
+                return Fail<VideoShortDto>(cropError, VideoFailureCodes.InvalidRequest);
+
+            command = command with { CropMode = command.CropMode.Trim().ToLowerInvariant() };
+        }
+
         var fields = new List<(string, string)>();
         if (command.Title is not null) fields.Add(("title", command.Title));
         if (command.HookText is not null) fields.Add(("hookText", command.HookText));
@@ -679,6 +692,26 @@ public sealed partial class VideoShortsService(
     }
 
     // ----- Helpers -----
+
+    internal static string? ValidateCropModeForSourceMode(string sourceMode, string? cropMode)
+    {
+        var normalizedCrop = string.IsNullOrWhiteSpace(cropMode) ? null : cropMode.Trim().ToLowerInvariant();
+        if (string.Equals(sourceMode, VideoShortSourceModes.VideoCrop, StringComparison.Ordinal))
+        {
+            return normalizedCrop is VideoShortCropModes.CenterReframe or VideoShortCropModes.BrandedSplit
+                ? null
+                : $"Shorts with sourceMode '{VideoShortSourceModes.VideoCrop}' require cropMode '{VideoShortCropModes.CenterReframe}' or '{VideoShortCropModes.BrandedSplit}'.";
+        }
+
+        if (string.Equals(sourceMode, VideoShortSourceModes.NativeScenes, StringComparison.Ordinal))
+        {
+            return string.Equals(normalizedCrop, VideoShortCropModes.NativeVertical, StringComparison.Ordinal)
+                ? null
+                : $"Shorts with sourceMode '{VideoShortSourceModes.NativeScenes}' require cropMode '{VideoShortCropModes.NativeVertical}'.";
+        }
+
+        return $"Unsupported Short sourceMode '{sourceMode}'.";
+    }
 
     private Result<CreateStandaloneDraftCommand> BuildPlatformDraftCommand(
         string platform,
