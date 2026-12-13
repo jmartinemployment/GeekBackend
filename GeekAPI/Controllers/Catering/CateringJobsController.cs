@@ -251,21 +251,43 @@ public sealed class CateringJobsController(ICateringJobStore store, CateringDocu
         return missing ?? Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
     }
 
+    /// <summary>
+    /// Send version N, or two or three versions together (Sprint 6.5, 6.6, 6.10): the link, its last day and the day choices close; the
+    /// client is emailed from the business, and the quote records where it went. Sending is when a lead becomes a customer in
+    /// Geek-Accounting.
+    /// </summary>
     [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [PublishCateringChange("QuoteChanged", JobIdFrom.None, CateringLiveEvents.Today)]
     [HttpPost("quotes/{id:guid}/send")]
-    public async Task<IActionResult> SendQuote(Guid id, CancellationToken ct)
+    public async Task<IActionResult> SendQuote(Guid id, [FromBody] CateringSendOfferCommand? offer, CancellationToken ct)
     {
-        // Sending is when a lead becomes a customer in Geek-Accounting.
         var customer = await customers.EnsureQuoteCustomerAsync(id, ct);
         if (!customer.IsSuccess) return ToAction(customer);
-        var result = await store.SendProposalLinkAsync(id, ct);
+        var result = await store.SendProposalLinkAsync(id, offer, ct);
         if (!result.IsSuccess) return ToAction(result);
-        var missing = await IssueProposal(id, "The link was created.", ct);
-        // Track P4: the client gets the proposal link from the business, by email.
+        var link = result.Value!;
+        IActionResult? missing = null;
+        foreach (var versionId in offer?.VersionIds is { Count: > 0 } ids ? ids : [link.ProposalVersionId])
+        {
+            var issued = await documents.IssueProposalVersionAsync(versionId, ct);
+            if (!issued.IsSuccess) missing ??= StatusCode(StatusCodes.Status503ServiceUnavailable, $"The link was created. The proposal PDF was not stored. {issued.Error}");
+        }
+        string? emailedTo = null;
         if (mailer is not null && active?.BusinessId is Guid business)
-            await mailer.ProposalSentAsync(business, id, result.Value!.Token, ct);
-        return missing ?? Ok(result.Value);
+        {
+            emailedTo = await mailer.ProposalSentAsync(business, id, link, ct);
+            if (emailedTo is not null && link.LinkId is Guid linkId) await store.MarkProposalEmailedAsync(linkId, emailedTo, ct);
+        }
+        return missing ?? Ok(new SentAnswer(link.Token, link.ProposalVersionId, link.VersionNumber, link.VersionNumbers ?? [link.VersionNumber], link.ExpiresAt, emailedTo));
     }
+
+    public sealed record SentAnswer(string Token, Guid ProposalVersionId, int VersionNumber, IReadOnlyList<int> VersionNumbers, DateTime? ExpiresAt, string? EmailedTo);
+
+    /// <summary>Sprint 6.7: the client's page for the draft, or for the versions to offer together, under "Preview — not sent".</summary>
+    [Authorize(Policy = CateringAuthConstants.SalesPolicy)]
+    [HttpGet("quotes/{id:guid}/preview")]
+    public async Task<IActionResult> PreviewQuote(Guid id, [FromQuery] Guid[]? versions, CancellationToken ct) =>
+        ToAction(await store.PreviewProposalAsync(id, versions, ct));
 
     private static CateringCustomerChoice ChoiceOf(CateringEventCommand command) => new(
         command.CustomerId, command.ContactId, command.AccountName, command.ContactName, command.ContactEmail, command.ContactPhone);

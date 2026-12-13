@@ -80,15 +80,24 @@ public static class CateringEmailTemplates
             ],
             null, null);
 
-    public static CateringEmailContent ProposalSent(TenantBrand brand, string clientName, string proposalUrl, DateTime? eventAt, string? timeZone) =>
-        Render(brand, $"Your proposal from {brand.DisplayName}",
+    public static CateringEmailContent ProposalSent(TenantBrand brand, string clientName, string proposalUrl, DateTime? eventAt, string? timeZone,
+        IReadOnlyList<int>? versions = null, DateTime? expiresAt = null) =>
+        Render(brand, versions is { Count: > 1 } ? $"Your proposal options from {brand.DisplayName}" : $"Your proposal from {brand.DisplayName}",
             $"{clientName}, your proposal is ready.",
             [
                 eventAt is { } at && timeZone is not null
-                    ? $"{brand.DisplayName} prepared a proposal for {Local(at, timeZone)}. Review it, ask for changes, or accept it online."
-                    : $"{brand.DisplayName} prepared a proposal for you. Review it, ask for changes, or accept it online.",
+                    ? $"{brand.DisplayName} prepared {Offered(versions)} for {Local(at, timeZone)}. Review it, ask for changes, or accept it online."
+                    : $"{brand.DisplayName} prepared {Offered(versions)} for you. Review it, ask for changes, or accept it online.",
+                expiresAt is { } ends && timeZone is not null ? $"This offer is open until {Local(ends.AddMinutes(-1), timeZone)}." : null,
             ],
-            "Review the proposal", proposalUrl);
+            versions is { Count: > 1 } ? "Review the options" : "Review the proposal", proposalUrl);
+
+    private static string Offered(IReadOnlyList<int>? versions) => versions switch
+    {
+        { Count: > 1 } => $"{versions.Count} options",
+        { Count: 1 } => $"version {versions[0]} of a proposal",
+        _ => "a proposal",
+    };
 
     public static CateringEmailContent Receipt(TenantBrand brand, string clientName, int amountCents, string? method, int balanceCents, DateTime paidAt, string timeZone) =>
         Render(brand, $"Payment received by {brand.DisplayName}",

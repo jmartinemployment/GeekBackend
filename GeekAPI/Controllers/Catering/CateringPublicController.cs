@@ -30,7 +30,8 @@ public sealed class CateringPublicController(
     CateringFileStorage? storage = null,
     CateringStorefrontCheckout? storefront = null,
     IGeekPos? pos = null,
-    CateringMailer? mailer = null) : ControllerBase
+    CateringMailer? mailer = null,
+    CateringProposalEvents? proposals = null) : ControllerBase
 {
     public const string HostHeader = "X-Catering-Host";
 
@@ -330,36 +331,144 @@ public sealed class CateringPublicController(
         return Created($"/api/catering/public/quotes/{result.Value!.Id}", new { result.Value.Id });
     }
 
+    /// <summary>The proposal page (Sprint 6.5). The first open of a link is recorded: "Viewed" on the quote, and a notification (6.1).</summary>
     [HttpGet("proposals/{token}")]
     public async Task<IActionResult> Open(string token, CancellationToken ct)
     {
         var guest = await GuestAsync(ct);
         if (guest.Error is not null) return guest.Error;
         var result = await jobs.OpenProposalAsync(token, ct);
-        if (result.IsSuccess) Response.Headers.ETag = $"\"{result.Value!.BookingVersion}\"";
-        return ToAction(result);
+        if (!result.IsSuccess) return ToAction(result);
+        Response.Headers.ETag = $"\"{result.Value!.BookingVersion}\"";
+        if (result.Value.FirstView && proposals is not null) await proposals.ViewedAsync(active.BusinessId!.Value, result.Value, ct);
+        return Ok(result.Value);
     }
 
-    [PublishCateringChange("JobChanged", JobIdFrom.Result, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
+    /// <summary>The client's Accept (6.2, 6.3): the option, the typed name and the tick, the picks, and a gratuity.</summary>
+    public sealed record AcceptBody(Guid VersionId, string? Name, bool Agreed, int StatedVersionNumber, CateringProposalPicks? Picks, int? GratuityPpm,
+        string? IpAddress, string? UserAgent);
+
+    /// <summary>
+    /// Accept (6.3): If-Match is the booking version the page was read at. A changed page is 409 with the current one ("This proposal
+    /// changed while you were reading it"); an expired, superseded or revoked link is 400 with a plain sentence. The answer is the page,
+    /// now accepted, with the deposit due on acceptance (6.9).
+    /// </summary>
     [HttpPost("proposals/{token}/accept")]
-    public async Task<IActionResult> Accept(string token, CancellationToken ct)
+    public async Task<IActionResult> Accept(string token, [FromBody] AcceptBody? body, CancellationToken ct)
     {
         if (!uint.TryParse(Request.Headers.IfMatch.ToString().Trim().Trim('"'), out var version))
             return BadRequest("If-Match is required and must be the booking version.");
+        if (body is null || body.VersionId == Guid.Empty) return BadRequest("Choose the option to accept.");
         var guest = await GuestAsync(ct);
         if (guest.Error is not null) return guest.Error;
-        var write = await jobs.AcceptProposalAsync(token, version, ct);
+        var ip = Blank(body.IpAddress) ?? HttpContext.Connection.RemoteIpAddress?.ToString();
+        var userAgent = Blank(body.UserAgent) ?? Request.Headers.UserAgent.ToString();
+        var write = await jobs.AcceptProposalAsync(new CateringProposalAcceptCommand(token, version, body.VersionId, body.Name, body.Agreed,
+            body.StatedVersionNumber, body.Picks, body.GratuityPpm, ip, userAgent), ct);
         if (write.ErrorCode == CateringFailureCodes.Conflict && write.Current is not null)
         {
             Response.Headers.ETag = $"\"{write.Current.BookingVersion}\"";
             return Conflict(write.Current);
         }
         if (!write.IsSuccess)
-            return ToAction(Result<CateringJob>.Failure(write.Error ?? "The proposal was not accepted.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
-        var issued = await documents.IssueFulfillmentAsync(write.Job!.Id, ct);
-        if (!issued.IsSuccess)
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, $"The proposal is accepted. The PDF was not stored. {issued.Error}");
-        return Created($"/api/catering/jobs/{write.Job.Id}", write.Job);
+            return ToAction(Result<CateringProposalPageView>.Failure(write.Error ?? "The proposal was not accepted.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        if (proposals is not null) await proposals.AcceptedAsync(active.BusinessId!.Value, write.Accepted!, ct);
+        var page = await jobs.OpenProposalAsync(token, ct);
+        return page.IsSuccess ? Ok(page.Value) : StatusCode(StatusCodes.Status201Created, new { accepted = write.Accepted!.Acceptance });
+    }
+
+    public sealed record ChangeBody(Guid? VersionId, string? Name, string? Email, string? Message);
+
+    /// <summary>Ask for a change (6.4): on the quote's Activity, in Notifications, and on an open Today without a reload.</summary>
+    [HttpPost("proposals/{token}/changes")]
+    public async Task<IActionResult> AskForChange(string token, [FromBody] ChangeBody? body, CancellationToken ct)
+    {
+        if (body is null) return BadRequest("Tell us what you would like to change.");
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        var result = await jobs.RequestProposalChangeAsync(new CateringChangeRequestCommand(token, body.VersionId, body.Name, body.Email, body.Message), ct);
+        if (!result.IsSuccess) return ToAction(result);
+        if (proposals is not null) await proposals.ChangeRequestedAsync(active.BusinessId!.Value, result.Value!, ct);
+        return Accepted(new { message = "Thank you. We have your request and will send an updated proposal." });
+    }
+
+    public sealed record DepositAnswer(int AmountCents, GeekPosCheckout Payment);
+
+    /// <summary>
+    /// The deposit due on acceptance (6.9): starts the payment in Geek-POS's hosted fields for what is still due on it, referencing the job
+    /// the acceptance made.
+    /// </summary>
+    [HttpPost("proposals/{token}/deposit")]
+    public async Task<IActionResult> StartDeposit(string token, CancellationToken ct)
+    {
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        var businessId = active.BusinessId!.Value;
+        var page = await jobs.OpenProposalAsync(token, ct);
+        if (!page.IsSuccess) return ToAction(page);
+        if (page.Value!.Acceptance is not { FulfillmentId: Guid jobId } accepted)
+            return BadRequest("Accept the proposal first.");
+        var due = accepted.DepositCents - accepted.DepositPaidCents;
+        if (accepted.Confirmed || due <= 0) return BadRequest("Nothing is due now.");
+        if (pos is not { IsConfigured: true } || (await businesses.GetAsync(businessId, ct)).Value?.Payments is not { Ready: true } link)
+            return StatusCode(StatusCodes.Status412PreconditionFailed, "Card payment isn't available right now. We'll be in touch about the deposit.");
+        var job = await jobs.GetJobAsync(jobId, ct);
+        if (!job.IsSuccess || job.Value is null) return NotFound("That proposal does not exist.");
+        var payment = await pos.CreateCheckoutAsync(link.MerchantId, due, CateringPosEventTypes.ReferenceFor(jobId),
+            $"Deposit, proposal version {accepted.VersionNumber}", job.Value.CustomerId, null, $"deposit-{jobId:N}-{Guid.NewGuid():N}", ct);
+        if (!payment.IsSuccess) return StatusCode(StatusCodes.Status502BadGateway, "We couldn't start the payment. Try again in a moment.");
+        return Ok(new DepositAnswer(due, payment.Value!));
+    }
+
+    /// <summary>
+    /// The client's card was approved in the provider's fields: capture it. Paid confirms the booking without staff (6.9); declined leaves
+    /// the version accepted but unconfirmed, and Today shows it.
+    /// </summary>
+    [HttpPost("proposals/{token}/deposit/capture")]
+    public async Task<IActionResult> CaptureDeposit(string token, [FromBody] CaptureBody? body, CancellationToken ct)
+    {
+        if (body is null || body.SessionId == Guid.Empty) return BadRequest("The payment is missing.");
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        var businessId = active.BusinessId!.Value;
+        var page = await jobs.OpenProposalAsync(token, ct);
+        if (!page.IsSuccess) return ToAction(page);
+        if (page.Value!.Acceptance is not { FulfillmentId: Guid jobId }) return BadRequest("Accept the proposal first.");
+        if (pos is not { IsConfigured: true } || (await businesses.GetAsync(businessId, ct)).Value?.Payments is not { Ready: true } link)
+            return StatusCode(StatusCodes.Status412PreconditionFailed, "Card payment isn't available right now. We'll be in touch about the deposit.");
+        var captured = await pos.CaptureAsync(link.MerchantId, body.SessionId, $"capture-{body.SessionId:N}", ct);
+        if (!captured.IsSuccess)
+        {
+            if (proposals is not null) await proposals.DepositFailedAsync(businessId, jobId, ct);
+            return StatusCode(StatusCodes.Status402PaymentRequired, "The card was not charged. Check it, or try another card. Your acceptance is saved.");
+        }
+        if (captured.Value!.Status == "pending")
+            return Accepted(new { message = "Your payment is processing. We'll email you as soon as it clears." });
+        var p = captured.Value;
+        await books.ApplyPosEventAsync(new CateringPosEvent($"local-{CateringPosEventTypes.PaymentCaptured}-{p.PaymentId:N}-{p.RefundedMinor}",
+            CateringPosEventTypes.PaymentCaptured, JsonSerializer.SerializeToElement(new
+            {
+                paymentId = p.PaymentId, reference = p.Reference, amountMinor = p.AmountMinor, refundedMinor = p.RefundedMinor, feeMinor = p.FeeMinor,
+                methodSummary = p.MethodSummary,
+            })), ct);
+        if (proposals is not null) await proposals.DepositPaidAsync(businessId, jobId, ct);
+        var fresh = await jobs.OpenProposalAsync(token, ct);
+        return fresh.IsSuccess ? Ok(fresh.Value) : Ok(page.Value);
+    }
+
+    /// <summary>The PDF of an option's version (6.5): its acceptance copy once accepted, otherwise the proposal.</summary>
+    [HttpGet("proposals/{token}/pdf")]
+    public async Task<IActionResult> ProposalPdf(string token, [FromQuery] Guid version, CancellationToken ct)
+    {
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        var page = await jobs.OpenProposalAsync(token, ct);
+        if (!page.IsSuccess) return ToAction(page);
+        if (page.Value!.Options.All(o => o.Proposal.ProposalVersionId != version)) return NotFound("That version is not on this proposal.");
+        var file = await documents.ClientPdfAsync(version, ct);
+        if (!file.IsSuccess || file.Value is null) return ToAction(file);
+        var number = page.Value.Options.First(o => o.Proposal.ProposalVersionId == version).Proposal.VersionNumber;
+        return File(file.Value.Pdf, "application/pdf", $"proposal-version-{number}.pdf");
     }
 
     /// <summary>

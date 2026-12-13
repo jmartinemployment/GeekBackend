@@ -24,7 +24,9 @@ public sealed record CateringPdfDocument(
     int BalanceDueCents,
     string? TaxNote,
     CateringProposalMoney? ProposalMoney = null,
-    string? Terms = null);
+    string? Terms = null,
+    /// <summary>Sprint 6.3: on the acceptance copy, who accepted, when, from where, and the version and booking row version.</summary>
+    CateringAcceptanceView? Acceptance = null);
 
 /// <summary>The catering document of record. QuestPDF draws it. The browser does not.</summary>
 public static class CateringPdf
@@ -80,6 +82,18 @@ public static class CateringPdf
                         {
                             column.Item().PaddingTop(12).Text("Terms and cancellation policy").SemiBold();
                             column.Item().Text(document.Terms);
+                        }
+                        if (document.Acceptance is { } accepted)
+                        {
+                            // Sprint 6.3 (settled 2026-12-13): the typed name and the box ticked for this version, stamped on the copy.
+                            column.Item().PaddingTop(16).BorderTop(1).PaddingTop(8).Text("Acceptance").SemiBold();
+                            column.Item().Text($"Accepted by {accepted.SignerName}, who typed their name and ticked \"{CateringProposalPage.Statement(accepted.VersionNumber)}\".");
+                            column.Item().Text($"Accepted at {accepted.AcceptedAt.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC");
+                            column.Item().Text($"IP address {accepted.IpAddress ?? "not recorded"}");
+                            column.Item().Text(accepted.ChosenByClient
+                                ? $"Version accepted {accepted.VersionNumber}, with the client's choices recorded as version {accepted.AcceptedVersionNumber} ({accepted.AcceptedVersionId})"
+                                : $"Version accepted {accepted.VersionNumber} ({accepted.AcceptedVersionId})");
+                            column.Item().Text($"Booking row version {accepted.BookingRowVersion}");
                         }
                     }
                     else

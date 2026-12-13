@@ -44,7 +44,59 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
         var quote = await jobs.GetQuoteAsync(leadId, ct);
         if (!quote.IsSuccess || quote.Value is null)
             return Result<int>.Failure(quote.Error ?? "That quote does not exist.", quote.ErrorCode ?? CateringFailureCodes.NotFound);
-        var current = quote.Value.Current;
+        return await IssueVersionAsync(quote.Value.Current, ct);
+    }
+
+    /// <summary>Sprint 6.6: each version offered together has its own proposal PDF.</summary>
+    public async Task<Result<int>> IssueProposalVersionAsync(Guid versionId, CancellationToken ct = default)
+    {
+        var version = await jobs.ProposalVersionAsync(versionId, ct);
+        if (!version.IsSuccess || version.Value is null)
+            return Result<int>.Failure(version.Error ?? "That version does not exist.", version.ErrorCode ?? CateringFailureCodes.NotFound);
+        return await IssueVersionAsync(version.Value, ct);
+    }
+
+    /// <summary>
+    /// Sprint 6.3: the acceptance copy of the accepted version, stamped with the typed name, the UTC time, the IP address, the version and
+    /// the booking row version. One per accepted version.
+    /// </summary>
+    public async Task<Result<CateringDocumentInfo>> IssueAcceptanceAsync(CateringAcceptanceView acceptance, CancellationToken ct = default)
+    {
+        var listed = await ledger.ListProposalDocumentsAsync(acceptance.AcceptedVersionId, ct);
+        if (!listed.IsSuccess || listed.Value is null)
+            return Result<CateringDocumentInfo>.Failure(listed.Error ?? "The proposal documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        if (listed.Value.FirstOrDefault(x => x.Kind == CateringDocumentKinds.Acceptance && x.VoidedAt is null) is { } existing)
+            return Result<CateringDocumentInfo>.Success(existing);
+        var version = await jobs.ProposalVersionAsync(acceptance.AcceptedVersionId, ct);
+        if (!version.IsSuccess || version.Value is null)
+            return Result<CateringDocumentInfo>.Failure(version.Error ?? "That version does not exist.", version.ErrorCode ?? CateringFailureCodes.NotFound);
+        var page = ProposalPage(version.Value, CateringDocumentKinds.Acceptance, "Accepted proposal") with { Acceptance = acceptance };
+        return await ledger.SaveDocumentAsync(new SaveCateringDocumentCommand(
+            null, version.Value.Id, version.Value.VersionNumber, CateringDocumentKinds.Acceptance, CateringPdf.Render(page)), ct);
+    }
+
+    /// <summary>The PDF a client downloads for a version (6.5): its acceptance copy once accepted, otherwise its proposal, drawn if missing.</summary>
+    public async Task<Result<CateringDocumentFile>> ClientPdfAsync(Guid versionId, CancellationToken ct = default)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var listed = await ledger.ListProposalDocumentsAsync(versionId, ct);
+            if (!listed.IsSuccess || listed.Value is null)
+                return Result<CateringDocumentFile>.Failure(listed.Error ?? "The proposal documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            var live = listed.Value.Where(x => x.VoidedAt is null).ToList();
+            var document = live.FirstOrDefault(x => x.Kind == CateringDocumentKinds.Acceptance) ?? live.FirstOrDefault(x => x.Kind == CateringDocumentKinds.Proposal);
+            if (document is not null) return await ledger.GetDocumentAsync(document.Id, ct);
+            if (attempt == 0)
+            {
+                var issued = await IssueProposalVersionAsync(versionId, ct);
+                if (!issued.IsSuccess) return Result<CateringDocumentFile>.Failure(issued.Error ?? "The PDF was not drawn.", issued.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            }
+        }
+        return Result<CateringDocumentFile>.Failure("That PDF is not ready yet.", CateringFailureCodes.NotFound);
+    }
+
+    private async Task<Result<int>> IssueVersionAsync(CateringProposal current, CancellationToken ct)
+    {
         // 1.5 and 1.6: the proposal PDF is the snapshot frozen at Send, so an unsent or incomplete draft has none yet.
         if (current.SentAt is not { } sentAt || CateringProposalReadiness.Missing(current).Count > 0)
             return Result<int>.Success(0);
@@ -53,12 +105,20 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             return Result<int>.Failure(listed.Error ?? "The proposal documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
         if (listed.Value.Any(x => x.Kind == CateringDocumentKinds.Proposal && x.VoidedAt is null && x.CreatedAt >= sentAt))
             return Result<int>.Success(0);
-        var money = CateringProposalMoney.Of(current.Lines, current.DeliveryFeeCents ?? 0, current.ChargeTaxes, current.GuestCount!.Value, current.Charges);
+        var saved = await ledger.SaveDocumentAsync(new SaveCateringDocumentCommand(
+            null, current.Id, current.VersionNumber, CateringDocumentKinds.Proposal, CateringPdf.Render(ProposalPage(current, CateringDocumentKinds.Proposal, "Proposal"))), ct);
+        return saved.IsSuccess
+            ? Result<int>.Success(1)
+            : Result<int>.Failure(saved.Error ?? "The proposal PDF was not stored.", saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
 
-        var page = new CateringPdfDocument(
-            CateringDocumentKinds.Proposal,
+    private static CateringPdfDocument ProposalPage(CateringProposal current, string kind, string heading)
+    {
+        var money = CateringProposalMoney.Of(CateringLineStatuses.ForClient(current.Lines), current.DeliveryFeeCents ?? 0, current.ChargeTaxes, current.GuestCount!.Value, current.Charges);
+        return new CateringPdfDocument(
+            kind,
             current.VersionNumber,
-            "Proposal",
+            heading,
             current.GuestCount!.Value,
             current.ServiceStyle!,
             current.Venue ?? "",
@@ -74,11 +134,6 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             null,
             money,
             current.Terms);
-        var saved = await ledger.SaveDocumentAsync(new SaveCateringDocumentCommand(
-            null, current.Id, current.VersionNumber, CateringDocumentKinds.Proposal, CateringPdf.Render(page)), ct);
-        return saved.IsSuccess
-            ? Result<int>.Success(1)
-            : Result<int>.Failure(saved.Error ?? "The proposal PDF was not stored.", saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
     }
 
     public async Task<Result<CateringDocumentInfo>> IssueLabelsAsync(Guid fulfillmentId, CancellationToken ct = default)

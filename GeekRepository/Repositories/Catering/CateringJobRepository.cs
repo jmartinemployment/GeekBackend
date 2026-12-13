@@ -353,6 +353,10 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
                 return CateringJobWrite.Fail($"The booking still owes ${owed / 100m:0.00}. It completes when that is paid.", CateringFailureCodes.InvalidRequest);
         }
         db.Entry(row).Property(x => x.Version).OriginalValue = version;
+        // Sprint 6.8: confirming a job a client accepted confirms the version they accepted.
+        if (row.Status == CateringJobStatuses.Draft && status == CateringJobStatuses.Confirmed && row.SourceProposalVersionId is Guid source
+            && await db.ProposalVersions.FirstOrDefaultAsync(x => x.Id == source, ct) is { Status: CateringProposalStatuses.Accepted } accepted)
+            accepted.Status = CateringProposalStatuses.Confirmed;
         row.Status = status;
         try
         {
@@ -610,6 +614,8 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             await ChargeTaxesAsync(command.LocationId, command.DeliverByAt, ct), draft.Charges);
         db.ProposalVersions.Add(proposal);
         AddProposalLines(proposal.Id, built.Lines!);
+        // Sprint 6.5: a link to an earlier offer now reads "for an earlier version"; the change requests are answered by this one.
+        await SupersedeOffersAsync(lead.BookingId, DateTime.UtcNow, ct);
         try
         {
             await db.SaveChangesAsync(ct);
@@ -726,196 +732,6 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
         return CateringConfirmWrite.Ok((await LoadJobAsync(fulfillment.Id, ct))!);
     }
 
-    public async Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CancellationToken ct = default)
-    {
-        var lead = await db.Leads.AsNoTracking().FirstOrDefaultAsync(x => x.Id == leadId, ct);
-        if (lead is null)
-            return Result<CateringProposalLink>.Failure("That quote does not exist.", CateringFailureCodes.NotFound);
-        var draft = await db.ProposalVersions.AsNoTracking()
-            .FirstOrDefaultAsync(x => x.BookingId == lead.BookingId && x.Status == CateringProposalStatuses.Draft, ct);
-        if (draft is null)
-            return Result<CateringProposalLink>.Failure("This quote has no draft to send.", CateringFailureCodes.InvalidRequest);
-        var lineCount = await db.ProposalLines.AsNoTracking().CountAsync(x => x.ProposalVersionId == draft.Id, ct);
-        var missing = MissingOf(draft, lineCount);
-        if (missing.Count > 0)
-            return Result<CateringProposalLink>.Failure(CateringProposalReadiness.Refusal("sending", missing), CateringFailureCodes.InvalidRequest);
-
-        var token = CateringProposalLinks.NewToken();
-        var now = DateTime.UtcNow;
-        if (draft.SentAt is null)
-        {
-            // 1.6: the first Send freezes the fee, tax rate and terms on this version; sending it again keeps what was frozen.
-            var tracked = await db.ProposalVersions.FirstAsync(x => x.Id == draft.Id, ct);
-            tracked.DeliveryFeeCents = draft.DeliveryZoneId is Guid zoneId
-                ? await db.DeliveryZones.AsNoTracking().Where(x => x.Id == zoneId).Select(x => (int?)x.FeeCents).FirstOrDefaultAsync(ct) ?? 0
-                : 0;
-            tracked.TaxRatePpm = await db.Locations.AsNoTracking().Where(x => x.Id == lead.LocationId).Select(x => x.TaxRatePpm).FirstOrDefaultAsync(ct);
-            tracked.Terms = await db.Businesses.AsNoTracking().Where(x => x.Id == draft.BusinessId).Select(x => x.ProposalTerms).FirstOrDefaultAsync(ct);
-            tracked.SentAt = now;
-        }
-        var open = await db.ProposalLinks
-            .Where(x => x.ProposalVersionId == draft.Id && x.RevokedAt == null)
-            .ToListAsync(ct);
-        foreach (var row in open)
-            row.RevokedAt = now;
-        db.ProposalLinks.Add(new CateringProposalLinkRow
-        {
-            Id = Guid.NewGuid(),
-            ProposalVersionId = draft.Id,
-            TokenHash = CateringProposalLinks.Hash(token),
-            CreatedAt = now,
-        });
-        await db.SaveChangesAsync(ct);
-        return Result<CateringProposalLink>.Success(new CateringProposalLink(token, draft.Id, draft.VersionNumber));
-    }
-
-    public async Task<Result<CateringPublicProposal>> OpenProposalAsync(string token, CancellationToken ct = default)
-    {
-        var proposal = await LoadPublicAsync(token, ct);
-        return proposal is null
-            ? Result<CateringPublicProposal>.Failure("That link does not exist.", CateringFailureCodes.NotFound)
-            : Result<CateringPublicProposal>.Success(proposal);
-    }
-
-    public async Task<CateringAcceptWrite> AcceptProposalAsync(string token, uint bookingVersion, CancellationToken ct = default)
-    {
-        var hash = CateringProposalLinks.Hash(token);
-        var link = await db.ProposalLinks.AsNoTracking().FirstOrDefaultAsync(x => x.TokenHash == hash, ct);
-        if (link is null)
-            return CateringAcceptWrite.Fail("That link does not exist.", CateringFailureCodes.NotFound);
-        var draft = await db.ProposalVersions.FirstOrDefaultAsync(x => x.Id == link.ProposalVersionId, ct);
-        if (draft is null)
-            return CateringAcceptWrite.Fail("That link does not exist.", CateringFailureCodes.NotFound);
-        var refusal = CateringProposalLinks.Refusal(link.RevokedAt is not null, draft.Status);
-        if (refusal is not null)
-            return CateringAcceptWrite.Fail(refusal, CateringFailureCodes.InvalidRequest);
-
-        var booking = await db.Bookings.FirstAsync(x => x.Id == draft.BookingId, ct);
-        var lines = await db.ProposalLines.AsNoTracking().Where(x => x.ProposalVersionId == draft.Id).OrderBy(x => x.SortOrder).ToListAsync(ct);
-        // A sent proposal always has its customer (sending creates it); one without is not a link a guest can accept.
-        if (MissingOf(draft, lines.Count).Count > 0 || booking.AccountGoCustomerId is null)
-            return CateringAcceptWrite.Fail("That link does not exist.", CateringFailureCodes.NotFound);
-        db.Entry(booking).Property(x => x.Version).OriginalValue = bookingVersion;
-        draft.Status = CateringProposalStatuses.Confirmed;
-        var now = DateTime.UtcNow;
-        var fulfillment = new CateringFulfillmentRow
-        {
-            Id = Guid.NewGuid(),
-            LocationId = booking.LocationId,
-            BookingId = booking.Id,
-            AccountGoCustomerId = booking.AccountGoCustomerId,
-            AccountGoContactId = booking.AccountGoContactId,
-            SourceProposalVersionId = draft.Id,
-            Channel = CateringChannels.Proposal,
-            ServiceStyle = draft.ServiceStyle!,
-            GuestCount = draft.GuestCount!.Value,
-            Venue = draft.Venue ?? "",
-            DietaryNotes = draft.DietaryNotes,
-            ClientNote = draft.ClientNote,
-            Charges = draft.Charges,
-            ChargeTaxes = draft.ChargeTaxes,
-            DriverNote = draft.DriverNote,
-            InternalNote = draft.InternalNote,
-            DietaryNeeds = draft.DietaryNeeds,
-            KitchenReadyAt = draft.KitchenReadyAt!.Value,
-            DriverPickupAt = draft.DriverPickupAt!.Value,
-            DeliverByAt = draft.DeliverByAt!.Value,
-            ServeEndAt = draft.ServeEndAt!.Value,
-            DeliveryZoneId = draft.DeliveryZoneId,
-            DeliveryFeeCents = await FeeOfAsync(draft, ct),
-            Status = CateringJobStatuses.Confirmed,
-            Revision = 1,
-            CreatedAt = now,
-        };
-        db.Fulfillments.Add(fulfillment);
-        foreach (var line in lines)
-        {
-            db.FulfillmentLines.Add(new CateringFulfillmentLineRow
-            {
-                Id = Guid.NewGuid(),
-                FulfillmentId = fulfillment.Id,
-                CateringItemId = line.CateringItemId,
-                Name = line.Name,
-                PricingMode = line.PricingMode,
-                Servings = line.Servings,
-                Quantity = line.Quantity,
-                UnitPriceCents = line.UnitPriceCents,
-                SortOrder = line.SortOrder,
-                FollowsGuests = line.FollowsGuests,
-                Status = line.Status,
-                Section = line.Section,
-                ClientNote = line.ClientNote,
-                KitchenNote = line.KitchenNote,
-                AccountGoTaxId = line.AccountGoTaxId,
-                TaxRate = line.TaxRate,
-                UnitCostCents = line.UnitCostCents,
-                Choices = line.Choices,
-            });
-        }
-        db.FulfillmentRevisions.Add(new CateringFulfillmentRevisionRow
-        {
-            Id = Guid.NewGuid(),
-            FulfillmentId = fulfillment.Id,
-            Revision = 1,
-            Summary = $"Accepted from proposal version {draft.VersionNumber}.",
-            CreatedAt = now,
-        });
-        try
-        {
-            await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            db.ChangeTracker.Clear();
-            var current = await LoadPublicAsync(token, ct);
-            return current is null
-                ? CateringAcceptWrite.Fail("That link does not exist.", CateringFailureCodes.NotFound)
-                : CateringAcceptWrite.Stale(current);
-        }
-
-        await RecalculateScheduleAsync(fulfillment.BookingId, ct);
-        return CateringAcceptWrite.Ok((await LoadJobAsync(fulfillment.Id, ct))!);
-    }
-
-    private async Task<CateringPublicProposal?> LoadPublicAsync(string token, CancellationToken ct)
-    {
-        var hash = CateringProposalLinks.Hash(token);
-        var link = await db.ProposalLinks.AsNoTracking().FirstOrDefaultAsync(x => x.TokenHash == hash, ct);
-        if (link is null) return null;
-        var version = await db.ProposalVersions.AsNoTracking().FirstOrDefaultAsync(x => x.Id == link.ProposalVersionId, ct);
-        if (version is null) return null;
-        var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == version.BookingId, ct);
-        var lines = await db.ProposalLines.AsNoTracking()
-            .Where(x => x.ProposalVersionId == version.Id)
-            .OrderBy(x => x.SortOrder)
-            .ToListAsync(ct);
-        // Only a complete version is ever sent (1.5); an incomplete one behind a link is treated as no link at all.
-        if (MissingOf(version, lines.Count).Count > 0) return null;
-        // The client's page: no internal lines and no kitchen notes (Sprint 2.4). Money is computed by the caller from these lines,
-        // and an internal line is never in the total anyway.
-        var mapped = CateringLineStatuses.ForClient(lines.Select(ToLine));
-        return new CateringPublicProposal(
-            version.Id,
-            version.VersionNumber,
-            version.Status,
-            CateringProposalLinks.Refusal(link.RevokedAt is not null, version.Status),
-            version.GuestCount!.Value,
-            version.ServiceStyle!,
-            version.Venue ?? "",
-            null,
-            version.KitchenReadyAt!.Value,
-            version.DriverPickupAt!.Value,
-            version.DeliverByAt!.Value,
-            version.ServeEndAt!.Value,
-            booking.Version,
-            mapped,
-            CateringProposalMoney.Of(mapped, version.DeliveryFeeCents ?? 0, CateringChargeTaxes.Of(version.ChargeTaxes), version.GuestCount!.Value, CateringCharges.Of(version.Charges)),
-            version.Terms,
-            // The client sees the client note and the dietary needs; never the kitchen, driver or internal note (Sprint 2.5).
-            version.ClientNote,
-            CateringEventNotes.NeedsOf(version.DietaryNeeds));
-    }
-
     private async Task<CateringJob?> LoadJobAsync(Guid id, CancellationToken ct)
     {
         var row = await db.Fulfillments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
@@ -975,9 +791,12 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
         if (lead is null) return null;
         var versions = await db.ProposalVersions.AsNoTracking().Where(x => x.BookingId == lead.BookingId).ToListAsync(ct);
         var current = versions.FirstOrDefault(x => x.Status == CateringProposalStatuses.Draft)
+            ?? versions.FirstOrDefault(x => x.Status == CateringProposalStatuses.Accepted)
+            ?? versions.FirstOrDefault(x => x.Status == CateringProposalStatuses.Confirmed)
             ?? versions.OrderByDescending(x => x.VersionNumber).FirstOrDefault();
         if (current is null) return null;
         var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == lead.BookingId, ct);
+        var facts = await ProposalFactsAsync(lead.BookingId, versions, ct);
         var lines = await db.ProposalLines.AsNoTracking()
             .Where(x => x.ProposalVersionId == current.Id)
             .OrderBy(x => x.SortOrder)
@@ -1025,7 +844,8 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             booking.AccountGoContactId,
             lead.RequesterName is null && lead.RequesterEmail is null && lead.RequesterPhone is null && lead.RequesterCompany is null
                 ? null
-                : new CateringRequester(lead.RequesterName, lead.RequesterEmail, lead.RequesterPhone, lead.RequesterCompany));
+                : new CateringRequester(lead.RequesterName, lead.RequesterEmail, lead.RequesterPhone, lead.RequesterCompany),
+            facts);
     }
 
     /// <summary>A proposal's zone, when it has one, is a zone of its location and the style is not a pickup. Its minimum is not enforced on a quote.</summary>
@@ -1529,6 +1349,8 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             || x.Status == CateringJobStatuses.Delivered);
         if (locationId is Guid only) query = query.Where(x => x.LocationId == only);
         var rows = await query.ToListAsync(ct);
+        var draftIds = rows.Where(x => x.Status == CateringJobStatuses.Draft).Select(x => (Guid?)x.Id).ToList();
+        var accepted = await db.ProposalAcceptances.AsNoTracking().Where(x => draftIds.Contains(x.FulfillmentId)).ToDictionaryAsync(x => x.FulfillmentId!.Value, ct);
         var names = await NamesAsync(rows.Select(x => x.AccountGoCustomerId), rows.Select(x => x.AccountGoContactId), ct);
         var delivered = rows.Where(x => x.Status == CateringJobStatuses.Delivered).ToList();
         var money = await MoneyOfAsync(delivered, ct);
@@ -1539,6 +1361,14 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             // Sprint 5.6 and 5.7: a storefront order held while its guest pays is nobody's action yet; one over the auto-accept limit
             // waits for Accept or Decline.
             if (row.Status == CateringJobStatuses.Draft && row.HoldExpiresAt is not null) continue;
+            // Sprint 6.8: a proposal the client accepted waits for its deposit or for staff.
+            if (row.Status == CateringJobStatuses.Draft && accepted.TryGetValue(row.Id, out var acceptance))
+            {
+                queue.Add(new CateringActionRow(CateringActionKinds.ProposalAccepted, row.Id, row.LocationId, client, row.GuestCount, row.DeliverByAt,
+                    row.Status, row.Version, acceptance.DepositCents, null,
+                    acceptance.PaymentFailedAt is not null ? "Deposit not paid" : acceptance.DepositCents > 0 ? "Deposit due on acceptance" : null));
+                continue;
+            }
             var kind = row.Status switch
             {
                 CateringJobStatuses.Draft when row.AwaitingAcceptance => CateringActionKinds.AcceptOrder,
@@ -1580,6 +1410,20 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             var client = NameOf(jobNames.Customers, job.AccountGoCustomerId) ?? NameOf(jobNames.Contacts, job.AccountGoContactId) ?? job.Venue;
             queue.Add(new CateringActionRow(CateringActionKinds.Dispute, job.Id, job.LocationId, client, job.GuestCount,
                 dispute.RespondBy ?? dispute.OpenedAt, job.Status, job.Version, dispute.AmountCents, null, dispute.Reason));
+        }
+        // Sprint 6.4: a change a client asked for, until a new version or a new Send answers it. JobId is the quote.
+        var changes = await db.ProposalChangeRequests.AsNoTracking().Where(x => x.ResolvedAt == null).OrderBy(x => x.CreatedAt).ToListAsync(ct);
+        foreach (var change in changes)
+        {
+            var lead = await db.Leads.AsNoTracking().FirstOrDefaultAsync(x => x.Id == change.LeadId, ct);
+            if (lead is null || (locationId is Guid only3 && lead.LocationId != only3)) continue;
+            var booking = await db.Bookings.AsNoTracking().FirstAsync(x => x.Id == change.BookingId, ct);
+            var version = await db.ProposalVersions.AsNoTracking().FirstOrDefaultAsync(x => x.Id == change.ProposalVersionId, ct);
+            var changeNames = await NamesAsync([booking.AccountGoCustomerId], [booking.AccountGoContactId], ct);
+            var client = NameOf(changeNames.Customers, booking.AccountGoCustomerId) ?? NameOf(changeNames.Contacts, booking.AccountGoContactId)
+                ?? lead.RequesterName ?? change.Name;
+            queue.Add(new CateringActionRow(CateringActionKinds.ChangeRequested, lead.Id, lead.LocationId, client, version?.GuestCount ?? 0,
+                DateTime.SpecifyKind(change.CreatedAt, DateTimeKind.Utc), "open", 0, 0, null, change.Body));
         }
         IReadOnlyList<CateringActionRow> sorted = queue.OrderBy(x => x.DueAt).ToList();
         return Result<IReadOnlyList<CateringActionRow>>.Success(sorted);

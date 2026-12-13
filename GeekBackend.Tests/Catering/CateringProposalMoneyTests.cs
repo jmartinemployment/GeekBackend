@@ -77,13 +77,13 @@ public class CateringProposalMoneyTests
         tax.Rate = 10m;
         await w.Db.SaveChangesAsync();
 
-        var opened = (await w.Jobs.OpenProposalAsync(link.Value!.Token)).Value!;
+        var opened = (await w.Jobs.OpenProposalAsync(link.Value!.Token)).Value!.Options[0].Proposal;
         Assert.Equal("Deposit 50%.", opened.Terms);
         Assert.Equal(new CateringProposalMoney(34000, 2500, null, 2380, 38880, 972), opened.Money);
 
         // Sending the same version again keeps what was frozen.
         var again = await w.Jobs.SendProposalLinkAsync(quote.Id);
-        var reopened = (await w.Jobs.OpenProposalAsync(again.Value!.Token)).Value!;
+        var reopened = (await w.Jobs.OpenProposalAsync(again.Value!.Token)).Value!.Options[0].Proposal;
         Assert.Equal(2500, reopened.Money!.DeliveryFeeCents);
         Assert.Equal("Deposit 50%.", reopened.Terms);
     }

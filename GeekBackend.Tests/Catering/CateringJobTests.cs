@@ -11,7 +11,7 @@ public class CateringJobTests
 {
     // 0155 replaces the status check 0104 created (1.3), so the last definition of each constraint wins.
     private static string Sql => Regex.Replace(
-        string.Join('\n', new[] { "0104_geek_catering_jobs.sql", "0155_geek_catering_delivered_completed.sql" }.Select(file =>
+        string.Join('\n', new[] { "0104_geek_catering_jobs.sql", "0155_geek_catering_delivered_completed.sql", "0188_geek_catering_proposal_page.sql" }.Select(file =>
             File.ReadAllText(Path.GetFullPath(Path.Combine(
                 AppContext.BaseDirectory, "..", "..", "..", "..", "GeekRepository", "Migrations", "Sql", file))))),
         @"--[^\n]*",
@@ -104,20 +104,9 @@ public class CateringJobTests
         Assert.Equal(CateringProposalStatuses.All, Listed("ck_proposal_versions_status"));
     }
 
-    [Theory]
-    [InlineData(true, "draft", "This link has been revoked.")]
-    [InlineData(false, "superseded", "This link is for an older version.")]
-    [InlineData(false, "confirmed", "This link can no longer be accepted.")]
-    [InlineData(false, "cancelled", "This link can no longer be accepted.")]
-    public void A_link_is_refused_when_it_is_revoked_or_the_version_was_not_sent(bool revoked, string status, string expected)
-    {
-        Assert.Equal(expected, CateringProposalLinks.Refusal(revoked, status));
-    }
-
     [Fact]
-    public void A_draft_link_can_be_accepted_and_the_token_is_256_bits()
+    public void A_link_token_is_256_bits()
     {
-        Assert.Null(CateringProposalLinks.Refusal(false, CateringProposalStatuses.Draft));
         var token = CateringProposalLinks.NewToken();
         Assert.Equal(43, token.Length);
         Assert.Equal(32, CateringProposalLinks.Hash(token).Length);

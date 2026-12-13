@@ -87,14 +87,36 @@ public interface ICateringJobStore
     /// <summary>Turns the current draft into a fulfillment. The lead stays off the default jobs board until this succeeds.</summary>
     Task<CateringConfirmWrite> ConfirmQuoteAsync(Guid leadId, uint version, CancellationToken ct = default);
 
-    /// <summary>Mints a 256-bit token for the current draft and revokes any earlier link for that version.</summary>
-    Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CancellationToken ct = default);
+    /// <summary>
+    /// Sprint 6.5 and 6.6: offers the draft, or two or three versions together, on a new 256-bit link with its expiry and the day
+    /// choices close. Earlier links of the booking are revoked, open offers superseded, and open change requests answered.
+    /// </summary>
+    Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CateringSendOfferCommand? offer = null, CancellationToken ct = default);
 
     /// <summary>Gives a quote its Geek-Accounting customer and contact, and clears the lead's copy of the guest's details.</summary>
     Task<Result<CateringQuote>> AttachCustomerAsync(Guid leadId, AttachCateringCustomerCommand command, CancellationToken ct = default);
 
-    Task<Result<CateringPublicProposal>> OpenProposalAsync(string token, CancellationToken ct = default);
+    /// <summary>The page behind a link (Sprint 6.5); its first open is recorded and answered with FirstView (6.1).</summary>
+    Task<Result<CateringProposalPageView>> OpenProposalAsync(string token, CancellationToken ct = default);
 
-    /// <summary><paramref name="bookingVersion"/> is the booking xmin. A stale value returns the current proposal.</summary>
-    Task<CateringAcceptWrite> AcceptProposalAsync(string token, uint bookingVersion, CancellationToken ct = default);
+    /// <summary>Staff preview (6.7) of the draft, or of the versions to offer together. Never recorded.</summary>
+    Task<Result<CateringProposalPageView>> PreviewProposalAsync(Guid leadId, IReadOnlyList<Guid>? versionIds, CancellationToken ct = default);
+
+    /// <summary>
+    /// Accept (6.2, 6.3): the option, typed name, tick, picks and gratuity. The command's booking version is the booking xmin the page
+    /// was read at; a stale one, or a page that changed, answers the current page.
+    /// </summary>
+    Task<CateringProposalAcceptWrite> AcceptProposalAsync(CateringProposalAcceptCommand command, CancellationToken ct = default);
+
+    /// <summary>The deposit due on acceptance was paid (confirms the booking) or failed (Today shows it) (6.9).</summary>
+    Task<Result<CateringProposalSettled>> SettleProposalDepositAsync(Guid fulfillmentId, bool paid, CancellationToken ct = default);
+
+    /// <summary>Ask for a change (6.4).</summary>
+    Task<Result<CateringChangeRequest>> RequestProposalChangeAsync(CateringChangeRequestCommand command, CancellationToken ct = default);
+
+    /// <summary>Any version of a quote by id, for its PDF (6.3).</summary>
+    Task<Result<CateringProposal>> ProposalVersionAsync(Guid versionId, CancellationToken ct = default);
+
+    /// <summary>Records where a link was emailed (6.10).</summary>
+    Task<Result<bool>> MarkProposalEmailedAsync(Guid linkId, string to, CancellationToken ct = default);
 }

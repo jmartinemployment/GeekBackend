@@ -45,26 +45,27 @@ public sealed class CateringMailer(
     CateringEmailSettings settings,
     ILogger<CateringMailer> logger)
 {
-    public async Task SendAsync(Guid businessId, Guid? fulfillmentId, string purpose, string? to, Func<TenantBrand, CateringEmailContent> render, CancellationToken ct)
+    /// <summary>Sends one email; true when the provider took it.</summary>
+    public async Task<bool> SendAsync(Guid businessId, Guid? fulfillmentId, string purpose, string? to, Func<TenantBrand, CateringEmailContent> render, CancellationToken ct)
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(to) || !to.Contains('@')) return;
+            if (string.IsNullOrWhiteSpace(to) || !to.Contains('@')) return false;
             var business = await businesses.GetAsync(businessId, ct);
-            if (!business.IsSuccess) return;
+            if (!business.IsSuccess) return false;
             var brand = BrandFor(business.Value!);
             var content = render(brand);
             if (!settings.IsConfigured)
             {
                 logger.LogWarning("The {Purpose} email for business {BusinessId} was not sent: CATERING_EMAIL_DOMAIN is not set.", purpose, businessId);
                 await store.RecordAsync(new RecordCateringEmailCommand(to, purpose, content.Subject, fulfillmentId, null, CateringEmailStatuses.Failed, "Email is not set up."), ct);
-                return;
+                return false;
             }
             if (await store.IsSuppressedAsync(to, ct) is { IsSuccess: true, Value: true })
             {
                 await store.RecordAsync(new RecordCateringEmailCommand(to, purpose, content.Subject, fulfillmentId, null, CateringEmailStatuses.Suppressed,
                     "This address bounced or complained before."), ct);
-                return;
+                return false;
             }
             var sent = await sender.SendAsync(new EmailMessage(to.Trim(), content.Subject, content.Text, content.Html, $"catering:{purpose}")
             {
@@ -74,10 +75,12 @@ public sealed class CateringMailer(
             }, ct);
             await store.RecordAsync(new RecordCateringEmailCommand(to, purpose, content.Subject, fulfillmentId, sent.IsSuccess ? sent.Value : null,
                 sent.IsSuccess ? CateringEmailStatuses.Sent : CateringEmailStatuses.Failed, sent.IsSuccess ? null : sent.Error), ct);
+            return sent.IsSuccess;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogError(ex, "The {Purpose} email for business {BusinessId} failed.", purpose, businessId);
+            return false;
         }
     }
 
@@ -98,18 +101,21 @@ public sealed class CateringMailer(
         await SendAsync(businessId, job.Id, CateringEmailPurposes.OrderDeclined, to, brand => CateringEmailTemplates.OrderDeclined(brand, order, reason), ct);
     }
 
-    public async Task ProposalSentAsync(Guid businessId, Guid quoteId, string token, CancellationToken ct)
+    /// <summary>Sprint 6.10: emails the link for version N (or the options together) from the business; answers the address it went to.</summary>
+    public async Task<string?> ProposalSentAsync(Guid businessId, Guid quoteId, CateringProposalLink link, CancellationToken ct)
     {
         var quote = await jobs.GetQuoteAsync(quoteId, ct);
-        if (!quote.IsSuccess) return;
+        if (!quote.IsSuccess) return null;
         var q = quote.Value!;
         var business = await businesses.GetAsync(businessId, ct);
-        if (!business.IsSuccess) return;
+        if (!business.IsSuccess) return null;
         var (to, name) = await RecipientAsync(q.CustomerId, q.ContactId, q.ContactName ?? q.AccountName ?? q.Requester?.Name, ct);
         to ??= q.Requester?.Email;
-        var url = new Uri(settings.GuestHost(business.Value!.Slug), $"p/{Uri.EscapeDataString(token)}").ToString();
-        await SendAsync(businessId, q.FulfillmentId, CateringEmailPurposes.ProposalSent, to,
-            brand => CateringEmailTemplates.ProposalSent(brand, name, url, null, null), ct);
+        var url = new Uri(settings.GuestHost(business.Value!.Slug), $"p/{Uri.EscapeDataString(link.Token)}").ToString();
+        var zone = await ZoneAsync(q.LocationId, ct);
+        var sent = await SendAsync(businessId, q.FulfillmentId, CateringEmailPurposes.ProposalSent, to,
+            brand => CateringEmailTemplates.ProposalSent(brand, name, url, q.Current.DeliverByAt, zone, link.VersionNumbers ?? [link.VersionNumber], link.ExpiresAt), ct);
+        return sent ? to : null;
     }
 
     /// <summary>A payment was taken (by card or PayPal through Geek-POS): what was paid, and what is still due.</summary>

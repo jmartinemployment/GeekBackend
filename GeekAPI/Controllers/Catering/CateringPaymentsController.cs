@@ -150,7 +150,8 @@ public sealed class CateringPosEventsController(
     ILogger<CateringPosEventsController> logger,
     CateringMailer? mailer = null,
     ICateringJobStore? jobs = null,
-    CateringStorefrontCheckout? storefront = null) : ControllerBase
+    CateringStorefrontCheckout? storefront = null,
+    CateringProposalEvents? proposals = null) : ControllerBase
 {
     private const int MaxBody = 256 * 1024;
 
@@ -212,6 +213,10 @@ public sealed class CateringPosEventsController(
                 && await jobs.GetJobAsync(applied.Value.JobIds[0], ct) is { IsSuccess: true, Value.Storefront: not null }
                 && PaymentOf(posEvent.Data) is { } paid)
                 await storefront.SettlePaidAsync(businessId, applied.Value.JobIds[0], paid, ct);
+            // Sprint 6.9: a deposit on an accepted proposal that cleared after the client left the page confirms the booking here.
+            if (posEvent.Type == CateringPosEventTypes.PaymentCaptured && proposals is not null && jobs is not null && applied.Value.JobIds.Count > 0
+                && await jobs.GetJobAsync(applied.Value.JobIds[0], ct) is { IsSuccess: true, Value: { Channel: CateringChannels.Proposal, Status: CateringJobStatuses.Draft } })
+                await proposals.DepositPaidAsync(businessId, applied.Value.JobIds[0], ct);
             // Track P4: the guest's receipt, once, when this event (not the capture's own answer) recorded the payment.
             if (posEvent.Type == CateringPosEventTypes.PaymentCaptured && mailer is not null && applied.Value.JobIds.Count > 0
                 && posEvent.Data.TryGetProperty("amountMinor", out var amount) && amount.TryGetInt64(out var minor))

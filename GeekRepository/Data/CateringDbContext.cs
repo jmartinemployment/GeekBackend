@@ -45,6 +45,9 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringCustomerSettingsRow> CustomerSettings => Set<CateringCustomerSettingsRow>();
     public DbSet<CateringHouseCodeRow> HouseCodes => Set<CateringHouseCodeRow>();
     public DbSet<CateringSpecialMenuRow> SpecialMenus => Set<CateringSpecialMenuRow>();
+    public DbSet<CateringProposalOfferRow> ProposalOffers => Set<CateringProposalOfferRow>();
+    public DbSet<CateringProposalAcceptanceRow> ProposalAcceptances => Set<CateringProposalAcceptanceRow>();
+    public DbSet<CateringProposalChangeRequestRow> ProposalChangeRequests => Set<CateringProposalChangeRequestRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
     public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
@@ -89,6 +92,24 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.Property(x => x.ItemIds).HasColumnType("jsonb");
             e.Property(x => x.Overrides).HasColumnType("jsonb");
             e.Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
+        });
+        modelBuilder.Entity<CateringProposalOfferRow>(e =>
+        {
+            e.ToTable("proposal_offers", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
+            e.Property(x => x.VersionIds).HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<CateringProposalAcceptanceRow>(e =>
+        {
+            e.ToTable("proposal_acceptances", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
+            e.HasIndex(x => x.BookingId).IsUnique();
+            e.Property(x => x.Signature).HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<CateringProposalChangeRequestRow>(e =>
+        {
+            e.ToTable("proposal_change_requests", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
         });
         modelBuilder.Entity<CateringHouseCodeRow>(e =>
         {

@@ -41,4 +41,13 @@ public static class CateringActionKinds
 
     /// <summary>Track P3.4: a buyer opened a dispute of a payment at the provider → Open billing. BalanceCents is the disputed amount.</summary>
     public const string Dispute = "dispute";
+
+    /// <summary>
+    /// Sprint 6.8: a client accepted a proposal and the booking is not confirmed yet (no deposit was due, or it was not paid) → Confirm
+    /// into a job. Note is "Deposit not paid" when the client's payment failed.
+    /// </summary>
+    public const string ProposalAccepted = "proposal_accepted";
+
+    /// <summary>Sprint 6.4: a client asked for a change → Open quote. JobId is the quote's id; Note is what they asked.</summary>
+    public const string ChangeRequested = "change_requested";
 }

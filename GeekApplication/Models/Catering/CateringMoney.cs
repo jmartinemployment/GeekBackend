@@ -10,11 +10,13 @@ public static class CateringDocumentKinds
     public const string BeoDriver = "beo_driver";
     public const string Invoice = "invoice";
     public const string Label = "label";
+    /// <summary>Sprint 6.3: the accepted version, stamped with who accepted it, when, from where, and the booking row version.</summary>
+    public const string Acceptance = "acceptance";
 
     public static readonly string[] Fulfillment = [BeoKitchen, BeoFoh, BeoDriver, Invoice];
 
     public static bool IsKnown(string kind) =>
-        kind is Proposal or BeoKitchen or BeoFoh or BeoDriver or Invoice or Label;
+        kind is Proposal or Acceptance or BeoKitchen or BeoFoh or BeoDriver or Invoice or Label;
 }
 
 public static class CateringPaymentPurposes

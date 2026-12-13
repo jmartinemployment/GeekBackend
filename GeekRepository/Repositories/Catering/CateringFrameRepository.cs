@@ -110,7 +110,7 @@ public sealed partial class CateringFrameRepository(CateringDbContext db, ICater
 
     public async Task<Result<CateringNotification>> AddNotificationAsync(AddCateringNotificationCommand command, CancellationToken ct = default)
     {
-        if (command.Type is not (CateringNotificationTypes.PaymentRecorded or CateringNotificationTypes.StorefrontOrder))
+        if (!CateringNotificationTypes.IsKnown(command.Type))
             return Result<CateringNotification>.Failure("That notification type is unknown.", CateringFailureCodes.InvalidRequest);
         var title = (command.Title ?? "").Trim();
         if (title.Length is 0 or > 200)
@@ -123,6 +123,7 @@ public sealed partial class CateringFrameRepository(CateringDbContext db, ICater
             Title = title,
             Detail = string.IsNullOrWhiteSpace(command.Detail) ? null : command.Detail.Trim(),
             JobId = command.JobId,
+            QuoteId = command.QuoteId,
             CreatedBy = string.IsNullOrWhiteSpace(command.CreatedBy) ? null : command.CreatedBy,
             CreatedAt = now,
         };
@@ -169,7 +170,7 @@ public sealed partial class CateringFrameRepository(CateringDbContext db, ICater
     }
 
     private static CateringNotification Map(CateringNotificationRow row, bool read) =>
-        new(row.Id, row.Type, row.Title, row.Detail, row.JobId, row.CreatedAt, read);
+        new(row.Id, row.Type, row.Title, row.Detail, row.JobId, row.CreatedAt, read, row.QuoteId);
 
     private static IReadOnlyList<CateringSearchHit> Hits(IEnumerable<HitRow> rows) =>
         rows.Select(r => new CateringSearchHit(r.Id, r.Title, string.IsNullOrWhiteSpace(r.Detail) ? null : r.Detail, r.When)).ToList();

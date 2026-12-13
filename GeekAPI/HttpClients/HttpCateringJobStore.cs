@@ -148,30 +148,48 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
             : CateringConfirmWrite.Fail("GeekRepository answered a body that did not parse.", CateringFailureCodes.StoreUnavailable);
     }
 
-    public Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CancellationToken ct = default) =>
-        Send<CateringProposalLink>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/links", null, null, ct);
+    public Task<Result<CateringProposalLink>> SendProposalLinkAsync(Guid leadId, CateringSendOfferCommand? offer = null, CancellationToken ct = default) =>
+        Send<CateringProposalLink>(HttpMethod.Post, $"repo/catering/quotes/{leadId}/links", offer ?? new CateringSendOfferCommand(), null, ct);
 
     public Task<Result<CateringQuote>> AttachCustomerAsync(Guid leadId, AttachCateringCustomerCommand command, CancellationToken ct = default) =>
         Send<CateringQuote>(HttpMethod.Put, $"repo/catering/quotes/{leadId}/customer", command, null, ct);
 
-    public Task<Result<CateringPublicProposal>> OpenProposalAsync(string token, CancellationToken ct = default) =>
-        Send<CateringPublicProposal>(HttpMethod.Post, "repo/catering/proposals/open", new CateringOpenCommand(token), null, ct);
+    public Task<Result<CateringProposalPageView>> OpenProposalAsync(string token, CancellationToken ct = default) =>
+        Send<CateringProposalPageView>(HttpMethod.Post, "repo/catering/proposals/open", new CateringOpenCommand(token), null, ct);
 
-    public async Task<CateringAcceptWrite> AcceptProposalAsync(string token, uint bookingVersion, CancellationToken ct = default)
+    public Task<Result<CateringProposalPageView>> PreviewProposalAsync(Guid leadId, IReadOnlyList<Guid>? versionIds, CancellationToken ct = default)
     {
-        var response = await SendRaw(HttpMethod.Post, "repo/catering/proposals/accept", new CateringAcceptCommand(token, bookingVersion), null, ct);
+        var query = versionIds is { Count: > 0 } ? "?" + string.Join('&', versionIds.Select(id => $"versions={id}")) : "";
+        return Send<CateringProposalPageView>(HttpMethod.Get, $"repo/catering/quotes/{leadId}/preview{query}", null, null, ct);
+    }
+
+    public async Task<CateringProposalAcceptWrite> AcceptProposalAsync(CateringProposalAcceptCommand command, CancellationToken ct = default)
+    {
+        var response = await SendRaw(HttpMethod.Post, "repo/catering/proposals/accept", command, null, ct);
         if (response.Error is not null)
-            return CateringAcceptWrite.Fail(response.Error, response.Code ?? CateringFailureCodes.StoreUnavailable);
+            return CateringProposalAcceptWrite.Fail(response.Error, response.Code ?? CateringFailureCodes.StoreUnavailable);
         if (response.Status == HttpStatusCode.Conflict)
         {
-            return TryDeserialize<CateringPublicProposal>(response.Body, out var current) && current is not null
-                ? CateringAcceptWrite.Stale(current)
-                : CateringAcceptWrite.Fail("The booking changed. Reload the link and try again.", CateringFailureCodes.Conflict);
+            return TryDeserialize<CateringProposalPageView>(response.Body, out var current) && current is not null
+                ? CateringProposalAcceptWrite.Stale(current)
+                : CateringProposalAcceptWrite.Fail("This proposal changed while you were reading it.", CateringFailureCodes.Conflict);
         }
-        return TryDeserialize<CateringJob>(response.Body, out var job) && job is not null
-            ? CateringAcceptWrite.Ok(job)
-            : CateringAcceptWrite.Fail("GeekRepository answered a body that did not parse.", CateringFailureCodes.StoreUnavailable);
+        return TryDeserialize<CateringProposalAccepted>(response.Body, out var accepted) && accepted is not null
+            ? CateringProposalAcceptWrite.Ok(accepted)
+            : CateringProposalAcceptWrite.Fail("GeekRepository answered a body that did not parse.", CateringFailureCodes.StoreUnavailable);
     }
+
+    public Task<Result<CateringProposalSettled>> SettleProposalDepositAsync(Guid fulfillmentId, bool paid, CancellationToken ct = default) =>
+        Send<CateringProposalSettled>(HttpMethod.Post, $"repo/catering/proposals/deposits/{fulfillmentId}?paid={(paid ? "true" : "false")}", null, null, ct);
+
+    public Task<Result<CateringChangeRequest>> RequestProposalChangeAsync(CateringChangeRequestCommand command, CancellationToken ct = default) =>
+        Send<CateringChangeRequest>(HttpMethod.Post, "repo/catering/proposals/changes", command, null, ct);
+
+    public Task<Result<CateringProposal>> ProposalVersionAsync(Guid versionId, CancellationToken ct = default) =>
+        Send<CateringProposal>(HttpMethod.Get, $"repo/catering/proposal-versions/{versionId}", null, null, ct);
+
+    public Task<Result<bool>> MarkProposalEmailedAsync(Guid linkId, string to, CancellationToken ct = default) =>
+        Send<bool>(HttpMethod.Put, $"repo/catering/proposal-links/{linkId}/emailed", new { to }, null, ct);
 
     private async Task<Result<T>> Send<T>(HttpMethod method, string path, object? body, uint? version, CancellationToken ct)
     {

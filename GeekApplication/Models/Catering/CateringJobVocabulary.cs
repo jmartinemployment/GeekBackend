@@ -70,10 +70,12 @@ public static class CateringProposalStatuses
 {
     public const string Draft = "draft";
     public const string Superseded = "superseded";
+    /// <summary>Sprint 6.3: the client accepted it; it becomes Confirmed when its deposit is paid or staff confirm it into a job.</summary>
+    public const string Accepted = "accepted";
     public const string Confirmed = "confirmed";
     public const string Cancelled = "cancelled";
 
-    public static readonly string[] All = [Draft, Superseded, Confirmed, Cancelled];
+    public static readonly string[] All = [Draft, Superseded, Accepted, Confirmed, Cancelled];
 
     public static bool IsKnown(string? value) => value is not null && All.Contains(value);
 }

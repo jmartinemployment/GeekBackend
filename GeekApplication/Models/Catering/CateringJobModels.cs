@@ -165,7 +165,9 @@ public sealed record CateringQuote(
     CateringQuoteRequest? Request = null,
     string? CustomerId = null,
     string? ContactId = null,
-    CateringRequester? Requester = null);
+    CateringRequester? Requester = null,
+    /// <summary>Sprint 6: the versions, the newest link, the activity, open change requests and the acceptance.</summary>
+    CateringQuoteProposalFacts? Proposal = null);
 
 /// <summary>
 /// Who asked, as they wrote it, while a quote is still a lead (P2.3). Cleared once the customer exists in Geek-Accounting.

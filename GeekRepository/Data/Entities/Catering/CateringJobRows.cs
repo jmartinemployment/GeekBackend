@@ -104,6 +104,12 @@ public sealed class CateringProposalLinkRow : ICateringTenantRow
     public byte[] TokenHash { get; set; } = [];
     public DateTime? RevokedAt { get; set; }
     public DateTime CreatedAt { get; set; }
+    /// <summary>Sprint 6 (0188): the offer this link carries, its last moment, its first open, and where it was emailed.</summary>
+    public Guid? OfferId { get; set; }
+    public DateTime? ExpiresAt { get; set; }
+    public DateTime? FirstViewedAt { get; set; }
+    public string? EmailedTo { get; set; }
+    public DateTime? EmailedAt { get; set; }
 }
 
 public sealed class CateringBookingRow : ICateringTenantRow
@@ -196,6 +202,11 @@ public sealed class CateringProposalVersionRow : ICateringTenantRow
     public int? TaxRatePpm { get; set; }
     public string? Terms { get; set; }
     public DateTime? SentAt { get; set; }
+
+    /// <summary>Sprint 6.2 (0188): written from the client's picks, derived from the version offered; choices close at ChoicesLockAt.</summary>
+    public bool ChosenByClient { get; set; }
+    public Guid? DerivedFromVersionId { get; set; }
+    public DateTime? ChoicesLockAt { get; set; }
 
     public string Status { get; set; } = "";
     public DateTime CreatedAt { get; set; }
@@ -386,6 +397,8 @@ public sealed class CateringNotificationRow : ICateringTenantRow
     public Guid? JobId { get; set; }
     public string? CreatedBy { get; set; }
     public DateTime CreatedAt { get; set; }
+    /// <summary>Sprint 6 (0188): the quote a proposal notification is about.</summary>
+    public Guid? QuoteId { get; set; }
 }
 
 /// <summary>One person's read mark on one notification (0166).</summary>
@@ -509,4 +522,58 @@ public sealed class CateringHouseCodeRow : ICateringTenantRow
     public int Attempts { get; set; }
     public DateTime? UsedAt { get; set; }
     public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>An offer (0188, Sprint 6.6): one to three versions of a booking on one link. Accepting one closes it.</summary>
+public sealed class CateringProposalOfferRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid BookingId { get; set; }
+    /// <summary>jsonb list of proposal version ids, in option order (A, B, C).</summary>
+    public string VersionIds { get; set; } = "[]";
+    public Guid? AcceptedVersionId { get; set; }
+    public DateTime? ClosedAt { get; set; }
+    public DateTime? SupersededAt { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>A client's acceptance (0188, Sprint 6.3): typed name, time, IP address, versions, and the booking row version they saw.</summary>
+public sealed class CateringProposalAcceptanceRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid BookingId { get; set; }
+    public Guid LinkId { get; set; }
+    public Guid? OfferId { get; set; }
+    public Guid OfferedVersionId { get; set; }
+    public Guid AcceptedVersionId { get; set; }
+    public int VersionNumber { get; set; }
+    public string Method { get; set; } = "typed_name";
+    public string SignerName { get; set; } = "";
+    /// <summary>jsonb, reserved for a drawn signature; null for a typed name.</summary>
+    public string? Signature { get; set; }
+    public string? IpAddress { get; set; }
+    public string? UserAgent { get; set; }
+    public long BookingRowVersion { get; set; }
+    public Guid? FulfillmentId { get; set; }
+    public int DepositCents { get; set; }
+    public DateTime? PaymentFailedAt { get; set; }
+    public DateTime AcceptedAt { get; set; }
+}
+
+/// <summary>A client's request for a change (0188, Sprint 6.4), open until a new version or a new Send answers it.</summary>
+public sealed class CateringProposalChangeRequestRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid BookingId { get; set; }
+    public Guid LeadId { get; set; }
+    public Guid LinkId { get; set; }
+    public Guid ProposalVersionId { get; set; }
+    public string Name { get; set; } = "";
+    public string Email { get; set; } = "";
+    public string Body { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? ResolvedAt { get; set; }
 }

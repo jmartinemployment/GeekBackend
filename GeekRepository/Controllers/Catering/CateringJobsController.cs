@@ -257,11 +257,19 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
     }
 
     [HttpPost("quotes/{id:guid}/links")]
-    public async Task<IActionResult> SendLink(Guid id, CancellationToken ct)
+    public async Task<IActionResult> SendLink(Guid id, [FromBody] CateringSendOfferCommand? command, CancellationToken ct)
     {
-        var result = await store.SendProposalLinkAsync(id, ct);
+        var result = await store.SendProposalLinkAsync(id, command, ct);
         return result.IsSuccess ? Ok(result.Value) : ToAction(result);
     }
+
+    /// <summary>Sprint 6.7: the client's page for the draft, or for the versions named, never recorded.</summary>
+    [HttpGet("quotes/{id:guid}/preview")]
+    public async Task<IActionResult> Preview(Guid id, [FromQuery] Guid[]? versions, CancellationToken ct) =>
+        ToAction(await store.PreviewProposalAsync(id, versions, ct));
+
+    [HttpGet("proposal-versions/{id:guid}")]
+    public async Task<IActionResult> ProposalVersion(Guid id, CancellationToken ct) => ToAction(await store.ProposalVersionAsync(id, ct));
 
     [HttpPost("proposals/open")]
     public async Task<IActionResult> OpenProposal([FromBody] CateringOpenCommand? command, CancellationToken ct)
@@ -273,20 +281,40 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
     }
 
     [HttpPost("proposals/accept")]
-    public async Task<IActionResult> AcceptProposal([FromBody] CateringAcceptCommand? command, CancellationToken ct)
+    public async Task<IActionResult> AcceptProposal([FromBody] CateringProposalAcceptCommand? command, CancellationToken ct)
     {
         if (command is null || string.IsNullOrWhiteSpace(command.Token)) return BadRequest("A link is required.");
-        var write = await store.AcceptProposalAsync(command.Token, command.BookingVersion, ct);
+        var write = await store.AcceptProposalAsync(command, ct);
         if (write.ErrorCode == CateringFailureCodes.Conflict && write.Current is not null)
         {
             SetEtag(write.Current.BookingVersion);
             return Conflict(write.Current);
         }
         if (!write.IsSuccess)
-            return ToAction(Result<CateringJob>.Failure(write.Error ?? "The proposal was not accepted.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
-        SetEtag(write.Job!.Version);
-        return Created($"/repo/catering/jobs/{write.Job.Id}", write.Job);
+            return ToAction(Result<CateringProposalAccepted>.Failure(write.Error ?? "The proposal was not accepted.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        return Created($"/repo/catering/jobs/{write.Accepted!.Job.Id}", write.Accepted);
     }
+
+    [HttpPost("proposals/changes")]
+    public async Task<IActionResult> RequestChange([FromBody] CateringChangeRequestCommand? command, CancellationToken ct)
+    {
+        if (command is null || string.IsNullOrWhiteSpace(command.Token)) return BadRequest("A link is required.");
+        var result = await store.RequestProposalChangeAsync(command, ct);
+        return result.IsSuccess ? Created($"/repo/catering/quotes/{result.Value!.LeadId}", result.Value) : ToAction(result);
+    }
+
+    [HttpPost("proposals/deposits/{fulfillmentId:guid}")]
+    public async Task<IActionResult> SettleDeposit(Guid fulfillmentId, [FromQuery] bool paid, CancellationToken ct) =>
+        ToAction(await store.SettleProposalDepositAsync(fulfillmentId, paid, ct));
+
+    [HttpPut("proposal-links/{id:guid}/emailed")]
+    public async Task<IActionResult> MarkEmailed(Guid id, [FromBody] EmailedBody? body, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(body?.To)) return BadRequest("An address is required.");
+        return ToAction(await store.MarkProposalEmailedAsync(id, body.To, ct));
+    }
+
+    public sealed record EmailedBody(string? To);
 
     private bool TryIfMatch(out uint version)
     {

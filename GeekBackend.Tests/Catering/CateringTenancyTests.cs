@@ -31,6 +31,9 @@ public class CateringTenancyTests
         ["email_messages"] = "0182_geek_catering_email.sql",
         ["house_account_codes"] = "0185_geek_catering_storefront_checkout.sql",
         ["special_menus"] = "0186_geek_catering_special_menus.sql",
+        ["proposal_offers"] = "0188_geek_catering_proposal_page.sql",
+        ["proposal_acceptances"] = "0188_geek_catering_proposal_page.sql",
+        ["proposal_change_requests"] = "0188_geek_catering_proposal_page.sql",
     };
 
     private static string Sql(string file) => Regex.Replace(

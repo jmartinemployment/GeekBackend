@@ -10,9 +10,10 @@ namespace GeekAPI.Services.Catering;
 /// </summary>
 public sealed class CateringNotifications(ICateringFrameStore store, CateringLiveEvents live, ILogger<CateringNotifications> logger)
 {
-    public async Task AddAsync(Guid businessId, string type, string title, string? detail, Guid? jobId, string? createdBy, CancellationToken ct = default)
+    public async Task AddAsync(Guid businessId, string type, string title, string? detail, Guid? jobId, string? createdBy, CancellationToken ct = default,
+        Guid? quoteId = null)
     {
-        var added = await store.AddNotificationAsync(new AddCateringNotificationCommand(type, title, detail, jobId, createdBy), ct);
+        var added = await store.AddNotificationAsync(new AddCateringNotificationCommand(type, title, detail, jobId, createdBy, quoteId), ct);
         if (!added.IsSuccess)
         {
             logger.LogWarning("Notification {Type} for business {BusinessId} was not recorded: {Error}", type, businessId, added.Error);
