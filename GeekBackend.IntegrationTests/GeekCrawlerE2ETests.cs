@@ -326,8 +326,10 @@ public sealed class GeekCrawlerE2ETests : IClassFixture<GeekApiTestFactory>
                 new Uri(_factory.Server.BaseAddress, "/hubs/geek-crawler-realtime"),
                 options =>
                 {
+                    // The hub accepts the real Bearer scheme (and the worker key), not the test handler: the owner presents a token
+                    // that scheme validates, so the hub knows who joins the run.
                     options.AccessTokenProvider = () =>
-                        Task.FromResult<string?>(GeekApiTestFactory.OwnerUserId.ToString("D"));
+                        Task.FromResult<string?>(GeekApiTestFactory.IssueTestToken(GeekApiTestFactory.OwnerUserId));
                     options.Headers["X-API-Key"] = "integration-test-backend-key";
                     options.HttpMessageHandlerFactory = _ => _factory.Server.CreateHandler();
                     options.Transports = Microsoft.AspNetCore.Http.Connections.HttpTransportType.LongPolling;
