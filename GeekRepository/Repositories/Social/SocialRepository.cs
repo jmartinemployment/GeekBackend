@@ -1616,14 +1616,18 @@ public sealed class SocialRepository : ISocialStore, ISocialAccountRemover
         }
         catch (DbUpdateConcurrencyException)
         {
+            // A refused save leaves its rows queued in the context; cleared, so the next operation on this store never retries them.
+            _db.ChangeTracker.Clear();
             return Conflict<T>("The record changed while it was being saved. Read it again.");
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
+            _db.ChangeTracker.Clear();
             return Conflict<T>("The store already holds that record.");
         }
         catch (Exception ex)
         {
+            _db.ChangeTracker.Clear();
             _logger.LogError(ex, "GeekSocial store failed while trying to {Operation}.", operation);
             return Result<T>.Failure("The social store failed.", SocialFailureCodes.StoreUnavailable);
         }
