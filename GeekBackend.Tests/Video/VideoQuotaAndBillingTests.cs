@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -37,6 +38,7 @@ public sealed class VideoQuotaAndBillingTests
     private const string TestWebhookSecret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
 
     private static readonly Guid OwnerUser = Guid.Parse("11111111-0000-0000-0000-000000000401");
+    private static readonly Guid EditorUser = Guid.Parse("22222222-0000-0000-0000-000000000405");
     private static readonly Guid GuestUser = Guid.Parse("22222222-0000-0000-0000-000000000402");
     private static readonly Guid DemoUser = Guid.Parse("33333333-0000-0000-0000-000000000403");
     private static readonly Guid WorkspaceA = Guid.Parse("aaaaaaaa-0000-0000-0000-00000000040a");
@@ -218,9 +220,18 @@ public sealed class VideoQuotaAndBillingTests
             CancellationToken.None));
         Assert.Equal(StatusCodes.Status400BadRequest, badRes.StatusCode);
 
-        // ClientGuest can view quota but cannot update it (403 forbidden).
+        // Editor can view quota (ViewRunsAndDrafts) but cannot update it (ManageBrandBrain -> 403).
+        var editorCtrl = BuildController(EditorUser);
+        Assert.IsType<OkObjectResult>(await editorCtrl.GetQuota(CancellationToken.None));
+        var editorPut = Assert.IsType<ObjectResult>(await editorCtrl.UpsertQuota(
+            new UpsertTenantRenderQuotaCommand(MaxConcurrentJobs: 3, DailyRenderLimit: 30, MonthlyRenderLimit: 300),
+            CancellationToken.None));
+        Assert.Equal(StatusCodes.Status403Forbidden, editorPut.StatusCode);
+
+        // ClientGuest is refused 403 on both GET and PUT.
         var guestCtrl = BuildController(GuestUser);
-        Assert.IsType<OkObjectResult>(await guestCtrl.GetQuota(CancellationToken.None));
+        var guestGet = Assert.IsType<ObjectResult>(await guestCtrl.GetQuota(CancellationToken.None));
+        Assert.Equal(StatusCodes.Status403Forbidden, guestGet.StatusCode);
         var guestPut = Assert.IsType<ObjectResult>(await guestCtrl.UpsertQuota(
             new UpsertTenantRenderQuotaCommand(MaxConcurrentJobs: 3, DailyRenderLimit: 30, MonthlyRenderLimit: 300),
             CancellationToken.None));
@@ -627,7 +638,7 @@ public sealed class VideoQuotaAndBillingTests
         var sent = Assert.Single(deliveredRequests);
         Assert.Equal("application/cloudevents+json; charset=utf-8", sent.ContentType);
         Assert.Equal(job1.Id.ToString("D"), sent.Id);
-        Assert.Equal(clock.GetUtcNow().ToUnixTimeSeconds().ToString(), sent.Timestamp);
+        Assert.Equal(clock.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), sent.Timestamp);
         Assert.True(VideoWebhookSigner.Verify(TestWebhookSecret, sent.Id!, sent.Timestamp!, sent.Body, sent.Signature!));
 
         // 2. Transient 503 -> exponential backoff (15s, 30s) then dead_letter at attempt 3.
@@ -698,6 +709,54 @@ public sealed class VideoQuotaAndBillingTests
         Assert.Equal(0, httpCalls);
     }
 
+    [Fact]
+    public async Task VideoJobsRepoController_billing_outbox_endpoints_handle_idempotency_claim_deliver_and_fail()
+    {
+        var dbName = Guid.NewGuid().ToString("N");
+        var tenant = new VideoTenant(); // Cross-workspace path has no active workspace header.
+
+        await using var db = new VideoDbContext(InMemoryOptions(dbName), tenant);
+        var controller = new VideoJobsRepoController(db, tenant);
+
+        var jobId = Guid.NewGuid();
+        var cmd = new EnqueueBillingOutboxEventCommand(
+            WorkspaceA,
+            jobId,
+            VideoAccountingEventBuilder.RenderCompletedEventType,
+            $"workspace/{WorkspaceA:D}/render-job/{jobId:D}",
+            "{\"specversion\":\"1.0\"}",
+            EventId: jobId);
+
+        // First enqueue inserts; second enqueue for same render_job_id returns existing row idempotently.
+        var first = Assert.IsType<VideoBillingOutboxEventDto>(Assert.IsType<OkObjectResult>(
+            await controller.EnqueueBillingOutbox(cmd, CancellationToken.None)).Value);
+        var duplicate = Assert.IsType<VideoBillingOutboxEventDto>(Assert.IsType<OkObjectResult>(
+            await controller.EnqueueBillingOutbox(cmd with { EventId = Guid.NewGuid() }, CancellationToken.None)).Value);
+        Assert.Equal(first.Id, duplicate.Id);
+        Assert.Equal(1, await db.BillingOutboxEvents.IgnoreQueryFilters().CountAsync());
+
+        // Claim bumps lease so an immediate second claim returns empty.
+        var claimed1 = Assert.IsType<List<VideoBillingOutboxEventDto>>(Assert.IsType<OkObjectResult>(
+            await controller.ClaimBillingOutbox(new ClaimPendingBillingOutboxCommand(10, 60), CancellationToken.None)).Value);
+        Assert.Single(claimed1);
+
+        var claimed2 = Assert.IsType<List<VideoBillingOutboxEventDto>>(Assert.IsType<OkObjectResult>(
+            await controller.ClaimBillingOutbox(new ClaimPendingBillingOutboxCommand(10, 60), CancellationToken.None)).Value);
+        Assert.Empty(claimed2);
+
+        // Failure increments attempts and schedules retry; dead_letter transitions status; delivered marks delivered.
+        var failed = Assert.IsType<VideoBillingOutboxEventDto>(Assert.IsType<OkObjectResult>(
+            await controller.MarkBillingOutboxFailed(first.Id, new MarkBillingOutboxFailedCommand("HTTP 503", DateTimeOffset.UtcNow.AddSeconds(30), DeadLetter: false), CancellationToken.None)).Value);
+        Assert.Equal(1, failed.Attempts);
+        Assert.Equal(BillingOutboxStatuses.Pending, failed.Status);
+
+        var delivered = Assert.IsType<VideoBillingOutboxEventDto>(Assert.IsType<OkObjectResult>(
+            await controller.MarkBillingOutboxDelivered(first.Id, CancellationToken.None)).Value);
+        Assert.Equal(BillingOutboxStatuses.Delivered, delivered.Status);
+        Assert.NotNull(delivered.DeliveredAt);
+        Assert.Null(delivered.LastError);
+    }
+
     // ----- Test Doubles -----
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
@@ -728,6 +787,8 @@ public sealed class VideoQuotaAndBillingTests
         {
             if (userId == OwnerUser)
                 return Task.FromResult(Result<WorkspaceMembership>.Success(new WorkspaceMembership(AlphaWs, new WorkspaceMember(Guid.NewGuid(), WorkspaceA, OwnerUser, WorkspaceRoles.Owner, OwnerUser, DateTimeOffset.UnixEpoch))));
+            if (userId == EditorUser)
+                return Task.FromResult(Result<WorkspaceMembership>.Success(new WorkspaceMembership(AlphaWs, new WorkspaceMember(Guid.NewGuid(), WorkspaceA, EditorUser, WorkspaceRoles.Editor, OwnerUser, DateTimeOffset.UnixEpoch))));
             if (userId == GuestUser)
                 return Task.FromResult(Result<WorkspaceMembership>.Success(new WorkspaceMembership(AlphaWs, new WorkspaceMember(Guid.NewGuid(), WorkspaceA, GuestUser, WorkspaceRoles.ClientGuest, OwnerUser, DateTimeOffset.UnixEpoch))));
             if (userId == DemoUser)
