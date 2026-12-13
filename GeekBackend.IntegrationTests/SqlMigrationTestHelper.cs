@@ -89,7 +89,17 @@ internal static class SqlMigrationTestHelper
             var sql = await File.ReadAllTextAsync(scriptPath);
             await using var tx = await conn.BeginTransactionAsync();
             await using (var exec = new NpgsqlCommand(sql, conn, tx))
-                await exec.ExecuteNonQueryAsync();
+            {
+                try
+                {
+                    await exec.ExecuteNonQueryAsync();
+                }
+                catch (PostgresException ex)
+                {
+                    // Name the script: without it every test that builds the database fails with the same bare SQL error.
+                    throw new InvalidOperationException($"Migration {name} failed: {ex.MessageText}", ex);
+                }
+            }
             await using (var mark = new NpgsqlCommand(
                 "INSERT INTO schema_migrations (script_name) VALUES (@name)", conn, tx))
             {

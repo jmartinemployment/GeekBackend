@@ -1,3 +1,14 @@
+-- Schema v2 replaces 0015's geek_blog (posts without category_id). The live database dropped v1 by hand before this ran
+-- (2026-07-14); a fresh database (CI, a new environment) still has it from 0015, so it is dropped here, and only then.
+DO $v1$
+BEGIN
+    IF to_regclass('geek_blog.posts') IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'geek_blog' AND table_name = 'posts' AND column_name = 'category_id') THEN
+        DROP SCHEMA geek_blog CASCADE;
+    END IF;
+END $v1$;
+
 CREATE SCHEMA IF NOT EXISTS geek_blog;
 CREATE EXTENSION IF NOT EXISTS ltree;
 
