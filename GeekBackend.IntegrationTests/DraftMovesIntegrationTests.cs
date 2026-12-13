@@ -164,11 +164,13 @@ public sealed class DraftMovesIntegrationTests
         var missed = await repository.FinishPublishAsync(draft.Id, new FinishDraftPublishCommand(DraftPublishStates.Missed, draft.PlannedAt!.Value, null, "Its slot had passed."));
         Assert.True(missed.IsSuccess, missed.Error);
 
-        // An edit changes its words and leaves it missed where it is.
+        // An edit changes its words and keeps its time. It was approved, and an edit invalidates approval (unapproved words never
+        // publish), so it is waiting for approval again with no publish state.
         var edited = await repository.EditAsync(workspaceId, draft.Id,
             new EditDraftCommand(missed.Value!.UpdatedAt, "New words.", "Payroll Panic", "Callout A"));
         Assert.True(edited.IsSuccess, edited.Error);
-        Assert.Equal(("New words.", "Payroll Panic", DraftPublishStates.Missed, draft.PlannedAt), (edited.Value!.Draft.BodyText, edited.Value.Draft.Title, edited.Value.Draft.PublishState, edited.Value.Draft.PlannedAt));
+        Assert.Equal(("New words.", "Payroll Panic", DraftReviewStates.Waiting, (string?)null, draft.PlannedAt),
+            (edited.Value!.Draft.BodyText, edited.Value.Draft.Title, edited.Value.Draft.ReviewState, edited.Value.Draft.PublishState, edited.Value.Draft.PlannedAt));
         // A second edit from the same read is refused: the draft changed since.
         var stale = await repository.EditAsync(workspaceId, draft.Id, new EditDraftCommand(missed.Value.UpdatedAt, "Older words.", "Payroll Night", "Callout A"));
         Assert.Equal(StoreFailureCodes.Conflict, stale.ErrorCode);

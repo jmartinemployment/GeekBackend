@@ -258,7 +258,7 @@ public sealed class VoiceIntegrationTests
         await using var conn = new Npgsql.NpgsqlConnection(IntegrationTestConfig.DatabaseUrl!);
         await conn.OpenAsync();
         var rows = await Dapper.SqlMapper.QueryAsync<(string Industry, string Question, bool Answer, string Ip, string Country)>(conn,
-            "SELECT industry, question, answer, host(ip_address), visitor_country FROM geek_voice.signup_industry_answers WHERE tenant_id = @id ORDER BY industry", new { id });
+            "SELECT industry, question, answer, host(ip_address), visitor_country FROM geek_voice.signup_industry_answers WHERE tenant_id = @id ORDER BY industry COLLATE \"C\"", new { id });
         Assert.Equal(IndustryAnswersFixture.Questions.Select(q => q.Code).Order(StringComparer.Ordinal), rows.Select(r => r.Industry));
         Assert.All(rows, r => { Assert.False(r.Answer); Assert.Equal("203.0.113.9", r.Ip); Assert.Equal("US", r.Country); });
 

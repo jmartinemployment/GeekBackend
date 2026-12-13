@@ -167,9 +167,10 @@ public sealed class SocialSchemaIntegrationTests
         Assert.Equal("23514", await SqlStateOfAsync(
             "UPDATE geek_social.social_accounts SET platform = 'myspace' WHERE id = @id", ("id", account.Id)));
         Assert.Equal("23505", await SqlStateOfAsync(
-            "INSERT INTO geek_social.social_accounts (id, platform, platform_account_id, display_name, token_cipher, token_iv, token_tag, connected_at) " +
-            "VALUES (@id, @p, @a, 'dup', @c, @i, @t, now())",
-            ("id", Guid.NewGuid()), ("p", account.Platform), ("a", account.PlatformAccountId),
+            // tenant_id is required since 0064; without it the insert stops at not-null (23502) before the uniqueness under test.
+            "INSERT INTO geek_social.social_accounts (id, tenant_id, platform, platform_account_id, display_name, token_cipher, token_iv, token_tag, connected_at) " +
+            "VALUES (@id, @tenant, @p, @a, 'dup', @c, @i, @t, now())",
+            ("id", Guid.NewGuid()), ("tenant", Tenant), ("p", account.Platform), ("a", account.PlatformAccountId),
             ("c", new byte[] { 1 }), ("i", new byte[12]), ("t", new byte[16])));
     }
 
@@ -298,7 +299,8 @@ public sealed class SocialSchemaIntegrationTests
         Assert.Equal(SocialFailureCodes.Conflict, lateEdit.ErrorCode);
 
         // A paused account does not begin a send, and the draft stays approved.
-        await repo.UpdateSettingsAsync(Tenant, account.Id, new UpdateSocialAccountSettingsCommand { SendsDisabled = true });
+        var pausing = await repo.UpdateSettingsAsync(Tenant, account.Id, new UpdateSocialAccountSettingsCommand { SendsDisabled = true });
+        Assert.True(pausing.IsSuccess, pausing.Error);
         var paused = await repo.TransitionDraftAsync(Tenant, draft.Id, new TransitionReplyDraftCommand { From = ReplyDraftStatuses.Approved, To = ReplyDraftStatuses.Sending, At = T0 });
         Assert.Equal(SocialFailureCodes.Conflict, paused.ErrorCode);
         Assert.Equal(ReplyDraftStatuses.Approved, (await repo.GetDraftAsync(Tenant, draft.Id)).Value!.Status);
@@ -371,6 +373,7 @@ public sealed class SocialSchemaIntegrationTests
 
         // A second recovery finds nothing left to fail.
         var none = await repo.FailInterruptedSendsAsync(T0.AddMinutes(20));
+        Assert.True(none.IsSuccess, none.Error);
         Assert.DoesNotContain(draft.Id, none.Value!.DraftIds);
 
         var post = await repo.RecordPostAsync(Tenant, new RecordSocialPostCommand { AccountId = account.Id, PlatformPostId = $"post-{Guid.NewGuid():N}", Kind = SocialPostKinds.Link, Text = "New article", LinkUrl = "https://geekatyourspot.com/blog/x", PublishedAt = T0 });
