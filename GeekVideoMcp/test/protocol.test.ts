@@ -49,6 +49,7 @@ const EXPECTED_TOOLS = [
   "video_create_project",
   "video_create_short_drafts",
   "video_create_youtube_draft",
+  "video_demo_status",
   "video_generate_scene_visual",
   "video_generate_storyboard",
   "video_generate_thumbnail",
@@ -823,7 +824,7 @@ describe("GeekVideoMcp Protocol E2E (Streamable HTTP + Stdio)", () => {
     assert.equal(((await invalidJsonRes.json()) as Record<string, unknown>)["code"], "invalid_request");
   });
 
-  it("exposes all 17 tools and all 8 resources over real Streamable HTTP and runs the full /tools/marketing/zapier workflow", async () => {
+  it("exposes all 18 tools and all 8 resources over real Streamable HTTP and runs the full /tools/marketing/zapier workflow", async () => {
     const { client, transport } = await createConnectedHttpClient(`${mcpServer.url}/mcp`, TENANT_A_JWT);
     try {
       const toolsList = await client.listTools();

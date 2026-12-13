@@ -81,7 +81,18 @@ public sealed record CreateVideoProjectCommand(
     string? SourceUrl = null,
     Guid? CreatedByUserId = null,
     Guid? LongFormMediaId = null,
-    int? DurationMs = null);
+    int? DurationMs = null,
+    string? Status = null,
+    Guid? ThumbnailMediaId = null);
+
+public sealed record VideoDemoStatusDto(
+    bool IsDemo,
+    int DailyStoryboardLimit,
+    int RemainingStoryboardsToday,
+    Guid? SampleProjectId,
+    Guid? SampleLongFormMediaId,
+    Guid? SampleShortMediaId,
+    Guid? SampleThumbnailMediaId);
 
 public sealed record UpdateVideoProjectCommand(
     int ExpectedVersion,
@@ -226,7 +237,10 @@ public sealed record CreateVideoShortCommand(
     int? EndMs = null,
     string CropMode = VideoShortCropModes.NativeVertical,
     string CaptionStyle = "word_highlight",
-    string? CtaText = null);
+    string? CtaText = null,
+    Guid? OutputMediaId = null,
+    int? DurationMs = null,
+    string? Status = null);
 
 public sealed record UpdateVideoShortCommand(
     string? Title = null,

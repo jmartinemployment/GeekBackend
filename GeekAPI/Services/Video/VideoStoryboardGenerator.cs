@@ -43,6 +43,16 @@ public sealed class VideoDemoRateLimiter(TimeProvider? clock = null, int dailyLi
 
     public int DailyLimit => _dailyLimit;
 
+    public int Remaining(Guid workspaceId)
+    {
+        var today = CurrentDay();
+        lock (_gate)
+        {
+            var used = _counts.GetValueOrDefault((workspaceId, today));
+            return Math.Max(0, _dailyLimit - used);
+        }
+    }
+
     public bool IsExceeded(Guid workspaceId)
     {
         var today = CurrentDay();
@@ -612,11 +622,13 @@ public sealed partial class VideoStoryboardGenerator(
             : tenantBrand.ThemeTokens.CanvasColor.Trim();
         var fps = tenantBrand.DefaultFps > 0 ? tenantBrand.DefaultFps : VideoBrandRules.DefaultFps;
 
-        var projectStatus = project.Status is VideoProjectStatuses.Draft
-            or VideoProjectStatuses.Scripting
-            or VideoProjectStatuses.Failed
-            ? VideoProjectStatuses.StoryboardReady
-            : null;
+        var projectStatus = string.Equals(project.Status, VideoProjectStatuses.DemoPreviewOnly, StringComparison.Ordinal)
+            ? VideoProjectStatuses.DemoPreviewOnly
+            : project.Status is VideoProjectStatuses.Draft
+                or VideoProjectStatuses.Scripting
+                or VideoProjectStatuses.Failed
+                ? VideoProjectStatuses.StoryboardReady
+                : null;
 
         var candidate = new VideoStoryboardDto(
             Id: Guid.Empty,
@@ -1361,11 +1373,13 @@ public sealed partial class VideoStoryboardGenerator(
         var fps = tenantBrand.DefaultFps > 0 ? tenantBrand.DefaultFps : VideoBrandRules.DefaultFps;
 
         var scenes = BuildScenes(rawScenes, tenantBrand, brandProfile);
-        var projectStatus = project.Status is VideoProjectStatuses.Draft
-            or VideoProjectStatuses.Scripting
-            or VideoProjectStatuses.Failed
-            ? VideoProjectStatuses.StoryboardReady
-            : null;
+        var projectStatus = string.Equals(project.Status, VideoProjectStatuses.DemoPreviewOnly, StringComparison.Ordinal)
+            ? VideoProjectStatuses.DemoPreviewOnly
+            : project.Status is VideoProjectStatuses.Draft
+                or VideoProjectStatuses.Scripting
+                or VideoProjectStatuses.Failed
+                ? VideoProjectStatuses.StoryboardReady
+                : null;
 
         var candidate = new VideoStoryboardDto(
             Id: Guid.Empty,

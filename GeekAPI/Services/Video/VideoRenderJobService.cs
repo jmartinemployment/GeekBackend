@@ -21,7 +21,8 @@ public sealed class VideoRenderJobService(
     RepurposingMediaSettings? mediaSettings = null,
     IWorkspaceStore? workspaces = null,
     TimeProvider? clock = null,
-    ILogger<VideoRenderJobService>? logger = null)
+    ILogger<VideoRenderJobService>? logger = null,
+    VideoDemoSampleOptions? demoSamples = null)
 {
     public const int MaxScenePadMs = 60_000;
     public const int MinLeaseSeconds = StoreLimits.MinLeaseSeconds;
@@ -382,9 +383,16 @@ public sealed class VideoRenderJobService(
         return Result<RenderJobDto>.Success(job);
     }
 
+    public Task<Result<MediaFetchUrlView>> GetMediaFetchUrlAsync(
+        Guid workspaceId,
+        Guid mediaId,
+        CancellationToken ct = default) =>
+        GetMediaFetchUrlAsync(workspaceId, mediaId, isDemo: false, ct);
+
     public async Task<Result<MediaFetchUrlView>> GetMediaFetchUrlAsync(
         Guid workspaceId,
         Guid mediaId,
+        bool isDemo,
         CancellationToken ct = default)
     {
         if (workspaceId == Guid.Empty)
@@ -406,7 +414,11 @@ public sealed class VideoRenderJobService(
         if (!owned.Value)
             return Result<MediaFetchUrlView>.Failure("Video media not found.", VideoFailureCodes.NotFound);
 
-        var fetch = uploadTokenSigner.CreateFetchAddress(workspaceId, mediaId);
+        var signingWorkspaceId = isDemo && demoSamples is not null && demoSamples.IsSampleMedia(mediaId)
+            ? demoSamples.ResolveSigningWorkspaceId(workspaceId, mediaId)
+            : workspaceId;
+
+        var fetch = uploadTokenSigner.CreateFetchAddress(signingWorkspaceId, mediaId);
         return Result<MediaFetchUrlView>.Success(new MediaFetchUrlView(mediaId, fetch.Address.AbsoluteUri, fetch.ExpiresAt));
     }
 

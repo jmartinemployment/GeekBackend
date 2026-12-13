@@ -182,6 +182,33 @@ export class GeekVideoApiClient {
             if (obj["details"] !== undefined) {
               details = obj["details"];
             }
+
+            const sampleMediaId =
+              typeof obj["sampleMediaId"] === "string" && obj["sampleMediaId"].trim().length > 0
+                ? obj["sampleMediaId"].trim()
+                : undefined;
+            const sampleThumbnailMediaId =
+              typeof obj["sampleThumbnailMediaId"] === "string" && obj["sampleThumbnailMediaId"].trim().length > 0
+                ? obj["sampleThumbnailMediaId"].trim()
+                : undefined;
+
+            if (sampleMediaId !== undefined || sampleThumbnailMediaId !== undefined) {
+              const sampleMeta: Record<string, unknown> = {};
+              if (sampleMediaId !== undefined) {
+                sampleMeta["sampleMediaId"] = sampleMediaId;
+              }
+              if (sampleThumbnailMediaId !== undefined) {
+                sampleMeta["sampleThumbnailMediaId"] = sampleThumbnailMediaId;
+              }
+
+              if (details === undefined) {
+                details = sampleMeta;
+              } else if (details !== null && typeof details === "object" && !Array.isArray(details)) {
+                details = { ...(details as Record<string, unknown>), ...sampleMeta };
+              } else {
+                details = { upstreamDetails: details, ...sampleMeta };
+              }
+            }
           }
         } catch {
           errorMessage = rawText.trim().slice(0, 500);
@@ -206,6 +233,12 @@ export class GeekVideoApiClient {
         [this.#bearerToken],
       );
     }
+  }
+
+  // ----- Demo Status -----
+
+  getDemoStatus<T = unknown>(signal?: AbortSignal): Promise<T> {
+    return this.requestJson<T>("GET", "/api/geek-video/demo/status", undefined, signal);
   }
 
   // ----- Brand -----

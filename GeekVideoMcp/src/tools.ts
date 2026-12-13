@@ -5,6 +5,7 @@ import {
   CreateProjectInputSchema,
   CreateShortDraftsInputSchema,
   CreateYouTubeDraftInputSchema,
+  DemoStatusSchema,
   EmptyToolInputSchema,
   GenerateSceneVisualInputSchema,
   GenerateStoryboardInputSchema,
@@ -97,7 +98,7 @@ async function runTool(fn: () => Promise<Record<string, unknown>>): Promise<Call
 }
 
 /**
- * Registers all 17 Geek-Video MCP tools on the given McpServer with strict Zod validation
+ * Registers all 18 Geek-Video MCP tools on the given McpServer with strict Zod validation
  * and structured error translation.
  */
 export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoApiClient): void {
@@ -377,6 +378,22 @@ export function registerGeekVideoTools(server: McpServer, apiClient: GeekVideoAp
           raw,
           "verified news articles",
         );
+      }),
+  );
+
+  // 18. video_demo_status
+  server.registerTool(
+    "video_demo_status",
+    {
+      title: "Get Demo Workspace Status",
+      description: "Check whether the active workspace is a preview-only demo workspace, including daily storyboard generation quota and pre-rendered sample media IDs.",
+      inputSchema: EmptyToolInputSchema,
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async (_args, extra) =>
+      runTool(async () => {
+        const raw = await apiClient.getDemoStatus(extra.signal);
+        return parseUpstreamResponse(DemoStatusSchema, raw, "demo status");
       }),
   );
 }

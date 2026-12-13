@@ -17,6 +17,7 @@ using GeekApplication.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.Extensions.Logging;
 
 using static GeekAPI.Controllers.Workspaces.StoreAnswers;
 
@@ -45,7 +46,11 @@ public sealed class VideoProjectsController(
     IHttpClientFactory? httpClients = null,
     MediaUploadTokenSigner? uploadTokenSigner = null,
     RepurposingMediaSettings? mediaSettings = null,
-    TimeProvider? clock = null) : ControllerBase
+    TimeProvider? clock = null,
+    VideoDemoWorkspaceSeeder? demoSeeder = null,
+    VideoDemoSampleOptions? demoSamples = null,
+    VideoDemoRateLimiter? demoRateLimiter = null,
+    ILogger<VideoProjectsController>? logger = null) : ControllerBase
 {
     private const int MaxRenderRequestBytes = 16_384;
     public const long DefaultProjectVideoMaxBytes = 500L * 1024 * 1024;
@@ -113,16 +118,67 @@ public sealed class VideoProjectsController(
         string PathPrefix,
         int TotalCount,
         IReadOnlyList<VideoToolsPageDto> Pages);
+    [HttpGet("/api/geek-video/demo/status")]
+    public async Task<IActionResult> GetDemoStatus(CancellationToken ct = default)
+    {
+        var (workspace, _, userId, refusal) = await WorkspaceMemberOfAsync(
+            this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+
+        if (!IsDemoWorkspace(workspace!))
+        {
+            return Ok(new VideoDemoStatusDto(
+                IsDemo: false,
+                DailyStoryboardLimit: 0,
+                RemainingStoryboardsToday: 0,
+                SampleProjectId: null,
+                SampleLongFormMediaId: null,
+                SampleShortMediaId: null,
+                SampleThumbnailMediaId: null));
+        }
+
+        var seeded = await TryEnsureDemoSeededAsync(workspace!.Id, userId, ct);
+        var sampleProjectId = seeded?.Id;
+        if (sampleProjectId is null)
+        {
+            var listed = await repo.ListProjectsAsync(workspace.Id, status: null, ct);
+            if (listed.IsSuccess)
+            {
+                sampleProjectId = listed.Value!
+                    .FirstOrDefault(p =>
+                        string.Equals(p.SourcePageId, VideoDemoWorkspaceSeeder.SampleSourcePageId, StringComparison.Ordinal)
+                        || string.Equals(p.Status, VideoProjectStatuses.DemoPreviewOnly, StringComparison.Ordinal))
+                    ?.Id;
+            }
+        }
+
+        var samples = demoSamples ?? VideoDemoSampleOptions.Empty;
+        var limit = demoRateLimiter?.DailyLimit ?? samples.DailyStoryboardLimit;
+        var remaining = demoRateLimiter?.Remaining(workspace.Id) ?? limit;
+
+        return Ok(new VideoDemoStatusDto(
+            IsDemo: true,
+            DailyStoryboardLimit: limit,
+            RemainingStoryboardsToday: remaining,
+            SampleProjectId: sampleProjectId,
+            SampleLongFormMediaId: samples.LongFormMediaId,
+            SampleShortMediaId: samples.ShortMediaId,
+            SampleThumbnailMediaId: samples.ThumbnailMediaId));
+    }
+
     [HttpGet]
     public async Task<IActionResult> ListProjects([FromQuery] string? status, CancellationToken ct)
     {
-        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
+        var (workspace, _, userId, refusal) = await WorkspaceMemberOfAsync(
             this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
 
         var normalizedStatus = string.IsNullOrWhiteSpace(status) ? null : status.Trim();
         if (normalizedStatus is not null && !VideoProjectStatuses.IsKnown(normalizedStatus))
             return Failure(this, "Unknown project status.", VideoFailureCodes.InvalidRequest);
+
+        if (IsDemoWorkspace(workspace!))
+            await TryEnsureDemoSeededAsync(workspace!.Id, userId, ct);
 
         return Answer(this, await repo.ListProjectsAsync(workspace!.Id, normalizedStatus, ct));
     }
@@ -137,9 +193,24 @@ public sealed class VideoProjectsController(
             this, workspaces, members, WorkspacePermission.StartRuns, ct);
         if (refusal is not null) return refusal;
 
+        if (IsDemoWorkspace(workspace!) && command.LongFormMediaId is not null)
+        {
+            return VideoFailure(
+                this,
+                "Demo workspaces are preview-only and cannot attach video media to projects.",
+                VideoFailureCodes.DemoPreviewOnly);
+        }
+
+        var sanitized = command with
+        {
+            CreatedByUserId = userId,
+            Status = null,
+            ThumbnailMediaId = null,
+        };
+
         var created = await repo.CreateProjectAsync(
             workspace!.Id,
-            command with { CreatedByUserId = userId },
+            sanitized,
             ct);
         if (!created.IsSuccess)
             return Failure(this, created.Error, created.ErrorCode);
@@ -181,6 +252,29 @@ public sealed class VideoProjectsController(
         var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
             this, workspaces, members, WorkspacePermission.EditDrafts, ct);
         if (refusal is not null) return refusal;
+
+        var isDemo = IsDemoWorkspace(workspace!);
+        if (isDemo && HasRestrictedDemoProjectMutation(command))
+        {
+            return VideoFailure(
+                this,
+                "Demo workspaces are preview-only and cannot modify media links, publishing metadata, or project status.",
+                VideoFailureCodes.DemoPreviewOnly);
+        }
+
+        if (!isDemo && command.Status is not null)
+        {
+            var existing = await repo.GetProjectAsync(workspace!.Id, id, ct);
+            if (existing.IsSuccess
+                && string.Equals(existing.Value!.Status, VideoProjectStatuses.DemoPreviewOnly, StringComparison.Ordinal)
+                && !string.Equals(command.Status.Trim(), VideoProjectStatuses.DemoPreviewOnly, StringComparison.Ordinal))
+            {
+                return VideoFailure(
+                    this,
+                    "Demo preview projects cannot change status.",
+                    VideoFailureCodes.DemoPreviewOnly);
+            }
+        }
 
         var updated = await repo.UpdateProjectAsync(workspace!.Id, id, command, ct);
         if (!updated.IsSuccess)
@@ -248,6 +342,14 @@ public sealed class VideoProjectsController(
         var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(
             this, workspaces, members, WorkspacePermission.EditDrafts, ct);
         if (refusal is not null) return refusal;
+
+        if (IsDemoWorkspace(workspace!) && command.ProjectStatus is not null)
+        {
+            return VideoFailure(
+                this,
+                "Demo workspaces are preview-only and cannot change project status.",
+                VideoFailureCodes.DemoPreviewOnly);
+        }
 
         if (VideoBrandRules.StoryboardScenesProblem(command.Scenes) is { } sceneProblem)
             return Failure(this, sceneProblem, VideoFailureCodes.InvalidRequest);
@@ -408,16 +510,20 @@ public sealed class VideoProjectsController(
             return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
         if (string.IsNullOrWhiteSpace(sceneId))
             return VideoFailure(this, "A scene id is required.", VideoFailureCodes.InvalidRequest);
+        var isDemo = IsDemoWorkspace(workspace!);
         if (visualGenerator is null)
-            return VideoFailure(this, "Visual generator is not configured.", VideoFailureCodes.NotConfigured);
+        {
+            return isDemo
+                ? VideoFailure(this, "Demo workspaces are preview-only and cannot generate visual assets.", VideoFailureCodes.DemoPreviewOnly)
+                : VideoFailure(this, "Visual generator is not configured.", VideoFailureCodes.NotConfigured);
+        }
 
         var (body, bodyError) = await ReadOptionalJsonRequestAsync<GenerateSceneVisualCommand>(
             "Scene visual generation request",
             ct);
         if (bodyError is not null) return bodyError;
 
-        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
-        var generated = await visualGenerator.GenerateSceneVisualAsync(workspace.Id, id, sceneId, isDemo, body, ct);
+        var generated = await visualGenerator.GenerateSceneVisualAsync(workspace!.Id, id, sceneId, isDemo, body, ct);
         return generated.IsSuccess
             ? Ok(generated.Value)
             : VideoFailure(this, generated.Error, generated.ErrorCode);
@@ -432,16 +538,20 @@ public sealed class VideoProjectsController(
 
         if (id == Guid.Empty)
             return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        var isDemo = IsDemoWorkspace(workspace!);
         if (visualGenerator is null)
-            return VideoFailure(this, "Visual generator is not configured.", VideoFailureCodes.NotConfigured);
+        {
+            return isDemo
+                ? VideoFailure(this, "Demo workspaces are preview-only and cannot generate thumbnails.", VideoFailureCodes.DemoPreviewOnly)
+                : VideoFailure(this, "Visual generator is not configured.", VideoFailureCodes.NotConfigured);
+        }
 
         var (body, bodyError) = await ReadOptionalJsonRequestAsync<GenerateThumbnailCommand>(
             "Thumbnail generation request",
             ct);
         if (bodyError is not null) return bodyError;
 
-        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
-        var generated = await visualGenerator.GenerateThumbnailAsync(workspace.Id, id, isDemo, body, ct);
+        var generated = await visualGenerator.GenerateThumbnailAsync(workspace!.Id, id, isDemo, body, ct);
         return generated.IsSuccess
             ? Ok(generated.Value)
             : VideoFailure(this, generated.Error, generated.ErrorCode);
@@ -456,18 +566,22 @@ public sealed class VideoProjectsController(
 
         if (id == Guid.Empty)
             return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        var isDemo = IsDemoWorkspace(workspace!);
         if (renderJobService is null)
-            return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
+        {
+            return isDemo
+                ? RenderFailure("Demo workspaces are preview-only and cannot queue video renders.", VideoFailureCodes.DemoPreviewOnly, demoSamples?.LongFormMediaId)
+                : VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
+        }
 
         var (body, bodyError) = await ReadOptionalJsonRequestAsync<RenderProjectRequest>("Render request", ct);
         if (bodyError is not null) return bodyError;
 
-        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
         var effectiveScenePadMs = body?.ScenePadMs ?? scenePadMs;
-        var queued = await renderJobService.EnqueueLongFormRenderAsync(workspace.Id, id, isDemo, effectiveScenePadMs, ct);
+        var queued = await renderJobService.EnqueueLongFormRenderAsync(workspace!.Id, id, isDemo, effectiveScenePadMs, ct);
         return queued.IsSuccess
             ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
-            : VideoFailure(this, queued.Error, queued.ErrorCode);
+            : RenderFailure(queued.Error, queued.ErrorCode, demoSamples?.LongFormMediaId);
     }
 
     [HttpGet("{id:guid}/shorts")]
@@ -597,20 +711,22 @@ public sealed class VideoProjectsController(
         var (body, bodyError) = await ReadOptionalJsonRequestAsync<RenderProjectRequest>("Render request", ct);
         if (bodyError is not null) return bodyError;
 
-        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
+        var isDemo = IsDemoWorkspace(workspace!);
         var effectiveScenePadMs = body?.ScenePadMs ?? scenePadMs;
 
         Result<RenderJobDto> queued;
         if (shortsService is not null)
-            queued = await shortsService.RenderShortAsync(workspace.Id, id, shortId, isDemo, effectiveScenePadMs, ct);
+            queued = await shortsService.RenderShortAsync(workspace!.Id, id, shortId, isDemo, effectiveScenePadMs, ct);
         else if (renderJobService is not null)
-            queued = await renderJobService.EnqueueShortRenderAsync(workspace.Id, id, shortId, isDemo, effectiveScenePadMs, ct);
+            queued = await renderJobService.EnqueueShortRenderAsync(workspace!.Id, id, shortId, isDemo, effectiveScenePadMs, ct);
+        else if (isDemo)
+            return RenderFailure("Demo workspaces are preview-only and cannot queue video renders.", VideoFailureCodes.DemoPreviewOnly, demoSamples?.ShortMediaId);
         else
             return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
 
         return queued.IsSuccess
             ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
-            : VideoFailure(this, queued.Error, queued.ErrorCode);
+            : RenderFailure(queued.Error, queued.ErrorCode, demoSamples?.ShortMediaId);
     }
 
     [HttpPost("{id:guid}/youtube-draft")]
@@ -627,12 +743,16 @@ public sealed class VideoProjectsController(
             return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
         if (request is null)
             return VideoFailure(this, "A YouTube draft payload is required.", VideoFailureCodes.InvalidRequest);
+        var isDemo = IsDemoWorkspace(workspace!);
         if (shortsService is null)
-            return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+        {
+            return isDemo
+                ? VideoFailure(this, "Demo workspaces are preview-only and cannot create publishing drafts.", VideoFailureCodes.DemoPreviewOnly)
+                : VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+        }
 
-        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
         var created = await shortsService.CreateYouTubeDraftAsync(
-            workspace.Id,
+            workspace!.Id,
             id,
             isDemo,
             new CreateYouTubeDraftCommand(
@@ -661,15 +781,19 @@ public sealed class VideoProjectsController(
 
         if (id == Guid.Empty || shortId == Guid.Empty)
             return VideoFailure(this, "A project id and a Short id are required.", VideoFailureCodes.InvalidRequest);
+        var isDemo = IsDemoWorkspace(workspace!);
         if (shortsService is null)
-            return VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+        {
+            return isDemo
+                ? VideoFailure(this, "Demo workspaces are preview-only and cannot create publishing drafts.", VideoFailureCodes.DemoPreviewOnly)
+                : VideoFailure(this, "Shorts service is not configured.", VideoFailureCodes.NotConfigured);
+        }
 
         var (request, bodyError) = await ReadOptionalJsonRequestAsync<CreateShortDraftsHttpRequest>("Short drafts request", ct);
         if (bodyError is not null) return bodyError;
 
-        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
         var created = await shortsService.CreateShortDraftsAsync(
-            workspace.Id,
+            workspace!.Id,
             id,
             shortId,
             isDemo,
@@ -691,14 +815,18 @@ public sealed class VideoProjectsController(
 
         if (id == Guid.Empty)
             return VideoFailure(this, "A project id is required.", VideoFailureCodes.InvalidRequest);
+        var isDemo = IsDemoWorkspace(workspace!);
         if (renderJobService is null)
-            return VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
+        {
+            return isDemo
+                ? RenderFailure("Demo workspaces are preview-only and cannot queue video renders.", VideoFailureCodes.DemoPreviewOnly, demoSamples?.LongFormMediaId)
+                : VideoFailure(this, "Render job service is not configured.", VideoFailureCodes.NotConfigured);
+        }
 
-        var isDemo = workspace!.Demo || DemoSignIn.Of(User) == true;
-        var queued = await renderJobService.EnqueueReExportAsync(workspace.Id, id, isDemo, ct);
+        var queued = await renderJobService.EnqueueReExportAsync(workspace!.Id, id, isDemo, ct);
         return queued.IsSuccess
             ? Created($"/api/geek-video/jobs/{queued.Value!.Id:D}", queued.Value)
-            : VideoFailure(this, queued.Error, queued.ErrorCode);
+            : RenderFailure(queued.Error, queued.ErrorCode, demoSamples?.LongFormMediaId);
     }
 
     [HttpGet("{id:guid}/jobs")]
@@ -765,7 +893,8 @@ public sealed class VideoProjectsController(
         if (renderJobService is null)
             return VideoFailure(this, RepurposingMediaSettings.Unconfigured, VideoFailureCodes.NotConfigured);
 
-        var resolved = await renderJobService.GetMediaFetchUrlAsync(workspace!.Id, mediaId, ct);
+        var isDemo = IsDemoWorkspace(workspace!);
+        var resolved = await renderJobService.GetMediaFetchUrlAsync(workspace!.Id, mediaId, isDemo, ct);
         return resolved.IsSuccess
             ? Ok(resolved.Value)
             : VideoFailure(this, resolved.Error, resolved.ErrorCode);
@@ -982,6 +1111,71 @@ public sealed class VideoProjectsController(
         if (trimmed.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
             trimmed = trimmed[2..].Trim();
         return trimmed.Trim('"');
+    }
+
+    private bool IsDemoWorkspace(Workspace workspace) =>
+        workspace.Demo || DemoSignIn.Of(User) == true;
+
+    private static bool HasRestrictedDemoProjectMutation(UpdateVideoProjectCommand command) =>
+        command.LongFormMediaId is not null
+        || command.ThumbnailMediaId is not null
+        || command.LocalProjectPath is not null
+        || command.YouTubeDraftId is not null
+        || command.YouTubePostId is not null
+        || command.YouTubeUrl is not null
+        || command.Status is not null;
+
+    private async Task<VideoProjectDto?> TryEnsureDemoSeededAsync(Guid workspaceId, Guid userId, CancellationToken ct)
+    {
+        if (demoSeeder is null) return null;
+
+        try
+        {
+            var seeded = await demoSeeder.EnsureSeededAsync(workspaceId, userId, ct);
+            if (seeded.IsSuccess)
+                return seeded.Value;
+
+            logger?.LogWarning(
+                "Best-effort demo workspace seeding failed for workspace {WorkspaceId}: {Code} {Error}",
+                workspaceId,
+                seeded.ErrorCode,
+                seeded.Error);
+            return null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Best-effort demo workspace seeding threw for workspace {WorkspaceId}.", workspaceId);
+            return null;
+        }
+    }
+
+    private ObjectResult RenderFailure(string? error, string? code, Guid? sampleMediaId)
+    {
+        if (string.Equals(code, VideoFailureCodes.DemoPreviewOnly, StringComparison.Ordinal))
+        {
+            var sampleThumbnailMediaId = demoSamples?.ThumbnailMediaId;
+            if (sampleMediaId is not null || sampleThumbnailMediaId is not null)
+            {
+                var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["error"] = string.IsNullOrWhiteSpace(error)
+                        ? "Demo workspaces are preview-only and cannot queue video renders."
+                        : error,
+                    ["code"] = code,
+                };
+                if (sampleMediaId is { } sampleId)
+                    payload["sampleMediaId"] = sampleId;
+                if (sampleThumbnailMediaId is { } thumbId)
+                    payload["sampleThumbnailMediaId"] = thumbId;
+                return StatusCode(StatusCodes.Status403Forbidden, payload);
+            }
+        }
+
+        return VideoFailure(this, error, code);
     }
 
     private static ObjectResult VideoFailure(ControllerBase controller, string? error, string? code) =>

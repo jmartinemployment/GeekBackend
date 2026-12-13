@@ -320,10 +320,10 @@ public sealed partial class VideoShortsService(
             return Fail<AgentRunDraft>("A workspace id is required.", VideoFailureCodes.InvalidRequest);
         if (projectId == Guid.Empty)
             return Fail<AgentRunDraft>("A project id is required.", VideoFailureCodes.InvalidRequest);
-        if (drafts is null)
-            return Fail<AgentRunDraft>("Draft store is not configured.", VideoFailureCodes.NotConfigured);
         if (isDemo)
             return DemoRefusal<AgentRunDraft>();
+        if (drafts is null)
+            return Fail<AgentRunDraft>("Draft store is not configured.", VideoFailureCodes.NotConfigured);
         ArgumentNullException.ThrowIfNull(command);
 
         if (YouTubeShortRules.AnswersProblem(command.Privacy, command.MadeForKids, command.AlteredContent) is { } answersProblem)
@@ -453,10 +453,10 @@ public sealed partial class VideoShortsService(
             return Fail<IReadOnlyList<AgentRunDraft>>("A project id is required.", VideoFailureCodes.InvalidRequest);
         if (shortId == Guid.Empty)
             return Fail<IReadOnlyList<AgentRunDraft>>("A Short id is required.", VideoFailureCodes.InvalidRequest);
-        if (drafts is null)
-            return Fail<IReadOnlyList<AgentRunDraft>>("Draft store is not configured.", VideoFailureCodes.NotConfigured);
         if (isDemo)
             return DemoRefusal<IReadOnlyList<AgentRunDraft>>();
+        if (drafts is null)
+            return Fail<IReadOnlyList<AgentRunDraft>>("Draft store is not configured.", VideoFailureCodes.NotConfigured);
 
         var platformsResult = NormalizeTargetPlatforms(command?.Platforms);
         if (!platformsResult.IsSuccess)

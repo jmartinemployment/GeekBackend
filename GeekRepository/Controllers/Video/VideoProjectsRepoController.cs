@@ -66,6 +66,17 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
             return VideoRepoSupport.Invalid("sourceTitle must be 1 to 300 characters.");
         if (command.DurationMs is < 0)
             return VideoRepoSupport.Invalid("durationMs cannot be negative.");
+        if (command.ThumbnailMediaId == Guid.Empty)
+            return VideoRepoSupport.Invalid("thumbnailMediaId cannot be an empty guid.");
+
+        var status = VideoProjectStatuses.Draft;
+        if (command.Status is not null)
+        {
+            var normalizedStatus = command.Status.Trim();
+            if (!VideoProjectStatuses.IsKnown(normalizedStatus))
+                return VideoRepoSupport.Invalid("Invalid project status.");
+            status = normalizedStatus;
+        }
 
         var now = DateTime.UtcNow;
         var row = new VideoProjectRow
@@ -77,9 +88,10 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
             SourceUrl = VideoRepoSupport.TrimOrNull(command.SourceUrl),
             SourceTitle = title,
             ContentAngle = command.ContentAngle,
-            Status = VideoProjectStatuses.Draft,
+            Status = status,
             Version = 1,
             LongFormMediaId = command.LongFormMediaId,
+            ThumbnailMediaId = command.ThumbnailMediaId,
             DurationMs = command.DurationMs,
             CreatedByUserId = command.CreatedByUserId,
             CreatedAt = now,
@@ -423,6 +435,27 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
             return VideoRepoSupport.Invalid("Invalid cropMode.");
         if (RangeProblem(command.StartMs, command.EndMs) is { } rangeError)
             return VideoRepoSupport.Invalid(rangeError);
+        if (command.DurationMs is < 0)
+            return VideoRepoSupport.Invalid("durationMs cannot be negative.");
+        if (command.OutputMediaId == Guid.Empty)
+            return VideoRepoSupport.Invalid("outputMediaId cannot be an empty guid.");
+
+        var status = VideoShortStatuses.Planned;
+        if (command.Status is not null)
+        {
+            var normalizedStatus = command.Status.Trim();
+            if (!VideoShortStatuses.IsKnown(normalizedStatus))
+                return VideoRepoSupport.Invalid("Invalid Short status.");
+            status = normalizedStatus;
+        }
+
+        var startMs = command.StartMs;
+        var endMs = command.EndMs;
+        if (startMs is null && endMs is null && command.DurationMs is > 0)
+        {
+            startMs = 0;
+            endMs = command.DurationMs;
+        }
 
         var now = TruncateToMicroseconds(DateTime.UtcNow);
         var row = new VideoShortRow
@@ -433,12 +466,13 @@ public sealed class VideoProjectsRepoController(VideoDbContext db, VideoTenant t
             HookText = command.HookText?.Trim() ?? "",
             SourceMode = command.SourceMode,
             SceneIdsJson = VideoRepoSupport.SerializeJson(command.SceneIds ?? []),
-            StartMs = command.StartMs,
-            EndMs = command.EndMs,
+            StartMs = startMs,
+            EndMs = endMs,
             CropMode = command.CropMode,
             CaptionStyle = string.IsNullOrWhiteSpace(command.CaptionStyle) ? "word_highlight" : command.CaptionStyle.Trim(),
             CtaText = VideoRepoSupport.TrimOrNull(command.CtaText),
-            Status = VideoShortStatuses.Planned,
+            OutputMediaId = command.OutputMediaId,
+            Status = status,
             CreatedAt = now,
             UpdatedAt = now,
         };

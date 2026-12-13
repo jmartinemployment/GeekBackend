@@ -75,6 +75,19 @@ public sealed class VideoBrandController(
             this, workspaces, members, WorkspacePermission.ManageBrandBrain, ct);
         if (refusal is not null) return refusal;
 
+        if (workspace!.Demo || DemoSignIn.Of(User) == true)
+        {
+            if (!string.IsNullOrWhiteSpace(command.CustomDomain))
+            {
+                return BrandFailure(
+                    this,
+                    "Demo workspaces are preview-only and cannot claim a custom domain.",
+                    VideoFailureCodes.DemoPreviewOnly);
+            }
+
+            command = command with { CustomDomain = null };
+        }
+
         return Answer(this, await repo.UpsertBrandAsync(workspace!.Id, command, ct));
     }
 

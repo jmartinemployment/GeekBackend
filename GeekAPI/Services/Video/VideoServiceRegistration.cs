@@ -12,6 +12,7 @@ using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Publishing;
 using GeekApplication.Interfaces.Video;
 using GeekApplication.Interfaces.Workspaces;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace GeekAPI.Services.Video;
@@ -34,7 +35,18 @@ public static class VideoServiceRegistration
         services.AddScoped<IVideoRepositoryClient>(sp => sp.GetRequiredService<HttpVideoRepository>());
 
         services.AddScoped<VideoGuardrailValidator>();
-        services.AddSingleton<VideoDemoRateLimiter>();
+        services.AddSingleton(sp => VideoDemoSampleOptions.FromConfiguration(sp.GetService<IConfiguration>()));
+        services.AddSingleton<DemoVideoSeedGate>();
+        services.AddSingleton(sp => new VideoDemoRateLimiter(
+            sp.GetService<TimeProvider>(),
+            sp.GetRequiredService<VideoDemoSampleOptions>().DailyStoryboardLimit));
+        services.AddScoped(sp => new VideoDemoWorkspaceSeeder(
+            sp.GetRequiredService<IVideoRepositoryClient>(),
+            sp.GetRequiredService<VideoGuardrailValidator>(),
+            sp.GetService<VideoDemoSampleOptions>(),
+            sp.GetRequiredService<DemoVideoSeedGate>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<VideoDemoWorkspaceSeeder>>()));
         services.AddScoped(sp => new VideoStoryboardGenerator(
             sp.GetRequiredService<IVideoRepositoryClient>(),
             sp.GetRequiredService<VideoGuardrailValidator>(),
@@ -62,7 +74,8 @@ public static class VideoServiceRegistration
             sp.GetService<RepurposingMediaSettings>(),
             sp.GetService<IWorkspaceStore>(),
             sp.GetService<TimeProvider>(),
-            sp.GetService<ILogger<VideoRenderJobService>>()));
+            sp.GetService<ILogger<VideoRenderJobService>>(),
+            sp.GetService<VideoDemoSampleOptions>()));
         services.AddScoped(sp => new VideoShortsService(
             sp.GetRequiredService<IVideoRepositoryClient>(),
             sp.GetService<IAgentRunDraftStore>(),

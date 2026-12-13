@@ -487,8 +487,8 @@ describe("GeekVideoMcp resources (all 8)", () => {
   });
 });
 
-describe("GeekVideoMcp tools (all 17)", () => {
-  it("lists the exact 17 video_* tools", async () => {
+describe("GeekVideoMcp tools (all 18)", () => {
+  it("lists the exact 18 video_* tools", async () => {
     const h = await createConnectedHarness(() => jsonResponse({}));
     try {
       const res = await h.client.listTools();
@@ -498,6 +498,7 @@ describe("GeekVideoMcp tools (all 17)", () => {
         "video_create_project",
         "video_create_short_drafts",
         "video_create_youtube_draft",
+        "video_demo_status",
         "video_generate_scene_visual",
         "video_generate_storyboard",
         "video_generate_thumbnail",
@@ -512,7 +513,7 @@ describe("GeekVideoMcp tools (all 17)", () => {
         "video_update_brand_kit",
         "video_update_storyboard",
       ]);
-      assert.equal(res.tools.length, 17);
+      assert.equal(res.tools.length, 18);
     } finally {
       await h.close();
     }

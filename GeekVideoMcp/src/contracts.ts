@@ -608,6 +608,16 @@ export const GenerateThumbnailInputSchema = z.strictObject({
   referenceMediaId: NonEmptyUuidSchema.optional(),
 });
 
+export const DemoStatusSchema = z.object({
+  isDemo: z.boolean(),
+  dailyStoryboardLimit: z.number().int().nonnegative(),
+  remainingStoryboardsToday: z.number().int().nonnegative(),
+  sampleProjectId: UuidSchema.nullable(),
+  sampleLongFormMediaId: UuidSchema.nullable(),
+  sampleShortMediaId: UuidSchema.nullable(),
+  sampleThumbnailMediaId: UuidSchema.nullable(),
+});
+
 // ----- Parsing Helpers -----
 
 export function parseUuidParam(raw: unknown, paramName: string): string {
