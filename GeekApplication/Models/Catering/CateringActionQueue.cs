@@ -21,6 +21,15 @@ public sealed record CateringActionRow(
 
 public static class CateringActionKinds
 {
+    /// <summary>Sprint 9.1: the kitchen sheet was printed and the job changed since → Reprint. Note says what changed.</summary>
+    public const string Reprint = "reprint";
+
+    /// <summary>Sprint 9.7: a delivery in the next 48 hours with no driver → Open job (Drive).</summary>
+    public const string NoDriver = "no_driver";
+
+    /// <summary>Sprint 9.7: a job in the next 48 hours with no labels for its revision → Open job. Note names the revision.</summary>
+    public const string NoLabels = "no_labels";
+
     /// <summary>A draft job waiting to be confirmed → Confirm.</summary>
     public const string Confirm = "confirm";
 

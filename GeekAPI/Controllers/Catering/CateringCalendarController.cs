@@ -89,12 +89,13 @@ public sealed class CateringCalendarController(ICateringJobStore store, Catering
     /// Print the day, or Print selected (8.7): one PDF of a paper for a location's day, or for the jobs named. Each job's paper is drawn
     /// from its current revision.
     /// </summary>
+    [PublishCateringChange("PapersPrinted", JobIdFrom.None, CateringLiveEvents.Today, CateringLiveEvents.Kitchen)]
     [HttpGet("papers")]
     public async Task<IActionResult> Print(
         [FromQuery] string? kind, [FromQuery] Guid? locationId, [FromQuery] DateOnly? date, [FromQuery] Guid[]? jobs, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(kind)) return BadRequest("Choose the paper to print.");
-        var printed = await documents.PrintAsync(kind, locationId, date, jobs, ct);
+        var printed = await documents.PrintAsync(kind, locationId, date, jobs, User.FindFirst("sub")?.Value, ct);
         if (!printed.IsSuccess || printed.Value is null) return ToAction(printed);
         var day = date is DateOnly d ? d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "selected";
         return File(printed.Value.Pdf, "application/pdf", $"{kind}-{day}.pdf");

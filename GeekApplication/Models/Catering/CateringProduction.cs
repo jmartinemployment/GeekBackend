@@ -64,7 +64,8 @@ public static class CateringProduction
         {
             if (!byItem.TryGetValue(line.CateringItemId, out var recipe) || recipe.PrepItems.Count == 0)
             {
-                tasks.Add(new CateringKitchenTask(UnassignedStation, int.MaxValue, line.Name, line.Quantity, "each", false));
+                tasks.Add(new CateringKitchenTask(UnassignedStation, int.MaxValue, line.Name, line.Quantity, "each", false,
+                    CateringPrepChecks.KeyOf(line.CateringItemId, null)));
                 continue;
             }
             foreach (var prep in recipe.PrepItems)
@@ -75,7 +76,8 @@ public static class CateringProduction
                     prep.Name,
                     prep.QuantityPerUnit * line.Quantity,
                     prep.Unit,
-                    true));
+                    true,
+                    CateringPrepChecks.KeyOf(line.CateringItemId, prep.Name)));
             }
         }
         return tasks
@@ -93,7 +95,9 @@ public sealed record CateringKitchenTask(
     string Name,
     decimal Quantity,
     string Unit,
-    bool HasRecipe);
+    bool HasRecipe,
+    /// <summary>Sprint 9.2: the task's key for its check-off, the same across revisions.</summary>
+    string? Key = null);
 
 public sealed record CateringStation(Guid Id, Guid LocationId, string Name, int SortOrder);
 
@@ -137,7 +141,15 @@ public sealed record CateringKitchenStop(
     string? DietaryNotes,
     IReadOnlyList<CateringKitchenTask> Tasks,
     Guid LocationId = default,
-    IReadOnlyList<CateringDietaryNeed>? DietaryNeeds = null);
+    IReadOnlyList<CateringDietaryNeed>? DietaryNeeds = null,
+    /// <summary>Sprint 9.1 to 9.4: who it is for, each task's check, the revision its kitchen sheet was last printed at and what changed
+    /// since, and the allergen band.</summary>
+    string? Client = null,
+    IReadOnlyList<CateringTaskCheck>? Checks = null,
+    int? PrintedRevision = null,
+    string? ChangedSincePrinted = null,
+    string? AllergenBand = null,
+    bool HasLabels = false);
 
 public sealed record CateringDriverStop(
     Guid Id,
@@ -153,7 +165,18 @@ public sealed record CateringDriverStop(
     IReadOnlyList<CateringLine> Lines,
     CateringDeliveryProof? Proof,
     Guid LocationId = default,
-    string? DriverNote = null);
+    string? DriverNote = null,
+    /// <summary>Sprint 9.5 and 9.6: the client and contact, the zone, the driver, vehicle and stop order, and the stop's times.</summary>
+    string? Client = null,
+    string? ContactName = null,
+    string? ContactPhone = null,
+    string? ZoneName = null,
+    string? DriverId = null,
+    string? DriverName = null,
+    string? Vehicle = null,
+    int? StopOrder = null,
+    DateTime? OnMyWayAt = null,
+    DateTime? ArrivedAt = null);
 
 public sealed record CateringDeliveryProof(
     Guid Id,
@@ -163,9 +186,28 @@ public sealed record CateringDeliveryProof(
     DateTime DeliveredAt,
     DateTime? VoidedAt,
     string? VoidReason,
-    string? VoidedBy = null);
+    string? VoidedBy = null,
+    /// <summary>Sprint 9.6: the photo and signature (file keys), the food temperatures and the note when one was unsafe.</summary>
+    string? PhotoKey = null,
+    string? SignatureKey = null,
+    decimal? ColdTempF = null,
+    decimal? HotTempF = null,
+    string? TempNote = null);
 
-public sealed record RecordCateringProofCommand(string ReceivedBy, string? Note);
+/// <summary>
+/// Sprint 9.6: DeliveredAt is when the driver tapped Delivered on the phone (it may arrive later, from offline); the photo and signature
+/// are keys of files the driver uploaded; RecordedBy is the signed-in person, set by GeekAPI.
+/// </summary>
+public sealed record RecordCateringProofCommand(
+    string ReceivedBy,
+    string? Note,
+    DateTime? DeliveredAt = null,
+    string? PhotoKey = null,
+    string? SignatureKey = null,
+    decimal? ColdTempF = null,
+    decimal? HotTempF = null,
+    string? TempNote = null,
+    string? RecordedBy = null);
 
 /// <summary><paramref name="VoidedBy"/> is the signed-in person's GeekOAuth subject; GeekAPI sets it and ignores any value a caller sends.</summary>
 public sealed record VoidCateringProofCommand(string Reason, string? VoidedBy = null);

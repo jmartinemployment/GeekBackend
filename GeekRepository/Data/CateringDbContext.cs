@@ -52,6 +52,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringPersonRow> People => Set<CateringPersonRow>();
     public DbSet<CateringTaskRow> Tasks => Set<CateringTaskRow>();
     public DbSet<CateringRoomRow> Rooms => Set<CateringRoomRow>();
+    public DbSet<CateringPaperPrintRow> PaperPrints => Set<CateringPaperPrintRow>();
+    public DbSet<CateringPrepCheckRow> PrepChecks => Set<CateringPrepCheckRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
     public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
@@ -138,6 +140,17 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         {
             e.ToTable("rooms", Schema);
             e.HasKey(x => new { x.BusinessId, x.Id });
+        });
+        modelBuilder.Entity<CateringPaperPrintRow>(e =>
+        {
+            e.ToTable("paper_prints", Schema);
+            e.HasKey(x => new { x.BusinessId, x.FulfillmentId, x.Kind });
+        });
+        modelBuilder.Entity<CateringPrepCheckRow>(e =>
+        {
+            e.ToTable("prep_checks", Schema);
+            e.HasKey(x => new { x.BusinessId, x.FulfillmentId, x.TaskKey });
+            e.Property(x => x.Quantity).HasPrecision(14, 3);
         });
         modelBuilder.Entity<CateringHouseCodeRow>(e =>
         {
@@ -375,6 +388,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.ToTable("delivery_proofs", Schema);
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.FulfillmentId);
+            e.Property(x => x.ColdTempF).HasPrecision(5, 1);
+            e.Property(x => x.HotTempF).HasPrecision(5, 1);
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

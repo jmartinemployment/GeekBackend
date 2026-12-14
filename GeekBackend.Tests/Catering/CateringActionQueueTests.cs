@@ -33,13 +33,17 @@ public class CateringActionQueueTests
         db.SaveChanges();
         var store = new CateringJobRepository(db);
 
-        var queue = (await store.ActionQueueAsync(location.Id, "user-dana")).Value!;
+        // Sprint 9's kitchen and drive rows (no driver, no labels) have their own tests.
+        var queue = (await store.ActionQueueAsync(location.Id, "user-dana")).Value!
+            .Where(r => r.Kind is not (CateringActionKinds.NoDriver or CateringActionKinds.NoLabels or CateringActionKinds.Reprint)).ToList();
         Assert.Equal([(CateringActionKinds.Collect, unpaid.Id), (CateringActionKinds.Overdue, overdue.Id), (CateringActionKinds.Confirm, draft.Id)],
             queue.Select(r => (r.Kind, r.JobId)));
         Assert.Equal(5000, queue[0].BalanceCents);
 
         var confirmed = await store.MoveJobAsync(draft.Id, queue[2].Version, CateringJobStatuses.Confirmed);
         Assert.True(confirmed.IsSuccess, confirmed.Error);
-        Assert.DoesNotContain((await store.ActionQueueAsync(location.Id, null)).Value!, r => r.JobId == draft.Id);
+        // Confirmed, it needs no Confirm; as a delivery in the next 48 hours it may still need a driver and labels (Sprint 9.7).
+        Assert.DoesNotContain((await store.ActionQueueAsync(location.Id, null)).Value!,
+            r => r.JobId == draft.Id && r.Kind is not (CateringActionKinds.NoDriver or CateringActionKinds.NoLabels));
     }
 }

@@ -171,7 +171,8 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
     /// Sprint 8.7: one PDF of a paper for many jobs: a location's day (cancelled jobs aside), or the jobs chosen on /jobs. Drawn now from
     /// each job's current revision, not stored.
     /// </summary>
-    public async Task<Result<CateringDocumentFile>> PrintAsync(string kind, Guid? locationId, DateOnly? date, IReadOnlyList<Guid>? jobIds, CancellationToken ct = default)
+    public async Task<Result<CateringDocumentFile>> PrintAsync(
+        string kind, Guid? locationId, DateOnly? date, IReadOnlyList<Guid>? jobIds, string? printedBy = null, CancellationToken ct = default)
     {
         if (!CateringDocumentKinds.IsStaff(kind))
             return Result<CateringDocumentFile>.Failure("Choose a kitchen, front of house or driver sheet, a pack list, buffet cards, dish labels or prep labels.",
@@ -196,6 +197,7 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
         }
 
         var papers = new List<(DateTime DeliverBy, object Paper)>();
+        var printed = new List<CateringPrintedPaper>();
         var recipesAt = new Dictionary<Guid, IReadOnlyList<CateringRecipe>>();
         foreach (var id in ids)
         {
@@ -218,12 +220,21 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
                     recipesAt[job.Value.LocationId] = recipes;
                 }
                 papers.Add((job.Value.DeliverByAt, LabelPaper(job.Value, recipes, ZoneOf(facts.Value.TimeZone))));
+                printed.Add(new CateringPrintedPaper(id, job.Value.Revision));
                 continue;
             }
             papers.Add((job.Value.DeliverByAt, PaperOf(job.Value, null, facts.Value, kind)));
+            printed.Add(new CateringPrintedPaper(id, job.Value.Revision));
         }
-        var heading = date is DateOnly printed ? $"{CateringDocumentKinds.Name(kind)} · {printed:ddd MMM d}" : CateringDocumentKinds.Name(kind);
+        var heading = date is DateOnly printDay ? $"{CateringDocumentKinds.Name(kind)} · {printDay:ddd MMM d}" : CateringDocumentKinds.Name(kind);
         var pdf = CateringPdf.RenderMany(papers.OrderBy(p => p.DeliverBy).Select(p => p.Paper).ToList(), heading);
+        // Sprint 9.1: each job's paper now stands printed at its current revision, which clears "Changed since printed".
+        if (printed.Count > 0)
+        {
+            var recorded = await production.RecordPrintsAsync(new RecordCateringPrintsCommand(kind, printed, printedBy), ct);
+            if (!recorded.IsSuccess)
+                return Result<CateringDocumentFile>.Failure(recorded.Error ?? "The print was not recorded.", recorded.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        }
         return Result<CateringDocumentFile>.Success(new CateringDocumentFile(pdf, kind, 0));
     }
 
@@ -232,16 +243,18 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
     /// <summary>
     /// Sprint 8.8: a stored staff paper whose job has moved on carries "Superseded by revision N" on every page when it is downloaded.
     /// </summary>
-    public async Task<Result<CateringDocumentFile>> DownloadAsync(Guid documentId, CancellationToken ct = default)
+    public async Task<Result<CateringDocumentFile>> DownloadAsync(Guid documentId, string? printedBy = null, CancellationToken ct = default)
     {
         var file = await ledger.GetDocumentAsync(documentId, ct);
         if (!file.IsSuccess || file.Value is null) return file;
         if (file.Value.FulfillmentId is not Guid jobId || !CateringDocumentKinds.IsStaff(file.Value.Kind)) return file;
         var job = await jobs.GetJobAsync(jobId, ct);
         if (!job.IsSuccess || job.Value is null) return file;
-        return CateringPaperChanges.Superseded(file.Value.Revision, job.Value.Revision) is { } mark
-            ? Result<CateringDocumentFile>.Success(file.Value with { Pdf = CateringPdf.MarkSuperseded(file.Value.Pdf, mark) })
-            : file;
+        if (CateringPaperChanges.Superseded(file.Value.Revision, job.Value.Revision) is { } mark)
+            return Result<CateringDocumentFile>.Success(file.Value with { Pdf = CateringPdf.MarkSuperseded(file.Value.Pdf, mark) });
+        // Sprint 9.1: opening the current revision's paper counts as printing it.
+        await production.RecordPrintsAsync(new RecordCateringPrintsCommand(file.Value.Kind, [new CateringPrintedPaper(jobId, file.Value.Revision)], printedBy), ct);
+        return file;
     }
 
     private static byte[] Draw(object paper) => paper switch
@@ -319,6 +332,10 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             money?.TaxNote,
             Client: ClientOf(job),
             RoomName: job.RoomName,
+            // Sprint 9.4: the allergen band on the kitchen and front-of-house sheets.
+            AllergenBand: kind is CateringDocumentKinds.BeoKitchen or CateringDocumentKinds.BeoFoh
+                ? CateringKitchenWords.AllergenBand(job.EventNotes?.DietaryNeeds)
+                : null,
             // Sprint 8.8: the kitchen and driver sheets open with what this revision changed.
             ChangeHeading: kind is CateringDocumentKinds.BeoKitchen or CateringDocumentKinds.BeoDriver
                 ? CateringPaperChanges.Heading(job.Revision, facts.Changes)

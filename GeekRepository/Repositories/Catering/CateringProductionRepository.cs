@@ -9,7 +9,7 @@ using Npgsql;
 
 namespace GeekRepository.Repositories.Catering;
 
-public sealed class CateringProductionRepository(CateringDbContext db, TimeProvider clock, ICateringScheduler scheduler) : ICateringProductionStore
+public sealed partial class CateringProductionRepository(CateringDbContext db, TimeProvider clock, ICateringScheduler scheduler) : ICateringProductionStore
 {
     public async Task<Result<IReadOnlyList<CateringStation>>> ListStationsAsync(Guid locationId, CancellationToken ct = default)
     {
@@ -161,15 +161,30 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
         jobs = jobs.OrderBy(x => x.KitchenReadyAt).ThenBy(x => x.Venue).ToList();
         if (jobs.Count == 0)
             return Result<IReadOnlyList<CateringKitchenStop>>.Success([]);
-        var lines = await LinesAsync(jobs.Select(x => x.Id).ToList(), ct);
+        var ids = jobs.Select(x => x.Id).ToList();
+        var lines = await LinesAsync(ids, ct);
         var locationIds = jobs.Select(x => x.LocationId).Distinct().ToList();
         var recipes = await StitchAsync(
             await db.Recipes.AsNoTracking().Where(x => locationIds.Contains(x.LocationId)).ToListAsync(ct),
             ct);
+        // Sprint 9.1 to 9.4: the checks, the kitchen sheet's last print and what changed since, the labels, and the client.
+        var checks = await db.PrepChecks.AsNoTracking().Where(x => ids.Contains(x.FulfillmentId)).ToListAsync(ct);
+        var prints = await db.PaperPrints.AsNoTracking()
+            .Where(x => ids.Contains(x.FulfillmentId) && x.Kind == CateringDocumentKinds.BeoKitchen)
+            .ToDictionaryAsync(x => x.FulfillmentId, x => x.Revision, ct);
+        var revisions = await RevisionsAfterAsync(prints, ct);
+        var labelled = await db.Documents.AsNoTracking()
+            .Where(x => x.FulfillmentId != null && ids.Contains(x.FulfillmentId.Value) && x.Kind == CateringDocumentKinds.Label && x.VoidedAt == null)
+            .Select(x => new { FulfillmentId = x.FulfillmentId!.Value, x.Revision })
+            .ToListAsync(ct);
+        var clients = await ClientsAsync(jobs, ct);
         var stops = jobs.Select(job =>
         {
             var jobLines = lines.Where(x => x.FulfillmentId == job.Id).OrderBy(x => x.SortOrder).Select(MapLine).ToList();
             var here = recipes.Where(x => x.LocationId == job.LocationId).ToList();
+            var tasks = CateringProduction.Expand(jobLines, here);
+            var needs = CateringEventNotes.NeedsOf(job.DietaryNeeds);
+            int? printed = prints.TryGetValue(job.Id, out var at) ? at : null;
             return new CateringKitchenStop(
                 job.Id,
                 job.Venue,
@@ -181,14 +196,20 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
                 job.KitchenReadyAt,
                 job.DeliverByAt,
                 job.DietaryNotes,
-                CateringProduction.Expand(jobLines, here),
+                tasks,
                 job.LocationId,
-                CateringEventNotes.NeedsOf(job.DietaryNeeds));
+                needs,
+                clients.GetValueOrDefault(job.Id).Client,
+                ChecksOf(tasks, checks.Where(x => x.FulfillmentId == job.Id)),
+                printed,
+                CateringKitchenWords.ChangedSincePrinted(printed, revisions.Where(r => r.FulfillmentId == job.Id).Select(r => r.Entry)),
+                CateringKitchenWords.AllergenBand(needs),
+                labelled.Any(x => x.FulfillmentId == job.Id && x.Revision == job.Revision));
         }).ToList();
         return Result<IReadOnlyList<CateringKitchenStop>>.Success(stops);
     }
 
-    public async Task<Result<IReadOnlyList<CateringDriverStop>>> DriverDayAsync(DateOnly day, CancellationToken ct = default)
+    public async Task<Result<IReadOnlyList<CateringDriverStop>>> DriverDayAsync(DateOnly day, string? driverId = null, CancellationToken ct = default)
     {
         if (day == default)
             return Result<IReadOnlyList<CateringDriverStop>>.Failure("A day is required.", CateringFailureCodes.InvalidRequest);
@@ -200,8 +221,11 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
                     && CateringJobStatuses.Operations.Contains(x.Status))
                 .ToListAsync(ct));
         }
+        // Sprint 9.5: the stop order staff set first, then pickup time; a driver's phone shows only their own stops.
         jobs = jobs.Where(x => CateringProduction.OnDriverRoute(x.ServiceStyle))
-            .OrderBy(x => x.DriverPickupAt)
+            .Where(x => driverId is null || x.DriverId == driverId)
+            .OrderBy(x => x.StopOrder ?? int.MaxValue)
+            .ThenBy(x => x.DriverPickupAt)
             .ThenBy(x => x.DeliverByAt)
             .ThenBy(x => x.Venue)
             .ToList();
@@ -212,6 +236,9 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
         var proofs = await db.DeliveryProofs.AsNoTracking()
             .Where(x => ids.Contains(x.FulfillmentId) && x.VoidedAt == null)
             .ToListAsync(ct);
+        var clients = await ClientsAsync(jobs, ct);
+        var zoneIds = jobs.Where(x => x.DeliveryZoneId != null).Select(x => x.DeliveryZoneId!.Value).Distinct().ToList();
+        var zoneNames = await db.DeliveryZones.AsNoTracking().Where(x => zoneIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, ct);
         var stops = jobs.Select(job => new CateringDriverStop(
             job.Id,
             job.Venue,
@@ -227,7 +254,17 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
             lines.Where(x => x.FulfillmentId == job.Id).OrderBy(x => x.SortOrder).Select(MapLine).ToList(),
             proofs.Where(x => x.FulfillmentId == job.Id).Select(MapProof).FirstOrDefault(),
             job.LocationId,
-            job.DriverNote)).ToList();
+            job.DriverNote,
+            clients.GetValueOrDefault(job.Id).Client,
+            clients.GetValueOrDefault(job.Id).Contact,
+            clients.GetValueOrDefault(job.Id).Phone,
+            job.DeliveryZoneId is Guid zone ? zoneNames.GetValueOrDefault(zone) : null,
+            job.DriverId,
+            job.DriverName,
+            job.Vehicle,
+            job.StopOrder,
+            Utc(job.OnMyWayAt),
+            Utc(job.ArrivedAt))).ToList();
         return Result<IReadOnlyList<CateringDriverStop>>.Success(stops);
     }
 
@@ -236,6 +273,14 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
         var received = command.ReceivedBy?.Trim() ?? "";
         if (received.Length == 0)
             return Result<CateringDeliveryProof>.Failure("Proof of delivery needs the name of the person who received it.", CateringFailureCodes.InvalidRequest);
+        // Sprint 9.6: the temperatures are safe or carry a note; the photo and signature are this business's own uploads.
+        if (CateringFoodSafety.Refusal(command.ColdTempF, command.HotTempF, Blank(command.TempNote)) is { } unsafeFood)
+            return Result<CateringDeliveryProof>.Failure(unsafeFood, CateringFailureCodes.InvalidRequest);
+        if ((KeyRefusal(command.PhotoKey, "proof", "photo") ?? KeyRefusal(command.SignatureKey, "signature", "signature")) is { } badKey)
+            return Result<CateringDeliveryProof>.Failure(badKey, CateringFailureCodes.InvalidRequest);
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (CateringStopSteps.Happened(command.DeliveredAt, now, out var deliveredAt) is { } badTime)
+            return Result<CateringDeliveryProof>.Failure(badTime, CateringFailureCodes.InvalidRequest);
         var job = await db.Fulfillments.FirstOrDefaultAsync(x => x.Id == fulfillmentId, ct);
         if (job is null)
             return Result<CateringDeliveryProof>.Failure("That job does not exist.", CateringFailureCodes.NotFound);
@@ -245,9 +290,8 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
         if (await db.DeliveryProofs.AnyAsync(x => x.FulfillmentId == fulfillmentId && x.VoidedAt == null, ct))
             return Result<CateringDeliveryProof>.Failure("That job already has a delivery proof. Void it before recording another.", CateringFailureCodes.InvalidRequest);
 
-        var now = clock.GetUtcNow().UtcDateTime;
         var zone = await db.Locations.AsNoTracking().Where(x => x.Id == job.LocationId).Select(x => x.TimeZone).FirstOrDefaultAsync(ct);
-        if (CateringJobCompletion.CompletesAt(zone, now) is not { } completesAt)
+        if (CateringJobCompletion.CompletesAt(zone, deliveredAt) is not { } completesAt)
             return Result<CateringDeliveryProof>.Failure(
                 "Set this location's time zone in Settings before recording a delivery.", CateringFailureCodes.InvalidRequest);
         var row = new CateringDeliveryProofRow
@@ -256,8 +300,14 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
             FulfillmentId = fulfillmentId,
             ReceivedBy = received,
             Note = Blank(command.Note),
-            DeliveredAt = now,
+            DeliveredAt = deliveredAt,
             CreatedAt = now,
+            PhotoKey = Blank(command.PhotoKey),
+            SignatureKey = Blank(command.SignatureKey),
+            ColdTempF = command.ColdTempF,
+            HotTempF = command.HotTempF,
+            TempNote = Blank(command.TempNote),
+            RecordedBy = Blank(command.RecordedBy),
         };
         db.DeliveryProofs.Add(row);
         // 1.3: the proof sets Delivered (the revision does not change) and, in the request's transaction, schedules the job's one
@@ -363,7 +413,21 @@ public sealed class CateringProductionRepository(CateringDbContext db, TimeProvi
     private static CateringStation MapStation(CateringStationRow row) => new(row.Id, row.LocationId, row.Name, row.SortOrder);
 
     private static CateringDeliveryProof MapProof(CateringDeliveryProofRow row) => new(
-        row.Id, row.FulfillmentId, row.ReceivedBy, row.Note, row.DeliveredAt, row.VoidedAt, row.VoidReason, row.VoidedBy);
+        row.Id, row.FulfillmentId, row.ReceivedBy, row.Note, Utc(row.DeliveredAt), row.VoidedAt, row.VoidReason, row.VoidedBy,
+        row.PhotoKey, row.SignatureKey, row.ColdTempF, row.HotTempF, row.TempNote);
+
+    private static DateTime Utc(DateTime value) => value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+    private static DateTime? Utc(DateTime? value) => value is DateTime at ? Utc(at) : null;
+
+    /// <summary>A file key must be one this business uploaded for that purpose (P1.5).</summary>
+    private string? KeyRefusal(string? key, string purpose, string what)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return null;
+        return db.ActiveBusinessId is Guid business && GeekApplication.Storage.CateringFileKeys.Owns(business, key.Trim(), out var found) && found == purpose
+            ? null
+            : $"That {what} was not uploaded for this business.";
+    }
 
     private static string? Blank(string? value)
     {

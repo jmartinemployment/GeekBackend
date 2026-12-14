@@ -59,10 +59,32 @@ public sealed class CateringProductionController(ICateringProductionStore store,
     public async Task<IActionResult> Kitchen([FromQuery] DateOnly date, CancellationToken ct) =>
         ToAction(await store.KitchenDayAsync(date, ct));
 
+    /// <summary>
+    /// The day's deliveries in stop order (9.5). With mine, only the signed-in driver's stops: their phone's list, which follows the order
+    /// staff set on Drive.
+    /// </summary>
     [Authorize(Policy = CateringAuthConstants.DriverPolicy)]
     [HttpGet("drive")]
-    public async Task<IActionResult> Drive([FromQuery] DateOnly date, CancellationToken ct) =>
-        ToAction(await store.DriverDayAsync(date, ct));
+    public async Task<IActionResult> Drive([FromQuery] DateOnly date, [FromQuery] bool mine, CancellationToken ct)
+    {
+        if (!mine) return ToAction(await store.DriverDayAsync(date, null, ct));
+        var sub = User.FindFirstValue("sub");
+        return string.IsNullOrWhiteSpace(sub) ? Forbid() : ToAction(await store.DriverDayAsync(date, sub, ct));
+    }
+
+    /// <summary>Tick or untick a prep task (9.2). Another tablet on Kitchen sees it at once.</summary>
+    [Authorize(Policy = CateringAuthConstants.KitchenPolicy)]
+    [PublishCateringChange("PrepChecked", JobIdFrom.Route, CateringLiveEvents.Kitchen)]
+    [HttpPut("jobs/{id:guid}/prep-checks")]
+    public async Task<IActionResult> CheckPrep(Guid id, [FromBody] CheckCateringPrepCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A prep task is required.") : ToAction(await store.CheckPrepAsync(id, command with { CheckedBy = User.FindFirstValue("sub") }, ct));
+
+    /// <summary>On my way or Arrived (9.6), at the time the driver tapped it on the phone.</summary>
+    [Authorize(Policy = CateringAuthConstants.DriverPolicy)]
+    [PublishCateringChange("StopChanged", JobIdFrom.Route, CateringLiveEvents.Today, CateringLiveEvents.Drive)]
+    [HttpPost("jobs/{id:guid}/stop")]
+    public async Task<IActionResult> StopStep(Guid id, [FromBody] CateringStopStepCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A stop step is required.") : ToAction(await store.StopStepAsync(id, command, ct));
 
     [Authorize(Policy = CateringAuthConstants.KitchenPolicy)]
     [PublishCateringChange("LabelsIssued", JobIdFrom.Route, CateringLiveEvents.Kitchen)]
@@ -79,7 +101,8 @@ public sealed class CateringProductionController(ICateringProductionStore store,
     public async Task<IActionResult> RecordProof(Guid id, [FromBody] RecordCateringProofCommand? command, CancellationToken ct)
     {
         if (command is null) return BadRequest("A delivery proof is required.");
-        var result = await store.RecordProofAsync(id, command, ct);
+        // Sprint 9.6: the proof is tied to the driver who recorded it.
+        var result = await store.RecordProofAsync(id, command with { RecordedBy = User.FindFirstValue("sub") }, ct);
         return result.IsSuccess ? Created($"/api/catering/proofs/{result.Value!.Id}", result.Value) : ToAction(result);
     }
 

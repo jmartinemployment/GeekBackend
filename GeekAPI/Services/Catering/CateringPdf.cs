@@ -34,7 +34,9 @@ public sealed record CateringPdfDocument(
     string? ChangeHeading = null,
     /// <summary>Sprint 8: who the job is for and the party room it holds, on the staff sheets.</summary>
     string? Client = null,
-    string? RoomName = null);
+    string? RoomName = null,
+    /// <summary>Sprint 9.4: "ALLERGENS 2 guests nut-free", in a red band under the heading.</summary>
+    string? AllergenBand = null);
 
 /// <summary>Sprint 8.5: a job's pack list.</summary>
 public sealed record CateringPackPaper(
@@ -173,6 +175,8 @@ public static class CateringPdf
                 // Sprint 8.8: the kitchen and the driver read what changed first.
                 if (document.ChangeHeading is { Length: > 0 } changed)
                     header.Item().PaddingTop(4).Background(Colors.Yellow.Lighten3).Padding(6).Text(changed).SemiBold();
+                if (document.AllergenBand is { Length: > 0 } band)
+                    header.Item().PaddingTop(4).Background(Colors.Red.Darken2).Padding(6).Text(band).Bold().FontColor(Colors.White);
             });
             page.Content().PaddingTop(8).Column(column =>
             {

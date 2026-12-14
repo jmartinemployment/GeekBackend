@@ -30,8 +30,24 @@ public sealed class HttpCateringProductionStore(HttpClient http, ILogger<HttpCat
     public Task<Result<IReadOnlyList<CateringKitchenStop>>> KitchenDayAsync(DateOnly date, CancellationToken ct = default) =>
         SendList<CateringKitchenStop>(HttpMethod.Get, $"repo/catering/kitchen?date={date:yyyy-MM-dd}", null, ct);
 
-    public Task<Result<IReadOnlyList<CateringDriverStop>>> DriverDayAsync(DateOnly date, CancellationToken ct = default) =>
-        SendList<CateringDriverStop>(HttpMethod.Get, $"repo/catering/drive?date={date:yyyy-MM-dd}", null, ct);
+    public Task<Result<IReadOnlyList<CateringDriverStop>>> DriverDayAsync(DateOnly date, string? driverId = null, CancellationToken ct = default) =>
+        SendList<CateringDriverStop>(HttpMethod.Get,
+            driverId is null ? $"repo/catering/drive?date={date:yyyy-MM-dd}" : $"repo/catering/drive?date={date:yyyy-MM-dd}&driver={Uri.EscapeDataString(driverId)}", null, ct);
+
+    public Task<Result<IReadOnlyList<CateringTaskCheck>>> CheckPrepAsync(Guid jobId, CheckCateringPrepCommand command, CancellationToken ct = default) =>
+        SendList<CateringTaskCheck>(HttpMethod.Put, $"repo/catering/jobs/{jobId}/prep-checks", command, ct);
+
+    public Task<Result<int>> RecordPrintsAsync(RecordCateringPrintsCommand command, CancellationToken ct = default) =>
+        Send<int>(HttpMethod.Post, "repo/catering/prints", command, ct);
+
+    public Task<Result<CateringDriverAssignment>> AssignDriverAsync(Guid jobId, AssignCateringDriverCommand command, CancellationToken ct = default) =>
+        Send<CateringDriverAssignment>(HttpMethod.Put, $"repo/catering/jobs/{jobId}/driver", command, ct);
+
+    public Task<Result<int>> OrderStopsAsync(OrderCateringStopsCommand command, CancellationToken ct = default) =>
+        Send<int>(HttpMethod.Put, "repo/catering/drive/order", command, ct);
+
+    public Task<Result<CateringStopTimes>> StopStepAsync(Guid jobId, CateringStopStepCommand command, CancellationToken ct = default) =>
+        Send<CateringStopTimes>(HttpMethod.Post, $"repo/catering/jobs/{jobId}/stop", command, ct);
 
     public Task<Result<CateringDeliveryProof>> RecordProofAsync(Guid fulfillmentId, RecordCateringProofCommand command, CancellationToken ct = default) =>
         Send<CateringDeliveryProof>(HttpMethod.Post, $"repo/catering/jobs/{fulfillmentId}/proof", command, ct);

@@ -1399,6 +1399,7 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             queue.Add(new CateringActionRow(CateringActionKinds.Dispute, job.Id, job.LocationId, client, job.GuestCount,
                 dispute.RespondBy ?? dispute.OpenedAt, job.Status, job.Version, dispute.AmountCents, null, dispute.Reason));
         }
+        queue.AddRange(await KitchenAndDriveRowsAsync(locationId, now, ct));
         // Sprint 6.4: a change a client asked for, until a new version or a new Send answers it. JobId is the quote.
         var changes = await db.ProposalChangeRequests.AsNoTracking().Where(x => x.ResolvedAt == null).OrderBy(x => x.CreatedAt).ToListAsync(ct);
         foreach (var change in changes)

@@ -54,5 +54,12 @@ public sealed class CateringDeliveryProofRow : ICateringTenantRow
     public string? VoidReason { get; set; }
     /// <summary>The GeekOAuth subject of the person who voided the proof (0155).</summary>
     public string? VoidedBy { get; set; }
+    /// <summary>Sprint 9.6 (0191): the photo and signature file keys, food temperatures, the note on an unsafe one, and who recorded it.</summary>
+    public string? PhotoKey { get; set; }
+    public string? SignatureKey { get; set; }
+    public decimal? ColdTempF { get; set; }
+    public decimal? HotTempF { get; set; }
+    public string? TempNote { get; set; }
+    public string? RecordedBy { get; set; }
     public DateTime CreatedAt { get; set; }
 }

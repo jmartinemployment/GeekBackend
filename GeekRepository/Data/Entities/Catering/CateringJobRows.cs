@@ -296,6 +296,13 @@ public sealed class CateringFulfillmentRow : ICateringTenantRow
     public string? GuestToken { get; set; }
     /// <summary>Sprint 8.4 (0190): the party room a party-room job holds.</summary>
     public Guid? RoomId { get; set; }
+    /// <summary>Sprint 9.5 and 9.6 (0191): the driver (a person of the business), vehicle, stop order, and the stop's times.</summary>
+    public string? DriverId { get; set; }
+    public string? DriverName { get; set; }
+    public string? Vehicle { get; set; }
+    public int? StopOrder { get; set; }
+    public DateTime? OnMyWayAt { get; set; }
+    public DateTime? ArrivedAt { get; set; }
     public DateTime CreatedAt { get; set; }
     public uint Version { get; set; }
 }
@@ -636,4 +643,27 @@ public sealed class CateringRoomRow : ICateringTenantRow
     public int Capacity { get; set; }
     public bool Active { get; set; } = true;
     public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>The revision a job's paper was last printed at (0191, Sprint 9.1).</summary>
+public sealed class CateringPaperPrintRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid FulfillmentId { get; set; }
+    public string Kind { get; set; } = "";
+    public int Revision { get; set; }
+    public DateTime PrintedAt { get; set; }
+    public string? PrintedBy { get; set; }
+}
+
+/// <summary>One prep task checked off on a job, at the quantity it had then (0191, Sprint 9.2).</summary>
+public sealed class CateringPrepCheckRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid FulfillmentId { get; set; }
+    public string TaskKey { get; set; } = "";
+    public decimal Quantity { get; set; }
+    public int Revision { get; set; }
+    public DateTime CheckedAt { get; set; }
+    public string? CheckedBy { get; set; }
 }

@@ -290,5 +290,50 @@ public sealed partial class CateringJobRepository
             defaults.Value!));
     }
 
+    /// <summary>
+    /// Today's kitchen and drive rows (9.1, 9.7) for jobs due in the next 48 hours: a kitchen sheet printed before the job's latest
+    /// revision (Reprint, with what changed), a delivery with no driver, and no labels for the current revision. A job already past its
+    /// deliver-by has its Overdue row instead.
+    /// </summary>
+    private async Task<List<CateringActionRow>> KitchenAndDriveRowsAsync(Guid? locationId, DateTime now, CancellationToken ct)
+    {
+        var from = now;
+        var until = now.AddHours(48);
+        var query = db.Fulfillments.AsNoTracking().Where(x => x.DeliverByAt >= from && x.DeliverByAt < until
+            && (x.Status == CateringJobStatuses.Confirmed || x.Status == CateringJobStatuses.InProduction || x.Status == CateringJobStatuses.OutForDelivery));
+        if (locationId is Guid only) query = query.Where(x => x.LocationId == only);
+        var jobs = await query.OrderBy(x => x.DeliverByAt).ToListAsync(ct);
+        if (jobs.Count == 0) return [];
+        var ids = jobs.Select(x => x.Id).ToList();
+        var prints = await db.PaperPrints.AsNoTracking().Where(x => ids.Contains(x.FulfillmentId) && x.Kind == CateringDocumentKinds.BeoKitchen)
+            .ToDictionaryAsync(x => x.FulfillmentId, x => x.Revision, ct);
+        var labelled = await db.Documents.AsNoTracking()
+            .Where(x => x.FulfillmentId != null && ids.Contains(x.FulfillmentId.Value) && x.Kind == CateringDocumentKinds.Label && x.VoidedAt == null)
+            .Select(x => new { FulfillmentId = x.FulfillmentId!.Value, x.Revision })
+            .ToListAsync(ct);
+        var stale = jobs.Where(x => prints.TryGetValue(x.Id, out var printed) && printed < x.Revision).Select(x => x.Id).ToList();
+        var revisions = stale.Count == 0 ? [] : await db.FulfillmentRevisions.AsNoTracking().Where(x => stale.Contains(x.FulfillmentId)).ToListAsync(ct);
+        var names = await NamesAsync(jobs.Select(x => x.AccountGoCustomerId), jobs.Select(x => x.AccountGoContactId), ct);
+        var rows = new List<CateringActionRow>();
+        foreach (var job in jobs)
+        {
+            var client = NameOf(names.Customers, job.AccountGoCustomerId) ?? NameOf(names.Contacts, job.AccountGoContactId) ?? job.Venue;
+            if (prints.TryGetValue(job.Id, out var printed) && printed < job.Revision)
+            {
+                var entries = revisions.Where(r => r.FulfillmentId == job.Id)
+                    .Select(r => new CateringRevisionEntry(r.Revision, r.Summary, r.CreatedAt, r.AuthorId, r.AuthorName, CateringFieldChanges.Of(r.Changes)));
+                rows.Add(new CateringActionRow(CateringActionKinds.Reprint, job.Id, job.LocationId, client, job.GuestCount, Utc(job.DeliverByAt), job.Status,
+                    job.Version, 0, null, CateringKitchenWords.ChangedSincePrinted(printed, entries) ?? $"Revision {job.Revision} is not printed."));
+            }
+            if (CateringProduction.OnDriverRoute(job.ServiceStyle) && job.DriverId is null)
+                rows.Add(new CateringActionRow(CateringActionKinds.NoDriver, job.Id, job.LocationId, client, job.GuestCount, Utc(job.DeliverByAt), job.Status,
+                    job.Version, 0, null, "No driver"));
+            if (!labelled.Any(x => x.FulfillmentId == job.Id && x.Revision == job.Revision))
+                rows.Add(new CateringActionRow(CateringActionKinds.NoLabels, job.Id, job.LocationId, client, job.GuestCount, Utc(job.DeliverByAt), job.Status,
+                    job.Version, 0, null, $"No labels for revision {job.Revision}"));
+        }
+        return rows;
+    }
+
     private static CateringRoom ToRoom(CateringRoomRow row) => new(row.Id, row.LocationId, row.Name, row.Capacity, row.Active);
 }

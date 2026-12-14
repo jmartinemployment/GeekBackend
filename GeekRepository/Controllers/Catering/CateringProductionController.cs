@@ -40,8 +40,28 @@ public sealed class CateringProductionController(ICateringProductionStore store)
         ToAction(await store.KitchenDayAsync(date, ct));
 
     [HttpGet("drive")]
-    public async Task<IActionResult> Drive([FromQuery] DateOnly date, CancellationToken ct) =>
-        ToAction(await store.DriverDayAsync(date, ct));
+    public async Task<IActionResult> Drive([FromQuery] DateOnly date, [FromQuery] string? driver, CancellationToken ct) =>
+        ToAction(await store.DriverDayAsync(date, string.IsNullOrWhiteSpace(driver) ? null : driver, ct));
+
+    [HttpPut("jobs/{id:guid}/prep-checks")]
+    public async Task<IActionResult> CheckPrep(Guid id, [FromBody] CheckCateringPrepCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A prep task is required.") : ToAction(await store.CheckPrepAsync(id, command, ct));
+
+    [HttpPost("prints")]
+    public async Task<IActionResult> RecordPrints([FromBody] RecordCateringPrintsCommand? command, CancellationToken ct) =>
+        command?.Papers is null ? BadRequest("The printed papers are required.") : ToAction(await store.RecordPrintsAsync(command, ct));
+
+    [HttpPut("jobs/{id:guid}/driver")]
+    public async Task<IActionResult> AssignDriver(Guid id, [FromBody] AssignCateringDriverCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A driver is required, or none.") : ToAction(await store.AssignDriverAsync(id, command, ct));
+
+    [HttpPut("drive/order")]
+    public async Task<IActionResult> OrderStops([FromBody] OrderCateringStopsCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("The stops are required.") : ToAction(await store.OrderStopsAsync(command, ct));
+
+    [HttpPost("jobs/{id:guid}/stop")]
+    public async Task<IActionResult> StopStep(Guid id, [FromBody] CateringStopStepCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A stop step is required.") : ToAction(await store.StopStepAsync(id, command, ct));
 
     [HttpPost("jobs/{id:guid}/proof")]
     public async Task<IActionResult> RecordProof(Guid id, [FromBody] RecordCateringProofCommand? command, CancellationToken ct)
