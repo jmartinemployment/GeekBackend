@@ -40,6 +40,7 @@ public class CateringTenancyTests
         ["rooms"] = "0190_geek_catering_calendar_rooms_papers.sql",
         ["paper_prints"] = "0191_geek_catering_kitchen_delivery.sql",
         ["prep_checks"] = "0191_geek_catering_kitchen_delivery.sql",
+        ["standing_orders"] = "0192_geek_catering_repeat_business.sql",
     };
 
     private static string Sql(string file) => Regex.Replace(

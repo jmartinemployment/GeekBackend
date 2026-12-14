@@ -271,6 +271,26 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringPaperFacts>> PaperFactsAsync(Guid jobId, CancellationToken ct = default) =>
         Send<CateringPaperFacts>(HttpMethod.Get, $"repo/catering/jobs/{jobId}/paper-facts", null, null, ct);
 
+    public Task<Result<IReadOnlyList<CateringAccountStats>>> AccountStatsAsync(CancellationToken ct = default) =>
+        SendList<CateringAccountStats>(HttpMethod.Get, "repo/catering/accounts/stats", null, null, ct);
+
+    public Task<Result<IReadOnlyList<CateringJobSummary>>> CustomerJobsAsync(string customerId, CancellationToken ct = default) =>
+        SendList<CateringJobSummary>(HttpMethod.Get, $"repo/catering/customers/{Uri.EscapeDataString(customerId)}/jobs", null, null, ct);
+
+    public Task<Result<CateringJob>> ReorderAsync(Guid jobId, CateringReorderCommand command, CancellationToken ct = default) =>
+        Send<CateringJob>(HttpMethod.Post, $"repo/catering/jobs/{jobId}/reorder", command, null, ct);
+
+    public Task<Result<IReadOnlyList<CateringStandingOrder>>> ListStandingOrdersAsync(string customerId, CancellationToken ct = default) =>
+        SendList<CateringStandingOrder>(HttpMethod.Get, $"repo/catering/customers/{Uri.EscapeDataString(customerId)}/standing-orders", null, null, ct);
+
+    public Task<Result<CateringStandingOrder>> SaveStandingOrderAsync(Guid? id, SaveCateringStandingOrderCommand command, string? by, CancellationToken ct = default) =>
+        id is Guid standingId
+            ? Send<CateringStandingOrder>(HttpMethod.Put, $"repo/catering/standing-orders/{standingId}", new { command, by }, null, ct)
+            : Send<CateringStandingOrder>(HttpMethod.Post, "repo/catering/standing-orders", new { command, by }, null, ct);
+
+    public Task<Result<CateringReport>> ReportAsync(CateringReportQuery query, CancellationToken ct = default) =>
+        Send<CateringReport>(HttpMethod.Post, "repo/catering/reports", query, null, ct);
+
     private async Task<Result<T>> Send<T>(HttpMethod method, string path, object? body, uint? version, CancellationToken ct)
     {
         var response = await SendRaw(method, path, body, version, ct);

@@ -449,6 +449,35 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
     [HttpGet("jobs/{id:guid}/paper-facts")]
     public async Task<IActionResult> PaperFacts(Guid id, CancellationToken ct) => ToAction(await store.PaperFactsAsync(id, ct));
 
+    // Sprint 10: accounts, Reorder, standing orders and reports.
+
+    [HttpGet("accounts/stats")]
+    public async Task<IActionResult> AccountStats(CancellationToken ct) => ToAction(await store.AccountStatsAsync(ct));
+
+    [HttpGet("customers/{customerId}/jobs")]
+    public async Task<IActionResult> CustomerJobs(string customerId, CancellationToken ct) => ToAction(await store.CustomerJobsAsync(customerId, ct));
+
+    [HttpPost("jobs/{id:guid}/reorder")]
+    public async Task<IActionResult> Reorder(Guid id, [FromBody] CateringReorderCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A new deliver-by is required.") : ToAction(await store.ReorderAsync(id, command, ct));
+
+    [HttpGet("customers/{customerId}/standing-orders")]
+    public async Task<IActionResult> StandingOrders(string customerId, CancellationToken ct) => ToAction(await store.ListStandingOrdersAsync(customerId, ct));
+
+    public sealed record StandingBody(SaveCateringStandingOrderCommand? Command, string? By);
+
+    [HttpPost("standing-orders")]
+    public async Task<IActionResult> AddStandingOrder([FromBody] StandingBody? body, CancellationToken ct) =>
+        body?.Command is null ? BadRequest("A standing order is required.") : ToAction(await store.SaveStandingOrderAsync(null, body.Command, body.By, ct));
+
+    [HttpPut("standing-orders/{id:guid}")]
+    public async Task<IActionResult> SaveStandingOrder(Guid id, [FromBody] StandingBody? body, CancellationToken ct) =>
+        body?.Command is null ? BadRequest("A standing order is required.") : ToAction(await store.SaveStandingOrderAsync(id, body.Command, body.By, ct));
+
+    [HttpPost("reports")]
+    public async Task<IActionResult> Report([FromBody] CateringReportQuery? query, CancellationToken ct) =>
+        query is null ? BadRequest("A report is required.") : ToAction(await store.ReportAsync(query, ct));
+
     private bool TryIfMatch(out uint version)
     {
         version = 0;

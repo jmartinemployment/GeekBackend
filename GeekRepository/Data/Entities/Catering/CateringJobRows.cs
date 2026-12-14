@@ -303,6 +303,9 @@ public sealed class CateringFulfillmentRow : ICateringTenantRow
     public int? StopOrder { get; set; }
     public DateTime? OnMyWayAt { get; set; }
     public DateTime? ArrivedAt { get; set; }
+    /// <summary>Sprint 10.3 (0192): the standing order and local day this job was generated for.</summary>
+    public Guid? StandingOrderId { get; set; }
+    public DateOnly? StandingOccurrence { get; set; }
     public DateTime CreatedAt { get; set; }
     public uint Version { get; set; }
 }
@@ -666,4 +669,28 @@ public sealed class CateringPrepCheckRow : ICateringTenantRow
     public int Revision { get; set; }
     public DateTime CheckedAt { get; set; }
     public string? CheckedBy { get; set; }
+}
+
+/// <summary>A standing order (0192, Sprint 10.3): weekdays, a local time, a template, and the next occurrence to generate.</summary>
+public sealed class CateringStandingOrderRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid LocationId { get; set; }
+    public string CustomerId { get; set; } = "";
+    public string? ContactId { get; set; }
+    public string Name { get; set; } = "";
+    /// <summary>jsonb list of weekday names.</summary>
+    public string Weekdays { get; set; } = "[]";
+    public TimeOnly LocalTime { get; set; }
+    public int GenerateDaysAhead { get; set; } = 7;
+    public DateOnly StartsOn { get; set; }
+    public DateOnly? EndsOn { get; set; }
+    public bool Active { get; set; } = true;
+    /// <summary>jsonb CateringStandingTemplate.</summary>
+    public string Template { get; set; } = "{}";
+    public DateOnly? NextOn { get; set; }
+    public DateOnly? LastGeneratedOn { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public string? CreatedBy { get; set; }
 }

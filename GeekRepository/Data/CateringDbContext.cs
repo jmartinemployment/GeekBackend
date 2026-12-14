@@ -54,6 +54,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringRoomRow> Rooms => Set<CateringRoomRow>();
     public DbSet<CateringPaperPrintRow> PaperPrints => Set<CateringPaperPrintRow>();
     public DbSet<CateringPrepCheckRow> PrepChecks => Set<CateringPrepCheckRow>();
+    public DbSet<CateringStandingOrderRow> StandingOrders => Set<CateringStandingOrderRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
     public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
@@ -145,6 +146,13 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         {
             e.ToTable("paper_prints", Schema);
             e.HasKey(x => new { x.BusinessId, x.FulfillmentId, x.Kind });
+        });
+        modelBuilder.Entity<CateringStandingOrderRow>(e =>
+        {
+            e.ToTable("standing_orders", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
+            e.Property(x => x.Weekdays).HasColumnType("jsonb");
+            e.Property(x => x.Template).HasColumnType("jsonb");
         });
         modelBuilder.Entity<CateringPrepCheckRow>(e =>
         {

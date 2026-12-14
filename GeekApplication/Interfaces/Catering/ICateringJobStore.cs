@@ -192,4 +192,22 @@ public interface ICateringJobStore
 
     /// <summary>What a job's papers need beyond the job (8.5 to 8.8).</summary>
     Task<Result<CateringPaperFacts>> PaperFactsAsync(Guid jobId, CancellationToken ct = default);
+
+    /// <summary>Every account's jobs and spend in 12 months and days since its last order (10.1).</summary>
+    Task<Result<IReadOnlyList<CateringAccountStats>>> AccountStatsAsync(CancellationToken ct = default);
+
+    /// <summary>An account's jobs, newest first (10.2).</summary>
+    Task<Result<IReadOnlyList<CateringJobSummary>>> CustomerJobsAsync(string customerId, CancellationToken ct = default);
+
+    /// <summary>A job copied to a new deliver-by at revision 1 (10.2).</summary>
+    Task<Result<CateringJob>> ReorderAsync(Guid jobId, CateringReorderCommand command, CancellationToken ct = default);
+
+    /// <summary>An account's standing orders (10.3).</summary>
+    Task<Result<IReadOnlyList<CateringStandingOrder>>> ListStandingOrdersAsync(string customerId, CancellationToken ct = default);
+
+    /// <summary>A new standing order, or its schedule (10.3).</summary>
+    Task<Result<CateringStandingOrder>> SaveStandingOrderAsync(Guid? id, SaveCateringStandingOrderCommand command, string? by, CancellationToken ct = default);
+
+    /// <summary>A report over local days (10.5).</summary>
+    Task<Result<CateringReport>> ReportAsync(CateringReportQuery query, CancellationToken ct = default);
 }

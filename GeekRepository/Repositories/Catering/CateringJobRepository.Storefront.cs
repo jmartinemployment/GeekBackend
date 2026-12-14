@@ -27,6 +27,11 @@ public sealed partial class CateringJobRepository
         if (string.IsNullOrWhiteSpace(location.TimeZone)) return Fail<CateringStorefrontOrder>(CateringGuestOrders.NotOpen, CateringFailureCodes.InvalidRequest);
         if (BlankToNull(command.PoNumber) is { Length: > 60 } || BlankToNull(command.CostCenter) is { Length: > 60 })
             return Fail<CateringStorefrontOrder>("A PO or cost center is at most 60 characters.", CateringFailureCodes.InvalidRequest);
+        // Sprint 10.4: an account that requires a PO or a cost center cannot check out without it.
+        if (BlankToNull(e.CustomerId) is { } customerId
+            && await db.CustomerSettings.AsNoTracking().FirstOrDefaultAsync(x => x.AccountGoCustomerId == customerId, ct) is { } rules
+            && CateringCheckoutRules.Refusal(rules.PoRequired, rules.CostCenterRequired, command.PoNumber, command.CostCenter) is { } missing)
+            return Fail<CateringStorefrontOrder>(missing, CateringFailureCodes.InvalidRequest);
         var settings = CateringOrderingSettings.FromJson(location.Ordering);
         var zone = CateringTime.Zone(location.TimeZone);
         var deliverBy = Utc(e.DeliverByAt);
