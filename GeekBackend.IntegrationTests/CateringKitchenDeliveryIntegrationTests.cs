@@ -55,6 +55,8 @@ public sealed class CateringKitchenDeliveryIntegrationTests
         {
             var location = new CateringLocationRow { Id = Guid.NewGuid(), Name = "Miami", TimeZone = "America/New_York", CreatedAt = DateTime.UtcNow };
             db.Locations.Add(location);
+            // The model names no relationship, so the location is saved before the rows that point at it.
+            await db.SaveChangesAsync();
             var item = new CateringItemRow { Id = Guid.NewGuid(), LocationId = location.Id, Name = "Causa tray", PricingMode = "fixed", UnitPriceCents = 6000, CreatedAt = DateTime.UtcNow };
             db.Items.Add(item);
             await db.SaveChangesAsync();
@@ -66,6 +68,7 @@ public sealed class CateringKitchenDeliveryIntegrationTests
                 Status = status, Revision = 1, CreatedAt = DateTime.UtcNow,
             };
             db.Fulfillments.Add(job);
+            await db.SaveChangesAsync();
             db.FulfillmentLines.Add(new CateringFulfillmentLineRow
             {
                 Id = Guid.NewGuid(), FulfillmentId = job.Id, CateringItemId = item.Id, Name = item.Name, PricingMode = "fixed", Quantity = 4, UnitPriceCents = 6000,
