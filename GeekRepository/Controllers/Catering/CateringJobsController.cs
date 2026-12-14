@@ -397,6 +397,58 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
 
     public sealed record DoneBody(bool Done, string? UserId);
 
+    // Sprint 8: the calendar, rooms, and what the papers need.
+
+    [HttpGet("calendar")]
+    public async Task<IActionResult> Calendar([FromQuery] Guid locationId, [FromQuery] DateOnly from, [FromQuery] DateOnly to, CancellationToken ct) =>
+        ToAction(await store.CalendarAsync(locationId, from, to, ct));
+
+    [HttpGet("rooms")]
+    public async Task<IActionResult> Rooms([FromQuery] Guid? locationId, CancellationToken ct) => ToAction(await store.ListRoomsAsync(locationId, ct));
+
+    [HttpPost("rooms")]
+    public async Task<IActionResult> AddRoom([FromBody] SaveCateringRoomCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A room is required.") : ToAction(await store.SaveRoomAsync(null, command, ct));
+
+    [HttpPut("rooms/{id:guid}")]
+    public async Task<IActionResult> SaveRoom(Guid id, [FromBody] SaveCateringRoomCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A room is required.") : ToAction(await store.SaveRoomAsync(id, command, ct));
+
+    [HttpGet("jobs/{id:guid}/rooms")]
+    public async Task<IActionResult> RoomChoices(Guid id, CancellationToken ct) => ToAction(await store.RoomChoicesAsync(id, ct));
+
+    [HttpPut("jobs/{id:guid}/room")]
+    public async Task<IActionResult> SetJobRoom(Guid id, [FromBody] SetCateringJobRoomCommand? command, CancellationToken ct)
+    {
+        if (command is null) return BadRequest("A room is required, or none.");
+        if (!TryIfMatch(out var version))
+            return BadRequest("If-Match is required and must be the job version.");
+        var write = await store.SetJobRoomAsync(id, version, command, ct);
+        if (write.ErrorCode == CateringFailureCodes.Conflict && write.Job is not null)
+        {
+            SetEtag(write.Job.Version);
+            return Conflict(write.Job);
+        }
+        if (!write.IsSuccess)
+            return ToAction(Result<CateringJob>.Failure(write.Error ?? "The room was not saved.", write.ErrorCode ?? CateringFailureCodes.StoreUnavailable));
+        SetEtag(write.Job!.Version);
+        return Ok(write.Job);
+    }
+
+    [HttpGet("pack-defaults")]
+    public async Task<IActionResult> PackDefaults(CancellationToken ct) => ToAction(await store.PackDefaultsAsync(ct));
+
+    [HttpPut("pack-defaults")]
+    public async Task<IActionResult> UpdatePackDefaults([FromBody] CateringPackDefaults? command, CancellationToken ct) =>
+        command is null ? BadRequest("The pack defaults are required.") : ToAction(await store.UpdatePackDefaultsAsync(command, ct));
+
+    [HttpPut("items/{id:guid}/equipment")]
+    public async Task<IActionResult> SaveEquipment(Guid id, [FromBody] SaveCateringEquipmentCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("The equipment is required.") : ToAction(await store.SaveItemEquipmentAsync(id, command, ct));
+
+    [HttpGet("jobs/{id:guid}/paper-facts")]
+    public async Task<IActionResult> PaperFacts(Guid id, CancellationToken ct) => ToAction(await store.PaperFactsAsync(id, ct));
+
     private bool TryIfMatch(out uint version)
     {
         version = 0;

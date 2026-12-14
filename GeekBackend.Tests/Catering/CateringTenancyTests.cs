@@ -37,6 +37,7 @@ public class CateringTenancyTests
         ["lead_activities"] = "0189_geek_catering_quote_pipeline.sql",
         ["people"] = "0189_geek_catering_quote_pipeline.sql",
         ["tasks"] = "0189_geek_catering_quote_pipeline.sql",
+        ["rooms"] = "0190_geek_catering_calendar_rooms_papers.sql",
     };
 
     private static string Sql(string file) => Regex.Replace(

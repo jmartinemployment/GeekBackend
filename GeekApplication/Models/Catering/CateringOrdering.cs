@@ -4,8 +4,11 @@ using System.Text.Json.Serialization;
 
 namespace GeekApplication.Models.Catering;
 
-/// <summary>A day the location takes no storefront orders, and why ("Christmas Day"). Guests read "Closed: {Reason}".</summary>
-public sealed record CateringBlockedDay(DateOnly Date, string Reason);
+/// <summary>
+/// A blocked day and why ("Christmas Day"). Staff are warned and may continue with a reason. With <see cref="CloseOnline"/> (the
+/// default, Sprint 8.3) the storefront takes no orders that day either, and guests read "Closed: {Reason}".
+/// </summary>
+public sealed record CateringBlockedDay(DateOnly Date, string Reason, bool CloseOnline = true);
 
 /// <summary>"Orders for Monday close Friday 2:00 pm": orders for <see cref="ForDay"/> close at <see cref="ClosesAt"/> on the latest
 /// <see cref="ClosesDay"/> on or before it (the same day when the two are the same weekday).</summary>
@@ -57,6 +60,9 @@ public sealed record CateringOrderingSettings(
     public bool OffersOnline(string serviceStyle) => Styles.Contains(serviceStyle);
 
     public CateringBlockedDay? BlockedOn(DateOnly day) => Blocked.FirstOrDefault(b => b.Date == day);
+
+    /// <summary>The blocked day that also closes online ordering (Sprint 8.3).</summary>
+    public CateringBlockedDay? ClosedOnlineOn(DateOnly day) => Blocked.FirstOrDefault(b => b.Date == day && b.CloseOnline);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -178,7 +184,7 @@ public static class CateringSlots
         Guid locationId, CateringOrderingSettings settings, DateOnly day, TimeZoneInfo zone, DateTime nowUtc, bool delivery,
         IReadOnlyList<CateringSlotLoad> loads, int orderCents = 0)
     {
-        var blocked = settings.BlockedOn(day);
+        var blocked = settings.ClosedOnlineOn(day);
         var cutoff = CutoffFor(settings, day, zone);
         var slots = new List<CateringSlot>();
         for (var t = settings.FirstSlot; ; t = t.AddMinutes(settings.SlotMinutes))

@@ -80,7 +80,8 @@ public sealed class CateringLedgerController(
     [HttpGet("documents/{id:guid}")]
     public async Task<IActionResult> Download(Guid id, CancellationToken ct)
     {
-        var result = await store.GetDocumentAsync(id, ct);
+        // Sprint 8.8: a staff paper for an earlier revision comes back marked "Superseded by revision N".
+        var result = await documents.DownloadAsync(id, ct);
         if (!result.IsSuccess || result.Value is null) return ToAction(result);
         return File(result.Value.Pdf, "application/pdf", $"{result.Value.Kind}-revision-{result.Value.Revision}.pdf");
     }

@@ -51,6 +51,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringLeadActivityRow> LeadActivities => Set<CateringLeadActivityRow>();
     public DbSet<CateringPersonRow> People => Set<CateringPersonRow>();
     public DbSet<CateringTaskRow> Tasks => Set<CateringTaskRow>();
+    public DbSet<CateringRoomRow> Rooms => Set<CateringRoomRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
     public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
@@ -76,6 +77,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.Property(x => x.Brand).HasColumnType("jsonb");
             e.Property(x => x.LostReasons).HasColumnType("jsonb");
             e.Property(x => x.LeadSources).HasColumnType("jsonb");
+            e.Property(x => x.PackDefaults).HasColumnType("jsonb");
         });
         modelBuilder.Entity<CateringBusinessHostRow>(e =>
         {
@@ -130,6 +132,11 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         modelBuilder.Entity<CateringTaskRow>(e =>
         {
             e.ToTable("tasks", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
+        });
+        modelBuilder.Entity<CateringRoomRow>(e =>
+        {
+            e.ToTable("rooms", Schema);
             e.HasKey(x => new { x.BusinessId, x.Id });
         });
         modelBuilder.Entity<CateringHouseCodeRow>(e =>
@@ -287,6 +294,7 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         modelBuilder.Entity<CateringProposalLineRow>().Property(x => x.Choices).HasColumnType("jsonb");
         modelBuilder.Entity<CateringFulfillmentLineRow>().Property(x => x.Choices).HasColumnType("jsonb");
         modelBuilder.Entity<CateringItemRow>().Property(x => x.ChoiceGroups).HasColumnType("jsonb");
+        modelBuilder.Entity<CateringItemRow>().Property(x => x.Equipment).HasColumnType("jsonb");
         modelBuilder.Entity<CateringProposalVersionRow>().Property(x => x.ChargeTaxes).HasColumnType("jsonb");
         modelBuilder.Entity<CateringFulfillmentRow>().Property(x => x.ChargeTaxes).HasColumnType("jsonb");
         // Charges (0174, Sprint 4.1).

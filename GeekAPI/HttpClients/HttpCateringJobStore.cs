@@ -240,6 +240,37 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringTask>> SetTaskDoneAsync(Guid id, bool done, string userId, CancellationToken ct = default) =>
         Send<CateringTask>(HttpMethod.Put, $"repo/catering/tasks/{id}/done", new { done, userId }, null, ct);
 
+    public Task<Result<CateringCalendar>> CalendarAsync(Guid locationId, DateOnly from, DateOnly to, CancellationToken ct = default) =>
+        Send<CateringCalendar>(HttpMethod.Get,
+            $"repo/catering/calendar?locationId={locationId}&from={from.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}&to={to.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}",
+            null, null, ct);
+
+    public Task<Result<IReadOnlyList<CateringRoom>>> ListRoomsAsync(Guid? locationId, CancellationToken ct = default) =>
+        SendList<CateringRoom>(HttpMethod.Get, locationId is Guid id ? $"repo/catering/rooms?locationId={id}" : "repo/catering/rooms", null, null, ct);
+
+    public Task<Result<CateringRoom>> SaveRoomAsync(Guid? id, SaveCateringRoomCommand command, CancellationToken ct = default) =>
+        id is Guid roomId
+            ? Send<CateringRoom>(HttpMethod.Put, $"repo/catering/rooms/{roomId}", command, null, ct)
+            : Send<CateringRoom>(HttpMethod.Post, "repo/catering/rooms", command, null, ct);
+
+    public Task<Result<IReadOnlyList<CateringRoomChoice>>> RoomChoicesAsync(Guid jobId, CancellationToken ct = default) =>
+        SendList<CateringRoomChoice>(HttpMethod.Get, $"repo/catering/jobs/{jobId}/rooms", null, null, ct);
+
+    public Task<CateringJobWrite> SetJobRoomAsync(Guid jobId, uint version, SetCateringJobRoomCommand command, CancellationToken ct = default) =>
+        SendWrite<CateringJob, CateringJobWrite>(HttpMethod.Put, $"repo/catering/jobs/{jobId}/room", command, version, CateringJobWrite.Ok, CateringJobWrite.Stale, CateringJobWrite.Fail, ct);
+
+    public Task<Result<CateringPackDefaults>> PackDefaultsAsync(CancellationToken ct = default) =>
+        Send<CateringPackDefaults>(HttpMethod.Get, "repo/catering/pack-defaults", null, null, ct);
+
+    public Task<Result<CateringPackDefaults>> UpdatePackDefaultsAsync(CateringPackDefaults command, CancellationToken ct = default) =>
+        Send<CateringPackDefaults>(HttpMethod.Put, "repo/catering/pack-defaults", command, null, ct);
+
+    public Task<Result<IReadOnlyList<CateringEquipment>>> SaveItemEquipmentAsync(Guid itemId, SaveCateringEquipmentCommand command, CancellationToken ct = default) =>
+        SendList<CateringEquipment>(HttpMethod.Put, $"repo/catering/items/{itemId}/equipment", command, null, ct);
+
+    public Task<Result<CateringPaperFacts>> PaperFactsAsync(Guid jobId, CancellationToken ct = default) =>
+        Send<CateringPaperFacts>(HttpMethod.Get, $"repo/catering/jobs/{jobId}/paper-facts", null, null, ct);
+
     private async Task<Result<T>> Send<T>(HttpMethod method, string path, object? body, uint? version, CancellationToken ct)
     {
         var response = await SendRaw(method, path, body, version, ct);

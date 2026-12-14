@@ -12,11 +12,42 @@ public static class CateringDocumentKinds
     public const string Label = "label";
     /// <summary>Sprint 6.3: the accepted version, stamped with who accepted it, when, from where, and the booking row version.</summary>
     public const string Acceptance = "acceptance";
+    /// <summary>Sprint 8.5 and 8.6: what to pack, a card per dish for the buffet table, and a label per dish.</summary>
+    public const string PackList = "pack_list";
+    public const string BuffetCards = "buffet_cards";
+    public const string DishLabels = "dish_labels";
 
-    public static readonly string[] Fulfillment = [BeoKitchen, BeoFoh, BeoDriver, Invoice];
+    public static readonly string[] Fulfillment = [BeoKitchen, BeoFoh, BeoDriver, Invoice, PackList, DishLabels];
+
+    /// <summary>The papers kept for each revision of a job: buffet cards only where dishes stand on a table.</summary>
+    public static string[] ForJob(string serviceStyle) => HasBuffetTable(serviceStyle) ? [.. Fulfillment, BuffetCards] : Fulfillment;
+
+    public static bool HasBuffetTable(string serviceStyle) =>
+        serviceStyle is CateringServiceStyles.Buffet or CateringServiceStyles.OnSite or CateringServiceStyles.PartyRoom;
+
+    /// <summary>The staff papers (Sprint 8.7, 8.8): printed for a day, and marked superseded once the job has a later revision.</summary>
+    public static readonly string[] Staff = [BeoKitchen, BeoFoh, BeoDriver, PackList, BuffetCards, DishLabels, Label];
+
+    public static bool IsStaff(string kind) => Staff.Contains(kind);
+
+    /// <summary>"Kitchen sheet", "Pack list": a paper's name.</summary>
+    public static string Name(string kind) => kind switch
+    {
+        BeoKitchen => "Kitchen sheet",
+        BeoFoh => "Front of house sheet",
+        BeoDriver => "Driver sheet",
+        Invoice => "Invoice",
+        PackList => "Pack list",
+        BuffetCards => "Buffet cards",
+        DishLabels => "Dish labels",
+        Label => "Prep labels",
+        Proposal => "Proposal",
+        Acceptance => "Accepted proposal",
+        _ => kind,
+    };
 
     public static bool IsKnown(string kind) =>
-        kind is Proposal or Acceptance or BeoKitchen or BeoFoh or BeoDriver or Invoice or Label;
+        kind is Proposal or Acceptance or BeoKitchen or BeoFoh or BeoDriver or Invoice or Label or PackList or BuffetCards or DishLabels;
 }
 
 public static class CateringPaymentPurposes
@@ -137,7 +168,8 @@ public sealed record CateringDocumentInfo(
     DateTime? VoidedAt,
     DateTime CreatedAt);
 
-public sealed record CateringDocumentFile(byte[] Pdf, string Kind, int Revision);
+/// <summary>FulfillmentId (Sprint 8.8) lets a download mark a staff paper superseded by the job's later revision.</summary>
+public sealed record CateringDocumentFile(byte[] Pdf, string Kind, int Revision, Guid? FulfillmentId = null);
 
 public sealed record SaveCateringDocumentCommand(
     Guid? FulfillmentId,

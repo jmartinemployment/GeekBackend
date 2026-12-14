@@ -114,7 +114,10 @@ public sealed record CateringJob(
     CateringChargeTaxes? ChargeTaxes = null,
     DateOnly? TaxPointDate = null,
     /// <summary>Sprint 5.6 and 5.7: a storefront order's hold, whether it waits for staff, its guest link and checkout facts.</summary>
-    CateringStorefrontFacts? Storefront = null);
+    CateringStorefrontFacts? Storefront = null,
+    /// <summary>Sprint 8.4: the party room the job holds.</summary>
+    Guid? RoomId = null,
+    string? RoomName = null);
 
 /// <summary>A proposal version. A short quote request's draft leaves unknown fields null until staff fill them in (1.5).</summary>
 public sealed record CateringProposal(
@@ -244,7 +247,9 @@ public sealed record UpdateCateringJobCommand(
     /// <summary>Sprint 3.3: the job's lines from the Menu tab. Null keeps them; a kept line keeps its name and price unless repriced.</summary>
     IReadOnlyList<CateringLineInput>? Lines = null,
     /// <summary>Sprint 4.1: the charges. Null keeps them.</summary>
-    CateringCharges? Charges = null);
+    CateringCharges? Charges = null,
+    /// <summary>Sprint 8.4: why the save continues past a party room's warnings (another job in the room, too many guests).</summary>
+    string? OverrideReason = null);
 
 public sealed record CateringJobWrite(CateringJob? Job, string? Error, string? ErrorCode)
 {

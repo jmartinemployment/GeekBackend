@@ -20,9 +20,12 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
         var listed = await ledger.ListFulfillmentDocumentsAsync(fulfillmentId, ct);
         if (!listed.IsSuccess || listed.Value is null)
             return Result<int>.Failure(listed.Error ?? "The job documents could not be read.", listed.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+        var facts = await jobs.PaperFactsAsync(fulfillmentId, ct);
+        if (!facts.IsSuccess || facts.Value is null)
+            return Result<int>.Failure(facts.Error ?? "The job's paper facts could not be read.", facts.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
 
         var stored = 0;
-        foreach (var kind in CateringDocumentKinds.Fulfillment)
+        foreach (var kind in CateringDocumentKinds.ForJob(job.Value.ServiceStyle))
         {
             if (listed.Value.Any(x => x.Revision == job.Value.Revision && x.Kind == kind && x.VoidedAt is null))
                 continue;
@@ -31,7 +34,7 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
                 null,
                 job.Value.Revision,
                 kind,
-                CateringPdf.Render(Page(job.Value, money.Value, kind))), ct);
+                Draw(PaperOf(job.Value, money.Value, facts.Value, kind))), ct);
             if (!saved.IsSuccess)
                 return Result<int>.Failure(saved.Error ?? "The PDF was not stored.", saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
             stored++;
@@ -152,20 +155,140 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
         if (existing is not null)
             return Result<CateringDocumentInfo>.Success(existing);
 
-        var tasks = CateringProduction.Expand(job.Value.Lines.Where(line => CateringLineStatuses.Made(line.Status)).ToList(), recipes.Value);
+        var facts = await jobs.PaperFactsAsync(fulfillmentId, ct);
         var saved = await ledger.SaveDocumentAsync(new SaveCateringDocumentCommand(
             fulfillmentId,
             null,
             job.Value.Revision,
             CateringDocumentKinds.Label,
-            CateringPdf.RenderLabels(job.Value.Revision, job.Value.Venue, job.Value.DeliverByAt,
-                CateringEventNotes.ForPaper(CateringDocumentKinds.Label, job.Value.DietaryNotes, job.Value.EventNotes), tasks)), ct);
+            Draw(LabelPaper(job.Value, recipes.Value, ZoneOf(facts.Value?.TimeZone)))), ct);
         return saved.IsSuccess
             ? Result<CateringDocumentInfo>.Success(saved.Value!)
             : Result<CateringDocumentInfo>.Failure(saved.Error ?? "The label PDF was not stored.", saved.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
     }
 
-    private static CateringPdfDocument Page(CateringJob job, CateringJobMoney money, string kind)
+    /// <summary>
+    /// Sprint 8.7: one PDF of a paper for many jobs: a location's day (cancelled jobs aside), or the jobs chosen on /jobs. Drawn now from
+    /// each job's current revision, not stored.
+    /// </summary>
+    public async Task<Result<CateringDocumentFile>> PrintAsync(string kind, Guid? locationId, DateOnly? date, IReadOnlyList<Guid>? jobIds, CancellationToken ct = default)
+    {
+        if (!CateringDocumentKinds.IsStaff(kind))
+            return Result<CateringDocumentFile>.Failure("Choose a kitchen, front of house or driver sheet, a pack list, buffet cards, dish labels or prep labels.",
+                CateringFailureCodes.InvalidRequest);
+        List<Guid> ids;
+        if (jobIds is { Count: > 0 })
+        {
+            if (jobIds.Count > PrintMax)
+                return Result<CateringDocumentFile>.Failure($"Print at most {PrintMax} jobs at once.", CateringFailureCodes.InvalidRequest);
+            ids = jobIds.Distinct().ToList();
+        }
+        else if (locationId is Guid location && date is DateOnly day)
+        {
+            var calendar = await jobs.CalendarAsync(location, day, day, ct);
+            if (!calendar.IsSuccess || calendar.Value is null)
+                return Result<CateringDocumentFile>.Failure(calendar.Error ?? "The day could not be read.", calendar.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            ids = calendar.Value.Jobs.Where(j => j.Status != CateringJobStatuses.Cancelled).Select(j => j.Id).ToList();
+        }
+        else
+        {
+            return Result<CateringDocumentFile>.Failure("Choose a location and a day, or the jobs to print.", CateringFailureCodes.InvalidRequest);
+        }
+
+        var papers = new List<(DateTime DeliverBy, object Paper)>();
+        var recipesAt = new Dictionary<Guid, IReadOnlyList<CateringRecipe>>();
+        foreach (var id in ids)
+        {
+            var job = await jobs.GetJobAsync(id, ct);
+            if (!job.IsSuccess || job.Value is null)
+                return Result<CateringDocumentFile>.Failure(job.Error ?? "That job does not exist.", job.ErrorCode ?? CateringFailureCodes.NotFound);
+            if (job.Value.Status == CateringJobStatuses.Cancelled) continue;
+            if (kind == CateringDocumentKinds.BuffetCards && !CateringDocumentKinds.HasBuffetTable(job.Value.ServiceStyle)) continue;
+            var facts = await jobs.PaperFactsAsync(id, ct);
+            if (!facts.IsSuccess || facts.Value is null)
+                return Result<CateringDocumentFile>.Failure(facts.Error ?? "The job's paper facts could not be read.", facts.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+            if (kind == CateringDocumentKinds.Label)
+            {
+                if (!recipesAt.TryGetValue(job.Value.LocationId, out var recipes))
+                {
+                    var read = await production.ListRecipesAsync(job.Value.LocationId, ct);
+                    if (!read.IsSuccess || read.Value is null)
+                        return Result<CateringDocumentFile>.Failure(read.Error ?? "The recipes could not be read.", read.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+                    recipes = read.Value;
+                    recipesAt[job.Value.LocationId] = recipes;
+                }
+                papers.Add((job.Value.DeliverByAt, LabelPaper(job.Value, recipes, ZoneOf(facts.Value.TimeZone))));
+                continue;
+            }
+            papers.Add((job.Value.DeliverByAt, PaperOf(job.Value, null, facts.Value, kind)));
+        }
+        var heading = date is DateOnly printed ? $"{CateringDocumentKinds.Name(kind)} · {printed:ddd MMM d}" : CateringDocumentKinds.Name(kind);
+        var pdf = CateringPdf.RenderMany(papers.OrderBy(p => p.DeliverBy).Select(p => p.Paper).ToList(), heading);
+        return Result<CateringDocumentFile>.Success(new CateringDocumentFile(pdf, kind, 0));
+    }
+
+    public const int PrintMax = 100;
+
+    /// <summary>
+    /// Sprint 8.8: a stored staff paper whose job has moved on carries "Superseded by revision N" on every page when it is downloaded.
+    /// </summary>
+    public async Task<Result<CateringDocumentFile>> DownloadAsync(Guid documentId, CancellationToken ct = default)
+    {
+        var file = await ledger.GetDocumentAsync(documentId, ct);
+        if (!file.IsSuccess || file.Value is null) return file;
+        if (file.Value.FulfillmentId is not Guid jobId || !CateringDocumentKinds.IsStaff(file.Value.Kind)) return file;
+        var job = await jobs.GetJobAsync(jobId, ct);
+        if (!job.IsSuccess || job.Value is null) return file;
+        return CateringPaperChanges.Superseded(file.Value.Revision, job.Value.Revision) is { } mark
+            ? Result<CateringDocumentFile>.Success(file.Value with { Pdf = CateringPdf.MarkSuperseded(file.Value.Pdf, mark) })
+            : file;
+    }
+
+    private static byte[] Draw(object paper) => paper switch
+    {
+        CateringPdfDocument d => CateringPdf.Render(d),
+        CateringPackPaper p => CateringPdf.RenderPack(p),
+        CateringDishPaper p => CateringPdf.RenderDishes(p),
+        CateringLabelPaper p => CateringPdf.RenderLabels(p.Revision, p.Venue, p.DeliverByAt, p.Notes, p.Tasks, p.Zone),
+        _ => throw new ArgumentException($"{paper.GetType().Name} is not a catering paper.", nameof(paper)),
+    };
+
+    private static TimeZoneInfo? ZoneOf(string? zone) => CateringTime.IsValidZone(zone) ? CateringTime.Zone(zone!) : null;
+
+    private static string ClientOf(CateringJob job) => job.AccountName ?? job.ContactName ?? job.Venue;
+
+    private static CateringLabelPaper LabelPaper(CateringJob job, IReadOnlyList<CateringRecipe> recipes, TimeZoneInfo? zone) => new(
+        job.Revision, job.Venue, job.DeliverByAt, CateringEventNotes.ForPaper(CateringDocumentKinds.Label, job.DietaryNotes, job.EventNotes),
+        CateringProduction.Expand(job.Lines.Where(line => CateringLineStatuses.Made(line.Status)).ToList(), recipes), zone);
+
+    /// <summary>The paper of a kind for a job. An invoice needs the job's money; the staff papers do not.</summary>
+    private static object PaperOf(CateringJob job, CateringJobMoney? money, CateringPaperFacts facts, string kind)
+    {
+        var zone = ZoneOf(facts.TimeZone);
+        var items = facts.Items.ToDictionary(i => i.Id);
+        var made = job.Lines.Where(line => CateringLineStatuses.Made(line.Status) && line.Quantity > 0).ToList();
+        switch (kind)
+        {
+            case CateringDocumentKinds.PackList:
+                var equipment = made.Select(line => (line, items.TryGetValue(line.CateringItemId, out var item) ? item.Equipment : (IReadOnlyList<CateringEquipment>)[]));
+                return new CateringPackPaper(job.Revision, ClientOf(job), job.Venue, job.ServiceStyle, job.GuestCount, job.DeliverByAt, zone,
+                    CateringPackList.For(job.ServiceStyle, job.GuestCount, equipment, facts.PackDefaults));
+            case CateringDocumentKinds.BuffetCards:
+            case CateringDocumentKinds.DishLabels:
+                var dishes = made.Select(line =>
+                {
+                    items.TryGetValue(line.CateringItemId, out var item);
+                    return new CateringDish(line.Name, line.Quantity, (line.Choices ?? []).Select(c => c.Text).ToList(),
+                        (item?.Allergens ?? []).Select(CateringPaperWords.Allergen).ToList(),
+                        (item?.DietaryTags ?? []).Select(CateringPaperWords.DietaryTag).ToList());
+                }).ToList();
+                return new CateringDishPaper(kind, job.Revision, ClientOf(job), job.DeliverByAt, zone, dishes);
+            default:
+                return Page(job, money, kind, facts) with { Zone = zone };
+        }
+    }
+
+    private static CateringPdfDocument Page(CateringJob job, CateringJobMoney? money, string kind, CateringPaperFacts facts)
     {
         var heading = kind switch
         {
@@ -190,9 +313,15 @@ public sealed class CateringDocumentIssuer(ICateringJobStore jobs, ICateringLedg
             kind == CateringDocumentKinds.Invoice
                 ? CateringLineStatuses.ForClient(job.Lines.Where(line => CateringLineStatuses.InTotal(line.Status)))
                 : job.Lines.Where(line => CateringLineStatuses.Made(line.Status)).ToList(),
-            money.SubtotalCents,
-            money.AppliedCents,
-            money.BalanceDueCents,
-            money.TaxNote);
+            money?.SubtotalCents ?? 0,
+            money?.AppliedCents ?? 0,
+            money?.BalanceDueCents ?? 0,
+            money?.TaxNote,
+            Client: ClientOf(job),
+            RoomName: job.RoomName,
+            // Sprint 8.8: the kitchen and driver sheets open with what this revision changed.
+            ChangeHeading: kind is CateringDocumentKinds.BeoKitchen or CateringDocumentKinds.BeoDriver
+                ? CateringPaperChanges.Heading(job.Revision, facts.Changes)
+                : null);
     }
 }

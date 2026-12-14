@@ -460,7 +460,8 @@ public sealed class CateringMenuRepository(CateringDbContext db) : ICateringMenu
         row.Active,
         null,
         row.UnitCostCents,
-        CateringChoices.GroupsOf(row.ChoiceGroups));
+        CateringChoices.GroupsOf(row.ChoiceGroups),
+        CateringPackList.EquipmentFromJson(row.Equipment));
 
     private static void Apply(CateringItemRow row, CateringItemDetails d)
     {

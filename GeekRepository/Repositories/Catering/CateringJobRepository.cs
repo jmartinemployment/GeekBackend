@@ -259,6 +259,17 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             changes.AddRange(LineChanges(lines, rebuilt));
         }
 
+        // Sprint 8.4: leaving the party-room style frees the room; a party room whose time or guests changed is checked again.
+        if (await RoomFreedAsync(row, command.ServiceStyle, ct) is { } freed) changes.Add(freed);
+        else if (await RoomWarningsAsync(row, command, ct) is { Count: > 0 } roomWarnings)
+        {
+            var reason = BlankToNull(command.OverrideReason);
+            if (reason is null) return CateringJobWrite.Fail(CateringOrderWarnings.NeedsReason(roomWarnings), CateringFailureCodes.InvalidRequest);
+            if (reason.Length > CateringOrderWarnings.ReasonMax)
+                return CateringJobWrite.Fail("A reason is at most 500 characters.", CateringFailureCodes.InvalidRequest);
+            changes.Add(new CateringFieldChange(CateringFieldChanges.Override, "Continued anyway", string.Join(" ", roomWarnings.Select(w => w.Message)), reason));
+        }
+
         var bumps = changes.Any(CateringFieldChanges.Bumps);
         var summary = changes.Count == 0 ? null : string.Join(" ", changes.Select(CateringFieldChanges.Text))
             + (guestChanged && rebuilt is null ? " Quantities that follow the guest count recomputed; typed quantities and prices unchanged." : "");
@@ -747,7 +758,9 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             CateringCharges.Of(row.Charges),
             CateringChargeTaxes.Of(row.ChargeTaxes),
             await TaxPointAsync(row.LocationId, row.DeliverByAt, ct),
-            await StorefrontFactsAsync(row, ct));
+            await StorefrontFactsAsync(row, ct),
+            row.RoomId,
+            row.RoomId is Guid roomId ? await db.Rooms.AsNoTracking().Where(x => x.Id == roomId).Select(x => x.Name).FirstOrDefaultAsync(ct) : null);
     }
 
     private static CateringEventNotes NotesOf(string? client, string? driver, string? @internal, string? needs) =>
@@ -892,7 +905,9 @@ public sealed partial class CateringJobRepository(CateringDbContext db) : ICater
             .ToListAsync(ct);
         // Sprint 5.9: the storefront's slots that day (pickup hours; a phone order hears of a blocked day or a full slot).
         var slots = await SlotDayAsync(location, day, delivery: false, orderCents: 0, ct);
-        return new CateringCapacity(location.Id, day, due.Sum(), location.DailyGuestCap, due.Count, location.DailyJobCap, slots);
+        // Sprint 8.3: a blocked day warns staff even when online ordering stays open.
+        var blocked = CateringOrderingSettings.FromJson(location.Ordering).BlockedOn(day);
+        return new CateringCapacity(location.Id, day, due.Sum(), location.DailyGuestCap, due.Count, location.DailyJobCap, slots, blocked?.Reason);
     }
 
     /// <summary>The storefront's slots on a local day (Sprint 5.2), each open or closed with its reason.</summary>

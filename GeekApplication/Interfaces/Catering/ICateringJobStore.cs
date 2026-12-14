@@ -166,4 +166,30 @@ public interface ICateringJobStore
 
     /// <summary>Ticks a task done, or open again (7.5).</summary>
     Task<Result<CateringTask>> SetTaskDoneAsync(Guid id, bool done, string userId, CancellationToken ct = default);
+
+    /// <summary>The calendar for a location from one local day to another (8.1, 8.2).</summary>
+    Task<Result<CateringCalendar>> CalendarAsync(Guid locationId, DateOnly from, DateOnly to, CancellationToken ct = default);
+
+    /// <summary>Every room, or a location's (8.4).</summary>
+    Task<Result<IReadOnlyList<CateringRoom>>> ListRoomsAsync(Guid? locationId, CancellationToken ct = default);
+
+    /// <summary>A new room (no id) or a room's changes (8.4).</summary>
+    Task<Result<CateringRoom>> SaveRoomAsync(Guid? id, SaveCateringRoomCommand command, CancellationToken ct = default);
+
+    /// <summary>The room picker for a job (8.4).</summary>
+    Task<Result<IReadOnlyList<CateringRoomChoice>>> RoomChoicesAsync(Guid jobId, CancellationToken ct = default);
+
+    /// <summary>The room a party-room job holds (8.4).</summary>
+    Task<CateringJobWrite> SetJobRoomAsync(Guid jobId, uint version, SetCateringJobRoomCommand command, CancellationToken ct = default);
+
+    /// <summary>What each service style always takes (8.5).</summary>
+    Task<Result<CateringPackDefaults>> PackDefaultsAsync(CancellationToken ct = default);
+
+    Task<Result<CateringPackDefaults>> UpdatePackDefaultsAsync(CateringPackDefaults command, CancellationToken ct = default);
+
+    /// <summary>An item's equipment (8.5).</summary>
+    Task<Result<IReadOnlyList<CateringEquipment>>> SaveItemEquipmentAsync(Guid itemId, SaveCateringEquipmentCommand command, CancellationToken ct = default);
+
+    /// <summary>What a job's papers need beyond the job (8.5 to 8.8).</summary>
+    Task<Result<CateringPaperFacts>> PaperFactsAsync(Guid jobId, CancellationToken ct = default);
 }

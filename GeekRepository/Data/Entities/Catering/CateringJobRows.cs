@@ -294,6 +294,8 @@ public sealed class CateringFulfillmentRow : ICateringTenantRow
     public bool AwaitingAcceptance { get; set; }
     /// <summary>Sprint 5.6 (0185): the guest's link to the order (confirmation page, email, Order again).</summary>
     public string? GuestToken { get; set; }
+    /// <summary>Sprint 8.4 (0190): the party room a party-room job holds.</summary>
+    public Guid? RoomId { get; set; }
     public DateTime CreatedAt { get; set; }
     public uint Version { get; set; }
 }
@@ -622,4 +624,16 @@ public sealed class CateringTaskRow : ICateringTenantRow
     public DateTime CreatedAt { get; set; }
     public DateTime? DoneAt { get; set; }
     public string? DoneBy { get; set; }
+}
+
+/// <summary>A party room at a location and how many guests it seats (0190, Sprint 8.4).</summary>
+public sealed class CateringRoomRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public Guid LocationId { get; set; }
+    public string Name { get; set; } = "";
+    public int Capacity { get; set; }
+    public bool Active { get; set; } = true;
+    public DateTime CreatedAt { get; set; }
 }

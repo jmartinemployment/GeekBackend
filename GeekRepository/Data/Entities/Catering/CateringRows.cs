@@ -79,6 +79,8 @@ public sealed class CateringItemRow : ICateringTenantRow
     public int? UnitCostCents { get; set; }
     /// <summary>jsonb list of CateringChoiceGroup (0184, Sprint 5.3).</summary>
     public string ChoiceGroups { get; set; } = "[]";
+    /// <summary>jsonb list of CateringEquipment (0190, Sprint 8.5): what the item needs packed, scaled by how many are ordered.</summary>
+    public string Equipment { get; set; } = "[]";
     public DateTime CreatedAt { get; set; }
 
     /// <summary>Postgres xmin. Not a column in 0103. Every update's WHERE names the xmin the caller read.</summary>
@@ -135,6 +137,9 @@ public sealed class CateringBusinessRow
     /// <summary>Days a sent quote may go unopened, or an opened one unanswered, before Today asks for a follow-up (0189, 7.7).</summary>
     public int FollowUpUnopenedDays { get; set; } = 3;
     public int FollowUpUnansweredDays { get; set; } = 2;
+
+    /// <summary>jsonb CateringPackDefaults (0190, Sprint 8.5): what each service style always takes, by guest count.</summary>
+    public string PackDefaults { get; set; } = "{}";
 
     public DateTime CreatedAt { get; set; }
 }

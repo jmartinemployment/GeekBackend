@@ -390,7 +390,7 @@ public sealed class CateringLedgerRepository(CateringDbContext db, TimeProvider 
         var row = await db.Documents.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
         return row is null
             ? Result<CateringDocumentFile>.Failure("That document does not exist.", CateringFailureCodes.NotFound)
-            : Result<CateringDocumentFile>.Success(new CateringDocumentFile(row.Pdf, row.Kind, row.Revision));
+            : Result<CateringDocumentFile>.Success(new CateringDocumentFile(row.Pdf, row.Kind, row.Revision, row.FulfillmentId));
     }
 
     public async Task<Result<IReadOnlyList<CateringBooksDocument>>> ListBooksDocumentsAsync(Guid fulfillmentId, CancellationToken ct = default)

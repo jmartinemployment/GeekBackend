@@ -26,7 +26,12 @@ public sealed record CateringItem(
     /// <summary>Sprint 4.5: what one unit costs the business (staff-only; never on a storefront or a client paper).</summary>
     int? UnitCostCents = null,
     /// <summary>Sprint 5.3: the item's choice groups ("Sides, choose 2"), each option with its price change.</summary>
-    IReadOnlyList<CateringChoiceGroup>? ChoiceGroups = null);
+    IReadOnlyList<CateringChoiceGroup>? ChoiceGroups = null,
+    /// <summary>Sprint 8.5: what the item needs packed, scaled by how many are ordered.</summary>
+    IReadOnlyList<CateringEquipment>? Equipment = null);
+
+/// <summary>Sprint 8.5: an item's equipment, saved on its own.</summary>
+public sealed record SaveCateringEquipmentCommand(IReadOnlyList<CateringEquipment>? Equipment);
 
 /// <summary>
 /// Sprint 2.3: how an item is listed and what it contains. Allergens come from the business's allergen list; dietary tags from

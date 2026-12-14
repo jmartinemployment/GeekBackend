@@ -5,7 +5,9 @@ public sealed record CateringOrderWarning(string Code, string Message);
 
 /// <summary>A location's day against its caps (Sprint 2.6): guests and jobs due that local day, and the caps (null: no cap).</summary>
 /// <summary>Slots (Sprint 5.9) are the day's storefront slots, so a phone order warns on a blocked day or a full slot.</summary>
-public sealed record CateringCapacity(Guid LocationId, DateOnly Date, int Guests, int? GuestCap, int Jobs, int? JobCap, CateringSlotDay? Slots = null);
+/// <summary>BlockedReason (Sprint 8.3) is the day's block, whether or not it also closes online ordering: staff are warned either way.</summary>
+public sealed record CateringCapacity(Guid LocationId, DateOnly Date, int Guests, int? GuestCap, int Jobs, int? JobCap, CateringSlotDay? Slots = null,
+    string? BlockedReason = null);
 
 /// <summary>A customer's most recent order and how many they have had (Sprint 2.6), for "Reorder".</summary>
 public sealed record CateringLastOrder(CateringJob Job, int JobCount);
@@ -19,6 +21,9 @@ public static class CateringOrderWarnings
     public const string ZoneMinimum = "zone_minimum";
     public const string BlockedDay = "blocked_day";
     public const string SlotFull = "slot_full";
+    /// <summary>Sprint 8.4: another job in the same party room at the same time, or more guests than the room seats.</summary>
+    public const string RoomTaken = "room_taken";
+    public const string RoomCapacity = "room_capacity";
 
     public const int ReasonMax = 500;
 
@@ -60,7 +65,9 @@ public static class CateringOrderWarnings
         if (hasZone && zoneMinimumCents is int minimum && subtotalCents < minimum)
             warnings.Add(new(ZoneMinimum, $"Under the zone minimum of ${minimum / 100m:0.00}."));
         // Sprint 5.9: the storefront's own limits, which staff may pass with a reason.
-        if (day?.Slots?.Closed is { } closed)
+        if (day?.BlockedReason is { } reason)
+            warnings.Add(new(BlockedDay, $"A blocked day (Closed: {reason})."));
+        else if (day?.Slots?.Closed is { } closed)
             warnings.Add(new(BlockedDay, $"A blocked day ({closed})."));
         else if (day?.Slots is { } slots && CateringSlots.Containing(slots, deliverByUtc) is { Full: true } slot)
             warnings.Add(new(SlotFull, $"The {CateringSlots.Clock(TimeOnly.ParseExact(slot.Time, "HH:mm"))} slot is full."));
