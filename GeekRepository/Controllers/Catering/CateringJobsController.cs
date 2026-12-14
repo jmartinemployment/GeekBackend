@@ -449,6 +449,29 @@ public sealed class CateringJobsController(ICateringJobStore store) : Controller
     [HttpGet("jobs/{id:guid}/paper-facts")]
     public async Task<IActionResult> PaperFacts(Guid id, CancellationToken ct) => ToAction(await store.PaperFactsAsync(id, ct));
 
+    // Clients (the portal).
+
+    [HttpGet("clients")]
+    public async Task<IActionResult> ClientRoster(CancellationToken ct) => ToAction(await store.ClientRosterAsync(ct));
+
+    [HttpGet("clients/{userId}")]
+    public async Task<IActionResult> ClientLogin(string userId, CancellationToken ct) => ToAction(await store.ClientLoginAsync(userId, ct));
+
+    [HttpPost("clients/join")]
+    public async Task<IActionResult> JoinClient([FromBody] CateringClientJoinCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("Your details are required.") : ToAction(await store.JoinClientAsync(command, ct));
+
+    [HttpPost("clients/{userId}/decision")]
+    public async Task<IActionResult> DecideClient(string userId, [FromBody] CateringClientDecisionCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A decision is required.") : ToAction(await store.DecideClientAsync(userId, command, ct));
+
+    [HttpPost("clients/invites")]
+    public async Task<IActionResult> InviteClient([FromBody] CateringClientInviteCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("An invitation is required.") : ToAction(await store.InviteClientAsync(command, ct));
+
+    [HttpDelete("clients/invites/{id:guid}")]
+    public async Task<IActionResult> RevokeClientInvite(Guid id, CancellationToken ct) => ToAction(await store.RevokeClientInviteAsync(id, ct));
+
     // Sprint 10: accounts, Reorder, standing orders and reports.
 
     [HttpGet("accounts/stats")]

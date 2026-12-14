@@ -65,6 +65,10 @@ public class CateringBusinessProvisioningTests
             Grants.Add((businessId, userId, scopes));
             return Task.FromResult(succeeds);
         }
+
+        public Task<bool> GrantClientAsync(Guid businessId, string userId, CancellationToken ct) => Task.FromResult(succeeds);
+
+        public Task<bool> RevokeClientAsync(Guid businessId, string userId, CancellationToken ct) => Task.FromResult(succeeds);
     }
 
     private static CateringBusinessesController Controller(ICateringBusinessStore store, IGeekOAuthCateringMemberships oauth, params Claim[] claims) =>

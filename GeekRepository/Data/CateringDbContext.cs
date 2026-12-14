@@ -55,6 +55,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringPaperPrintRow> PaperPrints => Set<CateringPaperPrintRow>();
     public DbSet<CateringPrepCheckRow> PrepChecks => Set<CateringPrepCheckRow>();
     public DbSet<CateringStandingOrderRow> StandingOrders => Set<CateringStandingOrderRow>();
+    public DbSet<CateringClientLoginRow> ClientLogins => Set<CateringClientLoginRow>();
+    public DbSet<CateringClientInviteRow> ClientInvites => Set<CateringClientInviteRow>();
     public DbSet<CateringBooksCustomerRow> BooksCustomers => Set<CateringBooksCustomerRow>();
     public DbSet<CateringBooksTaxRow> BooksTaxes => Set<CateringBooksTaxRow>();
     public DbSet<CateringTaxCategoryRow> TaxCategories => Set<CateringTaxCategoryRow>();
@@ -146,6 +148,17 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         {
             e.ToTable("paper_prints", Schema);
             e.HasKey(x => new { x.BusinessId, x.FulfillmentId, x.Kind });
+        });
+        modelBuilder.Entity<CateringClientLoginRow>(e =>
+        {
+            e.ToTable("client_logins", Schema);
+            e.HasKey(x => new { x.BusinessId, x.UserId });
+        });
+        modelBuilder.Entity<CateringClientInviteRow>(e =>
+        {
+            e.ToTable("client_invites", Schema);
+            e.HasKey(x => new { x.BusinessId, x.Id });
+            e.HasIndex(x => x.TokenHash).IsUnique();
         });
         modelBuilder.Entity<CateringStandingOrderRow>(e =>
         {

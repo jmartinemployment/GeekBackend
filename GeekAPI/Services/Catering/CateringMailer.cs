@@ -9,9 +9,9 @@ namespace GeekAPI.Services.Catering;
 /// <summary>
 /// Track P4: where catering mail comes from. CATERING_EMAIL_DOMAIN is the platform sending domain every business sends from (until
 /// White label gives a business its own); CATERING_EMAIL_WEBHOOK_SECRET verifies Resend's bounce and complaint webhooks;
-/// GEEK_API_PUBLIC_URL makes the logo address in an email; CATERING_GUEST_HOST_SUFFIX names guest hosts in links.
+/// GEEK_API_PUBLIC_URL makes the logo address in an email; CATERING_APP_URL is the one Geek-Cater site every link opens on.
 /// </summary>
-public sealed record CateringEmailSettings(string? FromDomain, string? WebhookSecret, Uri? PublicApiUrl, string GuestHostSuffix)
+public sealed record CateringEmailSettings(string? FromDomain, string? WebhookSecret, Uri? PublicApiUrl, string GuestHostSuffix, Uri? AppUrl = null)
 {
     public bool IsConfigured => !string.IsNullOrWhiteSpace(FromDomain);
 
@@ -21,13 +21,21 @@ public sealed record CateringEmailSettings(string? FromDomain, string? WebhookSe
     {
         static string? Clean(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
         var api = Clean(read("GEEK_API_PUBLIC_URL"));
+        var app = Clean(read("CATERING_APP_URL"));
         return new CateringEmailSettings(Clean(read("CATERING_EMAIL_DOMAIN")), Clean(read("CATERING_EMAIL_WEBHOOK_SECRET")),
-            api is null ? null : new Uri(api.TrimEnd('/') + "/"), Clean(read("CATERING_GUEST_HOST_SUFFIX")) ?? CateringBusinessRules.PlatformHostSuffix);
+            api is null ? null : new Uri(api.TrimEnd('/') + "/"), Clean(read("CATERING_GUEST_HOST_SUFFIX")) ?? CateringBusinessRules.PlatformHostSuffix,
+            app is null ? null : new Uri(app.TrimEnd('/') + "/"));
     }
 
-    /// <summary>The business's guest address: {slug}.{suffix}, http only for a local suffix.</summary>
-    public Uri GuestHost(string slug) =>
-        new($"{(GuestHostSuffix.Contains("localhost", StringComparison.OrdinalIgnoreCase) ? "http" : "https")}://{slug}.{GuestHostSuffix}/");
+    /// <summary>The one Geek-Cater site: CATERING_APP_URL, else https://{platform suffix} (http for a local one).</summary>
+    public Uri Site => AppUrl ?? new Uri($"{(GuestHostSuffix.Contains("localhost", StringComparison.OrdinalIgnoreCase) ? "http" : "https")}://{GuestHostSuffix}/");
+
+    /// <summary>
+    /// A link a guest opens from an email, on the one site: the path, and ?c={slug} naming the business, since the guest may not be signed in.
+    /// </summary>
+    public string GuestLink(string slug, string path) =>
+        new Uri(Site, $"{path.TrimStart('/')}{(path.Contains('?', StringComparison.Ordinal) ? "&" : "?")}c={Uri.EscapeDataString(slug)}").ToString();
+
 }
 
 /// <summary>
@@ -111,7 +119,7 @@ public sealed class CateringMailer(
         if (!business.IsSuccess) return null;
         var (to, name) = await RecipientAsync(q.CustomerId, q.ContactId, q.ContactName ?? q.AccountName ?? q.Requester?.Name, ct);
         to ??= q.Requester?.Email;
-        var url = new Uri(settings.GuestHost(business.Value!.Slug), $"p/{Uri.EscapeDataString(link.Token)}").ToString();
+        var url = settings.GuestLink(business.Value!.Slug, $"p/{Uri.EscapeDataString(link.Token)}");
         var zone = await ZoneAsync(q.LocationId, ct);
         var sent = await SendAsync(businessId, q.FulfillmentId, CateringEmailPurposes.ProposalSent, to,
             brand => CateringEmailTemplates.ProposalSent(brand, name, url, q.Current.DeliverByAt, zone, link.VersionNumbers ?? [link.VersionNumber], link.ExpiresAt), ct);
@@ -165,7 +173,7 @@ public sealed class CateringMailer(
         // Sprint 5.6: a storefront order's email carries the guest's own page for it (and "Order again" there).
         string? url = null;
         if (job.Storefront?.GuestToken is { } token && await businesses.GetAsync(businessId, ct) is { IsSuccess: true } business)
-            url = new Uri(settings.GuestHost(business.Value!.Slug), $"order/confirmed/{Uri.EscapeDataString(token)}").ToString();
+            url = settings.GuestLink(business.Value!.Slug, $"order/confirmed/{Uri.EscapeDataString(token)}");
         return new CateringEmailOrder(name, job.DeliverByAt, await ZoneAsync(job.LocationId, ct), job.GuestCount, job.ServiceStyle, job.Venue, total,
             url, job.Storefront is null ? null : CateringStorefront.Number(job.Id));
     }
@@ -182,6 +190,16 @@ public sealed class CateringMailer(
     /// <summary>Sprint 5.6: the code that lets a house account pay on invoice at checkout.</summary>
     public Task HouseCodeAsync(Guid businessId, string to, string code, int minutes, CancellationToken ct) =>
         SendAsync(businessId, null, CateringEmailPurposes.SignInCode, to, brand => CateringEmailTemplates.SignInCode(brand, code, minutes), ct);
+
+    /// <summary>The portal: the invitation link, on the one site, opening the business's join page with the token.</summary>
+    public async Task<bool> ClientInviteAsync(Guid businessId, string to, string name, string? account, string token, CancellationToken ct)
+    {
+        var business = await businesses.GetAsync(businessId, ct);
+        if (!business.IsSuccess) return false;
+        var url = new Uri(settings.Site, $"join/{Uri.EscapeDataString(business.Value!.Slug)}?invite={Uri.EscapeDataString(token)}").ToString();
+        return await SendAsync(businessId, null, CateringEmailPurposes.ClientInvite, to,
+            brand => CateringEmailTemplates.ClientInvite(brand, name, account, url, CateringClients.InviteDays), ct);
+    }
 
     private async Task<string> ZoneAsync(Guid locationId, CancellationToken ct) =>
         (await menu.ListLocationsAsync(ct)).Value?.FirstOrDefault(l => l.Id == locationId)?.TimeZone ?? "UTC";

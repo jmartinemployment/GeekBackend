@@ -14,6 +14,8 @@ public static class CateringEmailPurposes
     public const string ProposalSent = "proposal_sent";
     public const string Receipt = "receipt";
     public const string SignInCode = "sign_in_code";
+    /// <summary>The portal: an invitation to sign in as a client of an account.</summary>
+    public const string ClientInvite = "client_invite";
 }
 
 public static class CateringEmailStatuses
@@ -113,6 +115,18 @@ public static class CateringEmailTemplates
             "Your sign-in code",
             [$"Enter {code} to sign in. It works once, for {minutes} minutes. If you didn't ask for it, ignore this email."],
             null, null);
+
+    /// <summary>The portal: a client invitation, with the link that signs the person in to the caterer's site as their account.</summary>
+    public static CateringEmailContent ClientInvite(TenantBrand brand, string name, string? account, string url, int days) =>
+        Render(brand, $"{brand.DisplayName} invited you to order online",
+            $"Hello {name}",
+            [
+                account is null
+                    ? $"{brand.DisplayName} set up an online account for you. Order, see your orders and quotes, and reorder in a few clicks."
+                    : $"{brand.DisplayName} set up an online account for you at {account}. Order, see your orders and quotes, and reorder in a few clicks.",
+                $"Sign in, or create your sign-in with this email address. The link works once, for {days} days.",
+            ],
+            "Accept the invitation", url);
 
     private static CateringEmailContent Render(TenantBrand brand, string subject, string heading, IReadOnlyList<string?> paragraphs, string? buttonText, string? buttonUrl)
     {

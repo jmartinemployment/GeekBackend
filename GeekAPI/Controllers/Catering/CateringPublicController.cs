@@ -11,10 +11,10 @@ using Microsoft.AspNetCore.Mvc;
 namespace GeekAPI.Controllers.Catering;
 
 /// <summary>
-/// Guest order, guest quote, and the proposal link (P1.3). No staff session. The business comes strictly from the guest host
-/// (X-Catering-Host, set by the web proxy from the verified request Host) through the host table; an unknown host is 404 and nothing
-/// is guessed. A business with several locations lets the guest choose. A proposal token opened on another business's host is not found,
-/// because every store call is scoped to the host's business.
+/// Guest order, guest quote, and the proposal link (P1.3), on the one Geek-Cater site. The business comes from the signed-in person's
+/// membership (a client, or staff looking at their own pages), or else from X-Catering-Host, which the web sets from a link's ?c={slug}
+/// through the host table; an unknown host is 404 and nothing is guessed. A business with several locations lets the guest choose. A
+/// proposal token opened for another business is not found, because every store call is scoped to the one business.
 /// </summary>
 [ApiController]
 [Route("api/catering/public")]
@@ -170,11 +170,22 @@ public sealed class CateringPublicController(
         string? contactId;
         CateringPaymentsLink? link = null;
         var byCard = checkout.Payment == CateringPaymentChoices.Card;
+        // The portal: a signed-in client orders as their own account; no details to type and no code to ask for.
+        var client = await SignedInClientAsync(ct);
+        if (client is not null && !byCard && !client.PayLater)
+            return BadRequest("Paying by invoice is for house accounts. Pay by card, or ask us about an account.");
         if (byCard)
         {
             if (pos is not { IsConfigured: true } || (await businesses.GetAsync(businessId, ct)).Value?.Payments is not { Ready: true } ready)
                 return StatusCode(StatusCodes.Status412PreconditionFailed, "Card payment isn't available right now. Call us to order, or request a quote.");
             link = ready;
+        }
+        if (client is not null)
+        {
+            (customerId, contactId) = (client.CustomerId!, client.ContactId);
+        }
+        else if (byCard)
+        {
             var customer = await customers.ResolveAsync(new CateringCustomerChoice(null, null, Blank(checkout.Company), order.ContactName, order.ContactEmail, order.ContactPhone), ct);
             if (!customer.IsSuccess)
             {
@@ -505,12 +516,23 @@ public sealed class CateringPublicController(
         return slot.Open ? null : BadRequest($"That time is closed: {slot.Reason}. Pick another time.");
     }
 
-    /// <summary>The host's business, made the active one so every store call below is scoped to it.</summary>
+    /// <summary>
+    /// The business these pages are for, made the active one so every store call below is scoped to it: the signed-in person's business
+    /// (X-Catering-Business among their memberships, or their only one), else the business at X-Catering-Host.
+    /// </summary>
     private async Task<(CateringGuestBusiness? Business, IActionResult? Error)> GuestAsync(CancellationToken ct)
     {
-        var host = CateringBusinessRules.CanonicalHost(Request.Headers[HostHeader].ToString());
-        if (host is null) return (null, NotFound("No business is served here."));
-        var found = await businesses.FindByHostAsync(host, ct);
+        Result<CateringBusiness> found;
+        if (MemberBusiness() is { } member)
+        {
+            found = await businesses.GetAsync(member, ct);
+        }
+        else
+        {
+            var host = CateringBusinessRules.CanonicalHost(Request.Headers[HostHeader].ToString());
+            if (host is null) return (null, NotFound("No business is served here."));
+            found = await businesses.FindByHostAsync(host, ct);
+        }
         if (!found.IsSuccess)
             return (null, found.ErrorCode is CateringFailureCodes.NotFound or CateringFailureCodes.InvalidRequest
                 ? NotFound("No business is served here.")
@@ -523,6 +545,25 @@ public sealed class CateringPublicController(
         var logoUrl = found.Value.LogoKey is { } logoKey && storage is { IsConfigured: true } ? storage.View(found.Value.Id, logoKey)?.Url : null;
         return (new CateringGuestBusiness(found.Value.Id, BrandOf(found.Value, logoUrl), locations.Value!.Select(l => new CateringGuestLocation(l.Id, l.Name, l.TimeZone, l.QuoteReplyTime,
             (l.Ordering ?? CateringOrderingSettings.Default).Styles, (l.Ordering ?? CateringOrderingSettings.Default).LeadHours)).ToList()), null);
+    }
+
+    /// <summary>The signed-in person's business, when the token names one they belong to (any role).</summary>
+    private Guid? MemberBusiness()
+    {
+        if (User.Identity?.IsAuthenticated != true) return null;
+        var memberships = CateringMemberships.From(User);
+        return CateringMemberships.ActiveBusiness(Request.Headers[CateringAuthConstants.BusinessHeader].ToString(), memberships) is { } id
+            && memberships.ContainsKey(id) ? id : null;
+    }
+
+    /// <summary>The caller's active client sign-in at the active business, when they hold catering.client there.</summary>
+    private async Task<CateringClientLogin?> SignedInClientAsync(CancellationToken ct)
+    {
+        if (active.BusinessId is not { } business || MemberBusiness() != business) return null;
+        if (!CateringMemberships.From(User).TryGetValue(business, out var scopes) || !scopes.Contains(CateringAuthConstants.ClientScope)) return null;
+        if (User.FindFirst("sub")?.Value is not { Length: > 0 } subject) return null;
+        var login = await jobs.ClientLoginAsync(subject, ct);
+        return login.Value is { Status: CateringClientStatuses.Active, CustomerId: not null } ok ? ok : null;
     }
 
     /// <summary>The business's only location, or the one the guest chose. With several and no choice, the guest is asked.</summary>

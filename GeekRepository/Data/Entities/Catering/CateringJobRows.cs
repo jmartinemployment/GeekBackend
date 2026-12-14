@@ -694,3 +694,38 @@ public sealed class CateringStandingOrderRow : ICateringTenantRow
     public DateTime CreatedAt { get; set; }
     public string? CreatedBy { get; set; }
 }
+
+/// <summary>A person's sign-in as a client of the business (0193): their request, then the account staff linked them to.</summary>
+public sealed class CateringClientLoginRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public string UserId { get; set; } = "";
+    public string Email { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? Company { get; set; }
+    public string? Phone { get; set; }
+    public string Status { get; set; } = "pending";
+    public string? CustomerId { get; set; }
+    public string? ContactId { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? DecidedAt { get; set; }
+    public string? DecidedBy { get; set; }
+}
+
+/// <summary>An invitation to sign in as a client of an account (0193). Only the token's SHA-256 is kept.</summary>
+public sealed class CateringClientInviteRow : ICateringTenantRow
+{
+    public Guid BusinessId { get; set; }
+    public Guid Id { get; set; }
+    public string TokenHash { get; set; } = "";
+    public string Email { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string CustomerId { get; set; } = "";
+    public string? ContactId { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public string? CreatedBy { get; set; }
+    public DateTime? AcceptedAt { get; set; }
+    public string? AcceptedBy { get; set; }
+    public DateTime? RevokedAt { get; set; }
+}

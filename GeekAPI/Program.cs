@@ -441,6 +441,7 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.SalesPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.SalesScope))
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.KitchenPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.KitchenScope))
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.DriverPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.DriverScope))
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.ClientPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.ClientScope))
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.SalesOrKitchenPolicy, policy => CateringPolicy(policy,
         GeekAPI.Auth.CateringAuthConstants.SalesScope, GeekAPI.Auth.CateringAuthConstants.KitchenScope))
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.KitchenOrDriverPolicy, policy => CateringPolicy(policy,

@@ -7,6 +7,12 @@ public interface IGeekOAuthCateringMemberships
 {
     /// <summary>Idempotent. False when GeekOAuth refused or could not be reached; the reason is logged.</summary>
     Task<bool> GrantAsync(Guid businessId, string userId, IReadOnlyList<string> scopes, CancellationToken ct);
+
+    /// <summary>Adds catering.client, keeping any staff roles. False when GeekOAuth refused or could not be reached.</summary>
+    Task<bool> GrantClientAsync(Guid businessId, string userId, CancellationToken ct);
+
+    /// <summary>Takes catering.client away, keeping any staff roles. False when GeekOAuth refused or could not be reached.</summary>
+    Task<bool> RevokeClientAsync(Guid businessId, string userId, CancellationToken ct);
 }
 
 /// <summary>
@@ -28,6 +34,30 @@ public sealed class HttpGeekOAuthCateringMemberships(HttpClient http, ILogger<Ht
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
             logger.LogError(ex, "GeekOAuth unreachable recording a Geek-Cater membership for business {BusinessId}.", businessId);
+            return false;
+        }
+    }
+
+    public Task<bool> GrantClientAsync(Guid businessId, string userId, CancellationToken ct) =>
+        ClientAsync(HttpMethod.Put, businessId, userId, "granting", ct);
+
+    public Task<bool> RevokeClientAsync(Guid businessId, string userId, CancellationToken ct) =>
+        ClientAsync(HttpMethod.Delete, businessId, userId, "removing", ct);
+
+    private async Task<bool> ClientAsync(HttpMethod method, Guid businessId, string userId, string doing, CancellationToken ct)
+    {
+        var path = $"api/internal/catering/businesses/{businessId:D}/members/{Uri.EscapeDataString(userId)}/client";
+        try
+        {
+            using var request = new HttpRequestMessage(method, path);
+            using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode) return true;
+            logger.LogError("GeekOAuth answered {Status} {Doing} the Geek-Cater client role for business {BusinessId}.", (int)response.StatusCode, doing, businessId);
+            return false;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            logger.LogError(ex, "GeekOAuth unreachable {Doing} the Geek-Cater client role for business {BusinessId}.", doing, businessId);
             return false;
         }
     }

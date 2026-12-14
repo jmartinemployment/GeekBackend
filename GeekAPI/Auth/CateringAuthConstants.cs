@@ -11,6 +11,9 @@ public static class CateringAuthConstants
     public const string KitchenScope = "catering.kitchen";
     public const string DriverScope = "catering.driver";
 
+    /// <summary>A client of the business: orders from it and sees only their own account. Never satisfies a staff policy.</summary>
+    public const string ClientScope = "catering.client";
+
     /// <summary>The header every staff request carries: the business it acts for.</summary>
     public const string BusinessHeader = "X-Catering-Business";
 
@@ -18,6 +21,7 @@ public static class CateringAuthConstants
     public const string SalesPolicy = "CateringSales";
     public const string KitchenPolicy = "CateringKitchen";
     public const string DriverPolicy = "CateringDriver";
+    public const string ClientPolicy = "CateringClient";
 
     /// <summary>
     /// What sales and kitchen share: reading jobs, the calendar's jobs, the menu, and locations, and moving a job through production

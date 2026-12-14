@@ -210,4 +210,22 @@ public interface ICateringJobStore
 
     /// <summary>A report over local days (10.5).</summary>
     Task<Result<CateringReport>> ReportAsync(CateringReportQuery query, CancellationToken ct = default);
+
+    // Clients (the portal).
+
+    /// <summary>The person's sign-in as a client of the active business; NotFound when they have none.</summary>
+    Task<Result<CateringClientLogin>> ClientLoginAsync(string userId, CancellationToken ct = default);
+
+    /// <summary>Requests waiting, active clients, and open invitations.</summary>
+    Task<Result<CateringClientRoster>> ClientRosterAsync(CancellationToken ct = default);
+
+    /// <summary>The signed-in person joins: active at once with an invitation for their email, otherwise a request that waits.</summary>
+    Task<Result<CateringClientJoinResult>> JoinClientAsync(CateringClientJoinCommand command, CancellationToken ct = default);
+
+    /// <summary>Approve with the account, decline, or remove.</summary>
+    Task<Result<CateringClientLogin>> DecideClientAsync(string userId, CateringClientDecisionCommand command, CancellationToken ct = default);
+
+    Task<Result<CateringClientInvite>> InviteClientAsync(CateringClientInviteCommand command, CancellationToken ct = default);
+
+    Task<Result<bool>> RevokeClientInviteAsync(Guid id, CancellationToken ct = default);
 }

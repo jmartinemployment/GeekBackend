@@ -37,10 +37,14 @@ public static class CateringMemberships
         return memberships.Count == 1 ? memberships.Keys.Single() : null;
     }
 
-    /// <summary>True when the person holds one of <paramref name="required"/> in that business; catering.admin satisfies all four.</summary>
+    /// <summary>
+    /// True when the person holds one of <paramref name="required"/> in that business. catering.admin satisfies the staff roles; the client
+    /// role is asked for on its own, and admin does not stand in for it, since a client acts as their account.
+    /// </summary>
     public static bool Allows(IReadOnlyDictionary<Guid, IReadOnlySet<string>> memberships, Guid business, IReadOnlyCollection<string> required) =>
         memberships.TryGetValue(business, out var scopes)
-        && (scopes.Contains(CateringAuthConstants.AdminScope) || required.Any(scopes.Contains));
+        && (required.Any(scopes.Contains)
+            || (scopes.Contains(CateringAuthConstants.AdminScope) && required.Any(r => r != CateringAuthConstants.ClientScope)));
 }
 
 /// <summary>The business the current request acts for, set once its caller's membership has been verified.</summary>

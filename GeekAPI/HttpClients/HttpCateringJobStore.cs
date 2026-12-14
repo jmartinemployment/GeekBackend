@@ -291,6 +291,24 @@ public sealed class HttpCateringJobStore(HttpClient http, ILogger<HttpCateringJo
     public Task<Result<CateringReport>> ReportAsync(CateringReportQuery query, CancellationToken ct = default) =>
         Send<CateringReport>(HttpMethod.Post, "repo/catering/reports", query, null, ct);
 
+    public Task<Result<CateringClientLogin>> ClientLoginAsync(string userId, CancellationToken ct = default) =>
+        Send<CateringClientLogin>(HttpMethod.Get, $"repo/catering/clients/{Uri.EscapeDataString(userId)}", null, null, ct);
+
+    public Task<Result<CateringClientRoster>> ClientRosterAsync(CancellationToken ct = default) =>
+        Send<CateringClientRoster>(HttpMethod.Get, "repo/catering/clients", null, null, ct);
+
+    public Task<Result<CateringClientJoinResult>> JoinClientAsync(CateringClientJoinCommand command, CancellationToken ct = default) =>
+        Send<CateringClientJoinResult>(HttpMethod.Post, "repo/catering/clients/join", command, null, ct);
+
+    public Task<Result<CateringClientLogin>> DecideClientAsync(string userId, CateringClientDecisionCommand command, CancellationToken ct = default) =>
+        Send<CateringClientLogin>(HttpMethod.Post, $"repo/catering/clients/{Uri.EscapeDataString(userId)}/decision", command, null, ct);
+
+    public Task<Result<CateringClientInvite>> InviteClientAsync(CateringClientInviteCommand command, CancellationToken ct = default) =>
+        Send<CateringClientInvite>(HttpMethod.Post, "repo/catering/clients/invites", command, null, ct);
+
+    public Task<Result<bool>> RevokeClientInviteAsync(Guid id, CancellationToken ct = default) =>
+        Send<bool>(HttpMethod.Delete, $"repo/catering/clients/invites/{id}", null, null, ct);
+
     private async Task<Result<T>> Send<T>(HttpMethod method, string path, object? body, uint? version, CancellationToken ct)
     {
         var response = await SendRaw(method, path, body, version, ct);
