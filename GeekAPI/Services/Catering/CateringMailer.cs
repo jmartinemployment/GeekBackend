@@ -201,6 +201,15 @@ public sealed class CateringMailer(
             brand => CateringEmailTemplates.ClientInvite(brand, name, account, url, CateringClients.InviteDays), ct);
     }
 
+    /// <summary>The portal: the person's request was approved; the link opens the business's join page, which signs them in.</summary>
+    public async Task<bool> ClientApprovedAsync(Guid businessId, string to, string name, CancellationToken ct)
+    {
+        var business = await businesses.GetAsync(businessId, ct);
+        if (!business.IsSuccess) return false;
+        var url = new Uri(settings.Site, $"join/{Uri.EscapeDataString(business.Value!.Slug)}").ToString();
+        return await SendAsync(businessId, null, CateringEmailPurposes.ClientApproved, to, brand => CateringEmailTemplates.ClientApproved(brand, name, url), ct);
+    }
+
     private async Task<string> ZoneAsync(Guid locationId, CancellationToken ct) =>
         (await menu.ListLocationsAsync(ct)).Value?.FirstOrDefault(l => l.Id == locationId)?.TimeZone ?? "UTC";
 

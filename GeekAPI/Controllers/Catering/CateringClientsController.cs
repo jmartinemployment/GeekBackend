@@ -63,8 +63,12 @@ public sealed partial class CateringClientsController(
             (customerId, contactId) = made.Value;
         }
         if (!await oauth.GrantClientAsync(active.BusinessId!.Value, userId, ct)) return StatusCode(StatusCodes.Status502BadGateway, SignInUnreachable);
-        return ToAction(await store.DecideClientAsync(userId,
-            new CateringClientDecisionCommand(CateringClientStatuses.Active, customerId, contactId, User.FindFirstValue("sub")), ct));
+        var decided = await store.DecideClientAsync(userId,
+            new CateringClientDecisionCommand(CateringClientStatuses.Active, customerId, contactId, User.FindFirstValue("sub")), ct);
+        // Mail never stops the approval: the person can also sign in from the caterer's link.
+        if (decided.IsSuccess && person.Status == CateringClientStatuses.Pending && mailer is not null)
+            await mailer.ClientApprovedAsync(active.BusinessId!.Value, person.Email, person.Name, ct);
+        return ToAction(decided);
     }
 
     [PublishCateringChange("ClientChanged", JobIdFrom.None, CateringLiveEvents.Today)]

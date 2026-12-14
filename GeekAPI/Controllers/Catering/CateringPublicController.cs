@@ -11,9 +11,9 @@ using Microsoft.AspNetCore.Mvc;
 namespace GeekAPI.Controllers.Catering;
 
 /// <summary>
-/// Guest order, guest quote, and the proposal link (P1.3), on the one Geek-Cater site. The business comes from the signed-in person's
-/// membership (a client, or staff looking at their own pages), or else from X-Catering-Host, which the web sets from a link's ?c={slug}
-/// through the host table; an unknown host is 404 and nothing is guessed. A business with several locations lets the guest choose. A
+/// Guest order, guest quote, and the proposal link (P1.3), on the one Geek-Cater site. The business comes from X-Catering-Host, which the
+/// web sets from an emailed link's ?c={slug}, through the host table (an unknown host is 404 and nothing is guessed); otherwise from the
+/// signed-in person's membership (a client, or staff looking at their own pages). A business with several locations lets the guest choose. A
 /// proposal token opened for another business is not found, because every store call is scoped to the one business.
 /// </summary>
 [ApiController]
@@ -517,21 +517,25 @@ public sealed class CateringPublicController(
     }
 
     /// <summary>
-    /// The business these pages are for, made the active one so every store call below is scoped to it: the signed-in person's business
-    /// (X-Catering-Business among their memberships, or their only one), else the business at X-Catering-Host.
+    /// The business these pages are for, made the active one so every store call below is scoped to it: the business at X-Catering-Host
+    /// when a link named it (an emailed proposal or order), else the signed-in person's business (X-Catering-Business among their
+    /// memberships, or their only one).
     /// </summary>
     private async Task<(CateringGuestBusiness? Business, IActionResult? Error)> GuestAsync(CancellationToken ct)
     {
         Result<CateringBusiness> found;
-        if (MemberBusiness() is { } member)
+        var host = CateringBusinessRules.CanonicalHost(Request.Headers[HostHeader].ToString());
+        if (host is not null)
+        {
+            found = await businesses.FindByHostAsync(host, ct);
+        }
+        else if (MemberBusiness() is { } member)
         {
             found = await businesses.GetAsync(member, ct);
         }
         else
         {
-            var host = CateringBusinessRules.CanonicalHost(Request.Headers[HostHeader].ToString());
-            if (host is null) return (null, NotFound("No business is served here."));
-            found = await businesses.FindByHostAsync(host, ct);
+            return (null, NotFound("No business is served here."));
         }
         if (!found.IsSuccess)
             return (null, found.ErrorCode is CateringFailureCodes.NotFound or CateringFailureCodes.InvalidRequest
