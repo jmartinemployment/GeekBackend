@@ -677,13 +677,25 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         AND method IN ('{AgentRunDraftMethods.DailyPost}', '{AgentRunDraftMethods.CampaignPost}')
         """;
 
+    /// <summary>
+    /// An approved draft GeekAPI looks at (again): never looked at, waiting for its account, refused (its checks are run again: a check
+    /// since lifted no longer holds it, and a slot since passed makes it missed), or scheduled with the post it names gone (Jeff,
+    /// 16 Dec 2026: Gusto's Google draft aaec17d1 named post ab60a542, removed on 13 Dec, and would not have gone out).
+    /// </summary>
+    private const string Claimable = $"""
+        (publish_state IS NULL
+           OR publish_state IN ('{DraftPublishStates.WaitingAccount}', '{DraftPublishStates.Refused}')
+           OR (publish_state = '{DraftPublishStates.Scheduled}'
+               AND NOT EXISTS (SELECT 1 FROM geek_publishing.posts named WHERE named.id = agent_run_drafts.post_id)))
+        """;
+
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListUnsettledAsync(CancellationToken ct = default)
     {
         await using var conn = await OpenAsync(db, ct);
         var rows = await conn.QueryAsync<DraftRow>(new CommandDefinition($"""
             SELECT {Columns} FROM content_creator.agent_run_drafts
              WHERE {Unsettled}
-               AND (publish_state IS NULL OR publish_state IN ('{DraftPublishStates.WaitingAccount}', '{DraftPublishStates.Scheduling}'))
+               AND ({Claimable} OR publish_state = '{DraftPublishStates.Scheduling}')
              ORDER BY planned_for, id;
             """, cancellationToken: ct));
         return Result<IReadOnlyList<AgentRunDraft>>.Success(rows.Select(r => r.ToModel()).ToList());
@@ -699,11 +711,11 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                    updated_at = now()
              WHERE id = @draftId
                AND {Unsettled}
-               AND (publish_state IS NULL OR publish_state = '{DraftPublishStates.WaitingAccount}')
+               AND {Claimable}
             RETURNING {Columns};
             """, new { draftId }, cancellationToken: ct));
         return row is null
-            ? Conflict<AgentRunDraft>("That draft is not an approved daily or campaign draft waiting to be scheduled.")
+            ? Conflict<AgentRunDraft>("That draft is not an approved daily or campaign draft waiting to be scheduled or looked at again.")
             : Result<AgentRunDraft>.Success(row.ToModel());
     }
 

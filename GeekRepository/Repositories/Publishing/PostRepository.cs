@@ -234,18 +234,39 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         }
     }
 
+    /// <summary>What an approved draft whose scheduled post was removed in the Planner says.</summary>
+    public const string UnscheduledNote = "Its post was removed in the Planner, so it is not scheduled. Schedule it in the Planner to post it.";
+
     public async Task<Result<Post>> DeleteAsync(Guid workspaceId, Guid postId, CancellationToken ct = default)
     {
         if (workspaceId == Guid.Empty || postId == Guid.Empty) return Invalid<Post>("A workspace and a post are required.");
 
         await using var conn = await OpenAsync(db, ct);
+        // A scheduled post removed by a person is unscheduled on purpose: the approved draft that named it no longer reads as scheduled,
+        // and GeekAPI's look at drafts whose post is gone (which schedules them again) leaves it alone. A failed or not sent post's draft
+        // keeps naming it, and that look settles it (missed once its slot has passed).
         var row = await conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition($"""
-            DELETE FROM geek_publishing.posts
-             WHERE id = @postId
-               AND workspace_id = @workspaceId
-               AND status IN ('scheduled', 'failed', 'not_sent')
-            RETURNING {Columns};
-            """, new { workspaceId, postId }, cancellationToken: ct));
+            WITH gone AS (
+                DELETE FROM geek_publishing.posts
+                 WHERE id = @postId
+                   AND workspace_id = @workspaceId
+                   AND status IN ('scheduled', 'failed', 'not_sent')
+                RETURNING *
+            ), unscheduled AS (
+                UPDATE content_creator.agent_run_drafts d
+                   SET publish_state = NULL,
+                       post_id = NULL,
+                       publish_note = @unscheduledNote,
+                       updated_at = now()
+                  FROM gone
+                 WHERE gone.status = 'scheduled'
+                   AND d.post_id = gone.id
+                   AND d.workspace_id = gone.workspace_id
+                   AND d.publish_state = 'scheduled'
+                RETURNING d.id
+            )
+            SELECT {Columns} FROM gone;
+            """, new { workspaceId, postId, unscheduledNote = UnscheduledNote }, cancellationToken: ct));
         if (row is not null) return Result<Post>.Success(row.ToModel());
 
         var current = await ReadAsync(conn, workspaceId, postId, ct);

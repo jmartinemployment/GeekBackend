@@ -81,21 +81,46 @@ public sealed partial class ApprovedDrafts(
     }
 
     /// <summary>
-    /// The drafts of <paramref name="listed"/> waiting for their account whose place now has one connected, each looked at again now on
-    /// GeekAPI's scheduler: what the Planner's read of the drafts does when an account was connected since. Nothing is read when no
-    /// listed draft waits. A draft approved before approving scheduled (its state null) is never picked up here: it is scheduled only
-    /// when it is approved again.
+    /// The approved drafts of <paramref name="listed"/> the program looks at again now, on GeekAPI's scheduler: what the Planner's read of
+    /// the drafts does (and GeekAPI's start, through <see cref="ApprovedDraftWork"/>).
+    /// <list type="bullet">
+    /// <item>One waiting for its account whose place now has one connected.</item>
+    /// <item>One refused (Jeff, 16 Dec 2026: drafts refused by a check since lifted stayed refused, showing the old reason, until he
+    /// edited or moved them): its slot still ahead, the scheduling checks run again and it is scheduled if they pass, or stays refused
+    /// with today's reason; its slot passed, it is missed, never published late.</item>
+    /// <item>One scheduled whose post no longer exists (Gusto's Google draft aaec17d1 named post ab60a542, gone since 13 Dec): scheduled
+    /// again for its slot if it is ahead, or missed.</item>
+    /// </list>
+    /// Nothing is read when no listed draft needs a look. A draft approved before approving scheduled (its state null) is never picked
+    /// up here: it is scheduled only when it is approved again. The claim is one compare-and-set, so a look never makes a second post.
     /// </summary>
     public async Task WakeConnectedAsync(Guid workspaceId, IReadOnlyList<AgentRunDraft> listed, CancellationToken ct)
     {
-        var waiting = listed.Where(d => d.ReviewState == DraftReviewStates.Approved && AgentRunDraftMethods.Planned.Contains(d.Method)
-            && d.PublishState == DraftPublishStates.WaitingAccount).ToList();
-        if (waiting.Count == 0) return;
-        var read = await accounts.ListAsync(workspaceId, ct).ConfigureAwait(false);
-        if (!read.IsSuccess) return;
+        var approved = listed.Where(d => d.ReviewState == DraftReviewStates.Approved && AgentRunDraftMethods.Planned.Contains(d.Method)).ToList();
+        var waiting = approved.Where(d => d.PublishState == DraftPublishStates.WaitingAccount).ToList();
+        var refused = approved.Where(d => d.PublishState == DraftPublishStates.Refused).ToList();
+        var scheduled = approved.Where(d => d.PublishState == DraftPublishStates.Scheduled).ToList();
         var now = clock.GetUtcNow();
-        foreach (var draft in waiting.Where(d => AccountsFor(d.Platform, read.Value!).Count > 0))
-            scheduler.Watch(new ScheduledItem(ApprovedDraftWork.KindName, draft.Id, now));
+        var look = new List<Guid>(refused.Select(d => d.Id));
+
+        if (waiting.Count > 0)
+        {
+            var read = await accounts.ListAsync(workspaceId, ct).ConfigureAwait(false);
+            if (read.IsSuccess) look.AddRange(waiting.Where(d => AccountsFor(d.Platform, read.Value!).Count > 0).Select(d => d.Id));
+        }
+
+        if (scheduled.Count > 0)
+        {
+            // A post missing from this read is only a reason to look: the claim takes the draft only if its post is truly gone.
+            var read = await posts.ListAsync(workspaceId, null, StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
+            if (read.IsSuccess)
+            {
+                var existing = read.Value!.Select(p => p.Id).ToHashSet();
+                look.AddRange(scheduled.Where(d => d.PostId is not { } named || !existing.Contains(named)).Select(d => d.Id));
+            }
+        }
+
+        foreach (var id in look) scheduler.Watch(new ScheduledItem(ApprovedDraftWork.KindName, id, now));
     }
 
     /// <summary>
@@ -112,7 +137,10 @@ public sealed partial class ApprovedDrafts(
         DraftPublishDecision decision;
         try
         {
-            decision = await DecideAsync(draft, known, clock.GetUtcNow(), ct).ConfigureAwait(false);
+            // Looked at before (refused, or scheduled with its post gone): a post of it still scheduled or being sent publishes it, and no
+            // second one is made, whatever its slot.
+            decision = (draft.PostId is not null || draft.PublishNote is not null ? await LivePostOfAsync(draft, ct).ConfigureAwait(false) : null)
+                ?? await DecideAsync(draft, known, clock.GetUtcNow(), ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -133,7 +161,11 @@ public sealed partial class ApprovedDrafts(
 
         if (decision.State == DraftPublishStates.WaitingAccount)
             scheduler.Watch(new ScheduledItem(ApprovedDraftWork.KindName, draft.Id, decision.PublishAt - FinalCheckLead));
-        await notifier.DraftUpdatedAsync(draft.WorkspaceId, draft.Id, CancellationToken.None).ConfigureAwait(false);
+        // Announced only when something changed: a look that came out as before (a draft still refused for the same reason) is not
+        // announced, so the Planner's read that asked for it is not asked again, and again.
+        var unchanged = decision.State is DraftPublishStates.Refused or DraftPublishStates.WaitingAccount
+            && decision.Note == draft.PublishNote && decision.PostId == draft.PostId && decision.PublishAt == draft.PublishAt;
+        if (!unchanged) await notifier.DraftUpdatedAsync(draft.WorkspaceId, draft.Id, CancellationToken.None).ConfigureAwait(false);
         LogSettled(draft.Id, draft.Platform, decision.State, decision.PublishAt, decision.Note);
         return finished.Value;
     }
@@ -224,6 +256,16 @@ public sealed partial class ApprovedDrafts(
         return new DateTimeOffset(wall, zone.GetUtcOffset(wall)).ToUniversalTime();
     }
 
+    /// <summary>The draft settled as scheduled by a post of it still scheduled or being sent, or null when it has none.</summary>
+    private async Task<DraftPublishDecision?> LivePostOfAsync(AgentRunDraft draft, CancellationToken ct)
+    {
+        var listed = await posts.ListAsync(draft.WorkspaceId, null, StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
+        if (!listed.IsSuccess) throw new InvalidOperationException($"Its posts could not be read: {listed.Error}");
+        var live = listed.Value!.Where(p => p.DraftId == draft.Id && p.Status is PostStatuses.Scheduled or PostStatuses.Publishing)
+            .OrderBy(p => p.ScheduledFor).FirstOrDefault();
+        return live is null ? null : new DraftPublishDecision(DraftPublishStates.Scheduled, live.ScheduledFor, live.Id, $"Scheduled for {Words(live.ScheduledFor)}.");
+    }
+
     private async Task<Post?> PostOfAsync(AgentRunDraft draft, Guid accountId, CancellationToken ct)
     {
         var listed = await posts.ListAsync(draft.WorkspaceId, PostStatuses.Scheduled, StoreLimits.MaxListLimit, ct).ConfigureAwait(false);
@@ -250,10 +292,11 @@ public sealed partial class ApprovedDrafts(
 /// <summary>
 /// The last look at approved drafts on GeekAPI's scheduler (one single-shot timer per draft, no polling): a draft waiting for its account
 /// is looked at again <see cref="ApprovedDrafts.FinalCheckLead"/> before its slot, and one the Planner's read found connected is looked at
-/// now. At GeekAPI's start every draft waiting for its account is loaded with its last look, and one left being scheduled by an earlier
-/// start is settled by the post it made, or waits again. A draft approved and never looked at (approved before approving scheduled) is
-/// left as it is: it is scheduled only when Jeff approves it again. A store that cannot answer is logged and the start goes on: these
-/// drafts are looked at again by the next approval, read or start, never left to stop GeekAPI.
+/// now. At GeekAPI's start every draft waiting for its account is loaded with its last look, one refused or scheduled with its post gone
+/// is looked at now, and one left being scheduled by an earlier start is settled by the post it made, or waits again. A draft approved
+/// and never looked at (approved before approving scheduled) is left as it is: it is scheduled only when Jeff approves it again. A store
+/// that cannot answer is logged and the start goes on: these drafts are looked at again by the next approval, read or start, never left
+/// to stop GeekAPI.
 /// </summary>
 public sealed partial class ApprovedDraftWork(IServiceScopeFactory scopes, TimeProvider clock, ILogger<ApprovedDraftWork> logger) : IScheduledWork
 {
@@ -286,6 +329,9 @@ public sealed partial class ApprovedDraftWork(IServiceScopeFactory scopes, TimeP
             }
             else if (draft.PublishState == DraftPublishStates.WaitingAccount && draft.PublishAt is { } at)
                 items.Add(new ScheduledItem(KindName, draft.Id, at - ApprovedDrafts.FinalCheckLead));
+            else if (draft.PublishState is DraftPublishStates.Refused or DraftPublishStates.Scheduled)
+                // Refused, or scheduled with its post gone (GeekRepository lists only those): looked at again now.
+                items.Add(new ScheduledItem(KindName, draft.Id, now));
         }
 
         LogLoaded(items.Count);
