@@ -24,7 +24,8 @@ public sealed partial class CateringClientsController(
     CateringBusinessContext active,
     CateringCustomers customers,
     IGeekOAuthCateringMemberships oauth,
-    CateringMailer? mailer = null) : ControllerBase
+    CateringMailer? mailer = null,
+    ICateringBusinessStore? businesses = null) : ControllerBase
 {
     private const string SignInUnreachable = "The sign-in service couldn't be reached, so nothing was changed. Try again in a moment.";
 
@@ -101,9 +102,12 @@ public sealed partial class CateringClientsController(
         if (body.CustomerId is null || !CustomerId().IsMatch(body.CustomerId)) return BadRequest("Choose the account they sign in to.");
         if (mailer is null) return StatusCode(StatusCodes.Status503ServiceUnavailable, "Email can't be sent right now, so no invitation was made.");
         var token = CateringClients.NewToken();
+        var tokenHash = CateringClients.Hash(token);
         var invite = await store.InviteClientAsync(new CateringClientInviteCommand(body.Email ?? "", body.Name ?? "", body.CustomerId, body.ContactId,
-            CateringClients.Hash(token), DateTime.UtcNow.AddDays(CateringClients.InviteDays), User.FindFirstValue("sub")), ct);
+            tokenHash, DateTime.UtcNow.AddDays(CateringClients.InviteDays), User.FindFirstValue("sub")), ct);
         if (!invite.IsSuccess) return ToAction(invite);
+        if (businesses is not null)
+            await businesses.RecordTokenBusinessAsync(tokenHash, "invite", active.BusinessId!.Value, ct);
         var sent = await mailer.ClientInviteAsync(active.BusinessId!.Value, invite.Value!.Email, invite.Value.Name, invite.Value.CustomerName, token, ct);
         return sent
             ? Created($"/api/catering/clients/invites/{invite.Value.Id}", invite.Value)
@@ -187,6 +191,54 @@ public sealed class CateringClientController(
         if (joined.Value!.Activated && !await oauth.GrantClientAsync(business.Id, subject, ct))
             return StatusCode(StatusCodes.Status502BadGateway, "You're in, but the sign-in service couldn't be updated. Try again in a moment.");
         return Ok(new JoinStatus(business.Id, BrandOf(business), joined.Value.Login));
+    }
+
+    /// <summary>Opaque client invitation lookup (no tenant slug in URL): resolves business server-side via token_business_index.</summary>
+    [HttpGet("invites/{code}")]
+    public async Task<IActionResult> InviteStatus(string code, CancellationToken ct)
+    {
+        var business = await BusinessByInviteCodeAsync(code, ct);
+        if (business is null) return NotFound("That invitation link is not valid.");
+        var login = User.FindFirstValue("sub") is { Length: > 0 } subject ? (await store.ClientLoginAsync(subject, ct)).Value : null;
+        return Ok(new JoinStatus(business.Id, BrandOf(business), login));
+    }
+
+    /// <summary>Accepts an opaque client invitation code: activates catering.client without any tenant slug in the URL.</summary>
+    [PublishCateringChange("ClientChanged", JobIdFrom.None, CateringLiveEvents.Today)]
+    [HttpPost("invites/{code}/accept")]
+    public async Task<IActionResult> AcceptInvite(string code, [FromBody] JoinBody? body, CancellationToken ct)
+    {
+        var business = await BusinessByInviteCodeAsync(code, ct);
+        if (business is null) return NotFound("That invitation link is not valid.");
+        if (User.FindFirstValue("sub") is not { Length: > 0 } subject) return Unauthorized();
+        var inviteHash = CateringClients.Hash(code.Trim());
+        var name = body?.Name ?? User.FindFirstValue("name") ?? "";
+        var joined = await store.JoinClientAsync(new CateringClientJoinCommand(subject, User.FindFirstValue("email") ?? "", name, body?.Company, body?.Phone, inviteHash), ct);
+        if (!joined.IsSuccess)
+        {
+            var message = joined.Error ?? "You couldn't accept this invitation right now.";
+            return joined.ErrorCode switch
+            {
+                CateringFailureCodes.InvalidRequest => BadRequest(message),
+                CateringFailureCodes.Conflict => Conflict(message),
+                _ => StatusCode(StatusCodes.Status503ServiceUnavailable, message),
+            };
+        }
+        if (joined.Value!.Activated && !await oauth.GrantClientAsync(business.Id, subject, ct))
+            return StatusCode(StatusCodes.Status502BadGateway, "You're in, but the sign-in service couldn't be updated. Try again in a moment.");
+        return Ok(new JoinStatus(business.Id, BrandOf(business), joined.Value.Login));
+    }
+
+    private async Task<CateringBusiness?> BusinessByInviteCodeAsync(string code, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(code) || code.Length > 200) return null;
+        var hash = CateringClients.Hash(code.Trim());
+        var foundId = await businesses.FindBusinessByTokenHashAsync(hash, "invite", ct);
+        if (!foundId.IsSuccess) return null;
+        var found = await businesses.GetAsync(foundId.Value, ct);
+        if (!found.IsSuccess) return null;
+        active.BusinessId = found.Value!.Id;
+        return found.Value;
     }
 
     /// <summary>The signed-in client's own sign-in at the active business: their account, and whether they may pay on invoice.</summary>

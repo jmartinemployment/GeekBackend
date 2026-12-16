@@ -19,6 +19,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
 
     public DbSet<CateringBusinessRow> Businesses => Set<CateringBusinessRow>();
     public DbSet<CateringBusinessHostRow> BusinessHosts => Set<CateringBusinessHostRow>();
+    public DbSet<CateringTokenBusinessIndexRow> TokenBusinessIndex => Set<CateringTokenBusinessIndexRow>();
+    public DbSet<CateringSaasProvisionRequestRow> SaasProvisionRequests => Set<CateringSaasProvisionRequestRow>();
     public DbSet<CateringFileRow> Files => Set<CateringFileRow>();
     public DbSet<CateringLocationRow> Locations => Set<CateringLocationRow>();
     public DbSet<CateringDeliveryZoneRow> DeliveryZones => Set<CateringDeliveryZoneRow>();
@@ -89,6 +91,18 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.ToTable("business_hosts", Schema);
             e.HasKey(x => x.Host);
             e.HasIndex(x => x.BusinessId);
+            e.Property(x => x.VerificationJson).HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<CateringTokenBusinessIndexRow>(e =>
+        {
+            e.ToTable("token_business_index", Schema);
+            e.HasKey(x => x.TokenHash);
+            e.HasIndex(x => x.BusinessId);
+        });
+        modelBuilder.Entity<CateringSaasProvisionRequestRow>(e =>
+        {
+            e.ToTable("saas_provision_requests", Schema);
+            e.HasKey(x => x.IdempotencyKey);
         });
         modelBuilder.Entity<CateringFileRow>(e =>
         {

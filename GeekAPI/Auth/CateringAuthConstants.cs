@@ -14,9 +14,20 @@ public static class CateringAuthConstants
     /// <summary>A client of the business: orders from it and sees only their own account. Never satisfies a staff policy.</summary>
     public const string ClientScope = "catering.client";
 
+    /// <summary>Predefined sandboxed Demonstration role scoped to the Demo caterer portal.</summary>
+    public const string DemoScope = "catering.demo";
+
+    /// <summary>Host-level GeekOAuth platform roles with cross-portal SuperUser authority.</summary>
+    public const string SuperUserRole = "superuser";
+    public const string PlatformAdminRole = "admin";
+
     /// <summary>The header every staff request carries: the business it acts for.</summary>
     public const string BusinessHeader = "X-Catering-Business";
 
+    /// <summary>The header the proxy sets from a custom DNN Parent Portal Alias Host (e.g., order.xyzcatering.com).</summary>
+    public const string PortalAliasHeader = "X-Catering-Portal-Alias";
+
+    public const string SuperUserPolicy = "CateringSuperUser";
     public const string AdminPolicy = "CateringAdmin";
     public const string SalesPolicy = "CateringSales";
     public const string KitchenPolicy = "CateringKitchen";

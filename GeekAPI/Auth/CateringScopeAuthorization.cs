@@ -26,6 +26,13 @@ public static class CateringMemberships
         return map.ToDictionary(kv => kv.Key, kv => (IReadOnlySet<string>)kv.Value);
     }
 
+    /// <summary>True when the signed-in caller holds the GeekOAuth platform superuser (or admin) role.</summary>
+    public static bool IsSuperUser(System.Security.Claims.ClaimsPrincipal user) =>
+        user.FindAll("role")
+            .Concat(user.FindAll(System.Security.Claims.ClaimTypes.Role))
+            .Any(c => string.Equals(c.Value, CateringAuthConstants.SuperUserRole, StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(c.Value, CateringAuthConstants.PlatformAdminRole, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
     /// The business the request acts for: the X-Catering-Business header when sent, otherwise the token's only business.
     /// Null when the header is malformed, or absent while the token holds no business or several.
@@ -67,11 +74,15 @@ public sealed class CateringScopeHandler(IHttpContextAccessor http, CateringBusi
     {
         var memberships = CateringMemberships.From(context.User);
         var header = http.HttpContext?.Request.Headers[CateringAuthConstants.BusinessHeader].ToString();
-        if (CateringMemberships.ActiveBusiness(header, memberships) is { } active
-            && CateringMemberships.Allows(memberships, active, requirement.Scopes))
+        if (CateringMemberships.ActiveBusiness(header, memberships) is { } active)
         {
-            business.BusinessId = active;
-            context.Succeed(requirement);
+            var isStaffPolicy = requirement.Scopes.Any(s => s != CateringAuthConstants.ClientScope);
+            if (CateringMemberships.Allows(memberships, active, requirement.Scopes)
+                || (isStaffPolicy && CateringMemberships.IsSuperUser(context.User)))
+            {
+                business.BusinessId = active;
+                context.Succeed(requirement);
+            }
         }
         return Task.CompletedTask;
     }

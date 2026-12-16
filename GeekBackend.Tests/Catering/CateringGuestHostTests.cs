@@ -17,6 +17,9 @@ public class CateringGuestHostTests
     private sealed class Hosts : ICateringBusinessStore
     {
         public Task<Result<CateringBusiness>> FindByHostAsync(string host, CancellationToken ct = default) =>
+            FindByVerifiedAliasAsync(host, ct);
+
+        public Task<Result<CateringBusiness>> FindByVerifiedAliasAsync(string host, CancellationToken ct = default) =>
             Task.FromResult(new[] { A, B }.FirstOrDefault(b => CateringBusinessRules.PlatformHost(b.Slug) == host) is { } b
                 ? Result<CateringBusiness>.Success(b)
                 : Result<CateringBusiness>.Failure("No business.", CateringFailureCodes.NotFound));

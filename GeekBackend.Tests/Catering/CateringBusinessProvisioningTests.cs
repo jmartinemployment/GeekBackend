@@ -85,7 +85,7 @@ public class CateringBusinessProvisioningTests
     {
         var store = new FakeStore();
         var oauth = new FakeOAuth(succeeds: true);
-        var result = await Controller(store, oauth).Create(new("Bayside Catering", "bayside", "Main kitchen"), CancellationToken.None);
+        var result = await Controller(store, oauth, new Claim("role", "superuser")).Create(new("Bayside Catering", "bayside", "Main kitchen"), CancellationToken.None);
 
         Assert.IsType<CreatedResult>(result);
         var grant = Assert.Single(oauth.Grants);
@@ -99,7 +99,7 @@ public class CateringBusinessProvisioningTests
     public async Task When_GeekOAuth_fails_the_business_is_removed_and_nothing_is_left_ownerless()
     {
         var store = new FakeStore();
-        var result = await Controller(store, new FakeOAuth(succeeds: false)).Create(new("Bayside Catering", "bayside", "Main kitchen"), CancellationToken.None);
+        var result = await Controller(store, new FakeOAuth(succeeds: false), new Claim("role", "superuser")).Create(new("Bayside Catering", "bayside", "Main kitchen"), CancellationToken.None);
 
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, Assert.IsType<ObjectResult>(result).StatusCode);
         Assert.Equal(store.Created, store.Deleted);

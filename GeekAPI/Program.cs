@@ -308,6 +308,8 @@ builder.Services.AddSingleton(GeekAPI.HttpClients.GeekPosSettings.FromEnvironmen
 // Track P4: catering mail through the Resend sender, from CATERING_EMAIL_DOMAIN under each business's name.
 builder.Services.AddSingleton(GeekAPI.Services.Catering.CateringEmailSettings.FromEnvironment());
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringMailer>();
+builder.Services.AddScoped<GeekAPI.Services.Catering.CateringPortalProvisioner>();
+builder.Services.AddScoped<GeekAPI.Services.Catering.CateringPortalAliasService>();
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringStorefrontCheckout>();
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringProposalEvents>();
 builder.Services.AddHttpClient(nameof(GeekAPI.HttpClients.GeekPosMachineToken), client => client.Timeout = TimeSpan.FromSeconds(15));
@@ -436,7 +438,13 @@ builder.Services.AddAuthorizationBuilder()
         policy.RequireAuthenticatedUser();
         policy.RequireAssertion(context => GeekAPI.Auth.VideoAuthConstants.Allows(context.User));
     })
-    // Geek-Cater's four role scopes (P1.2): each policy passes for an active member of X-Catering-Business holding that scope or catering.admin.
+    // Geek-Cater's role scopes + platform SuperUser policy.
+    .AddPolicy(GeekAPI.Auth.CateringAuthConstants.SuperUserPolicy, policy =>
+    {
+        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+        policy.RequireAuthenticatedUser();
+        policy.RequireAssertion(context => GeekAPI.Auth.CateringMemberships.IsSuperUser(context.User));
+    })
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.AdminPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.AdminScope))
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.SalesPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.SalesScope))
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.KitchenPolicy, policy => CateringPolicy(policy, GeekAPI.Auth.CateringAuthConstants.KitchenScope))

@@ -21,6 +21,46 @@ public sealed class HttpCateringBusinessStore(HttpClient http, ILogger<HttpCater
     public Task<Result<CateringBusiness>> FindByHostAsync(string host, CancellationToken ct = default) =>
         Send<CateringBusiness>(HttpMethod.Get, $"repo/catering/businesses/by-host/{Uri.EscapeDataString(host)}", null, ct);
 
+    public Task<Result<CateringBusiness>> FindByVerifiedAliasAsync(string host, CancellationToken ct = default) =>
+        Send<CateringBusiness>(HttpMethod.Get, $"repo/catering/businesses/by-alias/{Uri.EscapeDataString(host)}", null, ct);
+
+    public async Task<Result<IReadOnlyList<CateringBusiness>>> ListAllAsync(CancellationToken ct = default)
+    {
+        var result = await Send<List<CateringBusiness>>(HttpMethod.Get, "repo/catering/businesses/all", null, ct);
+        return result.IsSuccess
+            ? Result<IReadOnlyList<CateringBusiness>>.Success(result.Value!)
+            : Result<IReadOnlyList<CateringBusiness>>.Failure(result.Error ?? "Failed to list portals.", result.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
+
+    public async Task<Result<IReadOnlyList<CateringPortalAlias>>> ListAliasesAsync(Guid businessId, CancellationToken ct = default)
+    {
+        var result = await Send<List<CateringPortalAlias>>(HttpMethod.Get, $"repo/catering/businesses/{businessId}/aliases", null, ct);
+        return result.IsSuccess
+            ? Result<IReadOnlyList<CateringPortalAlias>>.Success(result.Value!)
+            : Result<IReadOnlyList<CateringPortalAlias>>.Failure(result.Error ?? "Failed to list domains.", result.ErrorCode ?? CateringFailureCodes.StoreUnavailable);
+    }
+
+    public Task<Result<CateringPortalAlias>> UpsertAliasAsync(Guid businessId, CateringPortalAliasCommand command, CancellationToken ct = default) =>
+        Send<CateringPortalAlias>(HttpMethod.Put, $"repo/catering/businesses/{businessId}/aliases", command, ct);
+
+    public Task<Result<CateringPortalAlias>> MarkAliasVerifiedAsync(Guid businessId, string host, bool setPrimary, CancellationToken ct = default) =>
+        Send<CateringPortalAlias>(HttpMethod.Post, $"repo/catering/businesses/{businessId}/aliases/{Uri.EscapeDataString(host)}/verify", new { setPrimary }, ct);
+
+    public Task<Result<string>> RemoveAliasAsync(Guid businessId, string host, CancellationToken ct = default) =>
+        Send<string>(HttpMethod.Delete, $"repo/catering/businesses/{businessId}/aliases/{Uri.EscapeDataString(host)}", null, ct);
+
+    public Task<Result<bool>> RecordTokenBusinessAsync(string tokenHash, string kind, Guid businessId, CancellationToken ct = default) =>
+        Send<bool>(HttpMethod.Post, "repo/catering/businesses/token-index", new { tokenHash, kind, businessId }, ct);
+
+    public Task<Result<Guid>> FindBusinessByTokenHashAsync(string tokenHash, string kind, CancellationToken ct = default) =>
+        Send<Guid>(HttpMethod.Get, $"repo/catering/businesses/token-index/{Uri.EscapeDataString(kind)}/{Uri.EscapeDataString(tokenHash)}", null, ct);
+
+    public Task<Result<Guid>> FindSaasProvisionAsync(string idempotencyKey, CancellationToken ct = default) =>
+        Send<Guid>(HttpMethod.Get, $"repo/catering/businesses/saas-provisions/{Uri.EscapeDataString(idempotencyKey)}", null, ct);
+
+    public Task<Result<bool>> RecordSaasProvisionAsync(string idempotencyKey, Guid businessId, string? ownerEmail, CancellationToken ct = default) =>
+        Send<bool>(HttpMethod.Post, "repo/catering/businesses/saas-provisions", new { idempotencyKey, businessId, ownerEmail }, ct);
+
     public async Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
     {
         var result = await Send<List<CateringBusiness>>(HttpMethod.Post, "repo/catering/businesses/lookup", ids, ct);

@@ -60,10 +60,32 @@ public sealed record CateringFileRetention(int? Days);
 /// <summary>Records a file GeekAPI has signed an upload for, under the active business.</summary>
 public sealed record RecordCateringFileCommand(string Key, string Purpose);
 
-/// <summary>Creates a business and its first location, in its IANA time zone (required). The caller becomes its catering.admin.</summary>
-public sealed record ProvisionCateringBusinessCommand(string Name, string Slug, string LocationName, string? TimeZone = null);
+/// <summary>Creates a business and its first location, in its IANA time zone (required). Provisioned by SuperUser or SaaS purchase.</summary>
+public sealed record ProvisionCateringBusinessCommand(string Name, string Slug, string LocationName, string? TimeZone = null, string? OwnerEmail = null);
 
 public sealed record ProvisionedCateringBusiness(CateringBusiness Business, CateringLocation Location);
+
+/// <summary>A verified or pending custom DNN Parent Portal Alias (e.g. order.xyzcatering.com) mapped to one catering business.</summary>
+public sealed record CateringPortalAlias(
+    string Host,
+    Guid BusinessId,
+    string Kind,
+    DateTime? VerifiedAt,
+    bool IsPrimary,
+    string? VerificationJson,
+    DateTime CreatedAt)
+{
+    public bool Verified => VerifiedAt is not null && Kind == "custom";
+}
+
+public sealed record CateringPortalAliasCommand(string Host, bool IsPrimary = false, string? VerificationJson = null, DateTime? VerifiedAt = null);
+
+/// <summary>Result of scripted SaaS portal provisioning (idempotent by IdempotencyKey).</summary>
+public sealed record SaasProvisionResult(
+    ProvisionedCateringBusiness Provisioned,
+    bool AlreadyProvisioned,
+    bool OwnerGranted,
+    string? InviteToken = null);
 
 /// <summary>
 /// What a guest page shows of the business (P1.3). Every guest-facing string and paper reads it, so white label later changes settings,
@@ -98,6 +120,19 @@ public static class CateringBusinessRules
         if (colon >= 0) h = h[..colon];
         h = h.TrimEnd('.');
         return h.Length is > 0 and <= 253 && h.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or '.') ? h : null;
+    }
+
+    /// <summary>Validates a custom Portal Alias hostname (rejects platform domains, localhost, IPs, ports, and paths).</summary>
+    public static bool IsValidCustomPortalAlias(string? host, out string canonical)
+    {
+        canonical = CanonicalHost(host) ?? "";
+        if (string.IsNullOrEmpty(canonical) || !canonical.Contains('.', StringComparison.Ordinal)) return false;
+        if (canonical.StartsWith('.') || canonical.EndsWith('.') || canonical.Contains("..", StringComparison.Ordinal)) return false;
+        if (System.Net.IPAddress.TryParse(canonical, out _)) return false;
+        if (canonical == "localhost" || canonical.EndsWith(".localhost", StringComparison.Ordinal)) return false;
+        if (canonical == "geekatyourspot.com" || canonical.EndsWith(".geekatyourspot.com", StringComparison.Ordinal)) return false;
+        if (canonical.EndsWith(".vercel.app", StringComparison.Ordinal)) return false;
+        return canonical.Split('.').All(label => label.Length is >= 1 and <= 63 && label[0] != '-' && label[^1] != '-');
     }
 
     /// <summary>The platform host label a business gets: 2 to 42 lowercase letters, digits, or inner hyphens.</summary>

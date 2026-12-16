@@ -155,12 +155,33 @@ public sealed class CateringFileRow : ICateringTenantRow
     public DateTime? DeletedAt { get; set; }
 }
 
-/// <summary>A guest host and the business it names (0149_geek_catering_hosts.sql). Not tenant-scoped: it is how the tenant is found.</summary>
+/// <summary>A custom DNN Parent Portal Alias and the business it names (0149, 0194). Not tenant-scoped: it is how the tenant is found.</summary>
 public sealed class CateringBusinessHostRow
 {
     public string Host { get; set; } = "";
     public Guid BusinessId { get; set; }
-    public string Kind { get; set; } = "platform";
+    public string Kind { get; set; } = "custom";
+    public DateTime? VerifiedAt { get; set; }
+    public bool IsPrimary { get; set; }
+    public string? VerificationJson { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>PII-free token-hash to business index (0194) for emailed proposal, order, and invite links.</summary>
+public sealed class CateringTokenBusinessIndexRow
+{
+    public string TokenHash { get; set; } = "";
+    public string Kind { get; set; } = "";
+    public Guid BusinessId { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+/// <summary>Idempotency record for scripted SaaS purchase portal provisioning (0194).</summary>
+public sealed class CateringSaasProvisionRequestRow
+{
+    public string IdempotencyKey { get; set; } = "";
+    public Guid BusinessId { get; set; }
+    public string? OwnerEmail { get; set; }
     public DateTime CreatedAt { get; set; }
 }
 

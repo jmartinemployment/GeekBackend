@@ -34,6 +34,7 @@ public sealed class CateringPublicController(
     CateringProposalEvents? proposals = null) : ControllerBase
 {
     public const string HostHeader = "X-Catering-Host";
+    public const string PortalAliasHeader = CateringAuthConstants.PortalAliasHeader;
 
     private const string GuestTryAgain = "We couldn't take your order right now. Call us or try again shortly.";
 
@@ -237,7 +238,7 @@ public sealed class CateringPublicController(
     public async Task<IActionResult> CapturePayment(Guid id, [FromBody] CaptureBody? body, CancellationToken ct)
     {
         if (body is null || body.SessionId == Guid.Empty) return BadRequest("The payment is missing.");
-        var guest = await GuestAsync(ct);
+        var guest = await GuestAsync(ct, body.Token, "order");
         if (guest.Error is not null) return guest.Error;
         var businessId = active.BusinessId!.Value;
         var job = await jobs.GetJobAsync(id, ct);
@@ -271,7 +272,7 @@ public sealed class CateringPublicController(
     [HttpGet("orders/{token}")]
     public async Task<IActionResult> GuestOrder(string token, CancellationToken ct)
     {
-        var guest = await GuestAsync(ct);
+        var guest = await GuestAsync(ct, token, "order");
         if (guest.Error is not null) return guest.Error;
         return ToAction(await jobs.GuestOrderAsync(token, ct));
     }
@@ -346,7 +347,7 @@ public sealed class CateringPublicController(
     [HttpGet("proposals/{token}")]
     public async Task<IActionResult> Open(string token, CancellationToken ct)
     {
-        var guest = await GuestAsync(ct);
+        var guest = await GuestAsync(ct, token, "proposal");
         if (guest.Error is not null) return guest.Error;
         var result = await jobs.OpenProposalAsync(token, ct);
         if (!result.IsSuccess) return ToAction(result);
@@ -370,7 +371,7 @@ public sealed class CateringPublicController(
         if (!uint.TryParse(Request.Headers.IfMatch.ToString().Trim().Trim('"'), out var version))
             return BadRequest("If-Match is required and must be the booking version.");
         if (body is null || body.VersionId == Guid.Empty) return BadRequest("Choose the option to accept.");
-        var guest = await GuestAsync(ct);
+        var guest = await GuestAsync(ct, token, "proposal");
         if (guest.Error is not null) return guest.Error;
         var ip = Blank(body.IpAddress) ?? HttpContext.Connection.RemoteIpAddress?.ToString();
         var userAgent = Blank(body.UserAgent) ?? Request.Headers.UserAgent.ToString();
@@ -395,7 +396,7 @@ public sealed class CateringPublicController(
     public async Task<IActionResult> Price(string token, [FromBody] PriceBody? body, CancellationToken ct)
     {
         if (body is null || body.VersionId == Guid.Empty) return BadRequest("Choose an option.");
-        var guest = await GuestAsync(ct);
+        var guest = await GuestAsync(ct, token, "proposal");
         if (guest.Error is not null) return guest.Error;
         return ToAction(await jobs.PriceProposalAsync(new CateringProposalPriceCommand(token, body.VersionId, body.Picks, body.GratuityPpm), ct));
     }
@@ -407,7 +408,7 @@ public sealed class CateringPublicController(
     public async Task<IActionResult> AskForChange(string token, [FromBody] ChangeBody? body, CancellationToken ct)
     {
         if (body is null) return BadRequest("Tell us what you would like to change.");
-        var guest = await GuestAsync(ct);
+        var guest = await GuestAsync(ct, token, "proposal");
         if (guest.Error is not null) return guest.Error;
         var result = await jobs.RequestProposalChangeAsync(new CateringChangeRequestCommand(token, body.VersionId, body.Name, body.Email, body.Message), ct);
         if (!result.IsSuccess) return ToAction(result);
@@ -424,7 +425,7 @@ public sealed class CateringPublicController(
     [HttpPost("proposals/{token}/deposit")]
     public async Task<IActionResult> StartDeposit(string token, CancellationToken ct)
     {
-        var guest = await GuestAsync(ct);
+        var guest = await GuestAsync(ct, token, "proposal");
         if (guest.Error is not null) return guest.Error;
         var businessId = active.BusinessId!.Value;
         var page = await jobs.OpenProposalAsync(token, ct);
@@ -451,7 +452,7 @@ public sealed class CateringPublicController(
     public async Task<IActionResult> CaptureDeposit(string token, [FromBody] CaptureBody? body, CancellationToken ct)
     {
         if (body is null || body.SessionId == Guid.Empty) return BadRequest("The payment is missing.");
-        var guest = await GuestAsync(ct);
+        var guest = await GuestAsync(ct, token, "proposal");
         if (guest.Error is not null) return guest.Error;
         var businessId = active.BusinessId!.Value;
         var page = await jobs.OpenProposalAsync(token, ct);
@@ -483,7 +484,7 @@ public sealed class CateringPublicController(
     [HttpGet("proposals/{token}/pdf")]
     public async Task<IActionResult> ProposalPdf(string token, [FromQuery] Guid version, CancellationToken ct)
     {
-        var guest = await GuestAsync(ct);
+        var guest = await GuestAsync(ct, token, "proposal");
         if (guest.Error is not null) return guest.Error;
         var page = await jobs.OpenProposalAsync(token, ct);
         if (!page.IsSuccess) return ToAction(page);
@@ -517,17 +518,45 @@ public sealed class CateringPublicController(
     }
 
     /// <summary>
-    /// The business these pages are for, made the active one so every store call below is scoped to it: the business at X-Catering-Host
-    /// when a link named it (an emailed proposal or order), else the signed-in person's business (X-Catering-Business among their
-    /// memberships, or their only one).
+    /// Resolves the active business for public/client portal endpoints:
+    /// 1) Verified custom DNN Parent Portal Alias (X-Catering-Portal-Alias, strictly kind = 'custom' and verified_at != null).
+    /// 2) Server-side opaque token lookup (token_business_index) for emailed /p/[token] or /order/confirmed/[token] links.
+    /// 3) Signed-in GeekOAuth portal membership (or SuperUser with X-Catering-Business).
+    /// Unverified aliases and platform wildcard subdomains are refused with 404.
     /// </summary>
-    private async Task<(CateringGuestBusiness? Business, IActionResult? Error)> GuestAsync(CancellationToken ct)
+    private async Task<(CateringGuestBusiness? Business, IActionResult? Error)> GuestAsync(
+        CancellationToken ct,
+        string? token = null,
+        string? tokenKind = null)
     {
         Result<CateringBusiness> found;
-        var host = CateringBusinessRules.CanonicalHost(Request.Headers[HostHeader].ToString());
-        if (host is not null)
+        var alias = CateringBusinessRules.CanonicalHost(Request.Headers[PortalAliasHeader].ToString());
+        var legacyHost = alias is null ? CateringBusinessRules.CanonicalHost(Request.Headers[HostHeader].ToString()) : null;
+        if (alias is not null)
         {
-            found = await businesses.FindByHostAsync(host, ct);
+            found = await businesses.FindByVerifiedAliasAsync(alias, ct);
+        }
+        else if (legacyHost is not null)
+        {
+            // Strictly verified custom Portal Aliases only; platform wildcard subdomains are retired.
+            found = await businesses.FindByVerifiedAliasAsync(legacyHost, ct);
+        }
+        else if (!string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenKind))
+        {
+            var tokenHash = CateringClients.Hash(token.Trim());
+            var byToken = await businesses.FindBusinessByTokenHashAsync(tokenHash, tokenKind, ct);
+            if (byToken.IsSuccess)
+            {
+                found = await businesses.GetAsync(byToken.Value, ct);
+            }
+            else if (MemberBusiness() is { } memberForToken)
+            {
+                found = await businesses.GetAsync(memberForToken, ct);
+            }
+            else
+            {
+                return (null, NotFound("No business is served here."));
+            }
         }
         else if (MemberBusiness() is { } member)
         {
@@ -551,13 +580,16 @@ public sealed class CateringPublicController(
             (l.Ordering ?? CateringOrderingSettings.Default).Styles, (l.Ordering ?? CateringOrderingSettings.Default).LeadHours)).ToList()), null);
     }
 
-    /// <summary>The signed-in person's business, when the token names one they belong to (any role).</summary>
+    /// <summary>The signed-in person's business, when the token names one they belong to (any role) or when SuperUser names X-Catering-Business.</summary>
     private Guid? MemberBusiness()
     {
         if (User.Identity?.IsAuthenticated != true) return null;
         var memberships = CateringMemberships.From(User);
-        return CateringMemberships.ActiveBusiness(Request.Headers[CateringAuthConstants.BusinessHeader].ToString(), memberships) is { } id
-            && memberships.ContainsKey(id) ? id : null;
+        var header = Request.Headers[CateringAuthConstants.BusinessHeader].ToString();
+        if (CateringMemberships.ActiveBusiness(header, memberships) is { } id
+            && (memberships.ContainsKey(id) || CateringMemberships.IsSuperUser(User)))
+            return id;
+        return null;
     }
 
     /// <summary>The caller's active client sign-in at the active business, when they hold catering.client there.</summary>

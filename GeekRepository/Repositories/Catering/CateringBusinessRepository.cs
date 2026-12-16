@@ -42,13 +42,6 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
         try
         {
             db.Businesses.Add(business);
-            db.BusinessHosts.Add(new CateringBusinessHostRow
-            {
-                Host = CateringBusinessRules.PlatformHost(slug),
-                BusinessId = business.Id,
-                Kind = "platform",
-                CreatedAt = DateTime.UtcNow,
-            });
             await db.SaveChangesAsync(ct);
             tenant.BusinessId = business.Id;
             await db.UseBusinessAsync(business.Id, ct);
@@ -89,6 +82,173 @@ public sealed class CateringBusinessRepository(CateringDbContext db, CateringTen
         IReadOnlyList<CateringBusiness> items = rows.Select(ToModel).ToList();
         return Result<IReadOnlyList<CateringBusiness>>.Success(items);
     }
+
+    public async Task<Result<IReadOnlyList<CateringBusiness>>> ListAllAsync(CancellationToken ct = default)
+    {
+        var rows = await db.Businesses.AsNoTracking().OrderBy(x => x.Name).ToListAsync(ct);
+        IReadOnlyList<CateringBusiness> items = rows.Select(ToModel).ToList();
+        return Result<IReadOnlyList<CateringBusiness>>.Success(items);
+    }
+
+    public async Task<Result<CateringBusiness>> FindByVerifiedAliasAsync(string host, CancellationToken ct = default)
+    {
+        var canonical = CateringBusinessRules.CanonicalHost(host);
+        if (canonical is null) return Result<CateringBusiness>.Failure("That is not a host name.", CateringFailureCodes.InvalidRequest);
+        var row = await (from h in db.BusinessHosts.AsNoTracking()
+                         join b in db.Businesses.AsNoTracking() on h.BusinessId equals b.Id
+                         where h.Host == canonical && h.Kind == "custom" && h.VerifiedAt != null
+                         select b).FirstOrDefaultAsync(ct);
+        return row is null
+            ? Result<CateringBusiness>.Failure("No verified portal is served at that domain.", CateringFailureCodes.NotFound)
+            : Result<CateringBusiness>.Success(ToModel(row));
+    }
+
+    public async Task<Result<IReadOnlyList<CateringPortalAlias>>> ListAliasesAsync(Guid businessId, CancellationToken ct = default)
+    {
+        var rows = await db.BusinessHosts.AsNoTracking()
+            .Where(x => x.BusinessId == businessId && x.Kind == "custom")
+            .OrderByDescending(x => x.IsPrimary).ThenBy(x => x.Host)
+            .ToListAsync(ct);
+        IReadOnlyList<CateringPortalAlias> aliases = rows.Select(ToAlias).ToList();
+        return Result<IReadOnlyList<CateringPortalAlias>>.Success(aliases);
+    }
+
+    public async Task<Result<CateringPortalAlias>> UpsertAliasAsync(Guid businessId, CateringPortalAliasCommand command, CancellationToken ct = default)
+    {
+        if (!CateringBusinessRules.IsValidCustomPortalAlias(command.Host, out var canonical))
+            return Result<CateringPortalAlias>.Failure("Enter a valid custom domain such as order.yourcatering.com (platform domains are not allowed).", CateringFailureCodes.InvalidRequest);
+
+        var existing = await db.BusinessHosts.FirstOrDefaultAsync(x => x.Host == canonical, ct);
+        if (existing is not null && existing.BusinessId != businessId)
+            return Result<CateringPortalAlias>.Failure("That domain is already attached to another portal.", CateringFailureCodes.Conflict);
+
+        if (command.IsPrimary)
+        {
+            var primaries = await db.BusinessHosts.Where(x => x.BusinessId == businessId && x.IsPrimary && x.Host != canonical).ToListAsync(ct);
+            foreach (var p in primaries) p.IsPrimary = false;
+        }
+
+        if (existing is null)
+        {
+            existing = new CateringBusinessHostRow
+            {
+                Host = canonical,
+                BusinessId = businessId,
+                Kind = "custom",
+                VerifiedAt = command.VerifiedAt,
+                IsPrimary = command.IsPrimary,
+                VerificationJson = command.VerificationJson,
+                CreatedAt = DateTime.UtcNow,
+            };
+            db.BusinessHosts.Add(existing);
+        }
+        else
+        {
+            existing.Kind = "custom";
+            if (command.VerificationJson is not null) existing.VerificationJson = command.VerificationJson;
+            if (command.VerifiedAt is not null) existing.VerifiedAt = command.VerifiedAt;
+            if (command.IsPrimary) existing.IsPrimary = true;
+        }
+        await db.SaveChangesAsync(ct);
+        return Result<CateringPortalAlias>.Success(ToAlias(existing));
+    }
+
+    public async Task<Result<CateringPortalAlias>> MarkAliasVerifiedAsync(Guid businessId, string host, bool setPrimary, CancellationToken ct = default)
+    {
+        var canonical = CateringBusinessRules.CanonicalHost(host);
+        if (canonical is null) return Result<CateringPortalAlias>.Failure("Invalid domain.", CateringFailureCodes.InvalidRequest);
+        var row = await db.BusinessHosts.FirstOrDefaultAsync(x => x.BusinessId == businessId && x.Host == canonical && x.Kind == "custom", ct);
+        if (row is null) return Result<CateringPortalAlias>.Failure("That domain is not registered on this portal.", CateringFailureCodes.NotFound);
+
+        var hasOtherPrimary = await db.BusinessHosts.AnyAsync(x => x.BusinessId == businessId && x.IsPrimary && x.Host != canonical, ct);
+        if (setPrimary)
+        {
+            var primaries = await db.BusinessHosts.Where(x => x.BusinessId == businessId && x.IsPrimary && x.Host != canonical).ToListAsync(ct);
+            foreach (var p in primaries) p.IsPrimary = false;
+            row.IsPrimary = true;
+        }
+        else if (!hasOtherPrimary)
+        {
+            row.IsPrimary = true;
+        }
+
+        row.VerifiedAt ??= DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return Result<CateringPortalAlias>.Success(ToAlias(row));
+    }
+
+    public async Task<Result<string>> RemoveAliasAsync(Guid businessId, string host, CancellationToken ct = default)
+    {
+        var canonical = CateringBusinessRules.CanonicalHost(host);
+        if (canonical is null) return Result<string>.Failure("Invalid domain.", CateringFailureCodes.InvalidRequest);
+        var row = await db.BusinessHosts.FirstOrDefaultAsync(x => x.BusinessId == businessId && x.Host == canonical && x.Kind == "custom", ct);
+        if (row is null) return Result<string>.Failure("That domain is not registered on this portal.", CateringFailureCodes.NotFound);
+        db.BusinessHosts.Remove(row);
+        await db.SaveChangesAsync(ct);
+        return Result<string>.Success(canonical);
+    }
+
+    public async Task<Result<bool>> RecordTokenBusinessAsync(string tokenHash, string kind, Guid businessId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tokenHash) || businessId == Guid.Empty)
+            return Result<bool>.Failure("Token hash and business are required.", CateringFailureCodes.InvalidRequest);
+        var exists = await db.TokenBusinessIndex.AnyAsync(x => x.TokenHash == tokenHash, ct);
+        if (!exists)
+        {
+            db.TokenBusinessIndex.Add(new CateringTokenBusinessIndexRow
+            {
+                TokenHash = tokenHash,
+                Kind = kind,
+                BusinessId = businessId,
+                CreatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync(ct);
+        }
+        return Result<bool>.Success(true);
+    }
+
+    public async Task<Result<Guid>> FindBusinessByTokenHashAsync(string tokenHash, string kind, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tokenHash))
+            return Result<Guid>.Failure("Not found.", CateringFailureCodes.NotFound);
+        var row = await db.TokenBusinessIndex.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.TokenHash == tokenHash && x.Kind == kind, ct);
+        return row is null
+            ? Result<Guid>.Failure("Not found.", CateringFailureCodes.NotFound)
+            : Result<Guid>.Success(row.BusinessId);
+    }
+
+    public async Task<Result<Guid>> FindSaasProvisionAsync(string idempotencyKey, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
+            return Result<Guid>.Failure("Not found.", CateringFailureCodes.NotFound);
+        var row = await db.SaasProvisionRequests.AsNoTracking().FirstOrDefaultAsync(x => x.IdempotencyKey == idempotencyKey.Trim(), ct);
+        return row is null
+            ? Result<Guid>.Failure("Not found.", CateringFailureCodes.NotFound)
+            : Result<Guid>.Success(row.BusinessId);
+    }
+
+    public async Task<Result<bool>> RecordSaasProvisionAsync(string idempotencyKey, Guid businessId, string? ownerEmail, CancellationToken ct = default)
+    {
+        var key = idempotencyKey.Trim();
+        if (string.IsNullOrEmpty(key) || businessId == Guid.Empty)
+            return Result<bool>.Failure("Idempotency key and business are required.", CateringFailureCodes.InvalidRequest);
+        if (!await db.SaasProvisionRequests.AnyAsync(x => x.IdempotencyKey == key, ct))
+        {
+            db.SaasProvisionRequests.Add(new CateringSaasProvisionRequestRow
+            {
+                IdempotencyKey = key,
+                BusinessId = businessId,
+                OwnerEmail = string.IsNullOrWhiteSpace(ownerEmail) ? null : ownerEmail.Trim(),
+                CreatedAt = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync(ct);
+        }
+        return Result<bool>.Success(true);
+    }
+
+    private static CateringPortalAlias ToAlias(CateringBusinessHostRow row) =>
+        new(row.Host, row.BusinessId, row.Kind, row.VerifiedAt, row.IsPrimary, row.VerificationJson, row.CreatedAt);
 
     public async Task<Result<Guid>> DeleteUnusedAsync(Guid id, CancellationToken ct = default)
     {

@@ -24,6 +24,49 @@ public sealed class CateringBusinessesController(ICateringBusinessStore store) :
     [HttpGet("by-host/{host}")]
     public async Task<IActionResult> ByHost(string host, CancellationToken ct) => ToAction(await store.FindByHostAsync(host, ct));
 
+    [HttpGet("by-alias/{host}")]
+    public async Task<IActionResult> ByVerifiedAlias(string host, CancellationToken ct) => ToAction(await store.FindByVerifiedAliasAsync(host, ct));
+
+    [HttpGet("all")]
+    public async Task<IActionResult> ListAll(CancellationToken ct) => ToAction(await store.ListAllAsync(ct));
+
+    [HttpGet("{id:guid}/aliases")]
+    public async Task<IActionResult> ListAliases(Guid id, CancellationToken ct) => ToAction(await store.ListAliasesAsync(id, ct));
+
+    [HttpPut("{id:guid}/aliases")]
+    public async Task<IActionResult> UpsertAlias(Guid id, [FromBody] CateringPortalAliasCommand? command, CancellationToken ct) =>
+        command is null ? BadRequest("A domain is required.") : ToAction(await store.UpsertAliasAsync(id, command, ct));
+
+    public sealed record VerifyAliasBody(bool SetPrimary = false);
+
+    [HttpPost("{id:guid}/aliases/{host}/verify")]
+    public async Task<IActionResult> VerifyAlias(Guid id, string host, [FromBody] VerifyAliasBody? body, CancellationToken ct) =>
+        ToAction(await store.MarkAliasVerifiedAsync(id, host, body?.SetPrimary ?? false, ct));
+
+    [HttpDelete("{id:guid}/aliases/{host}")]
+    public async Task<IActionResult> RemoveAlias(Guid id, string host, CancellationToken ct) =>
+        ToAction(await store.RemoveAliasAsync(id, host, ct));
+
+    public sealed record TokenBusinessBody(string TokenHash, string Kind, Guid BusinessId);
+
+    [HttpPost("token-index")]
+    public async Task<IActionResult> RecordTokenBusiness([FromBody] TokenBusinessBody? body, CancellationToken ct) =>
+        body is null ? BadRequest("Token index entry required.") : ToAction(await store.RecordTokenBusinessAsync(body.TokenHash, body.Kind, body.BusinessId, ct));
+
+    [HttpGet("token-index/{kind}/{tokenHash}")]
+    public async Task<IActionResult> FindByToken(string kind, string tokenHash, CancellationToken ct) =>
+        ToAction(await store.FindBusinessByTokenHashAsync(tokenHash, kind, ct));
+
+    public sealed record SaasProvisionRecordBody(string IdempotencyKey, Guid BusinessId, string? OwnerEmail);
+
+    [HttpGet("saas-provisions/{idempotencyKey}")]
+    public async Task<IActionResult> FindSaasProvision(string idempotencyKey, CancellationToken ct) =>
+        ToAction(await store.FindSaasProvisionAsync(idempotencyKey, ct));
+
+    [HttpPost("saas-provisions")]
+    public async Task<IActionResult> RecordSaasProvision([FromBody] SaasProvisionRecordBody? body, CancellationToken ct) =>
+        body is null ? BadRequest("Provision record required.") : ToAction(await store.RecordSaasProvisionAsync(body.IdempotencyKey, body.BusinessId, body.OwnerEmail, ct));
+
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct) => ToAction(await store.GetAsync(id, ct));
 

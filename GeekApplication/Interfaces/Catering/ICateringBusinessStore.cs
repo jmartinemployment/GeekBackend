@@ -32,6 +32,38 @@ public interface ICateringBusinessStore
 
     Task<Result<IReadOnlyList<CateringBusiness>>> GetManyAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct = default);
 
+    /// <summary>Lists all catering businesses (SuperUser host console).</summary>
+    Task<Result<IReadOnlyList<CateringBusiness>>> ListAllAsync(CancellationToken ct = default) =>
+        Task.FromResult(Result<IReadOnlyList<CateringBusiness>>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    /// <summary>Resolves a business strictly from a verified custom Portal Alias (kind = 'custom' and verified_at IS NOT NULL).</summary>
+    Task<Result<CateringBusiness>> FindByVerifiedAliasAsync(string host, CancellationToken ct = default) =>
+        Task.FromResult(Result<CateringBusiness>.Failure("No business is served at that host.", CateringFailureCodes.NotFound));
+
+    Task<Result<IReadOnlyList<CateringPortalAlias>>> ListAliasesAsync(Guid businessId, CancellationToken ct = default) =>
+        Task.FromResult(Result<IReadOnlyList<CateringPortalAlias>>.Success(Array.Empty<CateringPortalAlias>()));
+
+    Task<Result<CateringPortalAlias>> UpsertAliasAsync(Guid businessId, CateringPortalAliasCommand command, CancellationToken ct = default) =>
+        Task.FromResult(Result<CateringPortalAlias>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    Task<Result<CateringPortalAlias>> MarkAliasVerifiedAsync(Guid businessId, string host, bool setPrimary, CancellationToken ct = default) =>
+        Task.FromResult(Result<CateringPortalAlias>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    Task<Result<string>> RemoveAliasAsync(Guid businessId, string host, CancellationToken ct = default) =>
+        Task.FromResult(Result<string>.Failure("Not available.", CateringFailureCodes.StoreUnavailable));
+
+    Task<Result<bool>> RecordTokenBusinessAsync(string tokenHash, string kind, Guid businessId, CancellationToken ct = default) =>
+        Task.FromResult(Result<bool>.Success(true));
+
+    Task<Result<Guid>> FindBusinessByTokenHashAsync(string tokenHash, string kind, CancellationToken ct = default) =>
+        Task.FromResult(Result<Guid>.Failure("Not found.", CateringFailureCodes.NotFound));
+
+    Task<Result<Guid>> FindSaasProvisionAsync(string idempotencyKey, CancellationToken ct = default) =>
+        Task.FromResult(Result<Guid>.Failure("Not found.", CateringFailureCodes.NotFound));
+
+    Task<Result<bool>> RecordSaasProvisionAsync(string idempotencyKey, Guid businessId, string? ownerEmail, CancellationToken ct = default) =>
+        Task.FromResult(Result<bool>.Success(true));
+
     /// <summary>
     /// Undoes a provisioning whose next step failed (the creator's membership could not be recorded), so no business is left without an
     /// owner. Removes the business and its locations; refuses with <c>conflict</c> when anything else already belongs to it.
