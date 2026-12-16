@@ -180,6 +180,13 @@ builder.Services.AddDbContext<GeekRepository.Data.NewsDbContext>(options => opti
     .UseNpgsql(connectionString)
     .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
 
+// AI Readiness & ROI Assessment (geek_assessment): submissions, offers, prompt templates, and email deliveries,
+// served to GeekAPI through repo/assessment/*. Created by Migrations/Sql/0198_geek_assessment.sql. No EF migrations.
+builder.Services.AddDbContext<GeekRepository.Data.AssessmentDbContext>(options => options
+    .UseNpgsql(connectionString)
+    .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
+builder.Services.AddScoped<GeekApplication.Interfaces.Assessment.IAssessmentStore, GeekRepository.Repositories.Assessment.AssessmentRepository>();
+
 builder.Services.AddGeekRepository(connectionString);
 builder.Services.AddGeekRepositoryAuth();
 builder.Services.AddExceptionHandler<GeekRepository.Infrastructure.DbUpdateConcurrencyExceptionHandler>();
