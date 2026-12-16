@@ -14,7 +14,8 @@ public sealed class CateringPortalProvisioner(
     ICateringBusinessStore store,
     IGeekOAuthCateringMemberships memberships,
     ILogger<CateringPortalProvisioner> logger,
-    ICateringPortalStore? portal = null)
+    ICateringPortalStore? portal = null,
+    ICateringSupplierStore? suppliers = null)
 {
     public async Task<Result<SaasProvisionResult>> ProvisionAsync(
         ProvisionCateringBusinessCommand command,
@@ -77,6 +78,13 @@ public sealed class CateringPortalProvisioner(
             var seeded = await portal.SeedDefaultsAsync(business.Id, business.Name, ct);
             if (!seeded.IsSuccess)
                 logger.LogWarning("Portal default pages could not be seeded for {BusinessId}: {Error}", business.Id, seeded.Error);
+        }
+
+        if (suppliers is not null)
+        {
+            var seededSup = await suppliers.SeedStarterSuppliersAsync(business.Id, ct);
+            if (!seededSup.IsSuccess)
+                logger.LogWarning("Starter suppliers could not be seeded for {BusinessId}: {Error}", business.Id, seededSup.Error);
         }
 
         return Result<SaasProvisionResult>.Success(new SaasProvisionResult(created.Value!, AlreadyProvisioned: false, OwnerGranted: granted, InviteToken: inviteToken));

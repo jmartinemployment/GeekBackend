@@ -77,6 +77,14 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringReminderRuleRow> ReminderRules => Set<CateringReminderRuleRow>();
     public DbSet<CateringPortalSettingsRow> PortalSettings => Set<CateringPortalSettingsRow>();
     public DbSet<CateringPortalPageRow> PortalPages => Set<CateringPortalPageRow>();
+    public DbSet<CateringSupplierTemplateRow> SupplierTemplates => Set<CateringSupplierTemplateRow>();
+    public DbSet<CateringPortalSupplierRow> PortalSuppliers => Set<CateringPortalSupplierRow>();
+    public DbSet<CateringSupplierProductRow> SupplierProducts => Set<CateringSupplierProductRow>();
+    public DbSet<CateringIngredientRow> Ingredients => Set<CateringIngredientRow>();
+    public DbSet<CateringRecipeIngredientRow> RecipeIngredients => Set<CateringRecipeIngredientRow>();
+    public DbSet<CateringPurchaseOrderRow> PurchaseOrders => Set<CateringPurchaseOrderRow>();
+    public DbSet<CateringPurchaseOrderLineRow> PurchaseOrderLines => Set<CateringPurchaseOrderLineRow>();
+    public DbSet<CateringReceivingLogRow> ReceivingLogs => Set<CateringReceivingLogRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -132,6 +140,52 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
             e.HasIndex(x => new { x.BusinessId, x.Slug }).IsUnique();
             e.Property(x => x.Modules).HasColumnType("jsonb");
             e.Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
+        });
+        modelBuilder.Entity<CateringSupplierTemplateRow>(e =>
+        {
+            e.ToTable("supplier_templates", Schema);
+            e.HasKey(x => x.Slug);
+            e.Property(x => x.RequiredFields).HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<CateringPortalSupplierRow>(e =>
+        {
+            e.ToTable("portal_suppliers", Schema);
+            e.HasKey(x => x.Id);
+            e.Property(x => x.DeliveryDays).HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<CateringSupplierProductRow>(e =>
+        {
+            e.ToTable("supplier_products", Schema);
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Allergens).HasColumnType("jsonb");
+            e.Property(x => x.MayContainAllergens).HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<CateringIngredientRow>(e =>
+        {
+            e.ToTable("ingredients", Schema);
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Allergens).HasColumnType("jsonb");
+            e.Property(x => x.MayContainAllergens).HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<CateringRecipeIngredientRow>(e =>
+        {
+            e.ToTable("recipe_ingredients", Schema);
+            e.HasKey(x => x.Id);
+        });
+        modelBuilder.Entity<CateringPurchaseOrderRow>(e =>
+        {
+            e.ToTable("purchase_orders", Schema);
+            e.HasKey(x => x.Id);
+        });
+        modelBuilder.Entity<CateringPurchaseOrderLineRow>(e =>
+        {
+            e.ToTable("purchase_order_lines", Schema);
+            e.HasKey(x => x.Id);
+        });
+        modelBuilder.Entity<CateringReceivingLogRow>(e =>
+        {
+            e.ToTable("receiving_logs", Schema);
+            e.HasKey(x => x.Id);
         });
         modelBuilder.Entity<CateringFileRow>(e =>
         {
