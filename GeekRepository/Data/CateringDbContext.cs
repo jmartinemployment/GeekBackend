@@ -73,6 +73,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringBooksContactRow> BooksContacts => Set<CateringBooksContactRow>();
     public DbSet<CateringNotificationRow> Notifications => Set<CateringNotificationRow>();
     public DbSet<CateringNotificationReadRow> NotificationReads => Set<CateringNotificationReadRow>();
+    public DbSet<CateringHaccpTempLogRow> HaccpTempLogs => Set<CateringHaccpTempLogRow>();
+    public DbSet<CateringReminderRuleRow> ReminderRules => Set<CateringReminderRuleRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -103,6 +105,17 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         {
             e.ToTable("saas_provision_requests", Schema);
             e.HasKey(x => x.IdempotencyKey);
+        });
+        modelBuilder.Entity<CateringHaccpTempLogRow>(e =>
+        {
+            e.ToTable("haccp_temp_logs", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.BusinessId, x.FulfillmentId, x.RecordedAt });
+        });
+        modelBuilder.Entity<CateringReminderRuleRow>(e =>
+        {
+            e.ToTable("reminder_rules", Schema);
+            e.HasKey(x => x.BusinessId);
         });
         modelBuilder.Entity<CateringFileRow>(e =>
         {

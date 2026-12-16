@@ -146,6 +146,18 @@ builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringSched
 builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Infrastructure.Catering.CateringStorefrontHoldHandler>();
 // Sprint 10.3: a standing order's next occurrence.
 builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler, GeekRepository.Repositories.Catering.CateringStandingOrderHandler>();
+// Automated HACCP/event reminders (0195): zero polling, event-driven scheduled_jobs.
+builder.Services.AddHttpClient(nameof(GeekRepository.Infrastructure.Catering.CateringReminderHandler));
+foreach (var reminderKind in GeekRepository.Infrastructure.Catering.CateringReminders.AllKinds)
+{
+    var kind = reminderKind;
+    builder.Services.AddScoped<GeekRepository.Infrastructure.Catering.ICateringScheduledJobHandler>(sp =>
+        new GeekRepository.Infrastructure.Catering.CateringReminderHandler(
+            kind,
+            sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<IConfiguration>(),
+            sp.GetRequiredService<ILogger<GeekRepository.Infrastructure.Catering.CateringReminderHandler>>()));
+}
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton(builder.Services, TimeProvider.System);
 builder.Services.AddDbContext<GeekRepository.Data.CateringDbContext>(options => options
     .UseNpgsql(connectionString)

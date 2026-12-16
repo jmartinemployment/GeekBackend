@@ -125,6 +125,7 @@ public static class ServiceRegistration
         services.AddScoped<ICateringEmailStore, CateringEmailRepository>();
         services.AddScoped<ICateringFrameStore, CateringFrameRepository>();
         services.AddScoped<ICateringProductionStore, CateringProductionRepository>();
+        services.AddScoped<ICateringOperationsStore, CateringOperationsRepository>();
 
         // Geek-CRM (geek_crm), through CrmDbContext.
         services.AddScoped<ICrmTenantScope, PostgresCrmTenantScope>();
