@@ -25,7 +25,8 @@ public sealed class DraftPosts(
     IPublishingNotifier notifier,
     AccountAds accountAds,
     IBrandBrainStore? brandBrain = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    IStagedMediaStore? stagedMedia = null)
 {
     /// <summary>Why the draft can never be scheduled as it is (copied out, not a kind that is published, no publisher yet), or null.</summary>
     public string? Refusal(AgentRunDraft draft)
@@ -89,6 +90,16 @@ public sealed class DraftPosts(
             if (!drawnAd.IsSuccess) return Result<Post>.Failure(drawnAd.Error!, drawnAd.ErrorCode!);
             mediaId = drawnAd.Value;
         }
+
+        // A file the staging rule already cleared from the media server (its content was posted and it is in the Media Library) can no
+        // longer be fetched by the network: a post of it would fail at its time (Gusto's Google post 58ee9155, 13 Dec 2026, scheduled
+        // 15 seconds after its file was cleared, refused by Google with INVALID_ARGUMENT). Refused here instead, in words.
+        if (!drawnForAccount && mediaId is { } namedFile && stagedMedia is not null
+            && await stagedMedia.GetAsync(workspaceId, namedFile, ct).ConfigureAwait(false) is { IsSuccess: true } record
+            && record.Value!.StagingDeletedAt is { } cleared)
+            return Result<Post>.Failure(
+                $"This draft's file was removed from the media server on {cleared:yyyy-MM-dd HH:mm} UTC after it was published, so it cannot be sent again. It is still in your Media Library; draw or attach it again, then schedule.",
+                StoreFailureCodes.InvalidRequest);
 
         // Deterministic channel media & metadata pre-flight gate prior to scheduling.
         var nowUtc = (clock ?? TimeProvider.System).GetUtcNow();

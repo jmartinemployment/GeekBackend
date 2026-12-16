@@ -1195,6 +1195,20 @@ public sealed class MovedDraftsTests
     }
 
     [Fact]
+    public void Scheduling_a_draft_again_replaces_its_failed_post_of_any_kind_to_a_connected_account()
+    {
+        // Jeff, 16 Dec 2026: a Google post's draft approved at 3:40 PM was refused by a failed send from 11 Dec ("delete the failed post").
+        var repository = Source("GeekRepository", "Repositories", "Publishing", "PostRepository.cs");
+        var create = Regex.Match(repository, @"public async Task<Result<Post>> CreateAsync.*?\n    \}\n", RegexOptions.Singleline).Value;
+        Assert.NotEmpty(create);
+        var connected = create.IndexOf("account.Status != SocialAccountStatuses.Connected", StringComparison.Ordinal);
+        var replaced = create.IndexOf("WHERE id = ANY(@Ids) AND status = 'failed';", StringComparison.Ordinal);
+        Assert.True(connected > 0 && replaced > connected, "The account is checked connected, then its failed posts of the draft are replaced.");
+        Assert.DoesNotContain("IsTryAgain", create, StringComparison.Ordinal);
+        Assert.DoesNotContain("delete the failed post", create, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void The_slot_check_reads_the_same_columns_as_the_drafts_unique_indexes()
     {
         var repository = Source("GeekRepository", "Repositories", "ContentCreator", "MultiAgent", "AgentRunDraftRepository.cs");

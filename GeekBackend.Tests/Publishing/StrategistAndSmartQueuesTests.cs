@@ -284,6 +284,40 @@ public sealed class StrategistAndSmartQueuesTests
         Assert.Equal(DraftReviewStates.Waiting, recycledDraft);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DraftPosts_RefusesAFileAlreadyClearedFromTheMediaServer_AndSchedulesOneStillThere(bool cleared)
+    {
+        // Gusto's Google post 58ee9155 (13 Dec 2026): scheduled 15 seconds after its file was cleared, refused by Google at its time.
+        var mediaId = Guid.NewGuid();
+        var draft = MakeDraft(WorkspaceA, "linkedin", "graphic", DraftReviewStates.Approved, "A calm month end with fewer spreadsheets.") with { MediaId = mediaId };
+        var staged = GeekBackend.Tests.Repurposing.ApprovedDraftsTests.Stub<IStagedMediaStore>.Of(new Dictionary<string, Func<object?[], object?>>(StringComparer.Ordinal)
+        {
+            ["GetAsync"] = args => Task.FromResult(Result<StagedMedia>.Success(new StagedMedia(
+                mediaId, WorkspaceA, MediaFileKinds.Image, MediaOrigins.Ai, null, "graphic.jpg", "image/jpeg", Now, Now, "Images/graphic.jpg", Now,
+                cleared ? Now.AddHours(-1) : null))),
+        });
+        var postStore = new RecordingPostStore();
+        var draftPosts = new DraftPosts(postStore, new StubPublishSchedule(), new RecordingNotifier(), new AccountAds(null!, null!, null!, null!),
+            null, new FixedTimeProvider(Now), staged);
+
+        var scheduled = await draftPosts.ScheduleAsync(WorkspaceA, draft, LinkedInAccountId, Now.AddHours(3), null, CancellationToken.None);
+
+        if (cleared)
+        {
+            Assert.False(scheduled.IsSuccess);
+            Assert.Equal(StoreFailureCodes.InvalidRequest, scheduled.ErrorCode);
+            Assert.Contains("removed from the media server", scheduled.Error, StringComparison.Ordinal);
+            Assert.Empty(postStore.CreatedPosts);
+        }
+        else
+        {
+            Assert.True(scheduled.IsSuccess, scheduled.Error);
+            Assert.Equal(mediaId, Assert.Single(postStore.CreatedPosts).MediaId);
+        }
+    }
+
     [Fact]
     public void WhiteLabelReportPdfRenderer_ProducesValidPdfWithBrandTokensKpisAndLowSampleFlags()
     {
