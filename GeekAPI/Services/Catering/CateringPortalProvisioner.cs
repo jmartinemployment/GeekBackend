@@ -13,7 +13,8 @@ namespace GeekAPI.Services.Catering;
 public sealed class CateringPortalProvisioner(
     ICateringBusinessStore store,
     IGeekOAuthCateringMemberships memberships,
-    ILogger<CateringPortalProvisioner> logger)
+    ILogger<CateringPortalProvisioner> logger,
+    ICateringPortalStore? portal = null)
 {
     public async Task<Result<SaasProvisionResult>> ProvisionAsync(
         ProvisionCateringBusinessCommand command,
@@ -70,6 +71,13 @@ public sealed class CateringPortalProvisioner(
 
         if (!string.IsNullOrWhiteSpace(idempotencyKey))
             await store.RecordSaasProvisionAsync(idempotencyKey.Trim(), business.Id, ownerEmail, ct);
+
+        if (portal is not null)
+        {
+            var seeded = await portal.SeedDefaultsAsync(business.Id, business.Name, ct);
+            if (!seeded.IsSuccess)
+                logger.LogWarning("Portal default pages could not be seeded for {BusinessId}: {Error}", business.Id, seeded.Error);
+        }
 
         return Result<SaasProvisionResult>.Success(new SaasProvisionResult(created.Value!, AlreadyProvisioned: false, OwnerGranted: granted, InviteToken: inviteToken));
     }

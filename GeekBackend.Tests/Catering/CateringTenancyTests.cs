@@ -45,6 +45,8 @@ public class CateringTenancyTests
         ["client_invites"] = "0193_geek_catering_clients.sql",
         ["haccp_temp_logs"] = "0195_geek_catering_haccp_reminders.sql",
         ["reminder_rules"] = "0195_geek_catering_haccp_reminders.sql",
+        ["portal_settings"] = "0196_geek_catering_portal_pages.sql",
+        ["portal_pages"] = "0196_geek_catering_portal_pages.sql",
     };
 
     private static string Sql(string file) => Regex.Replace(

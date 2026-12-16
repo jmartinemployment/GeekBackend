@@ -31,7 +31,8 @@ public sealed class CateringPublicController(
     CateringStorefrontCheckout? storefront = null,
     IGeekPos? pos = null,
     CateringMailer? mailer = null,
-    CateringProposalEvents? proposals = null) : ControllerBase
+    CateringProposalEvents? proposals = null,
+    ICateringPortalStore? portal = null) : ControllerBase
 {
     public const string HostHeader = "X-Catering-Host";
     public const string PortalAliasHeader = CateringAuthConstants.PortalAliasHeader;
@@ -47,6 +48,40 @@ public sealed class CateringPublicController(
         var open = await customers.RequireConnectedAsync(ct);
         var cards = pos is { IsConfigured: true } && (await businesses.GetAsync(guest.Business!.BusinessId, ct)).Value?.Payments is { Ready: true };
         return Ok(guest.Business! with { OrderingOpen = open.IsSuccess, CardPayments = cards });
+    }
+
+    /// <summary>White-label DNN portal settings and published pages filtered by the caller's visibility tier.</summary>
+    [HttpGet("portal")]
+    public async Task<IActionResult> Portal(CancellationToken ct)
+    {
+        var guest = await GuestAsync(ct);
+        if (guest.Error is not null) return guest.Error;
+        var b = guest.Business!;
+        var memberships = User.Identity?.IsAuthenticated == true ? CateringMemberships.From(User) : new Dictionary<Guid, IReadOnlySet<string>>();
+        var isStaff = User.Identity?.IsAuthenticated == true &&
+            (CateringMemberships.IsSuperUser(User) ||
+             CateringMemberships.Allows(memberships, b.BusinessId, [CateringAuthConstants.AdminScope, CateringAuthConstants.SalesScope, CateringAuthConstants.KitchenScope, CateringAuthConstants.DriverScope]));
+        var isClient = User.Identity?.IsAuthenticated == true &&
+            (isStaff || CateringMemberships.Allows(memberships, b.BusinessId, [CateringAuthConstants.ClientScope, CateringAuthConstants.DemoScope]));
+
+        CateringPortalSettings settings;
+        IReadOnlyList<CateringPortalPage> pages;
+        if (portal is not null)
+        {
+            var s = await portal.GetSettingsAsync(ct);
+            settings = s.IsSuccess ? s.Value! : CateringPortalSettings.Default(b.Brand.DisplayName, DateTime.UtcNow);
+            var p = await portal.ListPagesAsync(ct);
+            pages = p.IsSuccess
+                ? p.Value!.Where(page => page.Published && CateringPortalVisibility.VisibleTo(page.Visibility, isClient, isStaff)).ToList()
+                : [];
+        }
+        else
+        {
+            settings = CateringPortalSettings.Default(b.Brand.DisplayName, DateTime.UtcNow);
+            pages = [];
+        }
+
+        return Ok(new CateringPublicPortalPayload(b.BusinessId, b.Brand.DisplayName, settings, pages));
     }
 
     [HttpGet("zones")]

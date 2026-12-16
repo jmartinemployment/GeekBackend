@@ -287,6 +287,10 @@ builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringOperatio
     new GeekAPI.HttpClients.HttpCateringOperationsStore(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
         sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringOperationsStore>>()));
+builder.Services.AddScoped<GeekApplication.Interfaces.Catering.ICateringPortalStore>(sp =>
+    new GeekAPI.HttpClients.HttpCateringPortalStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpCateringPortalStore>>()));
 builder.Services.AddScoped<GeekAPI.Services.Catering.CateringDocumentIssuer>();
 // Geek-Cater live screens (P1.4): single-use hub tickets and the per-business event fan-out on GeekAPI's SignalR.
 builder.Services.AddSingleton<GeekAPI.Services.Catering.CateringLiveTickets>();

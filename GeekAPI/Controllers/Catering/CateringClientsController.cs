@@ -148,7 +148,8 @@ public sealed class CateringClientController(
     ICateringBusinessStore businesses,
     CateringBusinessContext active,
     IGeekOAuthCateringMemberships oauth,
-    CateringFileStorage? storage = null) : ControllerBase
+    CateringFileStorage? storage = null,
+    ICateringPortalStore? portal = null) : ControllerBase
 {
     public sealed record JoinBody(string? Name, string? Company, string? Phone, string? Invite);
 
@@ -249,6 +250,20 @@ public sealed class CateringClientController(
         if (User.FindFirstValue("sub") is not { Length: > 0 } subject) return Unauthorized();
         var login = await store.ClientLoginAsync(subject, ct);
         return login.Value is { Status: CateringClientStatuses.Active } ok ? Ok(ok) : NotFound("You are not a client here.");
+    }
+
+    /// <summary>Company-wide order history for the signed-in client's linked customer account (for /my-orders).</summary>
+    [HttpGet("orders")]
+    [Authorize(Policy = CateringAuthConstants.ClientPolicy)]
+    public async Task<IActionResult> MyOrders(CancellationToken ct)
+    {
+        if (User.FindFirstValue("sub") is not { Length: > 0 } subject) return Unauthorized();
+        var login = await store.ClientLoginAsync(subject, ct);
+        if (login.Value is not { Status: CateringClientStatuses.Active, CustomerId: { Length: > 0 } customerId })
+            return NotFound("You are not an active client on this portal.");
+        if (portal is null) return Ok(Array.Empty<CateringClientOrderSummary>());
+        var orders = await portal.ListClientOrdersAsync(customerId, ct);
+        return orders.IsSuccess ? Ok(orders.Value) : StatusCode(StatusCodes.Status503ServiceUnavailable, orders.Error);
     }
 
     /// <summary>The business at {slug}.{platform suffix}, made the active one so the store calls are scoped to it.</summary>

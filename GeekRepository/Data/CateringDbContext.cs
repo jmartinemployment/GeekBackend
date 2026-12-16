@@ -75,6 +75,8 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
     public DbSet<CateringNotificationReadRow> NotificationReads => Set<CateringNotificationReadRow>();
     public DbSet<CateringHaccpTempLogRow> HaccpTempLogs => Set<CateringHaccpTempLogRow>();
     public DbSet<CateringReminderRuleRow> ReminderRules => Set<CateringReminderRuleRow>();
+    public DbSet<CateringPortalSettingsRow> PortalSettings => Set<CateringPortalSettingsRow>();
+    public DbSet<CateringPortalPageRow> PortalPages => Set<CateringPortalPageRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -116,6 +118,20 @@ public sealed class CateringDbContext(DbContextOptions<CateringDbContext> option
         {
             e.ToTable("reminder_rules", Schema);
             e.HasKey(x => x.BusinessId);
+        });
+        modelBuilder.Entity<CateringPortalSettingsRow>(e =>
+        {
+            e.ToTable("portal_settings", Schema);
+            e.HasKey(x => x.BusinessId);
+            e.Property(x => x.HeaderLinks).HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<CateringPortalPageRow>(e =>
+        {
+            e.ToTable("portal_pages", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.BusinessId, x.Slug }).IsUnique();
+            e.Property(x => x.Modules).HasColumnType("jsonb");
+            e.Property(x => x.Version).HasColumnName("xmin").IsRowVersion();
         });
         modelBuilder.Entity<CateringFileRow>(e =>
         {
