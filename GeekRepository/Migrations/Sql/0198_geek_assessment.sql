@@ -154,7 +154,7 @@ VALUES
         'Done-For-You Customer Service AI Starter Audit',
         'Our team maps your top 10 repetitive inquiries, installs your first AI response system, and trains your staff in 14 days.',
         'Book Your Free Audit Call',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=CustomerService&tier=Beginner',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -166,7 +166,7 @@ VALUES
         'Customer Support Automation & CRM Integration Sprint',
         'We connect your phone, inbox, and CRM so routine tickets resolve themselves while urgent VIP issues escalate cleanly.',
         'Schedule Your Automation Audit',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=CustomerService&tier=Intermediate',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -178,7 +178,7 @@ VALUES
         'Custom Omnichannel AI Support Architecture Review',
         'Hands-on engineering review to cut handle time, add QA scoring, and deploy autonomous voice + ticket triage.',
         'Book Architecture Review',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=CustomerService&tier=Advanced',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -192,7 +192,7 @@ VALUES
         'Done-For-You AI Content & Lead Engine Audit',
         'We build a repeatable weekly content calendar and lead follow-up workflow tailored to your brand voice.',
         'Book Your Marketing Audit',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=Marketing&tier=Beginner',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -204,7 +204,7 @@ VALUES
         'AI Campaign Repurposing & Funnel Automation Build',
         'Turn one weekly video or call into 15+ multi-channel assets and automated nurture sequences built for you.',
         'Schedule Your Funnel Audit',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=Marketing&tier=Intermediate',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -216,7 +216,7 @@ VALUES
         'Autonomous Outbound & Attribution Engineering Sprint',
         'Custom AI enrichment, dynamic landing-page testing, and closed-loop ROI attribution wired directly into your CRM.',
         'Book Growth Systems Review',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=Marketing&tier=Advanced',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -230,7 +230,7 @@ VALUES
         'Bookkeeping & Receipt Automation Starter Audit',
         'Eliminate manual receipt chasing and monthly close bottlenecks with a clean, audit-friendly AI bookkeeping workflow.',
         'Book Your Finance Audit',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=Accounting&tier=Beginner',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -242,7 +242,7 @@ VALUES
         'AP/AR & Cash-Flow Automation Implementation Sprint',
         'We automate invoice matching, overdue reminders, and weekly owner cash-flow snapshots without disrupting your CPA.',
         'Schedule Your Finance Sprint',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=Accounting&tier=Intermediate',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -254,7 +254,7 @@ VALUES
         'Custom Financial Ops & Anomaly Detection Build',
         'Connect ERP, bank feeds, and job-costing data into automated variance alerts and executive margin dashboards.',
         'Book Financial Ops Review',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=Accounting&tier=Advanced',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -268,7 +268,7 @@ VALUES
         'SOP & Workflow Bottleneck AI Audit',
         'We shadow your highest-friction weekly process, document it into clean SOPs, and automate the repetitive handoffs.',
         'Book Your Operations Audit',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=Operations&tier=Beginner',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -280,7 +280,7 @@ VALUES
         'Cross-App Workflow Automation & Reporting Build',
         'Stop copy-pasting between spreadsheets, forms, and email — we wire reliable automations with human-in-the-loop checks.',
         'Schedule Your Ops Build Call',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=Operations&tier=Intermediate',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),
@@ -292,7 +292,7 @@ VALUES
         'Custom Internal AI Agent & Systems Integration Sprint',
         'Design and ship private AI agents connected to your internal APIs, scheduling tools, and inventory systems.',
         'Book Systems Architecture Call',
-        'https://geekatyourspot.com/contact?source=ai-assessment&department=Operations&tier=Advanced',
+        'https://geekatyourspot.com/#consultationAppointment2xl',
         1,
         true
     ),

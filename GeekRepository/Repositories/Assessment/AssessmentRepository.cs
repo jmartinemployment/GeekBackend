@@ -230,11 +230,23 @@ public sealed class AssessmentRepository(
         try
         {
             var existing = await db.EmailDeliveries
-                .AsNoTracking()
                 .FirstOrDefaultAsync(x => x.SubmissionId == command.SubmissionId && x.Step == command.Step, ct);
 
             if (existing is not null)
+            {
+                if (string.Equals(existing.Status, "sent", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(existing.Status, "scheduled", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(existing.Status, "cancelled", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Result<EmailDeliveryRecord>.Success(ToRecord(existing));
+                }
+
+                existing.Status = command.Status.Trim();
+                existing.ProviderMessageId = string.IsNullOrWhiteSpace(command.ProviderMessageId) ? null : command.ProviderMessageId.Trim();
+                existing.ScheduledFor = command.ScheduledFor;
+                await db.SaveChangesAsync(ct);
                 return Result<EmailDeliveryRecord>.Success(ToRecord(existing));
+            }
 
             var row = new EmailDeliveryRow
             {
@@ -321,7 +333,7 @@ public sealed class AssessmentRepository(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to process unsubscribe for token {UnsubscribeToken}", unsubscribeToken);
+            logger.LogError(ex, "Failed to process assessment unsubscribe.");
             return Result<AssessmentSubmissionRecord>.Failure("Failed to process unsubscribe.");
         }
     }

@@ -98,17 +98,34 @@ public sealed class AssessmentEmailSequenceServiceTests
 
         public Task<Result<EmailDeliveryRecord>> RecordEmailDeliveryAsync(RecordEmailDeliveryCommand command, CancellationToken ct = default)
         {
-            var existing = Deliveries.FirstOrDefault(d => d.SubmissionId == command.SubmissionId && d.Step == command.Step);
-            if (existing is not null)
-                return Task.FromResult(Result<EmailDeliveryRecord>.Success(existing));
+            var index = Deliveries.FindIndex(d => d.SubmissionId == command.SubmissionId && d.Step == command.Step);
+            if (index >= 0)
+            {
+                var existing = Deliveries[index];
+                if (string.Equals(existing.Status, "sent", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(existing.Status, "scheduled", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(existing.Status, "cancelled", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Task.FromResult(Result<EmailDeliveryRecord>.Success(existing));
+                }
+
+                var updated = existing with
+                {
+                    ScheduledFor = command.ScheduledFor,
+                    ProviderMessageId = string.IsNullOrWhiteSpace(command.ProviderMessageId) ? null : command.ProviderMessageId.Trim(),
+                    Status = command.Status.Trim(),
+                };
+                Deliveries[index] = updated;
+                return Task.FromResult(Result<EmailDeliveryRecord>.Success(updated));
+            }
 
             var record = new EmailDeliveryRecord(
                 Id: Guid.NewGuid(),
                 SubmissionId: command.SubmissionId,
                 Step: command.Step,
                 ScheduledFor: command.ScheduledFor,
-                ProviderMessageId: command.ProviderMessageId,
-                Status: command.Status,
+                ProviderMessageId: string.IsNullOrWhiteSpace(command.ProviderMessageId) ? null : command.ProviderMessageId.Trim(),
+                Status: command.Status.Trim(),
                 CreatedAt: FixedNow);
             Deliveries.Add(record);
             return Task.FromResult(Result<EmailDeliveryRecord>.Success(record));
@@ -322,5 +339,45 @@ public sealed class AssessmentEmailSequenceServiceTests
         Assert.Equal("failed", store.Deliveries.Single(d => d.Step == 2).Status);
         Assert.Null(store.Deliveries.Single(d => d.Step == 2).ProviderMessageId);
         Assert.Equal("scheduled", store.Deliveries.Single(d => d.Step == 3).Status);
+    }
+
+    [Fact]
+    public async Task EnqueueSequenceAsync_retry_after_failure_updates_failed_step_and_prevents_duplicates_on_third_call()
+    {
+        var (store, submission) = SeedStore();
+        var sender = new FakeEmailSender
+        {
+            OnSend = (_, index) => index == 2
+                ? Result<string>.Failure("Transient Resend error.", "email_send_failed")
+                : Result<string>.Success($"re_msg_{index}"),
+        };
+        var service = new AssessmentEmailSequenceService(
+            store, sender, new FixedTimeProvider(FixedNow), NullLogger<AssessmentEmailSequenceService>.Instance);
+
+        // First call: step 2 fails
+        var first = await service.EnqueueSequenceAsync(
+            submission.Id, "owner@palmbeachplumbing.test", "https://geekatyourspot.com");
+        Assert.True(first.IsSuccess);
+        Assert.Equal(3, sender.Sent.Count);
+        Assert.Equal("failed", store.Deliveries.Single(d => d.Step == 2).Status);
+        Assert.Null(store.Deliveries.Single(d => d.Step == 2).ProviderMessageId);
+
+        // Second call: only step 2 is retried and updated in place
+        var second = await service.EnqueueSequenceAsync(
+            submission.Id, "owner@palmbeachplumbing.test", "https://geekatyourspot.com");
+        Assert.True(second.IsSuccess);
+        Assert.Equal(4, sender.Sent.Count);
+        Assert.Equal(3, store.Deliveries.Count);
+        var updatedStep2 = store.Deliveries.Single(d => d.Step == 2);
+        Assert.Equal("scheduled", updatedStep2.Status);
+        Assert.Equal("re_msg_4", updatedStep2.ProviderMessageId);
+        Assert.Equal("scheduled", second.Value!.Deliveries.Single(d => d.Step == 2).Status);
+
+        // Third call: all 3 steps are sent/scheduled, so zero additional sends occur
+        var third = await service.EnqueueSequenceAsync(
+            submission.Id, "owner@palmbeachplumbing.test", "https://geekatyourspot.com");
+        Assert.True(third.IsSuccess);
+        Assert.Equal(4, sender.Sent.Count);
+        Assert.Equal(3, store.Deliveries.Count);
     }
 }

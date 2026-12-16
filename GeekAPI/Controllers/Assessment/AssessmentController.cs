@@ -154,7 +154,19 @@ public sealed class AssessmentController(
         if (!result.IsSuccess)
             return MapFailure(result);
 
-        return Ok(new CaptureEmailResponse(Saved: true, SequenceScheduled: true));
+        var sequenceResult = result.Value!;
+        var sequenceScheduled = sequenceResult.Deliveries.Any(d =>
+            string.Equals(d.Status, "sent", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(d.Status, "scheduled", StringComparison.OrdinalIgnoreCase));
+
+        if (sequenceResult.Submission.UnsubscribedAt is null && !sequenceScheduled)
+        {
+            return StatusCode(
+                StatusCodes.Status503ServiceUnavailable,
+                new { error = "We saved your email, but could not send your roadmap right now. Please try again shortly." });
+        }
+
+        return Ok(new CaptureEmailResponse(Saved: true, SequenceScheduled: sequenceScheduled));
     }
 
     [HttpPost("unsubscribe")]

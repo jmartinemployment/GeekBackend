@@ -28,11 +28,15 @@ public sealed class AssessmentControllerTests
     {
         public List<EmailMessage> Sent { get; } = [];
         public List<string> CancelledMessageIds { get; } = [];
+        public Func<EmailMessage, int, Result<string>>? OnSend { get; set; }
 
         public Task<Result<string>> SendAsync(EmailMessage message, CancellationToken ct = default)
         {
             Sent.Add(message);
-            return Task.FromResult(Result<string>.Success($"re_msg_{Sent.Count}"));
+            var result = OnSend is not null
+                ? OnSend(message, Sent.Count)
+                : Result<string>.Success($"re_msg_{Sent.Count}");
+            return Task.FromResult(result);
         }
 
         public Task<Result<bool>> CancelAsync(string messageId, CancellationToken ct = default)
@@ -148,9 +152,26 @@ public sealed class AssessmentControllerTests
 
         public Task<Result<EmailDeliveryRecord>> RecordEmailDeliveryAsync(RecordEmailDeliveryCommand command, CancellationToken ct = default)
         {
-            var existing = Deliveries.FirstOrDefault(d => d.SubmissionId == command.SubmissionId && d.Step == command.Step);
-            if (existing is not null)
-                return Task.FromResult(Result<EmailDeliveryRecord>.Success(existing));
+            var index = Deliveries.FindIndex(d => d.SubmissionId == command.SubmissionId && d.Step == command.Step);
+            if (index >= 0)
+            {
+                var existing = Deliveries[index];
+                if (string.Equals(existing.Status, "sent", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(existing.Status, "scheduled", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(existing.Status, "cancelled", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Task.FromResult(Result<EmailDeliveryRecord>.Success(existing));
+                }
+
+                var updated = existing with
+                {
+                    ScheduledFor = command.ScheduledFor,
+                    ProviderMessageId = string.IsNullOrWhiteSpace(command.ProviderMessageId) ? null : command.ProviderMessageId.Trim(),
+                    Status = command.Status.Trim(),
+                };
+                Deliveries[index] = updated;
+                return Task.FromResult(Result<EmailDeliveryRecord>.Success(updated));
+            }
 
             var record = new EmailDeliveryRecord(
                 Guid.NewGuid(),
@@ -373,6 +394,47 @@ public sealed class AssessmentControllerTests
         var fetchedBody = Assert.IsType<AssessmentResultResponse>(Assert.IsType<OkObjectResult>(fetched).Value);
         Assert.True(fetchedBody.EmailCaptured);
         Assert.Equal("owner@southfloridabiz.com", store.Submissions[createdBody.Id].Email);
+    }
+
+    [Fact]
+    public async Task CaptureEmail_returns_503_when_all_email_sends_fail_and_200_with_false_when_already_unsubscribed()
+    {
+        var (controller, store, sender) = CreateSut();
+        sender.OnSend = (_, _) => Result<string>.Failure("Resend unavailable.", "email_send_failed");
+
+        var createResult = await controller.Create(
+            new CreateAssessmentRequest(
+                new AssessmentAnswers(
+                    AssessmentDepartment.Operations,
+                    "occasional", "5-15", "2-5", "disconnected",
+                    ImplementationPreference.DiyLowBudget)),
+            CancellationToken.None);
+        var createdBody = Assert.IsType<AssessmentResultResponse>(Assert.IsType<CreatedAtActionResult>(createResult).Value);
+
+        var failedSendResult = await controller.CaptureEmail(
+            createdBody.Id,
+            new AssessmentController.CaptureEmailRequest("owner@southfloridabiz.com"),
+            CancellationToken.None);
+
+        var serviceUnavailable = Assert.IsType<ObjectResult>(failedSendResult);
+        Assert.Equal(503, serviceUnavailable.StatusCode);
+        var errorJson = JsonSerializer.Serialize(serviceUnavailable.Value);
+        Assert.Contains("We saved your email, but could not send your roadmap right now. Please try again shortly.", errorJson);
+        Assert.Equal("owner@southfloridabiz.com", store.Submissions[createdBody.Id].Email);
+
+        // If already unsubscribed, CaptureEmail returns 200 with SequenceScheduled = false
+        var token = store.Submissions[createdBody.Id].UnsubscribeToken;
+        await controller.Unsubscribe(new AssessmentController.UnsubscribeRequest(token), CancellationToken.None);
+
+        var unsubCaptureResult = await controller.CaptureEmail(
+            createdBody.Id,
+            new AssessmentController.CaptureEmailRequest("owner@southfloridabiz.com"),
+            CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(unsubCaptureResult);
+        var response = Assert.IsType<AssessmentController.CaptureEmailResponse>(ok.Value);
+        Assert.True(response.Saved);
+        Assert.False(response.SequenceScheduled);
     }
 
     [Fact]
