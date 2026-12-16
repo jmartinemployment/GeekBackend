@@ -15,4 +15,6 @@ public sealed record EmailMessage(string To, string Subject, string TextBody, st
     public string? ReplyTo { get; init; }
     /// <summary>Provider tags (name, value), returned with bounces and complaints.</summary>
     public IReadOnlyList<KeyValuePair<string, string>>? Tags { get; init; }
+    /// <summary>Optional scheduled delivery time; serialized to Resend as ISO-8601 UTC <c>scheduled_at</c> when set.</summary>
+    public DateTimeOffset? ScheduledAt { get; init; }
 }

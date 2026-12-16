@@ -28,6 +28,9 @@ public class CateringEmailTests
             Sent.Add(message);
             return Task.FromResult(Result<string>.Success($"re_{Sent.Count}"));
         }
+
+        public Task<Result<bool>> CancelAsync(string messageId, CancellationToken ct = default) =>
+            Task.FromResult(Result<bool>.Success(true));
     }
 
     private sealed class Emails : ICateringEmailStore

@@ -14,4 +14,5 @@ namespace GeekApplication.Interfaces.Voice;
 public interface IEmailSender
 {
     Task<Result<string>> SendAsync(EmailMessage message, CancellationToken ct = default);
+    Task<Result<bool>> CancelAsync(string messageId, CancellationToken ct = default);
 }

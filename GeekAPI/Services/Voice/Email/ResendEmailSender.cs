@@ -60,6 +60,8 @@ public sealed class ResendEmailSender : IEmailSender
             payload["tags"] = tags.Select(t => new Dictionary<string, string> { ["name"] = t.Key, ["value"] = t.Value }).ToArray();
         if (!string.IsNullOrWhiteSpace(message.HtmlBody))
             payload["html"] = message.HtmlBody;
+        if (message.ScheduledAt is { } scheduledAt)
+            payload["scheduled_at"] = scheduledAt.ToUniversalTime().ToString("O");
 
         try
         {
@@ -106,6 +108,45 @@ public sealed class ResendEmailSender : IEmailSender
         {
             _logger.LogError("Resend answered a body that did not parse when sending the {Purpose} email.", message.Purpose);
             return Result<string>.Failure("The email provider answered unexpectedly.", EmailFailureCodes.SendFailed);
+        }
+    }
+
+    public async Task<Result<bool>> CancelAsync(string messageId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(messageId))
+            return Result<bool>.Failure("Message id is required.", "invalid_request");
+
+        if (string.IsNullOrWhiteSpace(_options.ApiKey))
+        {
+            _logger.LogError("Scheduled email cancel ({MessageId}) was not sent: RESEND_API_KEY not set.", messageId);
+            return Result<bool>.Failure("Email is not configured.", EmailFailureCodes.EmailNotConfigured);
+        }
+
+        var url = $"{SendUrl}/{Uri.EscapeDataString(messageId.Trim())}/cancel";
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, url);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+
+            using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Resend answered {Status} when cancelling scheduled email {MessageId}.", (int)response.StatusCode, messageId);
+                return Result<bool>.Failure("The email provider refused the cancel request.", EmailFailureCodes.SendFailed);
+            }
+
+            return Result<bool>.Success(true);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogError(ex, "Resend was unreachable when cancelling scheduled email {MessageId}.", messageId);
+            return Result<bool>.Failure("The email provider was unreachable.", EmailFailureCodes.SendFailed);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogError("Resend timed out when cancelling scheduled email {MessageId}.", messageId);
+            return Result<bool>.Failure("The email provider timed out.", EmailFailureCodes.SendFailed);
         }
     }
 }

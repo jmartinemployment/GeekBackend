@@ -33,6 +33,9 @@ public sealed class CallSummaryEmailTests
             Sent.Add(message);
             return Task.FromResult(result ?? Result<string>.Success("email-1"));
         }
+
+        public Task<Result<bool>> CancelAsync(string messageId, CancellationToken ct = default) =>
+            Task.FromResult(Result<bool>.Success(true));
     }
 
     private sealed class Recorder : ILogger<EmailCallSummaryDelivery>

@@ -168,4 +168,69 @@ public sealed class ResendEmailSenderTests
             Assert.DoesNotContain(Key, line);
         }
     }
+
+    [Fact]
+    public async Task ScheduledAt_serializes_scheduled_at_as_iso8601_utc_and_omits_when_null()
+    {
+        var handler = new StubHandler(_ => Json("""{"id":"resend-scheduled-1"}"""));
+        var (sender, _) = Make(handler);
+
+        var scheduled = new DateTimeOffset(2026, 12, 19, 10, 30, 0, TimeSpan.FromHours(-5)); // 15:30:00Z
+        var scheduledResult = await sender.SendAsync(Message() with { ScheduledAt = scheduled });
+        var immediateResult = await sender.SendAsync(Message());
+
+        Assert.True(scheduledResult.IsSuccess);
+        Assert.True(immediateResult.IsSuccess);
+        Assert.Equal(2, handler.Requests.Count);
+
+        using var scheduledDoc = JsonDocument.Parse(handler.Requests[0].Body);
+        Assert.Equal(scheduled.ToUniversalTime().ToString("O"), scheduledDoc.RootElement.GetProperty("scheduled_at").GetString());
+
+        using var immediateDoc = JsonDocument.Parse(handler.Requests[1].Body);
+        Assert.False(immediateDoc.RootElement.TryGetProperty("scheduled_at", out _));
+    }
+
+    [Fact]
+    public async Task CancelAsync_posts_to_resend_cancel_endpoint_with_bearer_key()
+    {
+        var handler = new StubHandler(_ => Json("""{"id":"re_sched_1","object":"email"}"""));
+        var (sender, _) = Make(handler);
+
+        var result = await sender.CancelAsync("re_sched_1");
+
+        Assert.True(result.IsSuccess);
+        Assert.True(result.Value);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("https://api.resend.com/emails/re_sched_1/cancel", request.Url);
+        Assert.Equal("Bearer " + Key, request.Authorization);
+    }
+
+    [Fact]
+    public async Task CancelAsync_returns_send_failed_on_provider_refusal_without_logging_key()
+    {
+        var handler = new StubHandler(_ => Json("""{"message":"cannot cancel"}""", HttpStatusCode.UnprocessableEntity));
+        var (sender, log) = Make(handler);
+
+        var result = await sender.CancelAsync("re_sched_2");
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(EmailFailureCodes.SendFailed, result.ErrorCode);
+        Assert.NotEmpty(log.Lines);
+        foreach (var (_, line) in log.Lines)
+            Assert.DoesNotContain(Key, line);
+    }
+
+    [Fact]
+    public async Task CancelAsync_fails_closed_when_api_key_is_unset()
+    {
+        var handler = new StubHandler(_ => Json("""{"id":"should-not-happen"}"""));
+        var (sender, _) = Make(handler, new EmailOptions(ApiKey: null, FromAddress: null, FromName: null));
+
+        var result = await sender.CancelAsync("re_sched_3");
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(EmailFailureCodes.EmailNotConfigured, result.ErrorCode);
+        Assert.Empty(handler.Requests);
+    }
 }
