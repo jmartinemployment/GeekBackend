@@ -522,6 +522,13 @@ builder.Services.AddHttpClient<GeekAPI.HttpClients.IGeekOAuthCateringMemberships
 
 builder.Services.AddScoped<DepartmentContentService>();
 
+// AI Readiness & ROI Assessment: GeekRepository HTTP store + 3-part Resend email sequence.
+builder.Services.AddScoped<GeekApplication.Interfaces.Assessment.IAssessmentStore>(sp =>
+    new GeekAPI.HttpClients.HttpAssessmentStore(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GeekRepository"),
+        sp.GetRequiredService<ILogger<GeekAPI.HttpClients.HttpAssessmentStore>>()));
+builder.Services.AddScoped<GeekAPI.Services.Assessment.AssessmentEmailSequenceService>();
+
 // Workflow (GeekAPI-owned): persistence reuses the "GeekRepository" named HttpClient already
 // configured above (the signed GeekAPI token already attached). See GeekBackend/AGENTS.md § Service topology
 // and the content-writer "copy, never reuse" rule.
