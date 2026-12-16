@@ -231,7 +231,7 @@ public class DraftsAndPostsRoutesTests
         var refused = await PostRoutes(new OneDraft(Carousel()), posts, release: release).Release(post.Id, default);
 
         Assert.Equal(409, StatusOf(refused));
-        Assert.Contains("delete the failed post", ErrorOf(refused));
+        Assert.Contains("Move its draft to a new time in the Planner", ErrorOf(refused));
         Assert.Empty(release.Released);
     }
 

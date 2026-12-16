@@ -872,6 +872,13 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                 ? Invalid<RescheduledDraft>(words)
                 : Conflict<RescheduledDraft>(words);
 
+            // A failed post's draft is revived only while its account is connected: one that must be connected again would fail the
+            // same way once approved again.
+            if (decision.PostStatus == PostStatuses.Failed && post?.AccountId is { } failedAccountId
+                && await NeedsReconnectAsync(conn, tx, workspaceId, failedAccountId, ct) is { } platform)
+                return Conflict<RescheduledDraft>(
+                    $"Reconnect the {PlatformWords(platform)} account in Accounts first, then move the draft.");
+
             PostRepository.PostRow? moved = null;
             Guid? removed = null;
             if (decision.PostStep == MovePostStep.Move && post is not null)
@@ -1008,12 +1015,12 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                 }
 
                 // Deterministic Edit-Invalidates-Approval: cancel/delete any un-sent scheduled post atomically so unapproved text can never publish.
+                // A failed post goes too, as a move deletes it when it revives the draft.
                 var deleted = await conn.QueryAsync<Guid>(new CommandDefinition("""
                     DELETE FROM geek_publishing.posts
                      WHERE draft_id = @draftId
                        AND workspace_id = @workspaceId
-                       AND status = 'scheduled'
-                       AND prepared_at IS NULL
+                       AND ((status = 'scheduled' AND prepared_at IS NULL) OR status = 'failed')
                     RETURNING id;
                     """, new { workspaceId, draftId }, tx, cancellationToken: ct));
                 removedPostIds.AddRange(deleted);
@@ -1128,6 +1135,35 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                FOR SHARE;
             """, new { workspaceId, accountId }, tx, cancellationToken: ct));
         return account is { Renewable: false } && Utc(account.AccessExpiresAt) is { } ends && new DateTimeOffset(at, TimeSpan.Zero) >= ends ? ends : null;
+    }
+
+    /// <summary>The account's platform when it must be connected again (needs_reconnect), or null when it is connected or gone.</summary>
+    private static async Task<string?> NeedsReconnectAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, Guid workspaceId, Guid accountId, CancellationToken ct)
+    {
+        var account = await conn.QuerySingleOrDefaultAsync<AccountStateRow>(new CommandDefinition("""
+            SELECT platform AS Platform, status AS Status
+              FROM geek_publishing.social_accounts
+             WHERE id = @accountId AND workspace_id = @workspaceId
+               FOR SHARE;
+            """, new { workspaceId, accountId }, tx, cancellationToken: ct));
+        return account is not null && account.Status != SocialAccountStatuses.Connected ? account.Platform : null;
+    }
+
+    private static string PlatformWords(string platform) => SocialAccountPlatforms.Network(platform) switch
+    {
+        PostPlatforms.LinkedIn => "LinkedIn",
+        PostPlatforms.Facebook => "Facebook",
+        PostPlatforms.Instagram => "Instagram",
+        PostPlatforms.YouTube => "YouTube",
+        PostPlatforms.GoogleBusiness => "Google Business Profile",
+        var other => other,
+    };
+
+    private sealed class AccountStateRow
+    {
+        public string Platform { get; init; } = "";
+        public string Status { get; init; } = "";
     }
 
     private sealed class AccessRow

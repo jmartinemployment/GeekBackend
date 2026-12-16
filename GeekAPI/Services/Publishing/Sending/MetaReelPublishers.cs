@@ -15,7 +15,8 @@ namespace GeekAPI.Services.Publishing.Sending;
 /// <summary>
 /// What a Reel's two steps share (plan, Step 6: "What can be published, and how"). <b>30 minutes before its time</b> Meta is asked to
 /// fetch the clip from the media server's one-hour <c>/m/{token}</c> address and prepare it, and Meta's id is kept. <b>At its time</b> its
-/// status is read once: ready means it is published; anything else fails with Meta's status as the reason. There is no waiting loop and
+/// status is read once: ready to publish (Instagram: container FINISHED; Facebook: file uploaded) means it is published; anything else
+/// fails with Meta's status as the reason. There is no waiting loop and
 /// no retry (plan, "Retries": none decided). A Reel whose preparation did not happen is prepared at its time and read once, and one
 /// prepared late (after a restart) says how short its lead was when it is not ready.
 /// </summary>
@@ -225,12 +226,17 @@ public sealed class InstagramReelPublisher(IServiceScopeFactory scopes, Repurpos
 /// <item>Prepare: <c>POST /{page-id}/video_reels</c> with <c>upload_phase=start</c>, which answers the video's id and its upload address,
 /// then the hosted-file upload: <c>POST</c> to that address on <c>rupload.facebook.com</c> with <c>Authorization: OAuth {page token}</c>
 /// and <c>file_url</c> (the media server's fetch address) as headers, answered <c>{"success": true}</c>. The video's id is the answer.</item>
-/// <item>Publish: <c>GET /{video-id}?fields=status</c> once. <c>video_status: ready</c> ("The video is ready to be published") is ready:
-/// <c>POST /{page-id}/video_reels</c> with <c>upload_phase=finish</c>, the video's id, <c>video_state=PUBLISHED</c> and the description,
-/// answered <c>{"success": true}</c>; the video's id is the Reel's. Any other status fails with it and its phases.</item>
+/// <item>Publish: <c>GET /{video-id}?fields=status</c> once. Once the file is uploaded (<c>video_status: upload_complete</c> or
+/// <c>ready</c>, or its uploading phase <c>complete</c>): <c>POST /{page-id}/video_reels</c> with <c>upload_phase=finish</c>, the
+/// video's id, <c>video_state=PUBLISHED</c> and the description, answered <c>{"success": true}</c>; the video's id is the Reel's, and
+/// Meta processes and publishes it after that. Meta's failures are refusals; an upload still under way fails as still processing.</item>
 /// </list>
 /// </summary>
-/// <remarks>Not proven against Meta: that a hosted file reaches <c>ready</c> before the finish step is the page's word, settled by the first real Reel.</remarks>
+/// <remarks>
+/// Proven against Meta on 16 Dec 2026: a hosted file never reaches <c>ready</c> before the finish step. It stays at
+/// <c>upload_complete</c> with its processing phase <c>not_started</c> (post a12c1b22, read 7 hours apart), because Meta starts
+/// processing only when finish is called. See <see cref="FinishDecisionOf"/>.
+/// </remarks>
 public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, RepurposingMediaSettings media, MediaUploadTokenSigner signer) : IPostPublisher
 {
     private const string Network = "Facebook";
@@ -282,14 +288,16 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
 
         var status = read.Value.ValueKind == JsonValueKind.Object && read.Value.TryGetProperty("status", out var found) ? found : default;
         var videoStatus = Reels.StringOf(status, "video_status");
-        switch (videoStatus)
+        switch (FinishDecisionOf(status, videoStatus))
         {
-            case "ready":
+            case FinishDecision.Finish:
                 break;
-            case "error" or "expired" or "upload_failed":
+            case FinishDecision.Rejected:
                 return PublishFailures.Rejected($"Facebook could not prepare the Reel ({Describe(status, videoStatus)}).");
+            case FinishDecision.AlreadyPublished:
+                return PublishFailures.MaybeSent(Network, $"Facebook says the Reel was published already ({Describe(status, videoStatus)}).");
             default:
-                return PublishFailures.StillProcessing($"Facebook had not finished preparing the Reel: {Describe(status, videoStatus)}.{lead}");
+                return PublishFailures.StillProcessing($"Facebook had not finished receiving the Reel's file: {Describe(status, videoStatus)}.{lead}");
         }
 
         var finished = await session.Graph.PostWriteAsync($"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/video_reels", session.Token,
@@ -343,6 +351,26 @@ public sealed class FacebookReelPublisher(IServiceScopeFactory scopes, Repurposi
             ? Result<string>.Success(videoId)
             : Result<string>.Failure("Facebook answered the Reel's file without saying it took it.", SocialFailureCodes.PlatformRejected);
     }
+
+    internal enum FinishDecision { Finish, Rejected, AlreadyPublished, Wait }
+
+    /// <summary>
+    /// What the read status allows. Meta starts processing a Reel only once <c>upload_phase=finish</c> is called, so a video whose
+    /// upload is complete (<c>upload_complete</c>, or its uploading phase <c>complete</c>) is finished as published: waiting for
+    /// <c>ready</c> first waits forever, its processing phase stays <c>not_started</c>. <c>ready</c> is finished too. Meta's failures
+    /// are refusals, a publishing phase already complete means it went out, and an upload still under way waits.
+    /// </summary>
+    internal static FinishDecision FinishDecisionOf(JsonElement status, string? videoStatus)
+    {
+        if (videoStatus is "error" or "expired" or "upload_failed") return FinishDecision.Rejected;
+        if (PhaseOf(status, "uploading_phase") is "error" || PhaseOf(status, "processing_phase") is "error") return FinishDecision.Rejected;
+        if (PhaseOf(status, "publishing_phase") is "complete" || videoStatus is "published") return FinishDecision.AlreadyPublished;
+        if (videoStatus is "ready" or "upload_complete" || PhaseOf(status, "uploading_phase") is "complete") return FinishDecision.Finish;
+        return FinishDecision.Wait;
+    }
+
+    private static string? PhaseOf(JsonElement status, string phase) =>
+        status.ValueKind == JsonValueKind.Object && status.TryGetProperty(phase, out var value) ? Reels.StringOf(value, "status") : null;
 
     /// <summary>The video's status and its phases in Meta's own words, with a processing error Meta gave.</summary>
     private static string Describe(JsonElement status, string? videoStatus)

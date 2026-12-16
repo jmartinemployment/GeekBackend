@@ -13,7 +13,8 @@ namespace GeekBackend.Tests.Repurposing;
 
 /// <summary>
 /// The Instagram and Facebook Reel publishers. Preparation hands Meta the media server's one-hour fetch address and answers Meta's id;
-/// at its time the status is read once, and only a ready Reel is published. A Reel not ready fails with Meta's status, a Reel whose
+/// at its time the status is read once, and only a ready Reel is published (Facebook: once its file is uploaded, since finish starts
+/// Meta's processing). A Reel not ready fails with Meta's status, a Reel whose
 /// preparation did not happen is prepared at its time and read once, and one prepared late says how short its lead was. Neither the
 /// token nor the signed fetch address reaches a failure or a log line.
 /// </summary>
@@ -269,16 +270,52 @@ public sealed class MetaReelPublishersTests
     }
 
     [Fact]
-    public async Task A_facebook_reel_still_processing_at_its_time_fails_naming_its_status_and_phases()
+    public async Task An_uploaded_facebook_reel_whose_processing_has_not_started_is_finished_because_finish_starts_it()
     {
-        var setup = new Setup(Facebook(new { video_status = "processing", uploading_phase = new { status = "complete" }, processing_phase = new { status = "in_progress" } }));
+        // Post a12c1b22's status, read 7 hours apart on 16 Dec 2026: Meta processes a Reel only after upload_phase=finish.
+        var setup = new Setup(Facebook(new
+        {
+            video_status = "upload_complete",
+            uploading_phase = new { status = "complete" },
+            processing_phase = new { status = "not_started" },
+            publishing_phase = new { status = "not_started" },
+        }));
+        var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
+
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook, Video), page), default);
+
+        Assert.Equal(PublishOutcome.Done(Video), outcome);
+        Assert.Equal([$"{Graph}{Video}?fields=status", $"{Graph}{Page}/video_reels"], setup.Meta.Calls.Select(c => c.Address));
+        var finish = setup.Meta.Calls[1];
+        Assert.Equal(("finish", Video, "PUBLISHED", "How a monthly close got shorter."),
+            (finish.Form("upload_phase"), finish.Form("video_id"), finish.Form("video_state"), finish.Form("description")));
+    }
+
+    [Fact]
+    public async Task A_facebook_reel_whose_file_is_still_uploading_at_its_time_fails_naming_its_status_and_phases()
+    {
+        var setup = new Setup(Facebook(new { video_status = "processing", uploading_phase = new { status = "in_progress" }, processing_phase = new { status = "not_started" } }));
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
 
         var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook, Video), page), default);
 
         Assert.Equal(
-            "Facebook had not finished preparing the Reel: its status was processing, uploading phase complete, processing phase in_progress. Nothing was published. Try Send now in a few minutes.",
+            "Facebook had not finished receiving the Reel's file: its status was processing, uploading phase in_progress, processing phase not_started. Nothing was published. Try Send now in a few minutes.",
             outcome.Error);
+        Assert.Equal(PostFailureKinds.StillProcessing, outcome.FailureKind);
+        Assert.Single(setup.Meta.Calls);
+    }
+
+    [Fact]
+    public async Task A_facebook_reel_whose_publishing_phase_is_complete_is_not_finished_again()
+    {
+        var setup = new Setup(Facebook(new { video_status = "ready", uploading_phase = new { status = "complete" }, publishing_phase = new { status = "complete" } }));
+        var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
+
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook, Video), page), default);
+
+        Assert.False(outcome.Published);
+        Assert.Contains("Facebook says the Reel was published already", outcome.Error, StringComparison.Ordinal);
         Assert.Single(setup.Meta.Calls);
     }
 
@@ -294,15 +331,29 @@ public sealed class MetaReelPublishersTests
     }
 
     [Fact]
-    public async Task A_facebook_reel_never_prepared_is_prepared_at_its_time_and_read_once()
+    public async Task A_facebook_reel_never_prepared_is_uploaded_at_its_time_read_once_and_finished()
     {
         var setup = new Setup(Facebook(new { video_status = "upload_complete" }));
         var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
 
         var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
 
+        Assert.Equal(PublishOutcome.Done(Video), outcome);
+        Assert.Equal([$"{Graph}{Page}/video_reels", UploadAddress, $"{Graph}{Video}?fields=status", $"{Graph}{Page}/video_reels"],
+            setup.Meta.Calls.Select(c => c.Address));
+        Assert.Equal("finish", setup.Meta.Calls[3].Form("upload_phase"));
+    }
+
+    [Fact]
+    public async Task A_facebook_reel_never_prepared_whose_upload_is_still_running_says_it_was_prepared_only_at_its_time()
+    {
+        var setup = new Setup(Facebook(new { video_status = "processing", uploading_phase = new { status = "in_progress" } }));
+        var page = setup.Rig.Seed(SocialAccountPlatforms.Facebook, Page);
+
+        var outcome = await setup.Facebook().PublishAsync(Sending(Reel(PostPlatforms.Facebook), page), default);
+
         Assert.Equal([$"{Graph}{Page}/video_reels", UploadAddress, $"{Graph}{Video}?fields=status"], setup.Meta.Calls.Select(c => c.Address));
-        Assert.Contains("its status was upload_complete", outcome.Error, StringComparison.Ordinal);
+        Assert.Contains("uploading phase in_progress", outcome.Error, StringComparison.Ordinal);
         Assert.Contains("Meta was asked to prepare it only at its time", outcome.Error, StringComparison.Ordinal);
         setup.Rig.AssertNothingCarries([outcome.Error], setup.FetchAddresses());
     }

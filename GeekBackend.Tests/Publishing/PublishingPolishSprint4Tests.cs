@@ -101,7 +101,7 @@ public sealed class PublishingPolishSprint4Tests
     [Fact]
     public void MediaPreflightInspector_enforces_instagram_facebook_linkedin_and_youtube_limits()
     {
-        // Instagram: PNG rejected, > 8MB rejected, aspect ratio out of bounds rejected, caption URL rejected.
+        // Instagram: PNG rejected, > 8MB rejected, aspect ratio out of bounds rejected; a caption URL is only a note, never a block.
         var igBad = MediaPreflightInspector.Evaluate(new MediaPreflightInput(
             PostPlatforms.Instagram,
             PostTypes.Graphic,
@@ -113,7 +113,8 @@ public sealed class PublishingPolishSprint4Tests
             Asset: new MediaAssetFacts("image/png", MediaPreflightInspector.InstagramMaxImageBytes + 1, 1000, 2000)),
             Now);
         Assert.False(igBad.Passed);
-        Assert.Contains(igBad.Violations, v => v.Code == "IG_CAPTION_URL_DISALLOWED");
+        Assert.DoesNotContain(igBad.Violations, v => v.Code.StartsWith("IG_CAPTION_URL", StringComparison.Ordinal));
+        Assert.Contains(igBad.Notes!, v => v.Code == "IG_CAPTION_URL_NOT_CLICKABLE");
         Assert.Contains(igBad.Violations, v => v.Code == "IG_JPEG_ONLY");
         Assert.Contains(igBad.Violations, v => v.Code == "IG_IMAGE_TOO_LARGE");
         Assert.Contains(igBad.Violations, v => v.Code == "IG_ASPECT_RATIO_OUT_OF_RANGE");
@@ -144,8 +145,8 @@ public sealed class PublishingPolishSprint4Tests
             Now);
         Assert.True(igOk.Passed);
 
-        // Plain URL text (no https:// or www.) in an ad caption passes on every platform,
-        // while clickable links (https://, http://, www.) are blocked on every ad platform.
+        // Plain URL text (no https:// or www.) in an ad caption passes on every platform. Clickable links (https://, http://, www.)
+        // are blocked on the other ad platforms; on Instagram they publish as plain text (Jeff, 16 Dec 2026), so they only add a note.
         var igPlainUrlOk = MediaPreflightInspector.Evaluate(new MediaPreflightInput(
             PostPlatforms.Instagram,
             PostTypes.Graphic,
@@ -158,7 +159,7 @@ public sealed class PublishingPolishSprint4Tests
             Now);
         Assert.True(igPlainUrlOk.Passed);
 
-        var igLinkBlocked = MediaPreflightInspector.Evaluate(new MediaPreflightInput(
+        var igLinkNoted = MediaPreflightInspector.Evaluate(new MediaPreflightInput(
             PostPlatforms.Instagram,
             PostTypes.Graphic,
             "Headline",
@@ -168,8 +169,9 @@ public sealed class PublishingPolishSprint4Tests
             Now.AddHours(2),
             Asset: new MediaAssetFacts("image/jpeg", 512_000, 1080, 1350)),
             Now);
-        Assert.False(igLinkBlocked.Passed);
-        Assert.Contains(igLinkBlocked.Violations, v => v.Code == "IG_CAPTION_URL_DISALLOWED");
+        Assert.True(igLinkNoted.Passed);
+        Assert.Empty(igLinkNoted.Violations);
+        Assert.Contains(igLinkNoted.Notes!, v => v.Code == "IG_CAPTION_URL_NOT_CLICKABLE");
 
         var fbAdLinkBlocked = MediaPreflightInspector.Evaluate(new MediaPreflightInput(
             PostPlatforms.Facebook,

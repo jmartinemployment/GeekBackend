@@ -142,17 +142,15 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
             if (SocialAccountPlatforms.Network(account.Platform) != command.Platform)
                 return Invalid<Post>($"A {command.Platform} post is not sent through a {account.Platform} account.");
 
-            // A failed send is not sent again until its cause is fixed. Deleting the failed post is the step that says it was fixed. A
-            // failure of a try-again kind (it missed its time, or the network was still processing) has no cause left to fix: scheduling
-            // the draft again replaces it, so the draft never has two posts to that account.
+            // A failed send of this draft to this account, of any kind, is replaced by scheduling the draft again (Jeff, 16 Dec 2026: a
+            // LinkedIn post refused with 403 before the Page was connected again blocked its draft for good). The account is connected
+            // (checked above), and scheduling again is a person's approval or Schedule, so the draft never has two posts to that account.
             var failures = (await conn.QueryAsync<FailedSend>(new CommandDefinition("""
                 SELECT id AS Id, error_message AS ErrorMessage, failure_kind AS FailureKind
                   FROM geek_publishing.posts
                  WHERE workspace_id = @workspaceId AND draft_id = @DraftId AND account_id = @AccountId AND status = 'failed'
                  ORDER BY scheduled_for DESC;
                 """, new { workspaceId, command.DraftId, command.AccountId }, tx, cancellationToken: ct))).ToList();
-            if (failures.FirstOrDefault(f => !PostFailureKinds.IsTryAgain(f.FailureKind)) is { } blocking)
-                return Conflict<Post>($"This draft's last send to that account failed: {blocking.ErrorMessage} Fix the cause, delete the failed post, and then schedule again.");
             if (failures.Count > 0)
             {
                 await conn.ExecuteAsync(new CommandDefinition("""

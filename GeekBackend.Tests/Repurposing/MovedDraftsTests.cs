@@ -543,8 +543,7 @@ public sealed class MovedDraftsTests
     [Theory]
     [InlineData(PostStatuses.Published, "Its post was already published")]
     [InlineData(PostStatuses.Publishing, "Its post is being sent right now")]
-    [InlineData(PostStatuses.Failed, "Its post failed: The token expired.")]
-    public async Task A_draft_whose_post_was_sent_is_being_sent_or_failed_is_not_moved(string status, string words)
+    public async Task A_draft_whose_post_was_sent_or_is_being_sent_is_not_moved(string status, string words)
     {
         var world = new World();
         world.Connect(SocialAccountPlatforms.Facebook);
@@ -767,7 +766,10 @@ public sealed class MovedDraftsTests
     [Theory]
     [InlineData(PostFailureKinds.MissedTime)]
     [InlineData(PostFailureKinds.StillProcessing)]
-    public async Task A_draft_whose_post_failed_without_reaching_anyone_is_revived_and_the_failed_post_deleted(string kind)
+    [InlineData(PostFailureKinds.Rejected)]
+    [InlineData(PostFailureKinds.Other)]
+    [InlineData(null)]
+    public async Task A_draft_whose_post_failed_of_any_kind_is_revived_waiting_for_approval_and_the_failed_post_deleted(string? kind)
     {
         var world = new World();
         world.Connect(SocialAccountPlatforms.Facebook);
@@ -789,8 +791,7 @@ public sealed class MovedDraftsTests
     [Theory]
     [InlineData(PostStatuses.Published, null, "Its post was already published")]
     [InlineData(PostStatuses.Publishing, null, "Its post is being sent right now")]
-    [InlineData(PostStatuses.Failed, PostFailureKinds.Other, "Its post failed: The send may have reached Facebook.")]
-    public async Task A_past_draft_whose_post_went_out_or_may_have_is_never_revived(string status, string? kind, string words)
+    public async Task A_past_draft_whose_post_went_out_or_is_going_out_is_never_revived(string status, string? kind, string words)
     {
         var world = new World();
         world.Connect(SocialAccountPlatforms.Facebook);
@@ -1187,6 +1188,10 @@ public sealed class MovedDraftsTests
         Assert.Single(Regex.Matches(move, @"CommitAsync"));
         Assert.Contains("SELECT @at > now();", move, StringComparison.Ordinal);
         Assert.Contains("PostgresErrorCodes.UniqueViolation", move, StringComparison.Ordinal);
+        // A failed post's draft is revived only while its account is connected: one that must be connected again is refused first.
+        var reconnect = move.IndexOf("NeedsReconnectAsync(conn, tx, workspaceId, failedAccountId, ct)", StringComparison.Ordinal);
+        Assert.True(reconnect > 0 && reconnect < delete, "The account is checked before the failed post is deleted.");
+        Assert.Contains("Reconnect the {PlatformWords(platform)} account in Accounts first, then move the draft.", move, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1395,8 +1400,8 @@ public sealed class MovedDraftsTests
         var commit = edit.IndexOf("await tx.CommitAsync(ct);", StringComparison.Ordinal);
         Assert.True(delete > 0 && draft > delete && audit > draft && stored > audit && commit > stored,
             "Scheduled post cancelled, draft updated, approval_events appended, new graphic stored, then one commit.");
-        Assert.Contains("AND status = 'scheduled'", edit[delete..draft], StringComparison.Ordinal);
-        Assert.Contains("AND prepared_at IS NULL", edit[delete..draft], StringComparison.Ordinal);
+        // A failed post goes with it, as a move deletes it when it revives the draft (Jeff, 16 Dec 2026).
+        Assert.Contains("AND ((status = 'scheduled' AND prepared_at IS NULL) OR status = 'failed')", edit[delete..draft], StringComparison.Ordinal);
         Assert.Single(Regex.Matches(edit, @"CommitAsync"));
         var set = Regex.Match(edit[draft..], @"SET(.*?)WHERE", RegexOptions.Singleline).Groups[1].Value;
         foreach (var kept in new[] { "planned_at", "planned_for", "written_for" })

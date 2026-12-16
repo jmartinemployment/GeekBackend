@@ -29,7 +29,7 @@ public sealed record MediaPreflightInput(
     string? FirstCommentText = null,
     bool RequireMediaId = true);
 
-/// <summary>One pre-flight failure found before scheduling.</summary>
+/// <summary>One pre-flight finding: in <see cref="MediaPreflightReport.Violations"/> it blocks scheduling, in <see cref="MediaPreflightReport.Notes"/> it does not.</summary>
 public sealed record MediaPreflightViolation(string Code, string Message);
 
 /// <summary>Structured pre-flight verdict stored in <c>geek_publishing.posts.media_preflight_json</c>.</summary>
@@ -39,7 +39,8 @@ public sealed record MediaPreflightReport(
     string PostType,
     DateTimeOffset CheckedAtUtc,
     IReadOnlyList<string> ChecksRun,
-    IReadOnlyList<MediaPreflightViolation> Violations);
+    IReadOnlyList<MediaPreflightViolation> Violations,
+    IReadOnlyList<MediaPreflightViolation>? Notes = null);
 
 /// <summary>
 /// Deterministic channel media and metadata pre-flight inspector. Runs prior to scheduling and produces
@@ -69,11 +70,12 @@ public static partial class MediaPreflightInspector
         var now = (nowUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
         var checks = new List<string>();
         var violations = new List<MediaPreflightViolation>();
+        var notes = new List<MediaPreflightViolation>();
 
         switch (input.Platform)
         {
             case PostPlatforms.Instagram:
-                EvaluateInstagram(input, now, checks, violations);
+                EvaluateInstagram(input, now, checks, violations, notes);
                 break;
             case PostPlatforms.Facebook:
                 EvaluateFacebook(input, now, checks, violations);
@@ -121,7 +123,8 @@ public static partial class MediaPreflightInspector
             PostType: input.PostType,
             CheckedAtUtc: now,
             ChecksRun: checks,
-            Violations: violations);
+            Violations: violations,
+            Notes: notes);
     }
 
     /// <summary>Inspects raw image bytes (format and pixel dimensions) deterministically.</summary>
@@ -167,14 +170,17 @@ public static partial class MediaPreflightInspector
         MediaPreflightInput input,
         DateTimeOffset now,
         List<string> checks,
-        List<MediaPreflightViolation> violations)
+        List<MediaPreflightViolation> violations,
+        List<MediaPreflightViolation> notes)
     {
-        checks.Add("instagram_no_caption_urls");
+        // A note, never a block (Jeff, 16 Dec 2026): Instagram's API publishes a caption with a URL in it, it is only not clickable
+        // (the BotPenguin post e8e234d0 went out with one), and blocking it left approved Instagram drafts unscheduled.
+        checks.Add("instagram_caption_urls");
         if (!string.IsNullOrWhiteSpace(input.BodyText) && CaptionUrlPattern().IsMatch(input.BodyText))
         {
-            violations.Add(new MediaPreflightViolation(
-                "IG_CAPTION_URL_DISALLOWED",
-                "Instagram captions do not support clickable links; remove raw URLs from the caption before scheduling."));
+            notes.Add(new MediaPreflightViolation(
+                "IG_CAPTION_URL_NOT_CLICKABLE",
+                "Instagram shows links in captions as plain text, not clickable links."));
         }
 
         if (input.PostType == PostTypes.Graphic)

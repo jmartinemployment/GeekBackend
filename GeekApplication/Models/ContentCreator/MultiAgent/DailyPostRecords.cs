@@ -229,9 +229,9 @@ public static class RescheduleLimits
     /// stays approved and approving's own pass schedules it for its new time, as Jeff approved it.</item>
     /// <item>Scheduled, its post still scheduled: the post moves with it, or when the post's time has passed, the post is deleted and the
     /// draft revived, so it never goes out late. A post being sent, sent, or failed in a way whose cause must be fixed refuses the move, as
-    /// does a post prepared at its network for a time still ahead. A post that failed only for its time or the network's processing, or
-    /// that ended without being sent, never reached anyone: it is deleted and the draft revived. A post that is gone: as one waiting for its
-    /// account.</item>
+    /// does a post prepared at its network for a time still ahead. A post that failed (of any kind), or that ended without being sent: it
+    /// is deleted and the draft revived, waiting for approval, so it goes out again only once approved again; a failed post's account must
+    /// be connected (the repository checks it). A post that is gone: as one waiting for its account.</item>
     /// </list>
     /// </summary>
     public static MoveDecision Decide(AgentRunDraft draft, Post? post, DateTimeOffset now)
@@ -249,7 +249,10 @@ public static class RescheduleLimits
         {
             PostStatuses.Scheduled when post.ScheduledFor <= now => MoveDecision.Revive(MovePostStep.Delete, PostStatuses.Scheduled),
             PostStatuses.Scheduled when post.PreparedAt is null => MoveDecision.Plain(MovePostStep.Move, PostStatuses.Scheduled),
-            PostStatuses.Failed when PostFailureKinds.IsTryAgain(post.FailureKind) => MoveDecision.Revive(MovePostStep.Delete, PostStatuses.Failed),
+            // Any failed post, whatever its kind (Jeff, 16 Dec 2026: a LinkedIn post refused with 403 before the Page was connected again
+            // could not be moved): the move deletes it and the draft comes back waiting for approval, so it goes out again only when Jeff
+            // approves it. The repository refuses the move while the post's account must still be connected again.
+            PostStatuses.Failed => MoveDecision.Revive(MovePostStep.Delete, PostStatuses.Failed),
             PostStatuses.NotSent => MoveDecision.Revive(MovePostStep.Delete, PostStatuses.NotSent),
             _ => MoveDecision.Refused(PostRefusal(post) ?? $"Its post is {post.Status}, so it was not moved.", StoreFailureCodes.Conflict),
         };
@@ -267,7 +270,7 @@ public static class RescheduleLimits
         PostStatuses.Publishing => "Its post is being sent right now, so it was not moved.",
         PostStatuses.Published => "Its post was already published, so it was not moved.",
         PostStatuses.Failed =>
-            $"Its post failed: {post.ErrorMessage} Delete the failed post in the Planner's list, then move the draft again.",
+            $"Its post failed: {post.ErrorMessage} Move it to a time ahead to bring it back waiting for approval.",
         PostStatuses.NotSent => "Its post was ended without being sent (a demo workspace's post), so it was not moved.",
         _ => $"Its post is {post.Status}, so it was not moved.",
     };
@@ -393,7 +396,7 @@ public static class EditLimits
     }
 
     /// <summary>
-    /// Why an edit cannot reach the draft's post (being sent, sent, failed, or prepared at its network), or null when it can: a post still
+    /// Why an edit cannot reach the draft's post (being sent, sent, or prepared at its network), or null when it can: a post still
     /// scheduled takes the new words and graphic in the same write, and a post that ended without being sent (a demo workspace's) is left
     /// as it is, the draft alone changing.
     /// </summary>
@@ -404,8 +407,9 @@ public static class EditLimits
         PostStatuses.Scheduled or PostStatuses.NotSent => null,
         PostStatuses.Publishing => "Its post is being sent right now, so it was not edited.",
         PostStatuses.Published => "Its post was already published, so it was not edited.",
-        PostStatuses.Failed =>
-            $"Its post failed: {post.ErrorMessage} Delete the failed post in the Planner's list, then edit the draft.",
+        // A failed post never blocks an edit (Jeff, 16 Dec 2026): an edit of an approved draft brings it back waiting for approval and
+        // the failed post is deleted in the same write, as a move deletes it.
+        PostStatuses.Failed => null,
         _ => $"Its post is {post.Status}, so it was not edited.",
     };
 }

@@ -193,7 +193,7 @@ public sealed class PostsController(
         if (post.Status != PostStatuses.Scheduled && !tryAgain)
         {
             return Failure(this, post.Status == PostStatuses.Failed
-                ? $"The post failed in a way whose cause must be fixed first, so nothing was sent: {post.ErrorMessage} Fix the cause, delete the failed post, and schedule its draft again."
+                ? $"The post failed in a way Send now does not retry, so nothing was sent: {post.ErrorMessage} Move its draft to a new time in the Planner to bring it back waiting for approval."
                 : $"The post is {post.Status}, not scheduled, so nothing was sent.", StoreFailureCodes.Conflict);
         }
 
