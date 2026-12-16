@@ -433,12 +433,19 @@ public sealed record SealingKey(string Id, byte[] Key)
 
 /// <summary>
 /// Geek-Social-v2's sign-in for LinkedIn company Pages: GeekSocial's LinkedIn app and its credential variables, asking for publishing
-/// as the Page (<c>w_organization_social</c>) and for listing and naming the Pages the person administers (<c>rw_organization_admin</c>),
-/// and nothing else. GeekSocial's <see cref="LinkedInOptions"/> also asks for the comment scopes, which this connect drops.
+/// as the Page (<c>w_organization_social</c>), listing and naming the Pages the person administers (<c>rw_organization_admin</c>),
+/// and reading and writing comments as the Page (<c>r_organization_social_feed</c> and <c>w_organization_social_feed</c>, required by
+/// the social inbox resync/reply endpoints and chained first comments).
 /// </summary>
 public sealed class LinkedInPagesApp : LinkedInApp
 {
-    public static readonly IReadOnlyList<string> Scopes = ["w_organization_social", "rw_organization_admin"];
+    public static readonly IReadOnlyList<string> Scopes =
+    [
+        "w_organization_social",
+        "rw_organization_admin",
+        "r_organization_social_feed",
+        "w_organization_social_feed",
+    ];
 
     public override IReadOnlyList<string> AskedScopes => Scopes;
 

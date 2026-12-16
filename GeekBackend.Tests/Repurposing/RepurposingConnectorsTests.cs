@@ -202,7 +202,7 @@ public sealed class RepurposingConnectorsTests
     private static readonly Uri PagesRedirect = new($"{AppUrl}/connect/linkedin/callback");
 
     private const string PagesToken =
-        """{"access_token":"PRIVATE-LI-TOKEN","expires_in":5184000,"refresh_token":"PRIVATE-LI-REFRESH","refresh_token_expires_in":31536000,"scope":"rw_organization_admin,w_organization_social"}""";
+        """{"access_token":"PRIVATE-LI-TOKEN","expires_in":5184000,"refresh_token":"PRIVATE-LI-REFRESH","refresh_token_expires_in":31536000,"scope":"rw_organization_admin,w_organization_social,r_organization_social_feed,w_organization_social_feed"}""";
 
     private const string TwoRoles =
         """{"elements":[{"role":"ADMINISTRATOR","state":"APPROVED","organization":"urn:li:organization:111"},{"role":"ADMINISTRATOR","state":"APPROVED","organizationTarget":"urn:li:organization:222"}]}""";
@@ -229,13 +229,12 @@ public sealed class RepurposingConnectorsTests
     private static LinkedInProfileConnector Profile(Recorder handler) => new(Configured().LinkedInProfile, LinkedInClientOf(handler), FixedClock);
 
     [Fact]
-    public void The_Pages_sign_in_asks_for_publishing_and_listing_the_Pages_and_not_the_comment_scopes()
+    public void The_Pages_sign_in_asks_for_publishing_listing_and_comment_scopes()
     {
         var address = Pages(Recorder.Never()).AuthorizationUrl("STATE1", PagesRedirect, null).Value!.AbsoluteUri;
 
         Assert.StartsWith("https://www.linkedin.com/oauth/v2/authorization?", address, StringComparison.Ordinal);
-        Assert.Contains("scope=w_organization_social%20rw_organization_admin&", address + "&", StringComparison.Ordinal);
-        Assert.DoesNotContain("social_feed", address, StringComparison.Ordinal);
+        Assert.Contains("scope=w_organization_social%20rw_organization_admin%20r_organization_social_feed%20w_organization_social_feed&", address + "&", StringComparison.Ordinal);
         Assert.Contains($"client_id={LinkedInId}", address, StringComparison.Ordinal);
         Assert.DoesNotContain(LinkedInSecret, address, StringComparison.Ordinal);
     }
@@ -287,6 +286,17 @@ public sealed class RepurposingConnectorsTests
 
         Assert.Equal(SocialFailureCodes.Forbidden, exchanged.ErrorCode);
         Assert.Contains("w_organization_social", exchanged.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_Pages_sign_in_that_did_not_grant_the_comment_scopes_is_refused_with_both_named()
+    {
+        var exchanged = await Pages(LinkedIn(token: """{"access_token":"PRIVATE-LI-TOKEN","expires_in":5184000,"scope":"rw_organization_admin,w_organization_social"}"""))
+            .ExchangeAsync("CODE1", PagesRedirect, null, default);
+
+        Assert.Equal(SocialFailureCodes.Forbidden, exchanged.ErrorCode);
+        Assert.Contains("r_organization_social_feed", exchanged.Error, StringComparison.Ordinal);
+        Assert.Contains("w_organization_social_feed", exchanged.Error, StringComparison.Ordinal);
     }
 
     [Fact]

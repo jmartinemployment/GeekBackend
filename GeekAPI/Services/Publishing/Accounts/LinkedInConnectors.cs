@@ -15,7 +15,7 @@ namespace GeekAPI.Services.Publishing.Accounts;
 /// <summary>
 /// Connects the LinkedIn company Pages a person administers, copied from GeekSocial's <c>LinkedInAccountConnector</c> (its exchange,
 /// its Page roles and their names) and changed for Geek-Social-v2: the sign-in is <see cref="LinkedInPagesApp"/>, GeekSocial's app
-/// asking for publishing scopes only; each Page is offered, and the person picks which to connect; and LinkedIn's refresh token is
+/// asking for publishing, admin, and comment scopes; each Page is offered, and the person picks which to connect; and LinkedIn's refresh token is
 /// kept when LinkedIn returns one, so the Page is renewed rather than reconnected every 60 days.
 /// </summary>
 /// <remarks>
