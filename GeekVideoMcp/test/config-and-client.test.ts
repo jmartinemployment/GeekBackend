@@ -231,7 +231,10 @@ describe("GeekVideoApiClient", () => {
 
     const slowFetch: typeof fetch = async (_input, init) =>
       new Promise((_resolve, reject) => {
+        // AbortSignal.timeout does not keep Node alive. A real request's open socket does, so stand in for it here.
+        const openSocket = setTimeout(() => reject(new Error("The request timeout never fired.")), 5_000);
         init?.signal?.addEventListener("abort", () => {
+          clearTimeout(openSocket);
           reject(init.signal?.reason ?? new DOMException("Timed out", "TimeoutError"));
         });
       });
