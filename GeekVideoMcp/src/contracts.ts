@@ -40,6 +40,7 @@ export const VideoSourceTypeSchema = z.enum([
 
 export const VideoContentAngleSchema = z.enum([
   "tool_overview",
+  "educational",
   "problem",
   "prize",
   "news",

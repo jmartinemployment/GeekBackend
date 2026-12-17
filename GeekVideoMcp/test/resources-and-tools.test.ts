@@ -856,6 +856,21 @@ describe("GeekVideoMcp tools (all 18)", () => {
     }
   });
 
+  it("accepts the educational content angle when creating a project and in the returned project", async () => {
+    const project = makeProjectFixture({ contentAngle: "educational" });
+    const h = await createConnectedHarness(() => jsonResponse(project));
+
+    try {
+      const args = { sourceType: "script", sourceTitle: "How Invoices Work", contentAngle: "educational" };
+      const res = await h.client.callTool({ name: "video_create_project", arguments: args });
+      assert.ok(!res.isError);
+      assert.deepEqual(res.structuredContent, project);
+      assert.deepEqual(h.captured.at(-1)?.body, args);
+    } finally {
+      await h.close();
+    }
+  });
+
   it("invokes video_generate_scene_visual and video_generate_thumbnail with URL-encoded sceneId and strict validation", async () => {
     const h = await createConnectedHarness((req) => {
       if (

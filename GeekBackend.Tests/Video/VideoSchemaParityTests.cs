@@ -34,6 +34,9 @@ public sealed class VideoSchemaParityTests
 
     private static string Sql => Script("GeekRepository/Migrations/Sql/0152_geek_video_schema.sql");
 
+    /// <summary>0199 replaces the content angle check that 0152 created, so it holds the current vocabulary.</summary>
+    private static string ContentAngleSql => Script("GeekRepository/Migrations/Sql/0199_geek_video_educational_content_angle.sql");
+
     private static VideoDbContext NewContext() =>
         new(
             new DbContextOptionsBuilder<VideoDbContext>()
@@ -140,7 +143,7 @@ public sealed class VideoSchemaParityTests
         var sql = Sql;
 
         Assert.Equal(Ordered(VideoSourceTypes.All), CheckValues(sql, "ck_video_projects_source_type"));
-        Assert.Equal(Ordered(VideoContentAngles.All), CheckValues(sql, "ck_video_projects_content_angle"));
+        Assert.Equal(Ordered(VideoContentAngles.All), CheckValues(ContentAngleSql, "ck_video_projects_content_angle"));
         Assert.Equal(Ordered(VideoProjectStatuses.All), CheckValues(sql, "ck_video_projects_status"));
         Assert.Equal(Ordered(VideoAspectRatios.All), CheckValues(sql, "ck_video_storyboards_aspect_ratio"));
         Assert.Equal(Ordered(VideoShortSourceModes.All), CheckValues(sql, "ck_video_shorts_source_mode"));

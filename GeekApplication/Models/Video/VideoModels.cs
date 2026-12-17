@@ -538,11 +538,12 @@ public static class VideoSourceTypes
 public static class VideoContentAngles
 {
     public const string ToolOverview = "tool_overview";
+    public const string Educational = "educational";
     public const string Problem = "problem";
     public const string Prize = "prize";
     public const string News = "news";
 
-    public static readonly IReadOnlyList<string> All = [ToolOverview, Problem, Prize, News];
+    public static readonly IReadOnlyList<string> All = [ToolOverview, Educational, Problem, Prize, News];
 
     public static bool IsKnown(string? value) => value is not null && All.Contains(value);
 }

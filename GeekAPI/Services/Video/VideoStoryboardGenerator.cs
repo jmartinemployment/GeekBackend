@@ -1680,6 +1680,7 @@ public sealed partial class VideoStoryboardGenerator(
 
     private static string AngleGuidance(string contentAngle) => contentAngle switch
     {
+        VideoContentAngles.Educational => "teach the concept step by step in plain language, with concrete examples, before mentioning any tool",
         VideoContentAngles.Problem => "focus on the operational bottleneck and cost of manual work before the solution",
         VideoContentAngles.Prize => "focus on measurable business outcomes, saved hours, and smoother execution",
         VideoContentAngles.News => "focus on what changed and practical steps small businesses can take immediately",
@@ -1691,6 +1692,7 @@ public sealed partial class VideoStoryboardGenerator(
         var subject = string.IsNullOrWhiteSpace(page?.Title) ? project.SourceTitle : page.Title;
         return project.ContentAngle switch
         {
+            VideoContentAngles.Educational => $"core concepts, step by step explanations, and practical examples for understanding {subject}",
             VideoContentAngles.Problem => $"problems and manual workflow bottlenecks solved by {subject}",
             VideoContentAngles.Prize => $"key features, benefits, and practical outcomes of {subject}",
             VideoContentAngles.News => $"capabilities and business applications of {subject}",
