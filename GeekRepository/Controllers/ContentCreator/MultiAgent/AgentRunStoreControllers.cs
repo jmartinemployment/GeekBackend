@@ -385,6 +385,9 @@ public sealed class DraftPublishWorkerStoreController(IDraftPublishStore publish
     [HttpPost("drafts/{draftId:guid}/claim")]
     public async Task<IActionResult> Claim(Guid draftId, CancellationToken ct) => ToAction(this, await publish.ClaimPublishAsync(draftId, ct));
 
+    [HttpPost("drafts/{draftId:guid}/post-gone")]
+    public async Task<IActionResult> PostGone(Guid draftId, CancellationToken ct) => ToAction(this, await publish.SettlePostGoneAsync(draftId, ct));
+
     [HttpPost("drafts/{draftId:guid}/finish")]
     public async Task<IActionResult> Finish(Guid draftId, [FromBody] FinishDraftPublishCommand? command, CancellationToken ct) =>
         command is null ? Missing(this, "How the scheduling ended") : ToAction(this, await publish.FinishPublishAsync(draftId, command, ct));

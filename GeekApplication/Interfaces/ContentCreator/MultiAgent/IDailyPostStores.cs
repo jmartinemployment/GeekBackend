@@ -112,14 +112,25 @@ public interface IDailyPostPlanStore
 /// </summary>
 public interface IDraftPublishStore
 {
-    /// <summary>Every approved daily or campaign draft, in every workspace, not yet scheduled, missed or refused (its state null, waiting or scheduling).</summary>
+    /// <summary>
+    /// Every approved daily or campaign draft, in every workspace, GeekAPI still has to look at: its state null, waiting, refused or
+    /// scheduling, or scheduled while the post it names is gone.
+    /// </summary>
     Task<Result<IReadOnlyList<AgentRunDraft>>> ListUnsettledAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Takes an approved daily or campaign draft to be scheduled: its state becomes scheduling when it was null or waiting for an account.
+    /// Takes an approved daily or campaign draft to be scheduled: its state becomes scheduling when it was null, waiting for an account,
+    /// or refused.
     /// A draft in any other state, or not approved, is a conflict: another caller has it, or it is settled.
     /// </summary>
     Task<Result<AgentRunDraft>> ClaimPublishAsync(Guid draftId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Settles an approved draft scheduled while the post it names is gone as not scheduled (state and post null), with a plain note that
+    /// says when a post of it was published, if one was. It is never scheduled again by this, and no post is made, sent or deleted. A
+    /// draft in any other state is a conflict.
+    /// </summary>
+    Task<Result<AgentRunDraft>> SettlePostGoneAsync(Guid draftId, CancellationToken ct = default);
 
     /// <summary>Ends the scheduling of a draft taken by <see cref="ClaimPublishAsync"/>. A draft not being scheduled is a conflict.</summary>
     Task<Result<AgentRunDraft>> FinishPublishAsync(Guid draftId, FinishDraftPublishCommand command, CancellationToken ct = default);

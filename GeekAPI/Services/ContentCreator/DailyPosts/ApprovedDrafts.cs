@@ -88,8 +88,8 @@ public sealed partial class ApprovedDrafts(
     /// <item>One refused (Jeff, 16 Dec 2026: drafts refused by a check since lifted stayed refused, showing the old reason, until he
     /// edited or moved them): its slot still ahead, the scheduling checks run again and it is scheduled if they pass, or stays refused
     /// with today's reason; its slot passed, it is missed, never published late.</item>
-    /// <item>One scheduled whose post no longer exists (Gusto's Google draft aaec17d1 named post ab60a542, gone since 13 Dec): scheduled
-    /// again for its slot if it is ahead, or missed.</item>
+    /// <item>One scheduled whose post no longer exists (Gusto's Google draft aaec17d1 named post ab60a542, gone since 13 Dec, after it
+    /// had published): settled as not scheduled, saying when it was published if it was. It is never scheduled again or sent.</item>
     /// </list>
     /// Nothing is read when no listed draft needs a look. A draft approved before approving scheduled (its state null) is never picked
     /// up here: it is scheduled only when it is approved again. The claim is one compare-and-set, so a look never makes a second post.
@@ -130,14 +130,14 @@ public sealed partial class ApprovedDrafts(
     internal async Task<AgentRunDraft?> AttemptAsync(Guid draftId, Known? known, CancellationToken ct)
     {
         var claimed = await store.ClaimPublishAsync(draftId, ct).ConfigureAwait(false);
-        if (!claimed.IsSuccess) return null;
+        if (!claimed.IsSuccess) return claimed.ErrorCode == StoreFailureCodes.Conflict ? await SettlePostGoneAsync(draftId, ct).ConfigureAwait(false) : null;
         var draft = claimed.Value!;
         known = known is not null && known.WorkspaceId == draft.WorkspaceId ? known : new Known(draft.WorkspaceId);
 
         DraftPublishDecision decision;
         try
         {
-            // Looked at before (refused, or scheduled with its post gone): a post of it still scheduled or being sent publishes it, and no
+            // Looked at before (refused): a post of it still scheduled or being sent publishes it, and no
             // second one is made, whatever its slot.
             decision = (draft.PostId is not null || draft.PublishNote is not null ? await LivePostOfAsync(draft, ct).ConfigureAwait(false) : null)
                 ?? await DecideAsync(draft, known, clock.GetUtcNow(), ct).ConfigureAwait(false);
@@ -168,6 +168,21 @@ public sealed partial class ApprovedDrafts(
         if (!unchanged) await notifier.DraftUpdatedAsync(draft.WorkspaceId, draft.Id, CancellationToken.None).ConfigureAwait(false);
         LogSettled(draft.Id, draft.Platform, decision.State, decision.PublishAt, decision.Note);
         return finished.Value;
+    }
+
+    /// <summary>
+    /// A draft not taken to be scheduled that is scheduled while the post it names is gone (Gusto's Google draft aaec17d1, published on
+    /// 13 Dec, then its scheduled post ab60a542 removed): settled as not scheduled, saying when it was published if it was. It is never
+    /// scheduled again here and nothing is sent. Null for any other draft (settled, or another caller has it).
+    /// </summary>
+    private async Task<AgentRunDraft?> SettlePostGoneAsync(Guid draftId, CancellationToken ct)
+    {
+        var settled = await store.SettlePostGoneAsync(draftId, ct).ConfigureAwait(false);
+        if (!settled.IsSuccess) return null;
+        var draft = settled.Value!;
+        await notifier.DraftUpdatedAsync(draft.WorkspaceId, draft.Id, CancellationToken.None).ConfigureAwait(false);
+        LogSettled(draft.Id, draft.Platform, "not scheduled", draft.PublishAt ?? clock.GetUtcNow(), draft.PublishNote);
+        return draft;
     }
 
     /// <summary>How the draft's scheduling comes out at <paramref name="now"/>, scheduling its post when it can.</summary>

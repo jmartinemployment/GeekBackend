@@ -53,18 +53,43 @@ public sealed class ApprovedDraftsTests
         /// <summary>The posts that exist, for the claim's "its post is gone".</summary>
         public Func<IReadOnlyCollection<Guid>> PostIds { get; set; } = () => [];
 
-        private bool Claimable(AgentRunDraft d) => d.PublishState is null or DraftPublishStates.WaitingAccount or DraftPublishStates.Refused
-            || (d.PublishState == DraftPublishStates.Scheduled && (d.PostId is not { } named || !PostIds().Contains(named)));
+        /// <summary>The posts of each draft, for the note of a draft whose post is gone.</summary>
+        public Func<IReadOnlyCollection<Post>> Posts { get; set; } = () => [];
+
+        private static bool Claimable(AgentRunDraft d) => (d.PublishState is null && d.PublishNote is null)
+            || d.PublishState is DraftPublishStates.WaitingAccount or DraftPublishStates.Refused;
+
+        private bool PostGone(AgentRunDraft d) =>
+            d.PublishState == DraftPublishStates.Scheduled && (d.PostId is not { } named || !PostIds().Contains(named));
+
+        /// <summary>The database's ck_agent_run_drafts_publish_post: a draft names a post exactly when it is scheduled.</summary>
+        private static AgentRunDraft Checked(AgentRunDraft d) => (d.PublishState == DraftPublishStates.Scheduled) == (d.PostId is not null)
+            ? d
+            : throw new InvalidOperationException("23514: new row violates check constraint \"ck_agent_run_drafts_publish_post\"");
 
         public Task<Result<IReadOnlyList<AgentRunDraft>>> ListUnsettledAsync(CancellationToken ct = default) =>
             Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Success(All.Values.Where(d => d.ReviewState == DraftReviewStates.Approved
-                && (Claimable(d) || d.PublishState == DraftPublishStates.Scheduling)).ToList()));
+                && (Claimable(d) || PostGone(d) || d.PublishState == DraftPublishStates.Scheduling)).ToList()));
+
+        public Task<Result<AgentRunDraft>> SettlePostGoneAsync(Guid draftId, CancellationToken ct = default)
+        {
+            if (!All.TryGetValue(draftId, out var draft) || draft.ReviewState != DraftReviewStates.Approved || !PostGone(draft))
+                return Task.FromResult(Result<AgentRunDraft>.Failure("Not scheduled with its post gone.", StoreFailureCodes.Conflict));
+            var published = Posts().Where(p => p.DraftId == draftId && p.Status == PostStatuses.Published && p.PublishedAt is not null)
+                .OrderByDescending(p => p.PublishedAt).FirstOrDefault();
+            var note = published is null
+                ? GeekRepository.Repositories.ContentCreator.MultiAgent.AgentRunDraftRepository.PostGoneNote
+                : string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    GeekRepository.Repositories.ContentCreator.MultiAgent.AgentRunDraftRepository.PostGonePublishedNote, ApprovedDrafts.Words(published.PublishedAt!.Value));
+            All[draftId] = Checked(draft with { PublishState = null, PostId = null, PublishNote = note });
+            return Task.FromResult(Result<AgentRunDraft>.Success(All[draftId]));
+        }
 
         public Task<Result<AgentRunDraft>> ClaimPublishAsync(Guid draftId, CancellationToken ct = default)
         {
             if (!All.TryGetValue(draftId, out var draft) || draft.ReviewState != DraftReviewStates.Approved || !Claimable(draft))
                 return Task.FromResult(Result<AgentRunDraft>.Failure("Not claimable.", StoreFailureCodes.Conflict));
-            All[draftId] = draft with { PublishState = DraftPublishStates.Scheduling };
+            All[draftId] = Checked(draft with { PublishState = DraftPublishStates.Scheduling });
             return Task.FromResult(Result<AgentRunDraft>.Success(All[draftId]));
         }
 
@@ -72,7 +97,7 @@ public sealed class ApprovedDraftsTests
         {
             if (!All.TryGetValue(draftId, out var draft) || draft.PublishState != DraftPublishStates.Scheduling)
                 return Task.FromResult(Result<AgentRunDraft>.Failure("Not being scheduled.", StoreFailureCodes.Conflict));
-            All[draftId] = draft with { PublishState = command.State, PublishAt = command.PublishAt, PostId = command.PostId, PublishNote = command.Note };
+            All[draftId] = Checked(draft with { PublishState = command.State, PublishAt = command.PublishAt, PostId = command.PostId, PublishNote = command.Note });
             return Task.FromResult(Result<AgentRunDraft>.Success(All[draftId]));
         }
     }
@@ -91,6 +116,7 @@ public sealed class ApprovedDraftsTests
         public ApprovedDrafts Service()
         {
             Drafts.PostIds = () => Posts.Select(p => p.Id).ToList();
+            Drafts.Posts = () => Posts.ToList();
             var accounts = Stub<ISocialAccountStore>.Of(new()
             {
                 ["ListAsync"] = _ => Task.FromResult(Result<IReadOnlyList<SocialAccount>>.Success(Accounts.ToList())),
@@ -492,51 +518,84 @@ public sealed class ApprovedDraftsTests
         Assert.Single(world.Posts);
     }
 
-    [Fact]
-    public async Task A_scheduled_draft_whose_post_is_gone_is_scheduled_again_for_its_slot_once()
+    /// <summary>A draft scheduled for <paramref name="slot"/> through a post that no longer exists.</summary>
+    private static AgentRunDraft PostGone(World world, string place, DateTimeOffset slot)
     {
-        var world = new World();
-        var google = world.Connect(SocialAccountPlatforms.GoogleBusiness);
-        var slot = world.Clock.GetUtcNow().AddDays(2);
-        var draft = world.Approved(PostPlatforms.GoogleBusiness, slot) with
+        var draft = world.Approved(place, slot) with
         {
             PublishState = DraftPublishStates.Scheduled, PublishAt = slot, PostId = Guid.NewGuid(), PublishNote = "Scheduled on Google for its slot.",
         };
         world.Drafts.All[draft.Id] = draft;
-        // Its other posts (one published by hand, one failed) are not the post that publishes it at its slot.
+        return draft;
+    }
+
+    [Fact]
+    public async Task A_scheduled_draft_whose_post_is_gone_after_it_published_says_so_and_is_never_scheduled_again()
+    {
+        // Gusto's Google draft aaec17d1 (16 Dec 2026): published 13 Dec (918c11a8), a send failed (58ee9155), and the post it was
+        // scheduled with for Fri 18 Dec (ab60a542) is gone. Its slot is ahead, its account is connected: it is still not scheduled.
+        var world = new World();
+        var google = world.Connect(SocialAccountPlatforms.GoogleBusiness);
+        var slot = world.Clock.GetUtcNow().AddDays(2);
+        var draft = PostGone(world, PostPlatforms.GoogleBusiness, slot);
+        var publishedAt = new DateTimeOffset(2026, 12, 13, 11, 15, 0, TimeSpan.Zero);
         world.Posts.Add(new Post(Guid.NewGuid(), Workspace, draft.Id, PostPlatforms.GoogleBusiness, PostTypes.Graphic, null, "x", null, null, null,
-            PostStatuses.Published, world.Clock.GetUtcNow().AddDays(-3), world.Clock.GetUtcNow().AddDays(-3), null, world.Clock.GetUtcNow(), world.Clock.GetUtcNow(), AccountId: google.Id));
+            PostStatuses.Published, publishedAt, publishedAt, null, world.Clock.GetUtcNow(), world.Clock.GetUtcNow(), AccountId: google.Id));
+        world.Posts.Add(new Post(Guid.NewGuid(), Workspace, draft.Id, PostPlatforms.GoogleBusiness, PostTypes.Graphic, null, "x", null, null, null,
+            PostStatuses.Failed, publishedAt.AddHours(12), null, "HTTP 400", world.Clock.GetUtcNow(), world.Clock.GetUtcNow(), AccountId: google.Id));
         var service = world.Service();
 
         await service.WakeConnectedAsync(Workspace, [world.Drafts.All[draft.Id]], default);
         var look = Assert.Single(world.Watched);
         var settled = await service.AttemptAsync(look.Id, null, default);
 
-        var post = Assert.Single(world.Posts, p => p.Status == PostStatuses.Scheduled);
-        Assert.Equal((DraftPublishStates.Scheduled, post.Id, slot), (settled!.PublishState, settled.PostId, settled.PublishAt));
-        Assert.Equal((google.Id, slot), (post.AccountId!.Value, post.ScheduledFor));
+        Assert.Equal(((string?)null, (Guid?)null), (settled!.PublishState, settled.PostId));
+        Assert.Equal("It was already published Sun 13 Dec, 6:15 AM ET. Its scheduled post was removed, so it is not scheduled again.", settled.PublishNote);
+        Assert.DoesNotContain(world.Posts, p => p.Status == PostStatuses.Scheduled);
+        Assert.Equal(2, world.Posts.Count);
+        Assert.Contains(draft.Id, world.Announced);
 
-        // Its post exists now: neither a read nor a claim takes it again, so there is no second post.
+        // Settled: neither a read, a start nor another look takes it again.
         world.Watched.Clear();
         await service.WakeConnectedAsync(Workspace, [world.Drafts.All[draft.Id]], default);
         Assert.Empty(world.Watched);
         Assert.Null(await service.AttemptAsync(draft.Id, null, default));
-        Assert.Single(world.Posts, p => p.Status == PostStatuses.Scheduled);
+        Assert.DoesNotContain(world.Drafts.ListUnsettledAsync().Result.Value!, d => d.Id == draft.Id && d.PublishState is not null);
+        Assert.Equal(2, world.Posts.Count);
     }
 
     [Fact]
-    public async Task A_scheduled_draft_whose_post_is_gone_and_whose_slot_passed_is_missed_and_never_sent()
+    public async Task A_scheduled_draft_whose_post_is_gone_and_never_published_is_not_scheduled_and_nothing_is_sent()
     {
         var world = new World();
         world.Connect(SocialAccountPlatforms.Facebook);
-        var slot = world.Clock.GetUtcNow().AddHours(-1);
-        var draft = world.Approved(PostPlatforms.Facebook, slot) with { PublishState = DraftPublishStates.Scheduled, PublishAt = slot, PostId = Guid.NewGuid() };
-        world.Drafts.All[draft.Id] = draft;
+        foreach (var slot in new[] { world.Clock.GetUtcNow().AddHours(-1), world.Clock.GetUtcNow().AddHours(6) })
+        {
+            var draft = PostGone(world, PostPlatforms.Facebook, slot);
 
-        var missed = await world.Service().AttemptAsync(draft.Id, null, default);
+            var settled = await world.Service().AttemptAsync(draft.Id, null, default);
 
-        Assert.Equal((DraftPublishStates.Missed, (Guid?)null), (missed!.PublishState, missed.PostId));
+            Assert.Equal(((string?)null, (Guid?)null), (settled!.PublishState, settled.PostId));
+            Assert.Equal("Its scheduled post was removed, so it is not scheduled. Nothing was sent.", settled.PublishNote);
+        }
+
         Assert.Empty(world.Posts);
+    }
+
+    [Fact]
+    public async Task Taking_a_draft_to_schedule_never_leaves_it_naming_a_post()
+    {
+        // The claim of 16 Dec (c9c8a5e8) took a scheduled draft whose post was gone as 'scheduling' while it still named the post, which
+        // ck_agent_run_drafts_publish_post refuses (a 500 in GeekRepository on every look). Such a draft is not taken at all now.
+        var world = new World();
+        world.Connect(SocialAccountPlatforms.GoogleBusiness);
+        var draft = PostGone(world, PostPlatforms.GoogleBusiness, world.Clock.GetUtcNow().AddDays(2));
+        world.Service();
+
+        var claim = await world.Drafts.ClaimPublishAsync(draft.Id);
+
+        Assert.Equal(StoreFailureCodes.Conflict, claim.ErrorCode);
+        Assert.Equal(DraftPublishStates.Scheduled, world.Drafts.All[draft.Id].PublishState);
     }
 
     [Fact]
@@ -579,12 +638,21 @@ public sealed class ApprovedDraftsTests
         var claim = Regex.Match(repository, @"ClaimPublishAsync\(Guid draftId.*?RETURNING", RegexOptions.Singleline).Value;
         Assert.Contains("SET publish_state = '{DraftPublishStates.Scheduling}'", claim, StringComparison.Ordinal);
         Assert.Contains("AND {Claimable}", claim, StringComparison.Ordinal);
-        // Claimable: never looked at, waiting for its account, refused, or scheduled with the post it names gone.
+        // Claimable: never looked at, waiting for its account, or refused; never a draft that names a post (ck_agent_run_drafts_publish_post).
         var claimable = Regex.Match(repository, @"private const string Claimable = .*?"""";", RegexOptions.Singleline).Value;
         Assert.Contains("publish_state IN ('{DraftPublishStates.WaitingAccount}', '{DraftPublishStates.Refused}')", claimable, StringComparison.Ordinal);
-        Assert.Contains("AND NOT EXISTS (SELECT 1 FROM geek_publishing.posts named WHERE named.id = agent_run_drafts.post_id)", claimable, StringComparison.Ordinal);
+        Assert.Contains("(publish_state IS NULL AND publish_note IS NULL)", claimable, StringComparison.Ordinal);
+        Assert.DoesNotContain("Scheduled", claimable, StringComparison.Ordinal);
+        // A draft scheduled with its post gone is listed, and settled as not scheduled by its own compare-and-set, which makes no post.
+        var postGone = Regex.Match(repository, @"private const string PostGone = .*?"""";", RegexOptions.Singleline).Value;
+        Assert.Contains("AND NOT EXISTS (SELECT 1 FROM geek_publishing.posts named WHERE named.id = agent_run_drafts.post_id)", postGone, StringComparison.Ordinal);
         var unsettled = Regex.Match(repository, @"ListUnsettledAsync\(CancellationToken.*?ORDER BY", RegexOptions.Singleline).Value;
-        Assert.Contains("AND ({Claimable} OR publish_state = '{DraftPublishStates.Scheduling}')", unsettled, StringComparison.Ordinal);
+        Assert.Contains("AND ({Claimable} OR {PostGone} OR publish_state = '{DraftPublishStates.Scheduling}')", unsettled, StringComparison.Ordinal);
+        var settle = Regex.Match(repository, @"SettlePostGoneAsync\(Guid draftId.*?RETURNING", RegexOptions.Singleline).Value;
+        Assert.Contains("SET publish_state = NULL,\n                   post_id = NULL,", settle.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+        Assert.Contains("AND {PostGone}", settle, StringComparison.Ordinal);
+        Assert.DoesNotContain("INSERT", settle, StringComparison.Ordinal);
+        Assert.DoesNotContain("DELETE", settle, StringComparison.Ordinal);
         // A scheduled post removed in the Planner unschedules its draft, so the look at drafts whose post is gone leaves it alone.
         var posts = Source("GeekRepository", "Repositories", "Publishing", "PostRepository.cs");
         var delete = Regex.Match(posts, @"DeleteAsync\(Guid workspaceId, Guid postId.*?SELECT \{Columns\} FROM gone;", RegexOptions.Singleline).Value;

@@ -225,6 +225,8 @@ public static class RescheduleLimits
     /// <item>Waiting for approval, its time passed or not: it moves and still waits.</item>
     /// <item>Stopped (nothing in GeekAPI or GeekRepository acts on a stopped draft, so waiting again starts nothing), missed (its slot
     /// passed before it could be scheduled) or refused by the schedule: revived.</item>
+    /// <item>Approved and no longer scheduled with a note saying why (its scheduled post removed in the Planner, or settled when its post
+    /// was gone): revived, as nothing else schedules it again.</item>
     /// <item>Approved and waiting for its account, or approved before approving scheduled: revived when its time has passed; otherwise it
     /// stays approved and approving's own pass schedules it for its new time, as Jeff approved it.</item>
     /// <item>Scheduled, its post still scheduled: the post moves with it, or when the post's time has passed, the post is deleted and the
@@ -240,6 +242,10 @@ public static class RescheduleLimits
         if (draft.ReviewState == DraftReviewStates.Waiting) return MoveDecision.Plain();
         if (draft.ReviewState == DraftReviewStates.Stopped) return MoveDecision.Revive();
         if (draft.PublishState is DraftPublishStates.Missed or DraftPublishStates.Refused) return MoveDecision.Revive();
+        // Approved, no longer scheduled, with a note: its scheduled post was removed in the Planner, or it was settled when the post it
+        // named was gone (Gusto's Google draft aaec17d1, 17 Dec 2026). Nothing schedules it again on its own, so a move revives it.
+        if (draft.ReviewState == DraftReviewStates.Approved && draft.PublishState is null && draft.PublishNote is not null)
+            return MoveDecision.Revive();
 
         var passed = (draft.PublishAt ?? draft.PlannedAt) is { } due && due <= now;
         if (draft.PublishState != DraftPublishStates.Scheduled || post is null || post.DraftId != draft.Id)

@@ -135,6 +135,9 @@ public sealed class HttpAgentRunStores(HttpClient http, ILogger<HttpAgentRunStor
     Task<Result<AgentRunDraft>> IDraftPublishStore.ClaimPublishAsync(Guid draftId, CancellationToken ct) =>
         SendAsync<AgentRunDraft>(null, HttpMethod.Post, $"repo/content-creator/draft-publish-worker/drafts/{draftId}/claim", null, ct);
 
+    Task<Result<AgentRunDraft>> IDraftPublishStore.SettlePostGoneAsync(Guid draftId, CancellationToken ct) =>
+        SendAsync<AgentRunDraft>(null, HttpMethod.Post, $"repo/content-creator/draft-publish-worker/drafts/{draftId}/post-gone", null, ct);
+
     Task<Result<AgentRunDraft>> IDraftPublishStore.FinishPublishAsync(Guid draftId, FinishDraftPublishCommand command, CancellationToken ct) =>
         SendAsync<AgentRunDraft>(null, HttpMethod.Post, $"repo/content-creator/draft-publish-worker/drafts/{draftId}/finish", command, ct);
 

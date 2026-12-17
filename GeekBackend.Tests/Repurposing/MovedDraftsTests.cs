@@ -204,10 +204,14 @@ public sealed class MovedDraftsTests
         {
             public Task<Result<IReadOnlyList<AgentRunDraft>>> ListUnsettledAsync(CancellationToken ct = default) => throw new NotSupportedException();
 
+            public Task<Result<AgentRunDraft>> SettlePostGoneAsync(Guid draftId, CancellationToken ct = default) =>
+                Task.FromResult(Result<AgentRunDraft>.Failure("Not scheduled with its post gone.", StoreFailureCodes.Conflict));
+
             public Task<Result<AgentRunDraft>> ClaimPublishAsync(Guid draftId, CancellationToken ct = default)
             {
                 if (!world.Drafts.TryGetValue(draftId, out var draft) || draft.ReviewState != DraftReviewStates.Approved
-                    || draft.PublishState is not (null or DraftPublishStates.WaitingAccount))
+                    || !((draft.PublishState is null && draft.PublishNote is null)
+                        || draft.PublishState is DraftPublishStates.WaitingAccount or DraftPublishStates.Refused))
                     return Task.FromResult(Result<AgentRunDraft>.Failure("Not claimable.", StoreFailureCodes.Conflict));
                 world.Drafts[draftId] = draft with { PublishState = DraftPublishStates.Scheduling };
                 return Task.FromResult(Result<AgentRunDraft>.Success(world.Drafts[draftId]));
@@ -786,6 +790,62 @@ public sealed class MovedDraftsTests
         Assert.Empty(world.Posts);
         Assert.Equal(DraftReviewStates.Waiting, moved.Value!.ReviewState);
         Assert.Null(moved.Value.PostId);
+    }
+
+    [Fact]
+    public async Task A_scheduled_draft_whose_post_failed_moves_to_a_future_time_waits_for_approval_and_once_approved_schedules_one_new_post()
+    {
+        // LinkedIn 1f383bda and a33a2e10 (16 Dec 2026): approved and scheduled, naming posts refused with 403 before the Page was
+        // connected again. Jeff moves the draft to a time ahead: the failed post goes with the move (nothing for him to delete first),
+        // the draft waits for his approval, and approving it schedules one new post at the new time.
+        var world = new World();
+        world.Connect(SocialAccountPlatforms.LinkedInOrganization);
+        var draft = world.Campaign(PostPlatforms.LinkedIn, At(Saturday, 9), review: DraftReviewStates.Approved);
+        var (moves, approvals) = world.Services();
+        await approvals.ScheduleAsync(Workspace, [draft], default);
+        var failed = Assert.Single(world.Posts);
+        world.Posts[0] = failed with { Status = PostStatuses.Failed, FailureKind = PostFailureKinds.Rejected, ErrorMessage = "HTTP 403" };
+        Assert.Equal((DraftPublishStates.Scheduled, failed.Id), (world.Drafts[draft.Id].PublishState, world.Drafts[draft.Id].PostId));
+
+        var to = At(Sunday, 12, 30);
+        var moved = await moves.MoveAsync(Workspace, draft.Id, to, default);
+
+        Assert.True(moved.IsSuccess, moved.Error);
+        Assert.Equal((DraftReviewStates.Waiting, (string?)null, (Guid?)null, to), (moved.Value!.ReviewState, moved.Value.PublishState, moved.Value.PostId, moved.Value.PlannedAt!.Value));
+        Assert.Empty(world.Posts);
+        Assert.Equal([failed.Id], world.PostsRemoved);
+
+        world.Drafts[draft.Id] = world.Drafts[draft.Id] with { ReviewState = DraftReviewStates.Approved };
+        var scheduled = (await approvals.ScheduleAsync(Workspace, [world.Drafts[draft.Id]], default))[0];
+        var post = Assert.Single(world.Posts);
+        Assert.Equal((DraftPublishStates.Scheduled, post.Id, to), (scheduled.PublishState, scheduled.PostId, post.ScheduledFor));
+    }
+
+    [Theory]
+    [InlineData("It was already published Sun 13 Dec, 6:15 AM ET. Its scheduled post was removed, so it is not scheduled again.")]
+    [InlineData("Its post was removed in the Planner, so it is not scheduled. Schedule it in the Planner to post it.")]
+    public async Task An_approved_draft_no_longer_scheduled_is_revived_by_a_move_and_nothing_is_scheduled_until_approved(string note)
+    {
+        // Gusto's Google draft aaec17d1 once settled (17 Dec 2026), or a draft whose post Jeff removed in the Planner: nothing
+        // schedules it on its own, so moving it brings it back waiting for approval.
+        var world = new World();
+        world.Connect(SocialAccountPlatforms.GoogleBusiness);
+        var draft = world.Campaign(PostPlatforms.GoogleBusiness, At(Saturday, 9), review: DraftReviewStates.Approved) with { PublishNote = note };
+        world.Drafts[draft.Id] = draft;
+        var (moves, approvals) = world.Services();
+        Assert.Null((await approvals.ScheduleAsync(Workspace, [draft], default))[0].PublishState);
+        Assert.Empty(world.Posts);
+
+        var to = At(Sunday, 9);
+        var moved = await moves.MoveAsync(Workspace, draft.Id, to, default);
+
+        Assert.True(moved.IsSuccess, moved.Error);
+        Assert.Equal((DraftReviewStates.Waiting, (string?)null, (string?)null), (moved.Value!.ReviewState, moved.Value.PublishState, moved.Value.PublishNote));
+        Assert.Empty(world.Posts);
+
+        world.Drafts[draft.Id] = world.Drafts[draft.Id] with { ReviewState = DraftReviewStates.Approved };
+        var scheduled = (await approvals.ScheduleAsync(Workspace, [world.Drafts[draft.Id]], default))[0];
+        Assert.Equal((DraftPublishStates.Scheduled, to), (scheduled.PublishState, Assert.Single(world.Posts).ScheduledFor));
     }
 
     [Theory]

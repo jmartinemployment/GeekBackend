@@ -678,15 +678,26 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         """;
 
     /// <summary>
-    /// An approved draft GeekAPI looks at (again): never looked at, waiting for its account, refused (its checks are run again: a check
-    /// since lifted no longer holds it, and a slot since passed makes it missed), or scheduled with the post it names gone (Jeff,
-    /// 16 Dec 2026: Gusto's Google draft aaec17d1 named post ab60a542, removed on 13 Dec, and would not have gone out).
+    /// An approved draft GeekAPI takes to schedule: never looked at (no state and no note), waiting for its account, or refused (its
+    /// checks are run again: a check since lifted no longer holds it, and a slot since passed makes it missed). Every one of these has no
+    /// post_id, so taking it (publish_state 'scheduling') keeps ck_agent_run_drafts_publish_post (only a scheduled draft names a post).
+    /// One with no state but a note was unscheduled on purpose (its scheduled post removed in the Planner, or gone, see
+    /// <see cref="PostGone"/>) and is never taken: it is posted again only by a person, scheduling it or moving it in the Planner.
     /// </summary>
     private const string Claimable = $"""
-        (publish_state IS NULL
-           OR publish_state IN ('{DraftPublishStates.WaitingAccount}', '{DraftPublishStates.Refused}')
-           OR (publish_state = '{DraftPublishStates.Scheduled}'
-               AND NOT EXISTS (SELECT 1 FROM geek_publishing.posts named WHERE named.id = agent_run_drafts.post_id)))
+        ((publish_state IS NULL AND publish_note IS NULL)
+           OR publish_state IN ('{DraftPublishStates.WaitingAccount}', '{DraftPublishStates.Refused}'))
+        """;
+
+    /// <summary>
+    /// A draft scheduled while the post it names no longer exists (Jeff, 16 Dec 2026: Gusto's Google draft aaec17d1 named post
+    /// ab60a542, gone since 13 Dec, after the draft had published on 13 Dec). It is never taken to be scheduled again: it is settled as
+    /// not scheduled by <see cref="SettlePostGoneAsync"/>, which never makes a post. (Taking it as scheduling while it still named its
+    /// post broke ck_agent_run_drafts_publish_post, a 500 on every look.)
+    /// </summary>
+    private const string PostGone = $"""
+        (publish_state = '{DraftPublishStates.Scheduled}'
+           AND NOT EXISTS (SELECT 1 FROM geek_publishing.posts named WHERE named.id = agent_run_drafts.post_id))
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListUnsettledAsync(CancellationToken ct = default)
@@ -695,7 +706,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         var rows = await conn.QueryAsync<DraftRow>(new CommandDefinition($"""
             SELECT {Columns} FROM content_creator.agent_run_drafts
              WHERE {Unsettled}
-               AND ({Claimable} OR publish_state = '{DraftPublishStates.Scheduling}')
+               AND ({Claimable} OR {PostGone} OR publish_state = '{DraftPublishStates.Scheduling}')
              ORDER BY planned_for, id;
             """, cancellationToken: ct));
         return Result<IReadOnlyList<AgentRunDraft>>.Success(rows.Select(r => r.ToModel()).ToList());
@@ -716,6 +727,45 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             """, new { draftId }, cancellationToken: ct));
         return row is null
             ? Conflict<AgentRunDraft>("That draft is not an approved daily or campaign draft waiting to be scheduled or looked at again.")
+            : Result<AgentRunDraft>.Success(row.ToModel());
+    }
+
+    /// <summary>What a draft settled by <see cref="SettlePostGoneAsync"/> says when a post of it was published.</summary>
+    public const string PostGonePublishedNote = "It was already published {0}. Its scheduled post was removed, so it is not scheduled again.";
+
+    /// <summary>What a draft settled by <see cref="SettlePostGoneAsync"/> says when no post of it was published.</summary>
+    public const string PostGoneNote = "Its scheduled post was removed, so it is not scheduled. Nothing was sent.";
+
+    public async Task<Result<AgentRunDraft>> SettlePostGoneAsync(Guid draftId, CancellationToken ct = default)
+    {
+        if (draftId == Guid.Empty) return Invalid<AgentRunDraft>("A draft is required.");
+        var published = PostGonePublishedNote.Split("{0}");
+        await using var conn = await OpenAsync(db, ct);
+        // One compare-and-set: no longer scheduled (publish_state and post_id NULL together, as ck_agent_run_drafts_publish_post
+        // asks), with a plain note that says when a post of it was published, on New York's clock. No post is made, sent or deleted.
+        var row = await conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition($"""
+            UPDATE content_creator.agent_run_drafts
+               SET publish_state = NULL,
+                   post_id = NULL,
+                   publish_note = COALESCE(
+                       (SELECT @publishedBefore
+                                || to_char(p.published_at AT TIME ZONE 'America/New_York', 'Dy FMDD Mon, FMHH12:MI AM') || ' ET'
+                                || @publishedAfter
+                          FROM geek_publishing.posts p
+                         WHERE p.draft_id = agent_run_drafts.id
+                           AND p.status = 'published'
+                           AND p.published_at IS NOT NULL
+                         ORDER BY p.published_at DESC
+                         LIMIT 1),
+                       @note),
+                   updated_at = now()
+             WHERE id = @draftId
+               AND {Unsettled}
+               AND {PostGone}
+            RETURNING {Columns};
+            """, new { draftId, publishedBefore = published[0], publishedAfter = published[1], note = PostGoneNote }, cancellationToken: ct));
+        return row is null
+            ? Conflict<AgentRunDraft>("That draft is not an approved daily or campaign draft scheduled with its post gone.")
             : Result<AgentRunDraft>.Success(row.ToModel());
     }
 
