@@ -1586,4 +1586,21 @@ public sealed class VideoStoryboardAndGuardrailTests
         Assert.False(report.Passed);
         Assert.Contains(report.Issues, i => i.Field == "scenes[1].layers[1].text");
     }
+
+    [Fact]
+    public void ScreenClipIsAKnownPresetThatTheAiStoryboardWriterNeverPicks()
+    {
+        Assert.True(VideoVisualPresets.IsKnown(VideoVisualPresets.ScreenClip));
+        Assert.Contains(VideoVisualPresets.ScreenClip, VideoVisualPresets.All);
+        Assert.False(VideoVisualPresets.IsGeneratable(VideoVisualPresets.ScreenClip));
+        Assert.DoesNotContain(VideoVisualPresets.ScreenClip, VideoVisualPresets.Generatable);
+
+        var normalize = typeof(VideoStoryboardGenerator).GetMethod(
+            "NormalizePreset",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(normalize);
+        var middle = (string)normalize!.Invoke(null, ["screen_clip", 1, 5])!;
+        Assert.True(VideoVisualPresets.IsGeneratable(middle));
+        Assert.Equal(VideoVisualPresets.FeatureCallout, (string)normalize.Invoke(null, ["feature_callout", 2, 5])!);
+    }
 }

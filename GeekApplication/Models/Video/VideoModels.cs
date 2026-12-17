@@ -585,10 +585,23 @@ public static class VideoVisualPresets
     public const string ComparisonCard = "comparison_card";
     public const string CtaOutro = "cta_outro";
 
+    /// <summary>
+    /// A full-frame screen recording. The scene's <c>screen_clip</c> layer holds the uploaded recording's media id
+    /// and its trim, zooms, and highlights. Only a person can supply the recording, so the AI storyboard writer
+    /// never picks this preset.
+    /// </summary>
+    public const string ScreenClip = "screen_clip";
+
     public static readonly IReadOnlyList<string> All =
+        [LogoIntro, MascotExplainer, FeatureCallout, ComparisonCard, CtaOutro, ScreenClip];
+
+    /// <summary>Presets the AI storyboard writer may choose: every preset that needs no recorded media.</summary>
+    public static readonly IReadOnlyList<string> Generatable =
         [LogoIntro, MascotExplainer, FeatureCallout, ComparisonCard, CtaOutro];
 
     public static bool IsKnown(string? value) => value is not null && All.Contains(value);
+
+    public static bool IsGeneratable(string? value) => value is not null && Generatable.Contains(value);
 }
 
 public static class VideoShortSourceModes

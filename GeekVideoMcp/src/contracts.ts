@@ -65,6 +65,7 @@ export const VideoVisualPresetSchema = z.enum([
   "feature_callout",
   "comparison_card",
   "cta_outro",
+  "screen_clip",
 ]);
 
 export const VideoShortSourceModeSchema = z.enum(["native_scenes", "video_crop"]);

@@ -1541,7 +1541,7 @@ public sealed partial class VideoStoryboardGenerator(
     private static string NormalizePreset(string? rawPreset, int index, int count)
     {
         var candidate = (rawPreset ?? string.Empty).Trim().ToLowerInvariant();
-        if (VideoVisualPresets.IsKnown(candidate))
+        if (VideoVisualPresets.IsGeneratable(candidate))
             return candidate;
 
         if (index == 0) return VideoVisualPresets.LogoIntro;
@@ -1585,7 +1585,7 @@ public sealed partial class VideoStoryboardGenerator(
         sb.AppendLine();
         sb.AppendLine("Scene rules:");
         sb.AppendLine("- Produce 5 to 10 ordered scenes: open with logo_intro, cover grounded explainer/feature/comparison beats, and close with cta_outro.");
-        sb.AppendLine($"- visualPreset MUST be one of: {string.Join(", ", VideoVisualPresets.All)}.");
+        sb.AppendLine($"- visualPreset MUST be one of: {string.Join(", ", VideoVisualPresets.Generatable)}.");
         sb.AppendLine($"- assetSlot MUST be one of: {string.Join(", ", CanonicalBrandSlots)}.");
         sb.AppendLine("- Use logo_light on logo_intro, cycle mascot_front, mascot_left, mascot_right across explainer/feature/comparison scenes, and use outro_card on cta_outro.");
         sb.AppendLine("- Mark at least one contiguous group of 1 to 3 self-contained body scenes with shortCandidate = true and a punchy plain-text shortHookHint.");
