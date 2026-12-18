@@ -856,12 +856,13 @@ describe("GeekVideoMcp tools (all 18)", () => {
     }
   });
 
-  it("accepts the educational content angle when creating a project and in the returned project", async () => {
-    const project = makeProjectFixture({ contentAngle: "educational" });
+  for (const contentAngle of ["educational", "software_tutorial"] as const)
+  it(`accepts the ${contentAngle} content angle when creating a project and in the returned project`, async () => {
+    const project = makeProjectFixture({ contentAngle });
     const h = await createConnectedHarness(() => jsonResponse(project));
 
     try {
-      const args = { sourceType: "script", sourceTitle: "How Invoices Work", contentAngle: "educational" };
+      const args = { sourceType: "script", sourceTitle: "How Invoices Work", contentAngle };
       const res = await h.client.callTool({ name: "video_create_project", arguments: args });
       assert.ok(!res.isError);
       assert.deepEqual(res.structuredContent, project);

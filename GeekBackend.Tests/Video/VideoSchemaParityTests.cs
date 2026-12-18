@@ -34,8 +34,8 @@ public sealed class VideoSchemaParityTests
 
     private static string Sql => Script("GeekRepository/Migrations/Sql/0152_geek_video_schema.sql");
 
-    /// <summary>0199 replaces the content angle check that 0152 created, so it holds the current vocabulary.</summary>
-    private static string ContentAngleSql => Script("GeekRepository/Migrations/Sql/0199_geek_video_educational_content_angle.sql");
+    /// <summary>0200 replaces the content angle check that 0152 created and 0199 widened, so it holds the current vocabulary.</summary>
+    private static string ContentAngleSql => Script("GeekRepository/Migrations/Sql/0200_geek_video_software_tutorial_content_angle.sql");
 
     private static VideoDbContext NewContext() =>
         new(

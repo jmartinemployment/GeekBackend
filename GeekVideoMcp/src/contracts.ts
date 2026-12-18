@@ -44,6 +44,7 @@ export const VideoContentAngleSchema = z.enum([
   "problem",
   "prize",
   "news",
+  "software_tutorial",
 ]);
 
 export const VideoProjectStatusSchema = z.enum([

@@ -352,6 +352,9 @@ public sealed partial class VideoStoryboardGenerator(
         if (isDemo && !_rateLimiter.TryAcquire(workspaceId))
             return RateLimitExceeded();
 
+        if (IsLesson(project))
+            return await GenerateLessonAsync(workspaceId, project, tenantBrand, brandProfile, policyRules, groundedSource, scriptText: null, ct).ConfigureAwait(false);
+
         GeneratedStoryboardOutput generated;
         try
         {
@@ -403,6 +406,9 @@ public sealed partial class VideoStoryboardGenerator(
 
         if (isDemo && !_rateLimiter.TryAcquire(workspaceId))
             return RateLimitExceeded();
+
+        if (IsLesson(project))
+            return await GenerateLessonAsync(workspaceId, project, tenantBrand, brandProfile, policyRules, source: null, scriptText, ct).ConfigureAwait(false);
 
         if (TryResolveLlmProvider(out var provider))
         {
@@ -1683,6 +1689,7 @@ public sealed partial class VideoStoryboardGenerator(
         VideoContentAngles.Educational => "teach the concept step by step in plain language, with concrete examples, before mentioning any tool",
         VideoContentAngles.Problem => "focus on the operational bottleneck and cost of manual work before the solution",
         VideoContentAngles.Prize => "focus on measurable business outcomes, saved hours, and smoother execution",
+        VideoContentAngles.SoftwareTutorial => "teach someone who has never used the software to do the task themselves, one action at a time",
         VideoContentAngles.News => "focus on what changed and practical steps small businesses can take immediately",
         _ => "provide a structured walkthrough of what the tool does, who it fits, and how to deploy it",
     };
@@ -1695,6 +1702,7 @@ public sealed partial class VideoStoryboardGenerator(
             VideoContentAngles.Educational => $"core concepts, step by step explanations, and practical examples for understanding {subject}",
             VideoContentAngles.Problem => $"problems and manual workflow bottlenecks solved by {subject}",
             VideoContentAngles.Prize => $"key features, benefits, and practical outcomes of {subject}",
+            VideoContentAngles.SoftwareTutorial => $"how to install, sign in to, set up, and use {subject}, step by step, with the names of screens, buttons, and settings",
             VideoContentAngles.News => $"capabilities and business applications of {subject}",
             _ => $"how {subject} works, core capabilities, integrations, and use cases",
         };

@@ -21,6 +21,7 @@ using GeekApplication.Models.Publishing;
 using GeekApplication.Models.Video;
 using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
+using GeekAPI.Services.Workflow.Domain.Enums;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
@@ -98,6 +99,142 @@ public sealed class VideoAdditionalInputsTests
             ClockSkew = TimeSpan.Zero,
             LifetimeValidator = (notBefore, expires, _, _) => notBefore <= now.UtcDateTime && now.UtcDateTime < expires,
         });
+
+    // ----- Software tutorials -----
+
+    private sealed class LessonLlm(string reply) : IContentGenerationProvider, IContentProviderFactory
+    {
+        public List<ChatCompletionRequest> Requests { get; } = [];
+        public LlmProviderType ProviderType => LlmProviderType.OpenAi;
+        public string ModelFor(ChatCompletionRequest request) => "test";
+        public IContentGenerationProvider Get(LlmProviderType providerType) => this;
+        public IContentGenerationProvider GetDefault() => this;
+
+        public Task<ChatCompletionResult> CompleteAsync(ChatCompletionRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(new ChatCompletionResult(reply, "test", 1, 1));
+        }
+    }
+
+    private static VideoStoryboardGenerator.GeneratedLessonScene LessonScene(
+        string kind,
+        int[]? lines = null,
+        string narration = "",
+        string heading = "",
+        string screenshot = "",
+        VideoStoryboardGenerator.GeneratedLessonPart[]? parts = null,
+        string item = "",
+        string target = "",
+        string motionCue = "",
+        string[]? pictures = null) =>
+        new(kind, "", [.. lines ?? []], narration, heading, "", "", screenshot, [.. parts ?? []], item, target, motionCue, [.. pictures ?? []]);
+
+    private static VideoStoryboardGenerator.GeneratedLessonPart LessonPart(string text, string cue = "", string marker = "", params string[] lines) =>
+        new(text, cue, marker, [.. lines]);
+
+    [Fact]
+    public async Task Software_tutorial_script_keeps_every_word_and_asks_for_the_pictures_it_needs()
+    {
+        var repo = new InMemoryVideoRepo();
+        const string script = """
+            # Welcome
+            This is Sample App. You can do this yourself.
+
+            # Install it
+            First, install the app. Drag the icon into your Applications folder. Then open it.
+            """;
+        var reply = JsonSerializer.Serialize(new
+        {
+            title = "Sample App",
+            description = "Learn to install Sample App.",
+            tags = new[] { "tutorial" },
+            scenes = new object[]
+            {
+                // The model rewrites the narration, skips line 2, and repeats line 4. None of that may reach the video.
+                LessonScene("title", [1], narration: "Reworded.", heading: "Sample App", pictures: ["Sample App icon"]),
+                LessonScene("chapter", [3], heading: "Install it"),
+                LessonScene("drag_to_target", [4], heading: "Install the app", item: "Sample App", target: "Applications", motionCue: "Drag the icon", pictures: ["Sample App icon", "A folder"]),
+                LessonScene("screenshot", [4, 5], heading: "Open it", screenshot: "Sample App, just opened", parts: [LessonPart("Open the app", "Then open")]),
+            },
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var llm = new LessonLlm(reply);
+        var generator = new VideoStoryboardGenerator(
+            repo, new VideoGuardrailValidator(), schemaGenerator: new GccSchemaConstrainedGenerator(), providers: llm, clock: new FakeTimeProvider(FixedNow));
+        var project = (await repo.CreateProjectAsync(
+            WorkspaceA,
+            new CreateVideoProjectCommand(VideoSourceTypes.Script, "Sample App", VideoContentAngles.SoftwareTutorial))).Value!;
+        Assert.Equal(VideoContentAngles.SoftwareTutorial, project.ContentAngle);
+
+        var result = await generator.GenerateAsync(
+            WorkspaceA, project.Id, isDemo: false, viewer: null, new GenerateStoryboardCommand(ScriptText: script));
+
+        Assert.True(result.IsSuccess, result.Error);
+        var scenes = result.Value!.Scenes;
+        Assert.Equal(
+            "This is Sample App. You can do this yourself. First, install the app. Drag the icon into your Applications folder. Then open it.",
+            string.Join(" ", scenes.Select(s => s.NarrationText)));
+        Assert.All(scenes, s => Assert.Equal(VideoVisualPresets.ScreenClip, s.VisualPreset));
+        Assert.All(scenes, s => Assert.False(s.ShortCandidate));
+
+        var drag = scenes[2].Layers!;
+        Assert.Equal(["lesson_card", "lesson_image", "lesson_image"], drag.Select(l => l.Kind));
+        Assert.Equal("Install the app", drag[0].Text);
+        Assert.Equal("Drag the icon", drag[0].Props!.Value.GetProperty("cue").GetString());
+        Assert.Equal(1, drag[0].Props!.Value.GetProperty("target").GetProperty("image").GetInt32());
+        Assert.Null(drag[1].MediaId);
+        Assert.Equal("Sample App icon", drag[1].Props!.Value.GetProperty("request").GetString());
+
+        var shot = Assert.Single(scenes[3].Layers!);
+        Assert.Equal("screen_image", shot.Kind);
+        Assert.Equal("Sample App, just opened", shot.Props!.Value.GetProperty("request").GetString());
+        Assert.Equal("Then open", shot.Props!.Value.GetProperty("callouts")[0].GetProperty("cue").GetString());
+
+        var request = Assert.Single(llm.Requests);
+        var prompt = JsonSerializer.Serialize(request);
+        Assert.Contains("3. First, install the app.", prompt, StringComparison.Ordinal);
+        Assert.Contains("Plans and prices come after that, never before", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Software_tutorial_script_lines_are_each_spoken_once_in_order_whatever_the_model_returns()
+    {
+        IReadOnlyList<int>?[][] answers =
+        [
+            [[1], [2, 3], [4]],
+            [[4], [1], null],
+            [[], [], []],
+            [[2, 2, 99, -1], [1, 3]],
+        ];
+        foreach (var answer in answers)
+            Assert.Equal([1, 2, 3, 4], VideoStoryboardGenerator.AssignScriptLines(answer, 4).SelectMany(l => l));
+    }
+
+    [Fact]
+    public void Software_tutorial_steps_are_numbered_and_incomplete_cards_become_lists()
+    {
+        var scenes = VideoStoryboardGenerator.BuildLessonScenes(
+        [
+            LessonScene("title", narration: "Hello.", heading: "Hello"),
+            LessonScene("chapter", narration: "Step one.", heading: "First"),
+            LessonScene("columns", narration: "Pick one.", heading: "Plans", parts: [LessonPart("Only one")]),
+            LessonScene("connect_nodes", narration: "Connect them.", heading: "Connect", item: "Kettle"),
+            LessonScene("chapter", narration: "", heading: "Nothing is said here"),
+            LessonScene("chapter", narration: "Step two.", heading: "Second"),
+            LessonScene("columns", narration: "Compare.", heading: "Compare", parts: [LessonPart("A", "", "", "one"), LessonPart("B", "", "", "two", "three")]),
+        ],
+        scriptLines: null);
+
+        JsonElement Props(int i) => scenes[i].Layers![0].Props!.Value;
+        Assert.Equal(6, scenes.Count);
+        Assert.True(Props(0).GetProperty("music").GetBoolean());
+        Assert.Equal((1, 2), (Props(1).GetProperty("step").GetInt32(), Props(1).GetProperty("stepCount").GetInt32()));
+        Assert.Equal((2, 2), (Props(4).GetProperty("step").GetInt32(), Props(4).GetProperty("stepCount").GetInt32()));
+        Assert.Equal("list", Props(2).GetProperty("template").GetString());
+        Assert.Equal("list", Props(3).GetProperty("template").GetString());
+        Assert.Equal(2, Props(5).GetProperty("columns")[1].GetProperty("items").GetArrayLength());
+        Assert.Equal(["Hello", "First", "First", "First", "Second", "Second"], scenes.Select((s, i) => i == 0 ? "Hello" : s.ChapterTitle));
+    }
 
     // ----- 5.1 Script Input Pipeline -----
 

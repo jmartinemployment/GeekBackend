@@ -543,7 +543,10 @@ public static class VideoContentAngles
     public const string Prize = "prize";
     public const string News = "news";
 
-    public static readonly IReadOnlyList<string> All = [ToolOverview, Educational, Problem, Prize, News];
+    /// <summary>A step-by-step lesson made of screenshots and teaching cards.</summary>
+    public const string SoftwareTutorial = "software_tutorial";
+
+    public static readonly IReadOnlyList<string> All = [ToolOverview, Educational, Problem, Prize, News, SoftwareTutorial];
 
     public static bool IsKnown(string? value) => value is not null && All.Contains(value);
 }
