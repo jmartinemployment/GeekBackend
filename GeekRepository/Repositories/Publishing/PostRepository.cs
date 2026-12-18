@@ -300,8 +300,35 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         if (post.BodyText.Contains('\0')) return "A post's text cannot hold a NUL character.";
         if (AgentRunDraftRepository.TitleProblem(post.Title) is { } titleProblem) return titleProblem;
         var isCarousel = PostTypes.IsCarousel(post.PostType);
-        if (isCarousel != IsJsonArray(post.CarouselSlides))
-            return isCarousel ? "A carousel's slides are a JSON array." : "Only a carousel has slides.";
+        if (!isCarousel)
+        {
+            if (IsJson(post.CarouselSlides) || post.SlideMediaIds is { Count: > 0 })
+                return "Only a carousel has slides.";
+        }
+        else
+        {
+            if (post.CarouselSlides is { } cs && IsJson(cs) && !IsJsonArray(cs))
+                return "A carousel's slides are a JSON array.";
+            if (post.PostType == PostTypes.CarouselPdf)
+            {
+                if (!IsJsonArray(post.CarouselSlides) && post.MediaId is null)
+                    return "A carousel names its PDF on the media server. Edit its slides to draw one, then schedule it.";
+            }
+            else if (post.PostType == PostTypes.CarouselImages)
+            {
+                if (post.SlideMediaIds is { Count: > 0 } slideIds)
+                {
+                    if (slideIds.Count is < 2 or > 10)
+                        return "A photo carousel takes 2 to 10 slide images.";
+                    if (slideIds.Any(id => id == Guid.Empty))
+                        return "Every carousel slide media id must be a non-empty UUID.";
+                }
+                else if (!IsJsonArray(post.CarouselSlides))
+                {
+                    return "A carousel requires 2 to 10 slide images or slide text.";
+                }
+            }
+        }
         if (post.Hashtags is { } tags && IsJson(tags))
         {
             if (!PostTypes.TakesHashtags(post.PostType, post.Platform)) return "Only a LinkedIn post has hashtags.";

@@ -519,8 +519,16 @@ public sealed class MultiAgentRunsController(
         if (refusal is not null) return refusal;
         var draft = await drafts.GetAsync(workspace!.Id, draftId, ct);
         if (!draft.IsSuccess) return Failure(this, draft.Error, draft.ErrorCode);
-        if (draft.Value!.PostType != PostTypes.Graphic) return Failure(this, "That draft is not a graphic.", StoreFailureCodes.InvalidRequest);
-        if (draft.Value.MediaId is not { } mediaId) return Failure(this, "This graphic names no file on the media server.", StoreFailureCodes.NotFound);
+        Guid? resolvedMediaId = draft.Value!.PostType switch
+        {
+            PostTypes.Graphic => draft.Value.MediaId,
+            PostTypes.CarouselImages => draft.Value.SlideMediaIds is { Count: > 0 } slides ? slides[0] : draft.Value.MediaId,
+            _ => null,
+        };
+        if (draft.Value.PostType is not (PostTypes.Graphic or PostTypes.CarouselImages))
+            return Failure(this, "That draft has no preview image.", StoreFailureCodes.InvalidRequest);
+        if (resolvedMediaId is not { } mediaId)
+            return Failure(this, "This draft names no image file on the media server.", StoreFailureCodes.NotFound);
 
         var jpeg = await drawnMedia.ReadAsync(workspace.Id, mediaId, MediaFileKinds.Image, ct);
         if (!jpeg.IsSuccess) return Failure(this, $"The graphic could not be read from the media server: {jpeg.Error}", jpeg.ErrorCode);

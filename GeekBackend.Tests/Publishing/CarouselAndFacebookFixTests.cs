@@ -247,6 +247,47 @@ public sealed class CarouselAndFacebookFixTests
         Assert.True(igPreflight.Passed, string.Join("; ", igPreflight.Violations.Select(v => v.Message)));
     }
 
+    [Fact]
+    public void PostRepository_NewPostProblem_allows_imported_carousel_pdf_and_carousel_images_without_text_slides()
+    {
+        var draftId = Guid.NewGuid();
+        var accountId = Guid.NewGuid();
+        var scheduledFor = DateTimeOffset.UtcNow.AddHours(2);
+        var pdfId = Guid.NewGuid();
+        var s1 = Guid.NewGuid();
+        var s2 = Guid.NewGuid();
+
+        // LinkedIn carousel_pdf with MediaId and null CarouselSlides must pass
+        var liCmd = new NewPostCommand(
+            draftId, PostPlatforms.LinkedIn, PostTypes.CarouselPdf, "1099 or W-2?", "LinkedIn caption",
+            pdfId, CarouselSlides: null, Hashtags: null, accountId, scheduledFor);
+        Assert.Null(GeekRepository.Repositories.Publishing.PostRepository.NewPostProblem(liCmd));
+
+        // Facebook carousel_images with SlideMediaIds and null CarouselSlides must pass
+        var fbCmd = new NewPostCommand(
+            draftId, PostPlatforms.Facebook, PostTypes.CarouselImages, "1099 or W-2?", "Facebook caption",
+            s1, CarouselSlides: null, Hashtags: null, accountId, scheduledFor, SlideMediaIds: [s1, s2]);
+        Assert.Null(GeekRepository.Repositories.Publishing.PostRepository.NewPostProblem(fbCmd));
+
+        // Instagram carousel_images with SlideMediaIds and null CarouselSlides must pass
+        var igCmd = new NewPostCommand(
+            draftId, PostPlatforms.Instagram, PostTypes.CarouselImages, "1099 or W-2?", "Instagram caption",
+            s1, CarouselSlides: null, Hashtags: null, accountId, scheduledFor, SlideMediaIds: [s1, s2]);
+        Assert.Null(GeekRepository.Repositories.Publishing.PostRepository.NewPostProblem(igCmd));
+
+        // carousel_images with neither SlideMediaIds nor CarouselSlides must still be rejected
+        var badCarousel = new NewPostCommand(
+            draftId, PostPlatforms.Facebook, PostTypes.CarouselImages, "1099 or W-2?", "Facebook caption",
+            s1, CarouselSlides: null, Hashtags: null, accountId, scheduledFor, SlideMediaIds: null);
+        Assert.NotNull(GeekRepository.Repositories.Publishing.PostRepository.NewPostProblem(badCarousel));
+
+        // Non-carousel with SlideMediaIds must be rejected
+        var badGraphic = new NewPostCommand(
+            draftId, PostPlatforms.Facebook, PostTypes.Graphic, "1099 or W-2?", "Facebook caption",
+            s1, CarouselSlides: null, Hashtags: null, accountId, scheduledFor, SlideMediaIds: [s1, s2]);
+        Assert.NotNull(GeekRepository.Repositories.Publishing.PostRepository.NewPostProblem(badGraphic));
+    }
+
     private static ServiceProvider BuildProvider(
         Guid workspaceId,
         Guid accountId,

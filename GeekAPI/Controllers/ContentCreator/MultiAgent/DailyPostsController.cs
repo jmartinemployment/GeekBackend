@@ -457,7 +457,13 @@ public sealed partial class DailyPostsInternalController(
         if (refusal is not null) return refusal;
         var draft = await drafts.GetAsync(workspace!.Id, draftId, ct);
         if (!draft.IsSuccess) return Failure(this, draft.Error, draft.ErrorCode);
-        if (draft.Value!.PostType != PostTypes.Graphic || draft.Value.MediaId is not { } mediaId)
+        Guid? resolvedMediaId = draft.Value!.PostType switch
+        {
+            PostTypes.Graphic => draft.Value.MediaId,
+            PostTypes.CarouselImages => draft.Value.SlideMediaIds is { Count: > 0 } slides ? slides[0] : draft.Value.MediaId,
+            _ => null,
+        };
+        if (resolvedMediaId is not { } mediaId)
             return Failure(this, "That draft has no graphic.", StoreFailureCodes.InvalidRequest);
         var jpeg = await drawn.ReadAsync(workspace.Id, mediaId, MediaFileKinds.Image, ct);
         return jpeg.IsSuccess ? File(jpeg.Value!, RunGraphics.ContentType) : Failure(this, jpeg.Error, jpeg.ErrorCode);
@@ -502,6 +508,7 @@ public sealed partial class DraftsInternalController(
     EditedDrafts editedDrafts,
     DrawnMedia drawnMedia,
     IDailyDraftStore dailyDrafts,
+    IAgentRunDraftStore draftStore,
     ILogger<DraftsInternalController> logger) : ControllerBase
 {
     /// <summary>
@@ -760,6 +767,14 @@ public sealed partial class DraftsInternalController(
         if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
         LogEdit(Caller, draftId);
         return Answer(this, await editedDrafts.EditAsync(workspace.Value!.Id, draftId, request, ct));
+    }
+
+    [HttpDelete("{draftId:guid}")]
+    public async Task<IActionResult> Delete(Guid draftId, CancellationToken ct)
+    {
+        var workspace = await operators.GetOperatorAsync(ct);
+        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        return Answer(this, await draftStore.DeleteAsync(workspace.Value!.Id, draftId, ct));
     }
 
     private string Caller => HttpContext.Items[ApiCallerKeys.CallerItem] as string ?? "unknown";
