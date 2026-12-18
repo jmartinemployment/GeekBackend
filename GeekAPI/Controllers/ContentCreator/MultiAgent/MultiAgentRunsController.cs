@@ -442,7 +442,11 @@ public sealed class MultiAgentRunsController(
             return Failure(this, "That draft is not a carousel.", StoreFailureCodes.InvalidRequest);
 
         Guid? slideMediaId = null;
-        if (draft.Value.RenderPreflightJson is { ValueKind: JsonValueKind.Object } preflight
+        if (draft.Value.SlideMediaIds is { Count: > 0 } storedSlides && slideIndex < storedSlides.Count)
+        {
+            slideMediaId = storedSlides[slideIndex];
+        }
+        else if (draft.Value.RenderPreflightJson is { ValueKind: JsonValueKind.Object } preflight
             && preflight.TryGetProperty("stagedSlideMediaIds", out var ids)
             && ids.ValueKind == JsonValueKind.Array
             && slideIndex < ids.GetArrayLength()
