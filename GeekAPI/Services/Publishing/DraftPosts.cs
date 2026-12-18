@@ -115,7 +115,8 @@ public sealed class DraftPosts(
                 youTube,
                 assetFacts,
                 trimmedFirstComment,
-                RequireMediaId: false),
+                RequireMediaId: false,
+                SlideMediaIds: draft.SlideMediaIds),
             nowUtc);
         if (!preflight.Passed)
         {
@@ -132,7 +133,7 @@ public sealed class DraftPosts(
         var created = await posts.CreateAsync(workspaceId, new NewPostCommand(
             draft.Id, draft.Platform, draft.PostType, draft.Title, draft.BodyText, mediaId, draft.CarouselSlides, draft.Hashtags,
             accountId, scheduledFor, youTube, draft.LinkUrl, drawnForAccount,
-            trimmedFirstComment, normalizedUtm, contentHash, preflightJson), ct).ConfigureAwait(false);
+            trimmedFirstComment, normalizedUtm, contentHash, preflightJson, draft.SlideMediaIds), ct).ConfigureAwait(false);
         if (!created.IsSuccess && drawnForAccount) await accountAds.AbandonAsync(workspaceId, mediaId!.Value).ConfigureAwait(false);
         if (created.IsSuccess)
         {

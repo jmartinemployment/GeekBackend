@@ -69,6 +69,36 @@ public sealed partial class MetaGraphClient
     }
 
     /// <summary>
+    /// POST multipart/form-data that uploads binary media bytes directly (such as a Facebook Page photo's <c>source</c> field),
+    /// avoiding external URL-fetch failures like Meta error 324. One attempt, treated like <see cref="PostWriteAsync"/>.
+    /// </summary>
+    public async Task<Result<JsonElement>> PostMultipartWriteAsync(
+        string path,
+        SocialToken token,
+        IEnumerable<KeyValuePair<string, string>> fields,
+        string fileFieldName,
+        string fileName,
+        string contentType,
+        byte[] bytes,
+        CancellationToken ct)
+    {
+        using var multipart = new MultipartFormDataContent();
+        foreach (var field in fields)
+            multipart.Add(new StringContent(field.Value), field.Key);
+
+        var fileContent = new ByteArrayContent(bytes);
+        fileContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
+        multipart.Add(fileContent, fileFieldName, fileName);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{MetaOptions.GraphVersion}/{path.TrimStart('/')}")
+        {
+            Content = multipart,
+        };
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Reveal());
+        return await SendAsync(request, write: true, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// POST <c>/{version}/{path}</c> with a form body and no bearer token, for the calls that prove the
     /// app itself (the code and long-lived token exchanges). The app secret and the token being traded
     /// travel in the body, never in the address, so no request log can carry them.

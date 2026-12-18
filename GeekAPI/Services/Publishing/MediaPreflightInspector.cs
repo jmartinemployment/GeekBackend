@@ -27,7 +27,8 @@ public sealed record MediaPreflightInput(
     YouTubeSettings? YouTube = null,
     MediaAssetFacts? Asset = null,
     string? FirstCommentText = null,
-    bool RequireMediaId = true);
+    bool RequireMediaId = true,
+    IReadOnlyList<Guid>? SlideMediaIds = null);
 
 /// <summary>One pre-flight finding: in <see cref="MediaPreflightReport.Violations"/> it blocks scheduling, in <see cref="MediaPreflightReport.Notes"/> it does not.</summary>
 public sealed record MediaPreflightViolation(string Code, string Message);
@@ -219,7 +220,16 @@ public static partial class MediaPreflightInspector
         else if (input.PostType == PostTypes.CarouselImages)
         {
             checks.Add("instagram_carousel_slides");
-            if (input.CarouselSlides is not { ValueKind: JsonValueKind.Array } slides)
+            if (input.SlideMediaIds is { Count: > 0 } storedSlides)
+            {
+                if (storedSlides.Count < InstagramCarouselMinSlides || storedSlides.Count > InstagramCarouselMaxSlides)
+                {
+                    violations.Add(new MediaPreflightViolation(
+                        "IG_CAROUSEL_SLIDE_COUNT",
+                        $"Instagram carousels require between {InstagramCarouselMinSlides} and {InstagramCarouselMaxSlides} slides; got {storedSlides.Count}."));
+                }
+            }
+            else if (input.CarouselSlides is not { ValueKind: JsonValueKind.Array } slides)
             {
                 violations.Add(new MediaPreflightViolation(
                     "IG_CAROUSEL_SLIDES_REQUIRED",
@@ -279,6 +289,19 @@ public static partial class MediaPreflightInspector
                         $"Facebook images must be at most {FacebookMaxImageBytes:N0} bytes (10 MB); got {asset.ByteLength.Value:N0} bytes."));
                 }
             }
+        }
+        else if (input.PostType == PostTypes.CarouselImages)
+        {
+            checks.Add("facebook_carousel_slides");
+            var count = input.SlideMediaIds?.Count ?? 0;
+            if (count < InstagramCarouselMinSlides || count > InstagramCarouselMaxSlides)
+            {
+                violations.Add(new MediaPreflightViolation(
+                    "FB_CAROUSEL_SLIDE_COUNT",
+                    $"Facebook multi-photo posts require between {InstagramCarouselMinSlides} and {InstagramCarouselMaxSlides} slide images; got {count}."));
+            }
+            if (string.IsNullOrWhiteSpace(input.BodyText))
+                violations.Add(new MediaPreflightViolation("FB_TEXT_REQUIRED", "A Facebook post requires text."));
         }
         else if (input.PostType == PostTypes.ShortVideo)
         {

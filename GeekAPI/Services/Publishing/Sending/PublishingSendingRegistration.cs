@@ -53,6 +53,7 @@ public static class PublishingSendingRegistration
         services.AddSingleton<IPostPublisher, LinkedInGraphicPublisher>();
         services.AddSingleton<IPostPublisher, FacebookTextPostPublisher>();
         services.AddSingleton<IPostPublisher, FacebookGraphicPublisher>();
+        services.AddSingleton<IPostPublisher, FacebookCarouselPublisher>();
         services.AddSingleton<IPostPublisher, InstagramGraphicPublisher>();
         services.AddSingleton<IPostPublisher, InstagramCarouselPublisher>();
         // A daily graphic for Google Business Profile, as a local post through a connected location (9 Dec 2026).

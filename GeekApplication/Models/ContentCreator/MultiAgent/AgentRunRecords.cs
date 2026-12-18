@@ -254,7 +254,8 @@ public sealed record AgentRunDraft(
     JsonElement? CarouselSpecJson = null,
     JsonElement? RenderPreflightJson = null,
     Guid? SourceVideoProjectId = null,
-    bool AwaitingYouTubeUrl = false);
+    bool AwaitingYouTubeUrl = false,
+    IReadOnlyList<Guid>? SlideMediaIds = null);
 
 /// <summary>
 /// A person's edit of a draft. The slides are given only for a carousel, the hashtags only for a LinkedIn post.

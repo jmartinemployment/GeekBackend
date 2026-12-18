@@ -208,7 +208,7 @@ public static class PostTypes
     public static bool Fits(string postType, string platform) => postType switch
     {
         Article or CarouselPdf => platform == PostPlatforms.LinkedIn,
-        CarouselImages => platform == PostPlatforms.Instagram,
+        CarouselImages => platform is PostPlatforms.Instagram or PostPlatforms.Facebook,
         AuthorityPost => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook,
         ShortScript => platform == PostPlatforms.YouTube,
         ShortVideo => platform is PostPlatforms.YouTube or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.LinkedIn,

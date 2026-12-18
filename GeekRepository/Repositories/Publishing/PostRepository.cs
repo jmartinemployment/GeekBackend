@@ -51,7 +51,8 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         first_comment_status AS FirstCommentStatus,
         utm_params_json::text AS UtmParamsJson,
         validation_content_hash AS ValidationContentHash,
-        media_preflight_json::text AS MediaPreflightJson
+        media_preflight_json::text AS MediaPreflightJson,
+        slide_media_ids::text AS SlideMediaIds
         """;
 
     public async Task<Result<IReadOnlyList<Post>>> ListAsync(Guid workspaceId, string? status, int limit, CancellationToken ct = default)
@@ -174,10 +175,10 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
                 INSERT INTO geek_publishing.posts (
                     workspace_id, draft_id, platform, post_type, title, body_text, media_id, carousel_slides, hashtags, account_id, status,
                     scheduled_for, youtube_privacy, youtube_made_for_kids, youtube_altered_content, link_url,
-                    first_comment_text, first_comment_status, utm_params_json, validation_content_hash, media_preflight_json)
+                    first_comment_text, first_comment_status, utm_params_json, validation_content_hash, media_preflight_json, slide_media_ids)
                 SELECT @workspaceId, @DraftId, @Platform, @PostType, @Title, @BodyText, @MediaId, @CarouselSlides::jsonb, @Hashtags::jsonb,
                        @AccountId, 'scheduled', @ScheduledFor, @YouTubePrivacy, @YouTubeMadeForKids, @YouTubeAlteredContent, @LinkUrl,
-                       @FirstCommentText, @FirstCommentStatus, @UtmParamsJson::jsonb, @ValidationContentHash, @MediaPreflightJson::jsonb
+                       @FirstCommentText, @FirstCommentStatus, @UtmParamsJson::jsonb, @ValidationContentHash, @MediaPreflightJson::jsonb, @SlideMediaIds::jsonb
                  WHERE @ScheduledFor > now() + @lead
                 RETURNING {Columns};
                 """,
@@ -204,6 +205,9 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
                     UtmParamsJson = JsonText(command.UtmParamsJson),
                     ValidationContentHash = validationHash,
                     MediaPreflightJson = JsonText(command.MediaPreflightJson),
+                    SlideMediaIds = command.SlideMediaIds is { Count: > 0 }
+                        ? System.Text.Json.JsonSerializer.Serialize(command.SlideMediaIds)
+                        : null,
                 },
                 tx, cancellationToken: ct));
             if (row is null)
@@ -364,12 +368,17 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         public string? UtmParamsJson { get; init; }
         public string? ValidationContentHash { get; init; }
         public string? MediaPreflightJson { get; init; }
+        public string? SlideMediaIds { get; init; }
 
         public Post ToModel() => new(
             Id, WorkspaceId, DraftId, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags), Status,
             Utc(ScheduledFor), Utc(PublishedAt), ErrorMessage, Utc(CreatedAt), Utc(UpdatedAt), AccountId, PlatformMediaId, Utc(PreparedAt),
             PlatformPostId, ClaimId, Utc(ClaimedUntil), YouTubePrivacy, YouTubeMadeForKids, YouTubeAlteredContent, LinkUrl, FailureKind,
-            FirstCommentText, FirstCommentPlatformId, FirstCommentStatus, ParseJson(UtmParamsJson), ValidationContentHash, ParseJson(MediaPreflightJson));
+            FirstCommentText, FirstCommentPlatformId, FirstCommentStatus, ParseJson(UtmParamsJson), ValidationContentHash, ParseJson(MediaPreflightJson),
+            ParseGuidList(SlideMediaIds));
+
+        private static IReadOnlyList<Guid>? ParseGuidList(string? json) =>
+            string.IsNullOrWhiteSpace(json) ? null : System.Text.Json.JsonSerializer.Deserialize<List<Guid>>(json);
     }
 
     private sealed class FailedSend

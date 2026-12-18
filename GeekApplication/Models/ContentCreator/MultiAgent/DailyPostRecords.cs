@@ -101,7 +101,19 @@ public sealed record DailyCaptionCommand(string BodyText);
 /// for, the headline, its caption, and its graphic, drawn by GeekAPI and recorded on the media server not yet stored.
 /// </summary>
 public sealed record NewCampaignDraft(
-    string Platform, string Variant, string Callout, DateTimeOffset PlannedAt, string Title, string BodyText, Guid MediaId, JsonElement? Graphic = null);
+    string Platform,
+    string Variant,
+    string Callout,
+    DateTimeOffset PlannedAt,
+    string Title,
+    string BodyText,
+    Guid MediaId,
+    JsonElement? Graphic = null,
+    string PostType = PostTypes.Graphic,
+    JsonElement? CarouselSlides = null,
+    IReadOnlyList<Guid>? SlideMediaIds = null,
+    string? LinkUrl = null,
+    JsonElement? Hashtags = null);
 
 /// <summary>
 /// One day of a test campaign, saved together or not at all: the campaign, the day and its kind, the tool and the Use Case it advertises,
@@ -444,7 +456,23 @@ public static class CampaignLimits
             if (!CampaignVariants.All.Contains(draft.Variant)) return $"A campaign draft's variant is one of {string.Join(", ", CampaignVariants.All)}.";
             if (Blank(draft.Callout, MaxCalloutCharacters)) return $"A campaign draft's callout is 1 to {MaxCalloutCharacters} characters.";
             if (string.IsNullOrWhiteSpace(draft.Title) || string.IsNullOrWhiteSpace(draft.BodyText)) return "A campaign draft has a headline and a caption.";
-            if (draft.MediaId == Guid.Empty) return "A campaign draft names its graphic.";
+            var postType = string.IsNullOrWhiteSpace(draft.PostType) ? PostTypes.Graphic : draft.PostType;
+            if (postType is not (PostTypes.Graphic or PostTypes.CarouselPdf or PostTypes.CarouselImages))
+                return "A campaign draft's post type is graphic, carousel_pdf, or carousel_images.";
+            if (!PostTypes.Fits(postType, draft.Platform))
+                return $"A {postType} campaign draft does not fit {draft.Platform}.";
+            if (draft.MediaId == Guid.Empty) return "A campaign draft names its media file.";
+            if (postType == PostTypes.CarouselImages)
+            {
+                var slideCount = draft.SlideMediaIds?.Count ?? 0;
+                if (slideCount is > 0 and (< 2 or > 10))
+                    return "A carousel_images campaign draft takes 2 to 10 slide images.";
+                if (slideCount == 0 && draft.CarouselSlides is not { ValueKind: JsonValueKind.Array })
+                    return "A carousel_images campaign draft requires slideMediaIds or carouselSlides.";
+                if (draft.SlideMediaIds is not null && draft.SlideMediaIds.Any(id => id == Guid.Empty))
+                    return "Every slide media id must be a non-empty UUID.";
+            }
+            if (PostLinks.Problem(draft.LinkUrl) is { } linkProblem) return linkProblem;
             if (DateOnly.FromDateTime(draft.PlannedAt.UtcDateTime.AddHours(-14)) > command.PlannedFor
                 || DateOnly.FromDateTime(draft.PlannedAt.UtcDateTime.AddHours(14)) < command.PlannedFor)
                 return "A campaign draft is planned for an instant of its day.";

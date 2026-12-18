@@ -61,6 +61,7 @@ public sealed class RepurposingPublishersRegistrationTests
             new[]
             {
                 (SocialAccountPlatforms.Facebook, PostTypes.AuthorityPost),
+                (SocialAccountPlatforms.Facebook, PostTypes.CarouselImages),
                 (SocialAccountPlatforms.Facebook, PostTypes.Graphic),
                 (SocialAccountPlatforms.Facebook, PostTypes.ShortVideo),
                 (SocialAccountPlatforms.GoogleBusiness, PostTypes.Graphic),

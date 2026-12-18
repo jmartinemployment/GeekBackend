@@ -57,7 +57,8 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         carousel_spec_json::text AS CarouselSpecJson,
         render_preflight_json::text AS RenderPreflightJson,
         source_video_project_id AS SourceVideoProjectId,
-        awaiting_youtube_url AS AwaitingYouTubeUrl
+        awaiting_youtube_url AS AwaitingYouTubeUrl,
+        slide_media_ids::text AS SlideMediaIds
         """;
 
     public async Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default)
@@ -555,13 +556,22 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         {
             foreach (var draft in command.Drafts)
             {
+                var postType = string.IsNullOrWhiteSpace(draft.PostType) ? PostTypes.Graphic : draft.PostType;
+                var slideMediaJson = draft.SlideMediaIds is { Count: > 0 }
+                    ? System.Text.Json.JsonSerializer.Serialize(draft.SlideMediaIds)
+                    : null;
                 var values = new
                 {
                     workspaceId,
                     draft.Platform,
+                    PostType = postType,
                     Title = draft.Title.Trim(),
                     draft.BodyText,
                     draft.MediaId,
+                    CarouselSlides = JsonText(draft.CarouselSlides),
+                    SlideMediaIds = slideMediaJson,
+                    Hashtags = JsonText(draft.Hashtags),
+                    LinkUrl = Blank(draft.LinkUrl) ? null : draft.LinkUrl!.Trim(),
                     Graphic = JsonText(draft.Graphic),
                     day = command.PlannedFor.ToDateTime(TimeOnly.MinValue),
                     postKind = command.PostKind,
@@ -574,13 +584,18 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                 };
 
                 // The draft written for this campaign, day, place and variant, wherever it was moved (ux_agent_run_drafts_campaign_written,
-                // migration 0135): its words and graphic are replaced where it stands, its time kept, and it waits for approval again. A
+                // migration 0135): its words and media are replaced where it stands, its time kept, and it waits for approval again. A
                 // row with no written_for yet (written before 0135 reached every row) is this one when it stands on its slot.
                 var row = await conn.QuerySingleOrDefaultAsync<DraftRow>(new CommandDefinition($"""
                     UPDATE content_creator.agent_run_drafts
-                       SET title = @Title,
+                       SET post_type = @PostType,
+                           title = @Title,
                            body_text = @BodyText,
                            media_id = @MediaId,
+                           carousel_slides = @CarouselSlides::jsonb,
+                           slide_media_ids = @SlideMediaIds::jsonb,
+                           hashtags = @Hashtags::jsonb,
+                           link_url = @LinkUrl,
                            graphic = @Graphic::jsonb,
                            post_kind = @postKind,
                            callout = @Callout,
@@ -612,19 +627,36 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                 // (ux_agent_run_drafts_campaign_slot), below.
                 row ??= await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
                     INSERT INTO content_creator.agent_run_drafts
-                        (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, graphic, review_state, reviewed_at,
+                        (workspace_id, run_id, method, platform, post_type, title, body_text, media_id, carousel_slides, slide_media_ids,
+                         hashtags, link_url, graphic, review_state, reviewed_at,
                          planned_for, post_kind, campaign, variant, callout, tool, use_case, planned_at, written_for)
-                    VALUES (@workspaceId, NULL, '{AgentRunDraftMethods.CampaignPost}', @Platform, '{PostTypes.Graphic}', @Title, @BodyText, @MediaId,
-                            @Graphic::jsonb, '{DraftReviewStates.Waiting}', NULL, @day::date, @postKind, @campaign, @Variant, @Callout,
+                    VALUES (@workspaceId, NULL, '{AgentRunDraftMethods.CampaignPost}', @Platform, @PostType, @Title, @BodyText, @MediaId,
+                            @CarouselSlides::jsonb, @SlideMediaIds::jsonb, @Hashtags::jsonb, @LinkUrl, @Graphic::jsonb,
+                            '{DraftReviewStates.Waiting}', NULL, @day::date, @postKind, @campaign, @Variant, @Callout,
                             @tool, @useCase, @PlannedAt, @day::date)
                     RETURNING {Columns};
                     """, values, tx, cancellationToken: ct));
 
-                if (!await MarkDrawnFileStoredAsync(conn, tx, workspaceId, draft.MediaId, MediaFileKinds.Image, null, ct))
+                var primaryKind = postType == PostTypes.CarouselPdf ? MediaFileKinds.Pdf : MediaFileKinds.Image;
+                if (!await MarkDrawnFileStoredAsync(conn, tx, workspaceId, draft.MediaId, primaryKind, null, ct))
                 {
                     await tx.RollbackAsync(ct);
                     return Conflict<IReadOnlyList<AgentRunDraft>>(
-                        $"The {draft.Platform} {draft.Variant} graphic is not one drawn for the campaign and waiting for its draft. Nothing was written.");
+                        $"The {draft.Platform} {draft.Variant} media file is not one staged for the campaign and waiting for its draft. Nothing was written.");
+                }
+
+                if (draft.SlideMediaIds is { Count: > 0 })
+                {
+                    foreach (var slideMediaId in draft.SlideMediaIds.Distinct())
+                    {
+                        if (slideMediaId == draft.MediaId) continue;
+                        if (!await MarkDrawnFileStoredAsync(conn, tx, workspaceId, slideMediaId, MediaFileKinds.Image, null, ct))
+                        {
+                            await tx.RollbackAsync(ct);
+                            return Conflict<IReadOnlyList<AgentRunDraft>>(
+                                $"A {draft.Platform} {draft.Variant} carousel slide image is not staged and waiting for its draft. Nothing was written.");
+                        }
+                    }
                 }
 
                 saved.Add(row.ToModel());
@@ -1353,12 +1385,16 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         public string? RenderPreflightJson { get; init; }
         public Guid? SourceVideoProjectId { get; init; }
         public bool AwaitingYouTubeUrl { get; init; }
+        public string? SlideMediaIds { get; init; }
 
         public AgentRunDraft ToModel() => new(
             Id, WorkspaceId, RunId, Method, Platform, PostType, Title, BodyText, MediaId, ParseJson(CarouselSlides), ParseJson(Hashtags),
             Utc(CreatedAt), Utc(UpdatedAt), LinkUrl, ParseJson(Graphic), PictureMediaId, ReviewState, Utc(ReviewedAt),
             PlannedFor, PostKind, Campaign, Variant, Callout, Tool, UseCase, Utc(PlannedAt), PublishState, Utc(PublishAt), PostId, PublishNote,
             WrittenFor, ParseJson(ValidationReport), ValidationContentHash, ParseJson(CarouselSpecJson), ParseJson(RenderPreflightJson),
-            SourceVideoProjectId, AwaitingYouTubeUrl);
+            SourceVideoProjectId, AwaitingYouTubeUrl, ParseGuidList(SlideMediaIds));
+
+        private static IReadOnlyList<Guid>? ParseGuidList(string? json) =>
+            string.IsNullOrWhiteSpace(json) ? null : System.Text.Json.JsonSerializer.Deserialize<List<Guid>>(json);
     }
 }

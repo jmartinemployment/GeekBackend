@@ -43,7 +43,8 @@ public sealed record Post(
     string? FirstCommentStatus = null,
     JsonElement? UtmParamsJson = null,
     string? ValidationContentHash = null,
-    JsonElement? MediaPreflightJson = null);
+    JsonElement? MediaPreflightJson = null,
+    IReadOnlyList<Guid>? SlideMediaIds = null);
 
 /// <summary>
 /// A new scheduled post, as Publishing writes it: the draft's content (its link with it) copied as it stood when it was read, the account
@@ -70,7 +71,8 @@ public sealed record NewPostCommand(
     string? FirstCommentText = null,
     JsonElement? UtmParamsJson = null,
     string? ValidationContentHash = null,
-    JsonElement? MediaPreflightJson = null);
+    JsonElement? MediaPreflightJson = null,
+    IReadOnlyList<Guid>? SlideMediaIds = null);
 
 /// <summary>
 /// A YouTube Short's three answers, which are the person's own declarations and never defaulted: who can see it

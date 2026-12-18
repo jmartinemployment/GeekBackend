@@ -241,9 +241,9 @@ public sealed class ShortFormPublishersTests
 
         Assert.Equal(PublishOutcome.Done($"{FacebookPage}_200000000000004"), outcome);
         var call = Assert.Single(setup.Platform.Calls);
-        Assert.StartsWith($"{MediaServer}m/", call.Form("url"), StringComparison.Ordinal);
-        Assert.Equal($"Daily matching cut the close to 4 days.\n\n{Link}", call.Form("caption"));
-        Assert.Empty(setup.Media.Calls);
+        Assert.Contains("name=source", call.Body, StringComparison.Ordinal);
+        Assert.Contains($"Daily matching cut the close to 4 days.\n\n{Link}", call.Body, StringComparison.Ordinal);
+        Assert.Single(setup.Media.Calls);
         setup.Rig.AssertNothingCarries([], setup.FetchAddresses());
     }
 

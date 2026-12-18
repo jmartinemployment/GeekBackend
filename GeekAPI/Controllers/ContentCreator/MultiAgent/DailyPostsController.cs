@@ -1,3 +1,5 @@
+using GeekAPI.Services.Publishing;
+using System.Text.Json;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.Social;
 using GeekAPI.Services.ContentCreator.DailyPosts;
@@ -498,8 +500,248 @@ public sealed partial class DraftsInternalController(
     IOperatorWorkspaces operators,
     MovedDrafts movedDrafts,
     EditedDrafts editedDrafts,
+    DrawnMedia drawnMedia,
+    IDailyDraftStore dailyDrafts,
     ILogger<DraftsInternalController> logger) : ControllerBase
 {
+    /// <summary>
+    /// Creates or replaces one campaign draft as <c>waiting</c> for approval (never approved, scheduled, or published),
+    /// staging uploaded media on the VPS media server: a PDF for LinkedIn (<c>carousel_pdf</c>), ordered images for
+    /// Instagram/Facebook (<c>carousel_images</c>), or a single image (<c>graphic</c>).
+    /// </summary>
+    [HttpPost]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(104_857_600)]
+    public async Task<IActionResult> Create(CancellationToken ct)
+    {
+        var workspace = await operators.GetOperatorAsync(ct);
+        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        var workspaceId = workspace.Value!.Id;
+
+        if (!Request.HasFormContentType)
+            return Failure(this, "Send multipart/form-data with platform, plannedAt, campaign, title, caption, and media files.", StoreFailureCodes.InvalidRequest);
+
+        var form = await Request.ReadFormAsync(ct);
+        string Field(params string[] names)
+        {
+            foreach (var n in names)
+                if (form.TryGetValue(n, out var v) && !string.IsNullOrWhiteSpace(v.ToString()))
+                    return v.ToString().Trim();
+            return "";
+        }
+
+        var platform = Field("platform").ToLowerInvariant();
+        if (!DailyPostPlaces.All.Contains(platform))
+            return Failure(this, $"platform must be one of: {string.Join(", ", DailyPostPlaces.All)}.", StoreFailureCodes.InvalidRequest);
+
+        var plannedAtRaw = Field("plannedAt", "planned_at", "scheduledFor", "scheduled_for");
+        if (!DateTimeOffset.TryParse(plannedAtRaw, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                out var plannedAt))
+            return Failure(this, "plannedAt must be a valid ISO-8601 timestamp (e.g. 2026-12-21T13:30:00Z).", StoreFailureCodes.InvalidRequest);
+
+        var campaign = Field("campaign");
+        if (string.IsNullOrWhiteSpace(campaign) || campaign.Length > CampaignLimits.MaxCampaignCharacters)
+            return Failure(this, $"campaign is required (1 to {CampaignLimits.MaxCampaignCharacters} characters).", StoreFailureCodes.InvalidRequest);
+
+        var title = Field("title", "headline");
+        var caption = Field("caption", "bodyText", "body_text");
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(caption))
+            return Failure(this, "title and caption are required.", StoreFailureCodes.InvalidRequest);
+
+        var postKind = Field("postKind", "post_kind", "kind").ToLowerInvariant();
+        if (string.IsNullOrEmpty(postKind)) postKind = DailyPostKinds.Problem;
+        if (!DailyPostKinds.All.Contains(postKind))
+            return Failure(this, $"postKind must be one of: {string.Join(", ", DailyPostKinds.All)}.", StoreFailureCodes.InvalidRequest);
+
+        var variant = Field("variant").ToUpperInvariant();
+        if (string.IsNullOrEmpty(variant)) variant = "A";
+        if (!CampaignVariants.All.Contains(variant))
+            return Failure(this, $"variant must be one of: {string.Join(", ", CampaignVariants.All)}.", StoreFailureCodes.InvalidRequest);
+
+        var callout = Field("callout");
+        if (string.IsNullOrEmpty(callout)) callout = title.Length <= CampaignLimits.MaxCalloutCharacters ? title : title[..CampaignLimits.MaxCalloutCharacters];
+        var tool = Field("tool");
+        if (string.IsNullOrEmpty(tool)) tool = "AI Employee";
+        var useCase = Field("useCase", "use_case");
+        if (string.IsNullOrEmpty(useCase)) useCase = "Small Business AI";
+
+        var linkUrlRaw = Field("linkUrl", "link_url");
+        var linkUrl = string.IsNullOrEmpty(linkUrlRaw) ? null : linkUrlRaw;
+        if (PostLinks.Problem(linkUrl) is { } linkProblem)
+            return Failure(this, linkProblem, StoreFailureCodes.InvalidRequest);
+
+        JsonElement? carouselSlides = null;
+        var slidesJsonRaw = Field("slidesJson", "slides_json", "carouselSlides", "carousel_slides");
+        if (!string.IsNullOrEmpty(slidesJsonRaw))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(slidesJsonRaw);
+                if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                    return Failure(this, "slidesJson must be a JSON array.", StoreFailureCodes.InvalidRequest);
+                carouselSlides = doc.RootElement.Clone();
+            }
+            catch (JsonException ex)
+            {
+                return Failure(this, $"slidesJson is not valid JSON: {ex.Message}", StoreFailureCodes.InvalidRequest);
+            }
+        }
+
+        var pdfFile = form.Files.GetFile("pdf");
+        var slideFiles = form.Files
+            .Where(f => f.Name is "slides" or "images" or "slide" or "image" or "file")
+            .ToList();
+
+        var postType = Field("postType", "post_type").ToLowerInvariant();
+        if (string.IsNullOrEmpty(postType))
+        {
+            postType = (platform, pdfFile is not null, slideFiles.Count) switch
+            {
+                (PostPlatforms.LinkedIn, true, _) => PostTypes.CarouselPdf,
+                (PostPlatforms.Instagram or PostPlatforms.Facebook, false, >= 2) => PostTypes.CarouselImages,
+                _ => PostTypes.Graphic,
+            };
+        }
+
+        if (postType is not (PostTypes.Graphic or PostTypes.CarouselPdf or PostTypes.CarouselImages) || !PostTypes.Fits(postType, platform))
+            return Failure(this, $"postType '{postType}' is not valid for platform '{platform}'.", StoreFailureCodes.InvalidRequest);
+
+        if (!drawnMedia.IsConfigured)
+            return Failure(this, RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+
+        var stagedIds = new List<Guid>();
+        try
+        {
+            Guid primaryMediaId;
+            List<Guid>? slideMediaIds = null;
+
+            if (postType == PostTypes.CarouselPdf)
+            {
+                if (pdfFile is null || pdfFile.Length == 0)
+                    return Failure(this, "A LinkedIn carousel_pdf draft requires a non-empty 'pdf' file.", StoreFailureCodes.InvalidRequest);
+
+                var bytes = await ReadFormFileBytesAsync(pdfFile, ct);
+                var facts = MediaPreflightInspector.InspectPdfBytes(bytes);
+                if (facts.PdfPageCount is null or <= 0)
+                    return Failure(this, "The uploaded PDF could not be read or has zero pages.", StoreFailureCodes.InvalidRequest);
+
+                var preflight = MediaPreflightInspector.Evaluate(new MediaPreflightInput(
+                    platform, postType, title, caption, Guid.NewGuid(), carouselSlides, plannedAt, null, facts, null, RequireMediaId: false),
+                    DateTimeOffset.UtcNow);
+                if (!preflight.Passed)
+                    return Failure(this, string.Join(" ", preflight.Violations.Select(v => v.Message)), StoreFailureCodes.InvalidRequest);
+
+                var safeName = string.IsNullOrWhiteSpace(pdfFile.FileName) ? "carousel.pdf" : Path.GetFileName(pdfFile.FileName);
+                var staged = await drawnMedia.StageAsync(workspaceId, null, MediaFileKinds.Pdf, "application/pdf", safeName, bytes, "The carousel PDF", ct);
+                if (!staged.IsSuccess) return Failure(this, staged.Error, staged.ErrorCode);
+                primaryMediaId = staged.Value;
+                stagedIds.Add(primaryMediaId);
+            }
+            else if (postType == PostTypes.CarouselImages)
+            {
+                if (slideFiles.Count < MediaPreflightInspector.InstagramCarouselMinSlides
+                    || slideFiles.Count > MediaPreflightInspector.InstagramCarouselMaxSlides)
+                    return Failure(this,
+                        $"A carousel_images draft requires {MediaPreflightInspector.InstagramCarouselMinSlides} to {MediaPreflightInspector.InstagramCarouselMaxSlides} image files under 'slides' or 'images'; got {slideFiles.Count}.",
+                        StoreFailureCodes.InvalidRequest);
+
+                slideMediaIds = new List<Guid>(slideFiles.Count);
+                for (var i = 0; i < slideFiles.Count; i++)
+                {
+                    var file = slideFiles[i];
+                    var bytes = await ReadFormFileBytesAsync(file, ct);
+                    var facts = MediaPreflightInspector.InspectImageBytes(bytes);
+                    var allowed = platform == PostPlatforms.Instagram
+                        ? string.Equals(facts.ContentType, "image/jpeg", StringComparison.OrdinalIgnoreCase)
+                        : facts.ContentType is "image/jpeg" or "image/png";
+                    if (!allowed)
+                        return Failure(this,
+                            $"Slide {i + 1} has unsupported image format '{facts.ContentType}' for {platform}.",
+                            StoreFailureCodes.InvalidRequest);
+
+                    var maxBytes = platform == PostPlatforms.Instagram
+                        ? MediaPreflightInspector.InstagramMaxImageBytes
+                        : MediaPreflightInspector.FacebookMaxImageBytes;
+                    if (bytes.LongLength > maxBytes)
+                        return Failure(this, $"Slide {i + 1} is {bytes.LongLength:N0} bytes (max {maxBytes:N0}).", StoreFailureCodes.InvalidRequest);
+
+                    var safeName = string.IsNullOrWhiteSpace(file.FileName) ? $"slide-{i + 1}.jpg" : Path.GetFileName(file.FileName);
+                    var staged = await drawnMedia.StageAsync(workspaceId, null, MediaFileKinds.Image, facts.ContentType!, safeName, bytes, $"Carousel slide {i + 1}", ct);
+                    if (!staged.IsSuccess) return Failure(this, staged.Error, staged.ErrorCode);
+                    stagedIds.Add(staged.Value);
+                    slideMediaIds.Add(staged.Value);
+                }
+
+                primaryMediaId = slideMediaIds[0];
+            }
+            else
+            {
+                if (slideFiles.Count == 0)
+                    return Failure(this, "A graphic draft requires an image file under 'file', 'image', or 'slides'.", StoreFailureCodes.InvalidRequest);
+
+                var file = slideFiles[0];
+                var bytes = await ReadFormFileBytesAsync(file, ct);
+                var facts = MediaPreflightInspector.InspectImageBytes(bytes);
+                var preflight = MediaPreflightInspector.Evaluate(new MediaPreflightInput(
+                    platform, postType, title, caption, Guid.NewGuid(), null, plannedAt, null, facts, null, RequireMediaId: false),
+                    DateTimeOffset.UtcNow);
+                if (!preflight.Passed)
+                    return Failure(this, string.Join(" ", preflight.Violations.Select(v => v.Message)), StoreFailureCodes.InvalidRequest);
+
+                var safeName = string.IsNullOrWhiteSpace(file.FileName) ? "graphic.jpg" : Path.GetFileName(file.FileName);
+                var staged = await drawnMedia.StageAsync(workspaceId, null, MediaFileKinds.Image, facts.ContentType!, safeName, bytes, "The graphic", ct);
+                if (!staged.IsSuccess) return Failure(this, staged.Error, staged.ErrorCode);
+                primaryMediaId = staged.Value;
+                stagedIds.Add(primaryMediaId);
+            }
+
+            var plannedFor = RescheduleLimits.DayOf(plannedAt);
+            var saveCmd = new SaveCampaignDraftsCommand(
+                campaign,
+                plannedFor,
+                postKind,
+                tool,
+                useCase,
+                [new NewCampaignDraft(
+                    platform,
+                    variant,
+                    callout,
+                    plannedAt,
+                    title,
+                    caption,
+                    primaryMediaId,
+                    Graphic: null,
+                    PostType: postType,
+                    CarouselSlides: carouselSlides,
+                    SlideMediaIds: slideMediaIds,
+                    LinkUrl: linkUrl)]);
+
+            var saved = await dailyDrafts.SaveCampaignAsync(workspaceId, saveCmd, ct);
+            if (!saved.IsSuccess)
+            {
+                foreach (var id in stagedIds) await drawnMedia.AbandonAsync(workspaceId, id, CancellationToken.None);
+                return Failure(this, saved.Error, saved.ErrorCode);
+            }
+
+            var draft = saved.Value![0];
+            LogCreatedDraft(Caller, draft.Id, platform, postType, plannedAt);
+            return StatusCode(StatusCodes.Status201Created, draft);
+        }
+        catch (Exception)
+        {
+            foreach (var id in stagedIds) await drawnMedia.AbandonAsync(workspaceId, id, CancellationToken.None);
+            throw;
+        }
+    }
+
+    private static async Task<byte[]> ReadFormFileBytesAsync(IFormFile file, CancellationToken ct)
+    {
+        await using var ms = new MemoryStream((int)Math.Min(file.Length, int.MaxValue));
+        await file.CopyToAsync(ms, ct);
+        return ms.ToArray();
+    }
+
     [HttpPost("{draftId:guid}/reschedule")]
     public async Task<IActionResult> Reschedule(Guid draftId, [FromBody] DailyPostsController.RescheduleRequest? request, CancellationToken ct)
     {
@@ -527,6 +769,9 @@ public sealed partial class DraftsInternalController(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} asked to edit draft {DraftId}.")]
     private partial void LogEdit(string caller, Guid draftId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Internal caller {Caller} imported draft {DraftId} ({Platform}/{PostType}) for {PlannedAt} as waiting.")]
+    private partial void LogCreatedDraft(string caller, Guid draftId, string platform, string postType, DateTimeOffset plannedAt);
 }
 
 /// <summary>Which of the operator's projects lists a partner, read only, so a plan names a project that does.</summary>

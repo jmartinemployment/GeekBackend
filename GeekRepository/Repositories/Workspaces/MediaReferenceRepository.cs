@@ -58,18 +58,19 @@ public sealed class MediaReferenceRepository(IDbConnectionFactory db) : IMediaRe
           FROM unnest(@mediaIds::uuid[]) AS m (id)
           JOIN content_creator.agent_run_drafts d
             ON d.workspace_id = @workspaceId
-           AND (d.media_id = m.id OR d.picture_media_id = m.id)
+           AND (d.media_id = m.id OR d.picture_media_id = m.id OR (d.slide_media_ids IS NOT NULL AND d.slide_media_ids ? m.id::text))
          ORDER BY d.created_at, d.id;
 
-        SELECT p.media_id AS MediaId,
+        SELECT m.id AS MediaId,
                p.id AS PostId,
                p.platform AS Platform,
                p.post_type AS PostType,
                p.status AS Status,
                p.scheduled_for AS ScheduledFor
-          FROM geek_publishing.posts p
-         WHERE p.workspace_id = @workspaceId
-           AND p.media_id = ANY (@mediaIds)
+          FROM unnest(@mediaIds::uuid[]) AS m (id)
+          JOIN geek_publishing.posts p
+            ON p.workspace_id = @workspaceId
+           AND (p.media_id = m.id OR (p.slide_media_ids IS NOT NULL AND p.slide_media_ids ? m.id::text))
          ORDER BY p.scheduled_for, p.id;
 
         SELECT l.media_id AS MediaId,

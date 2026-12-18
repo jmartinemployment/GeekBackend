@@ -68,11 +68,25 @@ public sealed class InstagramCarouselPublisher(
         if (!media.Configured)
             return PublishFailures.NotSent(RepurposingMediaSettings.Unconfigured);
 
-        var slides = ParseSlides(post.Post);
-        if (slides is null)
-            return PublishFailures.NotSent("The Instagram carousel has invalid or missing slides.");
-        if (slides.Count < MinSlides || slides.Count > MaxSlides)
-            return PublishFailures.NotSent($"An Instagram carousel requires between {MinSlides} and {MaxSlides} slides; got {slides.Count}.");
+        var storedSlideIds = post.Post.SlideMediaIds;
+        var hasStoredSlides = storedSlideIds is { Count: > 0 };
+        List<CarouselSlide>? slides = null;
+
+        if (hasStoredSlides)
+        {
+            if (storedSlideIds!.Count < MinSlides || storedSlideIds.Count > MaxSlides)
+                return PublishFailures.NotSent($"An Instagram carousel requires between {MinSlides} and {MaxSlides} slides; got {storedSlideIds.Count}.");
+            if (storedSlideIds.Any(id => id == Guid.Empty))
+                return PublishFailures.NotSent("The Instagram carousel contains an empty slide media id.");
+        }
+        else
+        {
+            slides = ParseSlides(post.Post);
+            if (slides is null)
+                return PublishFailures.NotSent("The Instagram carousel has invalid or missing slides.");
+            if (slides.Count < MinSlides || slides.Count > MaxSlides)
+                return PublishFailures.NotSent($"An Instagram carousel requires between {MinSlides} and {MaxSlides} slides; got {slides.Count}.");
+        }
 
         await using var scope = scopes.CreateAsyncScope();
         var services = scope.ServiceProvider;
@@ -93,60 +107,69 @@ public sealed class InstagramCarouselPublisher(
             return PublishFailures.NotSent(quotaError);
         }
 
-        // Render 2..10 JPEG slides (4:5 1080x1350, <= 8 MB each).
-        var title = string.IsNullOrWhiteSpace(post.Post.Title) ? slides[0].Heading : post.Post.Title.Trim();
-        IReadOnlyList<byte[]> renderedSlides;
+        IVpsMediaClient? vpsMedia = null;
+        var stagedIds = new List<Guid>();
+        var slideUrls = new List<Uri>();
+
         try
         {
-            var renderer = slideRenderer ?? new DefaultInstagramCarouselSlideRenderer(company);
-            renderedSlides = renderer.RenderSlides(title, slides);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return PublishFailures.NotSent($"Instagram carousel slides could not be rendered ({ex.GetType().Name}: {ex.Message}).");
-        }
-
-        if (renderedSlides.Count < MinSlides || renderedSlides.Count > MaxSlides)
-            return PublishFailures.NotSent($"Instagram carousel renderer produced {renderedSlides.Count} slides; expected between {MinSlides} and {MaxSlides}.");
-
-        for (var i = 0; i < renderedSlides.Count; i++)
-        {
-            if (renderedSlides[i].LongLength == 0 || renderedSlides[i].LongLength > MediaPreflightInspector.InstagramMaxImageBytes)
+            if (hasStoredSlides)
             {
-                return PublishFailures.Rejected(
-                    $"Instagram carousel slide {i + 1} is {renderedSlides[i].LongLength:N0} bytes; Instagram requires JPEG slides up to {MediaPreflightInspector.InstagramMaxImageBytes:N0} bytes (8 MB).");
+                // Post the stored designed slide JPEGs directly in order without redrawing or deleting them.
+                foreach (var slideId in storedSlideIds!)
+                    slideUrls.Add(signer.CreateFetchAddress(post.Post.WorkspaceId, slideId).Address);
             }
-        }
-
-        var workspaceStore = services.GetRequiredService<IWorkspaceStore>();
-        var workspace = await workspaceStore.GetAsync(post.Post.WorkspaceId, ct).ConfigureAwait(false);
-        if (!workspace.IsSuccess)
-            return PublishFailures.NotSent($"The workspace could not be read before staging carousel slides: {workspace.Error}");
-
-        var vpsMedia = services.GetRequiredService<IVpsMediaClient>();
-        var stagedIds = new List<Guid>(renderedSlides.Count);
-
-        try
-        {
-            // Stage each JPEG slide on the VPS media server and build signed /m/{jwt} fetch URLs.
-            var slideUrls = new List<Uri>(renderedSlides.Count);
-            for (var i = 0; i < renderedSlides.Count; i++)
+            else
             {
-                var slideId = Guid.NewGuid();
-                var fileName = $"ig-carousel-{post.Post.Id:N}-slide-{i + 1}.jpg";
-                var uploaded = await vpsMedia.UploadAsync(
-                    post.Post.WorkspaceId,
-                    slideId,
-                    RunGraphics.ContentType,
-                    renderedSlides[i],
-                    workspace.Value!.StorageQuotaBytes,
-                    fileName,
-                    ct).ConfigureAwait(false);
-                if (!uploaded.IsSuccess)
-                    return PublishFailures.NotSent($"Carousel slide {i + 1} could not be staged on the media server: {uploaded.Error}");
+                // Legacy fallback: render 2..10 JPEG slides (4:5 1080x1350, <= 8 MB each) from carousel_slides text.
+                var title = string.IsNullOrWhiteSpace(post.Post.Title) ? slides![0].Heading : post.Post.Title.Trim();
+                IReadOnlyList<byte[]> renderedSlides;
+                try
+                {
+                    var renderer = slideRenderer ?? new DefaultInstagramCarouselSlideRenderer(company);
+                    renderedSlides = renderer.RenderSlides(title, slides!);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    return PublishFailures.NotSent($"Instagram carousel slides could not be rendered ({ex.GetType().Name}: {ex.Message}).");
+                }
 
-                stagedIds.Add(slideId);
-                slideUrls.Add(signer.CreateFetchAddress(post.Post.WorkspaceId, slideId).Address);
+                if (renderedSlides.Count < MinSlides || renderedSlides.Count > MaxSlides)
+                    return PublishFailures.NotSent($"Instagram carousel renderer produced {renderedSlides.Count} slides; expected between {MinSlides} and {MaxSlides}.");
+
+                for (var i = 0; i < renderedSlides.Count; i++)
+                {
+                    if (renderedSlides[i].LongLength == 0 || renderedSlides[i].LongLength > MediaPreflightInspector.InstagramMaxImageBytes)
+                    {
+                        return PublishFailures.Rejected(
+                            $"Instagram carousel slide {i + 1} is {renderedSlides[i].LongLength:N0} bytes; Instagram requires JPEG slides up to {MediaPreflightInspector.InstagramMaxImageBytes:N0} bytes (8 MB).");
+                    }
+                }
+
+                var workspaceStore = services.GetRequiredService<IWorkspaceStore>();
+                var workspace = await workspaceStore.GetAsync(post.Post.WorkspaceId, ct).ConfigureAwait(false);
+                if (!workspace.IsSuccess)
+                    return PublishFailures.NotSent($"The workspace could not be read before staging carousel slides: {workspace.Error}");
+
+                vpsMedia = services.GetRequiredService<IVpsMediaClient>();
+                for (var i = 0; i < renderedSlides.Count; i++)
+                {
+                    var slideId = Guid.NewGuid();
+                    var fileName = $"ig-carousel-{post.Post.Id:N}-slide-{i + 1}.jpg";
+                    var uploaded = await vpsMedia.UploadAsync(
+                        post.Post.WorkspaceId,
+                        slideId,
+                        RunGraphics.ContentType,
+                        renderedSlides[i],
+                        workspace.Value!.StorageQuotaBytes,
+                        fileName,
+                        ct).ConfigureAwait(false);
+                    if (!uploaded.IsSuccess)
+                        return PublishFailures.NotSent($"Carousel slide {i + 1} could not be staged on the media server: {uploaded.Error}");
+
+                    stagedIds.Add(slideId);
+                    slideUrls.Add(signer.CreateFetchAddress(post.Post.WorkspaceId, slideId).Address);
+                }
             }
 
             // Create child containers (is_carousel_item=true).
@@ -210,6 +233,7 @@ public sealed class InstagramCarouselPublisher(
         }
         finally
         {
+            if (vpsMedia is not null)
             foreach (var slideId in stagedIds)
             {
                 try

@@ -89,6 +89,28 @@ public sealed class FacebookTextPostPublisher(IServiceScopeFactory scopes) : IPo
 /// so the graphic's link is put after its caption, where Facebook shows it as a link. Meta's answer names the Page post as
 /// <c>post_id</c>, and the photo's own id as <c>id</c>; the post's is kept.
 /// </summary>
+internal static class MetaPhotoBytes
+{
+    public const long MaxBytes = MediaPreflightInspector.FacebookMaxImageBytes;
+
+    /// <summary>
+    /// Validates raw image bytes for Facebook Page photo upload (JPEG or PNG magic bytes, non-empty, <= 10 MB).
+    /// </summary>
+    public static Result<(string FileName, string ContentType)> Inspect(byte[] bytes, string baseName = "photo")
+    {
+        if (bytes is null || bytes.Length == 0)
+            return Result<(string, string)>.Failure("The photo file on the media server is empty.", SocialFailureCodes.InvalidRequest);
+        if (bytes.LongLength > MaxBytes)
+            return Result<(string, string)>.Failure($"The photo is {bytes.LongLength:N0} bytes; Facebook allows at most {MaxBytes:N0} bytes.", SocialFailureCodes.InvalidRequest);
+        if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            return Result<(string, string)>.Success(($"{baseName}.jpg", "image/jpeg"));
+        if (bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+            && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A)
+            return Result<(string, string)>.Success(($"{baseName}.png", "image/png"));
+        return Result<(string, string)>.Failure("Facebook photos must be valid JPEG or PNG image bytes.", SocialFailureCodes.InvalidRequest);
+    }
+}
+
 public sealed class FacebookGraphicPublisher(IServiceScopeFactory scopes, RepurposingMediaSettings media, MediaUploadTokenSigner signer) : IPostPublisher
 {
     private const string Network = "Facebook";
@@ -103,8 +125,8 @@ public sealed class FacebookGraphicPublisher(IServiceScopeFactory scopes, Repurp
     public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(post.Post.BodyText)) return PublishFailures.NotSent("The graphic has no caption.");
-        var address = MetaPosts.FetchAddress(media, signer, post.Post);
-        if (!address.IsSuccess) return PublishFailures.NotSent(address.Error!);
+        if (!media.Configured) return PublishFailures.NotSent(RepurposingMediaSettings.Unconfigured);
+        if (post.Post.MediaId is not { } mediaId) return PublishFailures.NotSent("The graphic names no file on the media server.");
 
         await using var scope = scopes.CreateAsyncScope();
         var opened = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
@@ -115,14 +137,153 @@ public sealed class FacebookGraphicPublisher(IServiceScopeFactory scopes, Repurp
         var caption = string.IsNullOrWhiteSpace(link)
             ? post.Post.BodyText.Trim()
             : $"{post.Post.BodyText.Trim()}\n\n{link}";
-        var answer = await session.Graph.PostWriteAsync($"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/photos", session.Token,
-        [
-            new KeyValuePair<string, string>("url", address.Value!.AbsoluteUri),
-            new("caption", caption),
-        ], ct).ConfigureAwait(false);
+
+        var pagePath = $"{Uri.EscapeDataString(session.Account.PlatformAccountId)}/photos";
+        Result<JsonElement> answer;
+
+        // Upload the photo bytes directly via multipart/form-data ("source") whenever IVpsMediaClient is available,
+        // avoiding Meta error 324 ("Missing or invalid image file") caused when Facebook's crawler fails to fetch /m/{jwt}.
+        var vpsMedia = scope.ServiceProvider.GetService<IVpsMediaClient>();
+        if (vpsMedia is not null)
+        {
+            var fetched = await vpsMedia.FetchAsync(post.Post.WorkspaceId, mediaId, MetaPhotoBytes.MaxBytes, ct).ConfigureAwait(false);
+            if (!fetched.IsSuccess)
+                return PublishFailures.NotSent($"The graphic could not be fetched from the media server: {fetched.Error}");
+
+            var inspected = MetaPhotoBytes.Inspect(fetched.Value!, $"graphic-{post.Post.Id:N}");
+            if (!inspected.IsSuccess)
+                return PublishFailures.NotSent(inspected.Error!);
+
+            answer = await session.Graph.PostMultipartWriteAsync(
+                pagePath,
+                session.Token,
+                [new KeyValuePair<string, string>("caption", caption)],
+                "source",
+                inspected.Value.FileName,
+                inspected.Value.ContentType,
+                fetched.Value!,
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var address = MetaPosts.FetchAddress(media, signer, post.Post);
+            if (!address.IsSuccess) return PublishFailures.NotSent(address.Error!);
+            answer = await session.Graph.PostWriteAsync(pagePath, session.Token,
+            [
+                new KeyValuePair<string, string>("url", address.Value!.AbsoluteUri),
+                new("caption", caption),
+            ], ct).ConfigureAwait(false);
+        }
+
         if (!answer.IsSuccess)
             await session.MarkIfAuthRefusedAsync(answer.ErrorCode, answer.Error, ct).ConfigureAwait(false);
-        var outcome = MetaPosts.Outcome(answer, "graphic", value => Reels.StringOf(value, "post_id"));
+        var outcome = MetaPosts.Outcome(answer, "graphic", value => Reels.StringOf(value, "post_id") ?? Reels.StringOf(value, "id"));
+        return outcome.Published && outcome.PlatformPostId is { } postId
+            ? await FirstCommentChainer.ChainFacebookAsync(scope.ServiceProvider, session, post.Post, postId, ct).ConfigureAwait(false)
+            : outcome;
+    }
+}
+
+/// <summary>
+/// A multi-photo <c>carousel_images</c> post through a Facebook Page:
+/// <list type="number">
+/// <item>Fetches each ordered slide image from <see cref="Post.SlideMediaIds"/> via <see cref="IVpsMediaClient"/> and validates JPEG/PNG bytes.</item>
+/// <item>Uploads each photo unpublished via <c>POST /{page-id}/photos</c> with <c>published=false</c> and multipart <c>source</c> bytes, collecting photo ids in order.</item>
+/// <item>Publishes one multi-photo feed post via <c>POST /{page-id}/feed</c> with <c>message</c> and <c>attached_media[0..N-1]={"media_fbid":"..."}</c>.</item>
+/// </list>
+/// </summary>
+public sealed class FacebookCarouselPublisher(IServiceScopeFactory scopes, RepurposingMediaSettings media) : IPostPublisher
+{
+    private const string Network = "Facebook";
+    public const int MinSlides = MediaPreflightInspector.InstagramCarouselMinSlides;
+    public const int MaxSlides = MediaPreflightInspector.InstagramCarouselMaxSlides;
+
+    public bool Sends(string accountPlatform, string postType) =>
+        accountPlatform == SocialAccountPlatforms.Facebook && postType == PostTypes.CarouselImages;
+
+    public bool NeedsPreparation => false;
+
+    public Task<string> PrepareAsync(PostForSending post, CancellationToken ct) => PublishFailures.NotPrepared(post);
+
+    public async Task<PublishOutcome> PublishAsync(PostForSending post, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(post.Post.BodyText))
+            return PublishFailures.NotSent("The Facebook multi-photo post has no caption.");
+        if (!media.Configured)
+            return PublishFailures.NotSent(RepurposingMediaSettings.Unconfigured);
+
+        var slideIds = post.Post.SlideMediaIds;
+        if (slideIds is null || slideIds.Count < MinSlides || slideIds.Count > MaxSlides)
+            return PublishFailures.NotSent($"A Facebook multi-photo post requires between {MinSlides} and {MaxSlides} slide images.");
+        if (slideIds.Any(id => id == Guid.Empty))
+            return PublishFailures.NotSent("A Facebook multi-photo post contains an empty slide media id.");
+
+        await using var scope = scopes.CreateAsyncScope();
+        var vpsMedia = scope.ServiceProvider.GetRequiredService<IVpsMediaClient>();
+
+        // Fetch and validate every slide image before uploading anything to Facebook.
+        var slides = new List<(string FileName, string ContentType, byte[] Bytes)>(slideIds.Count);
+        for (var i = 0; i < slideIds.Count; i++)
+        {
+            var fetched = await vpsMedia.FetchAsync(post.Post.WorkspaceId, slideIds[i], MetaPhotoBytes.MaxBytes, ct).ConfigureAwait(false);
+            if (!fetched.IsSuccess)
+                return PublishFailures.NotSent($"Facebook slide {i + 1} could not be fetched from the media server: {fetched.Error}");
+
+            var inspected = MetaPhotoBytes.Inspect(fetched.Value!, $"slide-{i + 1}");
+            if (!inspected.IsSuccess)
+                return PublishFailures.NotSent($"Facebook slide {i + 1}: {inspected.Error}");
+
+            slides.Add((inspected.Value.FileName, inspected.Value.ContentType, fetched.Value!));
+        }
+
+        var opened = await Reels.OpenAsync(scope.ServiceProvider, post, Network, ct).ConfigureAwait(false);
+        if (!opened.IsSuccess) return PublishFailures.NotSent(opened.Error!);
+        var session = opened.Value!;
+
+        var pageId = Uri.EscapeDataString(session.Account.PlatformAccountId);
+        var uploadedIds = new List<string>(slides.Count);
+        for (var i = 0; i < slides.Count; i++)
+        {
+            var (fileName, contentType, bytes) = slides[i];
+            var uploaded = await session.Graph.PostMultipartWriteAsync(
+                $"{pageId}/photos",
+                session.Token,
+                [new KeyValuePair<string, string>("published", "false")],
+                "source",
+                fileName,
+                contentType,
+                bytes,
+                ct).ConfigureAwait(false);
+            if (!uploaded.IsSuccess)
+            {
+                await session.MarkIfAuthRefusedAsync(uploaded.ErrorCode, uploaded.Error, ct).ConfigureAwait(false);
+                return PublishFailures.NotSent($"Facebook refused slide {i + 1} of {slides.Count}. {uploaded.Error}");
+            }
+
+            if (Reels.StringOf(uploaded.Value, "id") is not { } photoId || !Reels.IsMetaId(photoId))
+                return PublishFailures.NotSent($"Facebook accepted slide {i + 1} without returning a photo id.");
+
+            uploadedIds.Add(photoId);
+        }
+
+        var link = UtmLinkBuilder.Build(post.Post.LinkUrl, post.Post.UtmParamsJson, post.Post.Platform, post.Post.DraftId);
+        var message = string.IsNullOrWhiteSpace(link)
+            ? post.Post.BodyText.Trim()
+            : $"{post.Post.BodyText.Trim()}\n\n{link}";
+
+        var form = new List<KeyValuePair<string, string>> { new("message", message) };
+        for (var i = 0; i < uploadedIds.Count; i++)
+        {
+            form.Add(new KeyValuePair<string, string>(
+                $"attached_media[{i.ToString(CultureInfo.InvariantCulture)}]",
+                JsonSerializer.Serialize(new { media_fbid = uploadedIds[i] })));
+        }
+
+        var answer = await session.Graph.PostWriteAsync($"{pageId}/feed", session.Token, form, ct).ConfigureAwait(false);
+        if (!answer.IsSuccess)
+            await session.MarkIfAuthRefusedAsync(answer.ErrorCode, answer.Error, ct).ConfigureAwait(false);
+
+        var outcome = MetaPosts.Outcome(answer, "multi-photo post", value => Reels.StringOf(value, "id"));
         return outcome.Published && outcome.PlatformPostId is { } postId
             ? await FirstCommentChainer.ChainFacebookAsync(scope.ServiceProvider, session, post.Post, postId, ct).ConfigureAwait(false)
             : outcome;
