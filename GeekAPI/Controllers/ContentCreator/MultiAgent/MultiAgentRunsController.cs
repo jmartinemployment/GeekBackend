@@ -526,7 +526,7 @@ public sealed class MultiAgentRunsController(
             _ => null,
         };
         if (draft.Value.PostType is not (PostTypes.Graphic or PostTypes.CarouselImages))
-            return Failure(this, "That draft has no preview image.", StoreFailureCodes.InvalidRequest);
+            return Failure(this, "That draft is not a graphic.", StoreFailureCodes.InvalidRequest);
         if (resolvedMediaId is not { } mediaId)
             return Failure(this, "This draft names no image file on the media server.", StoreFailureCodes.NotFound);
 

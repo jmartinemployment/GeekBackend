@@ -302,7 +302,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
         var isCarousel = PostTypes.IsCarousel(post.PostType);
         if (!isCarousel)
         {
-            if (IsJson(post.CarouselSlides) || post.SlideMediaIds is { Count: > 0 })
+            if ((post.CarouselSlides is { } nonCarouselSlides && IsJson(nonCarouselSlides)) || post.SlideMediaIds is { Count: > 0 })
                 return "Only a carousel has slides.";
         }
         else
