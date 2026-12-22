@@ -73,6 +73,17 @@ public sealed class MultiAgentRunsController(
         CarouselRenderPreflightReport Preflight,
         IReadOnlyList<Guid> SlideMediaIds);
 
+    /// <summary>A manually authored standalone draft created outside an AI run.</summary>
+    public sealed record CreateDraftRequest(
+        string? Platform,
+        string? PostType,
+        string? Title,
+        string? BodyText,
+        Guid? MediaId = null,
+        JsonElement? Hashtags = null,
+        string? LinkUrl = null,
+        string? FirstCommentText = null);
+
     // ----- Runs -----
 
     /// <summary>Starts a repurpose run: queued at its first step, its worker woken.</summary>
@@ -158,6 +169,95 @@ public sealed class MultiAgentRunsController(
         var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
         return Answer(this, await drafts.GetAsync(workspace!.Id, draftId, ct));
+    }
+
+    /// <summary>
+    /// Creates a manually authored standalone draft outside an AI run, validates copy via UnifiedCopyGuardrail,
+    /// stores it as <c>approved</c> (ready to schedule immediately through <c>POST /api/publishing/posts</c>), and notifies live listeners.
+    /// </summary>
+    [HttpPost("drafts")]
+    public async Task<IActionResult> CreateDraft([FromBody] CreateDraftRequest? request, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.EditDrafts, ct);
+        if (refusal is not null) return refusal;
+        if (request is null) return Failure(this, "A draft is required.", StoreFailureCodes.InvalidRequest);
+
+        var platform = request.Platform?.Trim().ToLowerInvariant() ?? "";
+        var postType = string.IsNullOrWhiteSpace(request.PostType) ? PostTypes.AuthorityPost : request.PostType.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(platform) || !PostPlatforms.All.Contains(platform))
+            return Failure(this, $"A place is one of {string.Join(", ", PostPlatforms.All)}.", StoreFailureCodes.InvalidRequest);
+        if (!PostTypes.All.Contains(postType))
+            return Failure(this, $"A draft's kind is one of {string.Join(", ", PostTypes.All)}.", StoreFailureCodes.InvalidRequest);
+        if (!PostTypes.Fits(postType, platform))
+            return Failure(this, $"A {postType} is not written for {platform}.", StoreFailureCodes.InvalidRequest);
+        if (PostTypes.IsCarousel(postType))
+            return Failure(this, "Use the carousel workflow to create a carousel draft.", StoreFailureCodes.InvalidRequest);
+        if (string.IsNullOrWhiteSpace(request.BodyText))
+            return Failure(this, "Post text is required.", StoreFailureCodes.InvalidRequest);
+
+        var title = string.IsNullOrWhiteSpace(request.Title) ? null : request.Title.Trim();
+        var bodyText = request.BodyText.Trim();
+        var linkUrl = string.IsNullOrWhiteSpace(request.LinkUrl) ? null : request.LinkUrl.Trim();
+        if (PostLinks.Problem(linkUrl) is { } linkProblem)
+            return Failure(this, linkProblem, StoreFailureCodes.InvalidRequest);
+
+        JsonElement? renderPreflightJson = null;
+        if (!string.IsNullOrWhiteSpace(request.FirstCommentText))
+        {
+            if (!FirstCommentStatuses.SupportedForPlatform(platform))
+                return Failure(this, "First comments are supported on LinkedIn and Facebook posts only.", StoreFailureCodes.InvalidRequest);
+            renderPreflightJson = JsonSerializer.SerializeToElement(new { firstCommentText = request.FirstCommentText.Trim() });
+        }
+
+        var workspaceId = workspace!.Id;
+        var copyValidator = validator ?? new DraftCopyValidator();
+        var validated = await copyValidator.ValidateAsync(
+            workspaceId,
+            platform,
+            title,
+            bodyText,
+            callout: null,
+            request.MediaId,
+            carouselSlides: null,
+            linkUrl,
+            ct);
+        if (!validated.IsSuccess)
+            return Failure(this, validated.Error, validated.ErrorCode);
+
+        var report = validated.Value!;
+        if (!report.Passed)
+        {
+            var reason = string.Join(" ", report.Violations
+                .Where(v => string.Equals(v.Severity, BrandPolicySeverities.Blocker, StringComparison.Ordinal))
+                .Select(v => v.Message));
+            return BadRequest(new
+            {
+                error = string.IsNullOrWhiteSpace(reason) ? "Draft copy failed guardrail validation." : reason,
+                code = StoreFailureCodes.InvalidRequest,
+                violations = report.Violations,
+            });
+        }
+
+        var created = await drafts.CreateStandaloneAsync(
+            workspaceId,
+            new CreateStandaloneDraftCommand(
+                Platform: platform,
+                PostType: postType,
+                Title: title,
+                BodyText: bodyText,
+                MediaId: request.MediaId,
+                Hashtags: request.Hashtags,
+                LinkUrl: linkUrl,
+                ReviewState: DraftReviewStates.Approved,
+                ValidationReport: DraftCopyValidator.ToJson(report),
+                ValidationContentHash: report.ContentHash,
+                RenderPreflightJson: renderPreflightJson),
+            ct);
+        if (!created.IsSuccess)
+            return Answer(this, created);
+
+        await notifier.DraftUpdatedAsync(workspaceId, created.Value!.Id, ct);
+        return StatusCode(StatusCodes.Status201Created, created.Value);
     }
 
     /// <summary>
