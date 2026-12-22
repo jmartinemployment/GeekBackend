@@ -137,13 +137,16 @@ public sealed partial class VideoStoryboardGenerator
         sb.AppendLine("Scene kinds (the kind field):");
         sb.AppendLine("- screenshot: shows a real screen. Prefer it whenever the viewer has to find or click something.");
         sb.AppendLine("  screenshotRequest tells a person exactly which screen to capture and what must be visible. You have not seen the screen: describe only what the source says is there, and never make up buttons or menus.");
+        sb.AppendLine("  One screenshot is one screen at one moment. When the narration moves to another screen, window, menu, or web page, start a new scene with its own screenshot. Never ask for two screens, a before and after, or a sequence in one request.");
+        sb.AppendLine("  A finished result shown in stages, such as a question, its answer, and what comes next, is one scene per stage.");
+        sb.AppendLine("  Never ask for a screen that only exists to carry a message, such as a warning box you have not been told about. Use a list scene for advice that has no screen.");
         sb.AppendLine($"  parts holds 1 to 3 labels, shown one after another. Each text is at most {MaxLessonLabelWords} words and says what to do or notice, such as Click Continue.");
         sb.AppendLine("- title: heading is the subject. subheading is an optional second line, with subheadingCue.");
         sb.AppendLine("- chapter: opens a step. heading names the step. Do not number it; numbers are added for you.");
         sb.AppendLine($"- list: heading, and 2 to {MaxLessonListItems} parts. marker is number for steps, check for things that are done or allowed, cross for things that are not.");
         sb.AppendLine("- columns: compares exactly two things. Each part's text is a column heading and its lines are the points under it.");
-        sb.AppendLine("- drag_to_target: one thing moves onto another, such as a file into a folder. itemLabel, targetLabel, and motionCue for when it moves.");
-        sb.AppendLine("- connect_nodes: two things become connected. itemLabel, targetLabel, and motionCue for when they connect.");
+        sb.AppendLine("- drag_to_target: one thing moves onto another, such as a file into a folder. Use it, not a screenshot, whenever the narration says to drag. itemLabel, targetLabel, and motionCue for when it moves.");
+        sb.AppendLine("- connect_nodes: two things become connected. Use it to explain an idea about two things joining, such as a plug. itemLabel, targetLabel, and motionCue for when they connect.");
         sb.AppendLine("- pictures describes the pictures a card needs, such as an app's icon: for drag_to_target and connect_nodes the item's picture then the target's, for title and list at most one. Use the same words each time you ask for the same picture. Leave it empty when the words are enough.");
         sb.AppendLine();
         sb.AppendLine("Cues:");
