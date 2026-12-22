@@ -101,6 +101,14 @@ public sealed class InboxWebhookIngestor(
                 var accounts = await inbox.FindWebhookAccountsAsync(platform, platformAccountId, ct).ConfigureAwait(false);
                 if (!accounts.IsSuccess || accounts.Value!.Count == 0) continue;
 
+                if (entry.TryGetProperty("messaging", out var messagingEvents) && messagingEvents.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var evt in messagingEvents.EnumerateArray())
+                    {
+                        stored += await IngestMetaMessagingEventAsync(platform, accounts.Value!, evt, ct).ConfigureAwait(false);
+                    }
+                }
+
                 if (!entry.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Array)
                     continue;
 
@@ -191,6 +199,99 @@ public sealed class InboxWebhookIngestor(
 
             return Result<int>.Success(stored);
         }
+    }
+
+    private async Task<int> IngestMetaMessagingEventAsync(
+        string platform,
+        IReadOnlyList<WebhookAccountTarget> targets,
+        JsonElement evt,
+        CancellationToken ct)
+    {
+        var senderId = evt.TryGetProperty("sender", out var sender) ? Str(sender, "id") : null;
+        var recipientId = evt.TryGetProperty("recipient", out var recipient) ? Str(recipient, "id") : null;
+        if (string.IsNullOrWhiteSpace(senderId) && string.IsNullOrWhiteSpace(recipientId))
+            return 0;
+
+        var timestamp = evt.TryGetProperty("timestamp", out var tsEl) && tsEl.TryGetInt64(out var unixMs)
+            ? DateTimeOffset.FromUnixTimeMilliseconds(unixMs)
+            : clock.GetUtcNow();
+
+        if (!evt.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object)
+            return 0;
+
+        var mid = Str(message, "mid");
+        if (string.IsNullOrWhiteSpace(mid))
+            return 0;
+
+        var isEcho = message.TryGetProperty("is_echo", out var echoEl) && echoEl.ValueKind == JsonValueKind.True;
+        var text = Str(message, "text");
+        var messageKind = InboxMessageKinds.Text;
+        var attachmentsJson = "[]";
+        if (message.TryGetProperty("attachments", out var attEl) && attEl.ValueKind == JsonValueKind.Array && attEl.GetArrayLength() > 0)
+        {
+            var sanitized = new List<object>();
+            foreach (var att in attEl.EnumerateArray())
+            {
+                var attType = Str(att, "type") ?? "file";
+                string? url = null;
+                string? title = null;
+                if (att.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object)
+                {
+                    url = Str(payload, "url");
+                    title = Str(payload, "title");
+                }
+                sanitized.Add(new { type = attType, url, title });
+            }
+            attachmentsJson = JsonSerializer.Serialize(sanitized);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                messageKind = InboxMessageKinds.Attachment;
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(text))
+        {
+            messageKind = InboxMessageKinds.Unsupported;
+        }
+
+        var count = 0;
+        foreach (var target in targets)
+        {
+            var isOwn = isEcho || string.Equals(senderId, target.PlatformAccountId, StringComparison.Ordinal);
+            var participantId = isOwn ? recipientId : senderId;
+            if (string.IsNullOrWhiteSpace(participantId))
+                continue;
+
+            var threadKey = $"dm:{participantId}";
+            var upserted = await inbox.UpsertMessageAsync(
+                target.WorkspaceId,
+                new UpsertInboxMessageCommand(
+                    AccountId: target.AccountId,
+                    Platform: platform,
+                    ExternalThreadId: threadKey,
+                    ExternalMessageId: mid,
+                    Direction: isOwn ? InboxMessageDirections.Outbound : InboxMessageDirections.Inbound,
+                    ExternalPostId: null,
+                    AuthorExternalId: senderId,
+                    AuthorDisplayName: null,
+                    AuthorHeadline: null,
+                    BodyText: text,
+                    CreatedAtPlatform: timestamp,
+                    ChannelType: InboxChannelTypes.Dm,
+                    ParticipantExternalId: participantId,
+                    ParticipantDisplayName: null,
+                    MessageKind: messageKind,
+                    AttachmentsJson: attachmentsJson,
+                    DeliveryStatus: isOwn ? InboxDeliveryStatuses.Sent : null),
+                ct).ConfigureAwait(false);
+
+            if (upserted.IsSuccess)
+            {
+                count++;
+                await NotifyAndArmSlaAsync(upserted.Value!.Thread, !isOwn && upserted.Value.MessageInserted, ct).ConfigureAwait(false);
+            }
+        }
+
+        return count;
     }
 
     public Result<LinkedInChallengeAnswer> AnswerLinkedInChallenge(string? challengeCode)

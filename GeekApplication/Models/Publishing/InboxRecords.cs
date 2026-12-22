@@ -50,6 +50,57 @@ public static class InboxAuditActions
         [Assigned, Unassigned, StatusChanged, ReplySent, SlaBreached, RetentionPurged];
 }
 
+/// <summary>Channel type vocabulary in <c>geek_publishing.inbox_threads</c> (migration 0144).</summary>
+public static class InboxChannelTypes
+{
+    public const string Comment = "comment";
+    public const string Dm = "dm";
+
+    public static readonly IReadOnlyList<string> All = [Comment, Dm];
+}
+
+/// <summary>Message content kind vocabulary in <c>geek_publishing.inbox_messages</c> (migration 0144).</summary>
+public static class InboxMessageKinds
+{
+    public const string Text = "text";
+    public const string Attachment = "attachment";
+    public const string Reaction = "reaction";
+    public const string Unsupported = "unsupported";
+
+    public static readonly IReadOnlyList<string> All = [Text, Attachment, Reaction, Unsupported];
+}
+
+/// <summary>Outbound delivery status vocabulary in <c>geek_publishing.inbox_messages</c> (migration 0144).</summary>
+public static class InboxDeliveryStatuses
+{
+    public const string Sent = "sent";
+    public const string Delivered = "delivered";
+    public const string Read = "read";
+    public const string Failed = "failed";
+
+    public static readonly IReadOnlyList<string> All = [Sent, Delivered, Read, Failed];
+}
+
+/// <summary>Platform messaging rules for Direct Messages (Meta 24-hour standard window, character caps).</summary>
+public static class InboxMessagingPolicy
+{
+    public static readonly TimeSpan StandardWindow = TimeSpan.FromHours(24);
+    public const int InstagramDmMaxChars = 1000;
+    public const int DefaultMaxChars = InboxRetentionPolicy.MaxReplyChars;
+
+    public static int MaxReplyCharsFor(string platform, string channelType) =>
+        channelType == InboxChannelTypes.Dm && platform == InboxPlatforms.Instagram
+            ? InstagramDmMaxChars
+            : DefaultMaxChars;
+
+    public static bool SupportsDirectMessages(string platform) =>
+        platform is InboxPlatforms.Facebook or InboxPlatforms.Instagram;
+
+    public static bool IsWindowOpen(InboxThread thread, DateTimeOffset nowUtc) =>
+        thread.ChannelType != InboxChannelTypes.Dm
+        || (thread.MessagingWindowExpiresAt is { } expires && expires > nowUtc);
+}
+
 /// <summary>
 /// Deterministic per-platform retention bounds, collision lock lease, and default SLA window.
 /// LinkedIn org messages expire text at &lt;= 48h and commenter profile fields at &lt;= 24h;
@@ -114,7 +165,13 @@ public sealed record InboxThread(
     string? AccountDisplayName = null,
     string? LatestSnippet = null,
     string? LatestAuthorName = null,
-    int MessageCount = 0);
+    int MessageCount = 0,
+    string ChannelType = InboxChannelTypes.Comment,
+    string? ParticipantExternalId = null,
+    string? ParticipantDisplayName = null,
+    DateTimeOffset? MessagingWindowExpiresAt = null,
+    DateTimeOffset? LastInboundAt = null,
+    int UnreadCount = 0);
 
 /// <summary>One inbound or outbound comment/message inside an inbox thread (<c>geek_publishing.inbox_messages</c>).</summary>
 public sealed record InboxMessage(
@@ -131,7 +188,11 @@ public sealed record InboxMessage(
     DateTimeOffset CreatedAtPlatform,
     DateTimeOffset TextExpiresAt,
     DateTimeOffset AuthorExpiresAt,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string MessageKind = InboxMessageKinds.Text,
+    string AttachmentsJson = "[]",
+    string? DeliveryStatus = null,
+    DateTimeOffset? ReadAt = null);
 
 /// <summary>One immutable audit entry on a thread (<c>geek_publishing.inbox_audit_events</c>).</summary>
 public sealed record InboxAuditEvent(
@@ -181,7 +242,13 @@ public sealed record UpsertInboxMessageCommand(
     DateTimeOffset? SlaDueAt = null,
     DateTimeOffset? TextExpiresAt = null,
     DateTimeOffset? AuthorExpiresAt = null,
-    Guid? SentByUserId = null);
+    Guid? SentByUserId = null,
+    string ChannelType = InboxChannelTypes.Comment,
+    string? ParticipantExternalId = null,
+    string? ParticipantDisplayName = null,
+    string MessageKind = InboxMessageKinds.Text,
+    string AttachmentsJson = "[]",
+    string? DeliveryStatus = null);
 
 public sealed record UpsertInboxMessageResult(
     InboxThread Thread,

@@ -56,11 +56,23 @@ public sealed partial class PublishingInboxController(
         [FromQuery] Guid? assignedToUserId,
         [FromQuery] bool slaBreachedOnly = false,
         [FromQuery] int limit = 100,
+        [FromQuery] string? channelType = null,
         CancellationToken ct = default)
     {
         var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
-        return Answer(this, await inbox.ListThreadsAsync(workspace!.Id, status, platform, assignedToUserId, slaBreachedOnly, limit, ct));
+        return Answer(this, await inbox.ListThreadsAsync(workspace!.Id, status, platform, assignedToUserId, slaBreachedOnly, limit, ct, channelType));
+    }
+
+    [HttpPost("threads/{threadId:guid}/read")]
+    public async Task<IActionResult> MarkRead(Guid threadId, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
+        if (refusal is not null) return refusal;
+        var marked = await inbox.MarkThreadReadAsync(workspace!.Id, threadId, ct);
+        if (marked.IsSuccess)
+            await notifier.InboxThreadUpdatedAsync(workspace.Id, threadId, marked.Value!.Status, ct);
+        return Answer(this, marked);
     }
 
     [HttpGet("threads/{threadId:guid}")]
@@ -174,15 +186,28 @@ public sealed partial class PublishingInboxController(
             return Failure(this, "Reply text is required.", StoreFailureCodes.InvalidRequest);
 
         var body = request.BodyText.Trim();
-        if (body.Length > InboxRetentionPolicy.MaxReplyChars)
-            return Failure(this, $"Reply text cannot exceed {InboxRetentionPolicy.MaxReplyChars} characters.", StoreFailureCodes.InvalidRequest);
-
         var detailResult = await inbox.GetThreadDetailAsync(workspace!.Id, threadId, ct);
         if (!detailResult.IsSuccess) return Failure(this, detailResult.Error, detailResult.ErrorCode);
         var thread = detailResult.Value!.Thread;
 
-        // 1) Collision lock guard: refuse with 409 naming active holder if another teammate holds an unexpired lock.
+        var maxChars = InboxMessagingPolicy.MaxReplyCharsFor(thread.Platform, thread.ChannelType);
+        if (body.Length > maxChars)
+            return Failure(this, $"Reply text cannot exceed {maxChars} characters for this channel.", StoreFailureCodes.InvalidRequest);
+
+        // 0) Direct Message 24-hour Meta reply window gate (refuse cleanly before hitting Meta).
         var now = clock.GetUtcNow();
+        if (thread.ChannelType == InboxChannelTypes.Dm && !InboxMessagingPolicy.IsWindowOpen(thread, now))
+        {
+            var expiredLabel = thread.MessagingWindowExpiresAt is { } exp ? $" ({exp:O})" : "";
+            return StatusCode(StatusCodes.Status409Conflict, new
+            {
+                error = $"The 24-hour Meta reply window for this direct message has expired{expiredLabel}. Wait for the customer to message again before replying.",
+                code = "messaging_window_expired",
+                messagingWindowExpiresAt = thread.MessagingWindowExpiresAt,
+            });
+        }
+
+        // 1) Collision lock guard: refuse with 409 naming active holder if another teammate holds an unexpired lock.
         if (thread.LockedByUserId is { } holder && holder != userId && thread.LockedUntil is { } until && until > now)
         {
             return StatusCode(StatusCodes.Status409Conflict, new
@@ -281,9 +306,9 @@ public sealed partial class PublishingInboxController(
         return Ok(recorded.Value);
     }
 
-    /// <summary>Explicit on-demand comment resync for one connected account (zero background polling).</summary>
+    /// <summary>Explicit on-demand comment and DM resync for one connected account (zero background polling).</summary>
     [HttpPost("accounts/{accountId:guid}/resync")]
-    public async Task<IActionResult> ResyncAccount(Guid accountId, CancellationToken ct)
+    public async Task<IActionResult> ResyncAccount(Guid accountId, [FromQuery] string channel = "all", CancellationToken ct = default)
     {
         var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ViewRunsAndDrafts, ct);
         if (refusal is not null) return refusal;
@@ -294,13 +319,19 @@ public sealed partial class PublishingInboxController(
 
         var account = listed.Value!.FirstOrDefault(a => a.Id == accountId);
         if (account is null) return Failure(this, "No connected social account of this workspace has that id.", StoreFailureCodes.NotFound);
-        if (account.Demo) return Failure(this, "Demo connections cannot resync live comments.", StoreFailureCodes.Conflict);
+        if (account.Demo) return Failure(this, "Demo connections cannot resync live comments or messages.", StoreFailureCodes.Conflict);
 
         var client = _platformClients.FirstOrDefault(c => c.Supports(account.Platform));
         if (client is null)
             return Failure(this, $"Inbox resync is not supported for platform '{account.Platform}'.", SocialFailureCodes.NotSupported);
 
-        var pulled = await client.ResyncAsync(account, ct);
+        var pullComments = channel is "all" or "comments";
+        var pullDms = channel is "all" or "dms";
+
+        var combinedMessages = new List<UpsertInboxMessageCommand>();
+        var pulled = pullComments
+            ? await client.ResyncAsync(account, ct)
+            : PlatformInboxResyncResult.Ok([]);
         if (!pulled.Success)
         {
             await failureHandler.HandleFailureAsync(
@@ -322,6 +353,29 @@ public sealed partial class PublishingInboxController(
                 code = pulled.ErrorCode ?? SocialFailureCodes.PlatformUnavailable,
             });
         }
+        combinedMessages.AddRange(pulled.Messages);
+
+        if (pullDms && InboxMessagingPolicy.SupportsDirectMessages(account.Platform))
+        {
+            var pulledDms = await client.ResyncDirectMessagesAsync(account, ct);
+            if (pulledDms.Success)
+            {
+                combinedMessages.AddRange(pulledDms.Messages);
+            }
+            else if (channel == "dms")
+            {
+                await failureHandler.HandleFailureAsync(
+                    workspace.Id, account.Id, $"inbox_dm_resync:{account.Platform}",
+                    pulledDms.ErrorCode, pulledDms.ErrorMessage, pulledDms.AuthRefused, ct);
+                return StatusCode(StatusCodes.Status502BadGateway, new
+                {
+                    error = pulledDms.ErrorMessage ?? "DM resync failed.",
+                    code = pulledDms.ErrorCode ?? SocialFailureCodes.PlatformUnavailable,
+                });
+            }
+        }
+
+        pulled = PlatformInboxResyncResult.Ok(combinedMessages);
 
         var inserted = 0;
         var touchedThreads = new HashSet<Guid>();

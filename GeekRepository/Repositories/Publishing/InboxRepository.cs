@@ -21,6 +21,12 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
         t.workspace_id AS WorkspaceId,
         t.account_id AS AccountId,
         t.platform AS Platform,
+        t.channel_type AS ChannelType,
+        t.participant_external_id AS ParticipantExternalId,
+        t.participant_display_name AS ParticipantDisplayName,
+        t.messaging_window_expires_at AS MessagingWindowExpiresAt,
+        t.last_inbound_at AS LastInboundAt,
+        t.unread_count AS UnreadCount,
         t.external_thread_id AS ExternalThreadId,
         t.post_id AS PostId,
         t.external_post_id AS ExternalPostId,
@@ -71,7 +77,11 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
         created_at_platform AS CreatedAtPlatform,
         text_expires_at AS TextExpiresAt,
         author_expires_at AS AuthorExpiresAt,
-        created_at AS CreatedAt
+        created_at AS CreatedAt,
+        message_kind AS MessageKind,
+        attachments_json::text AS AttachmentsJson,
+        delivery_status AS DeliveryStatus,
+        read_at AS ReadAt
         """;
 
     private const string SavedReplyColumns = """
@@ -128,6 +138,14 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
             return Invalid<UpsertInboxMessageResult>($"Platform must be one of: {string.Join(", ", InboxPlatforms.All)}.");
         if (!InboxMessageDirections.All.Contains(command.Direction))
             return Invalid<UpsertInboxMessageResult>("Direction must be inbound or outbound.");
+        var channelType = string.IsNullOrWhiteSpace(command.ChannelType) ? InboxChannelTypes.Comment : command.ChannelType.Trim();
+        if (!InboxChannelTypes.All.Contains(channelType))
+            return Invalid<UpsertInboxMessageResult>("ChannelType must be comment or dm.");
+        var messageKind = string.IsNullOrWhiteSpace(command.MessageKind) ? InboxMessageKinds.Text : command.MessageKind.Trim();
+        if (!InboxMessageKinds.All.Contains(messageKind))
+            return Invalid<UpsertInboxMessageResult>("MessageKind must be text, attachment, reaction, or unsupported.");
+        if (command.DeliveryStatus is not null && !InboxDeliveryStatuses.All.Contains(command.DeliveryStatus))
+            return Invalid<UpsertInboxMessageResult>("Invalid delivery status.");
         if (Blank(command.ExternalThreadId) || Blank(command.ExternalMessageId))
             return Invalid<UpsertInboxMessageResult>("ExternalThreadId and ExternalMessageId are required.");
 
@@ -135,9 +153,14 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
         var platformAt = command.CreatedAtPlatform == default ? now : command.CreatedAtPlatform.ToUniversalTime();
         var (textExpiresAt, authorExpiresAt) = InboxRetentionPolicy.ComputeExpiry(
             command.Platform, now, command.TextExpiresAt, command.AuthorExpiresAt);
-        var initialSlaDue = command.Direction == InboxMessageDirections.Inbound
+        var isInbound = command.Direction == InboxMessageDirections.Inbound;
+        var isDm = channelType == InboxChannelTypes.Dm;
+        var initialSlaDue = isInbound
             ? (command.SlaDueAt?.ToUniversalTime() ?? now + InboxRetentionPolicy.DefaultSlaWindow)
             : (DateTimeOffset?)null;
+        var inboundAt = isInbound ? platformAt : (DateTimeOffset?)null;
+        var windowExpiresAt = isInbound && isDm ? platformAt + InboxMessagingPolicy.StandardWindow : (DateTimeOffset?)null;
+        var attachmentsJson = string.IsNullOrWhiteSpace(command.AttachmentsJson) ? "[]" : command.AttachmentsJson.Trim();
 
         await using var conn = await OpenAsync(db, ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -156,12 +179,22 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
 
         var threadId = await conn.QuerySingleAsync<Guid>(new CommandDefinition("""
             INSERT INTO geek_publishing.inbox_threads
-                (workspace_id, account_id, platform, external_thread_id, post_id, external_post_id, status, sla_due_at, last_message_at)
+                (workspace_id, account_id, platform, channel_type, participant_external_id, participant_display_name, messaging_window_expires_at, last_inbound_at, unread_count, external_thread_id, post_id, external_post_id, status, sla_due_at, last_message_at)
             VALUES
-                (@workspaceId, @AccountId, @Platform, @ExternalThreadId, @matchedPostId, @ExternalPostId, @openStatus, @initialSlaDue, @platformAt)
+                (@workspaceId, @AccountId, @Platform, @channelType, @ParticipantExternalId, @ParticipantDisplayName, @windowExpiresAt, @inboundAt, @initialUnread, @ExternalThreadId, @matchedPostId, @ExternalPostId, @openStatus, @initialSlaDue, @platformAt)
             ON CONFLICT (workspace_id, account_id, external_thread_id) DO UPDATE SET
                 post_id = COALESCE(geek_publishing.inbox_threads.post_id, EXCLUDED.post_id),
                 external_post_id = COALESCE(geek_publishing.inbox_threads.external_post_id, EXCLUDED.external_post_id),
+                participant_external_id = COALESCE(EXCLUDED.participant_external_id, geek_publishing.inbox_threads.participant_external_id),
+                participant_display_name = COALESCE(EXCLUDED.participant_display_name, geek_publishing.inbox_threads.participant_display_name),
+                last_inbound_at = CASE
+                    WHEN @isInbound THEN GREATEST(COALESCE(geek_publishing.inbox_threads.last_inbound_at, EXCLUDED.last_inbound_at), EXCLUDED.last_inbound_at)
+                    ELSE geek_publishing.inbox_threads.last_inbound_at
+                END,
+                messaging_window_expires_at = CASE
+                    WHEN @isInbound AND @isDm THEN GREATEST(COALESCE(geek_publishing.inbox_threads.messaging_window_expires_at, EXCLUDED.messaging_window_expires_at), EXCLUDED.messaging_window_expires_at)
+                    ELSE geek_publishing.inbox_threads.messaging_window_expires_at
+                END,
                 last_message_at = GREATEST(geek_publishing.inbox_threads.last_message_at, EXCLUDED.last_message_at),
                 status = CASE
                     WHEN @isInbound AND geek_publishing.inbox_threads.status = @resolvedStatus THEN @openStatus
@@ -180,12 +213,19 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
                 workspaceId,
                 command.AccountId,
                 command.Platform,
+                channelType,
+                ParticipantExternalId = Blank(command.ParticipantExternalId) ? null : command.ParticipantExternalId!.Trim(),
+                ParticipantDisplayName = Blank(command.ParticipantDisplayName) ? null : command.ParticipantDisplayName!.Trim(),
+                windowExpiresAt,
+                inboundAt,
+                initialUnread = 0,
                 ExternalThreadId = command.ExternalThreadId.Trim(),
                 matchedPostId,
                 ExternalPostId = Blank(command.ExternalPostId) ? null : command.ExternalPostId!.Trim(),
                 openStatus = InboxThreadStatuses.Open,
                 resolvedStatus = InboxThreadStatuses.Resolved,
-                isInbound = command.Direction == InboxMessageDirections.Inbound,
+                isInbound,
+                isDm,
                 initialSlaDue,
                 platformAt,
             },
@@ -194,9 +234,9 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
 
         var inserted = await conn.QuerySingleOrDefaultAsync<MessageRow>(new CommandDefinition($"""
             INSERT INTO geek_publishing.inbox_messages
-                (workspace_id, thread_id, external_message_id, direction, author_external_id, author_display_name, author_headline, body_text, sent_by_user_id, created_at_platform, text_expires_at, author_expires_at)
+                (workspace_id, thread_id, external_message_id, direction, author_external_id, author_display_name, author_headline, body_text, sent_by_user_id, created_at_platform, text_expires_at, author_expires_at, message_kind, attachments_json, delivery_status)
             VALUES
-                (@workspaceId, @threadId, @ExternalMessageId, @Direction, @AuthorExternalId, @AuthorDisplayName, @AuthorHeadline, @BodyText, @SentByUserId, @platformAt, @textExpiresAt, @authorExpiresAt)
+                (@workspaceId, @threadId, @ExternalMessageId, @Direction, @AuthorExternalId, @AuthorDisplayName, @AuthorHeadline, @BodyText, @SentByUserId, @platformAt, @textExpiresAt, @authorExpiresAt, @messageKind, @attachmentsJson::jsonb, @DeliveryStatus)
             ON CONFLICT (workspace_id, thread_id, external_message_id) DO NOTHING
             RETURNING {MessageColumns};
             """,
@@ -214,9 +254,21 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
                 platformAt,
                 textExpiresAt,
                 authorExpiresAt,
+                messageKind,
+                attachmentsJson,
+                command.DeliveryStatus,
             },
             tx,
             cancellationToken: ct));
+
+        if (inserted is not null && isInbound)
+        {
+            await conn.ExecuteAsync(new CommandDefinition("""
+                UPDATE geek_publishing.inbox_threads
+                   SET unread_count = unread_count + 1
+                 WHERE workspace_id = @workspaceId AND id = @threadId;
+                """, new { workspaceId, threadId }, tx, cancellationToken: ct));
+        }
 
         var messageInserted = inserted is not null;
         var messageRow = inserted ?? await conn.QuerySingleAsync<MessageRow>(new CommandDefinition($"""
@@ -245,13 +297,16 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
         Guid? assignedToUserId = null,
         bool slaBreachedOnly = false,
         int limit = 100,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? channelType = null)
     {
         if (workspaceId == Guid.Empty) return Invalid<IReadOnlyList<InboxThread>>("A workspace is required.");
         if (!string.IsNullOrWhiteSpace(status) && !InboxThreadStatuses.All.Contains(status))
             return Invalid<IReadOnlyList<InboxThread>>($"Status must be one of: {string.Join(", ", InboxThreadStatuses.All)}.");
         if (!string.IsNullOrWhiteSpace(platform) && !InboxPlatforms.All.Contains(platform))
             return Invalid<IReadOnlyList<InboxThread>>($"Platform must be one of: {string.Join(", ", InboxPlatforms.All)}.");
+        if (!string.IsNullOrWhiteSpace(channelType) && !InboxChannelTypes.All.Contains(channelType))
+            return Invalid<IReadOnlyList<InboxThread>>($"Channel type must be one of: {string.Join(", ", InboxChannelTypes.All)}.");
 
         var capped = Math.Clamp(limit <= 0 ? 100 : limit, 1, StoreLimits.MaxListLimit);
 
@@ -262,6 +317,7 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
              WHERE t.workspace_id = @workspaceId
                AND (@status::text IS NULL OR t.status = @status)
                AND (@platform::text IS NULL OR t.platform = @platform)
+               AND (@channelType::text IS NULL OR t.channel_type = @channelType)
                AND (@assignedToUserId::uuid IS NULL OR t.assigned_to_user_id = @assignedToUserId)
                AND (NOT @slaBreachedOnly OR t.sla_breached_at IS NOT NULL)
              ORDER BY (t.sla_breached_at IS NOT NULL) DESC, t.last_message_at DESC, t.id DESC
@@ -272,6 +328,7 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
                 workspaceId,
                 status = Blank(status) ? null : status!.Trim(),
                 platform = Blank(platform) ? null : platform!.Trim(),
+                channelType = Blank(channelType) ? null : channelType!.Trim(),
                 assignedToUserId,
                 slaBreachedOnly,
                 capped,
@@ -279,6 +336,30 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
             cancellationToken: ct));
 
         return Result<IReadOnlyList<InboxThread>>.Success(rows.Select(r => r.ToModel()).ToList());
+    }
+
+    public async Task<Result<InboxThread>> MarkThreadReadAsync(Guid workspaceId, Guid threadId, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || threadId == Guid.Empty)
+            return Invalid<InboxThread>("A workspace and a thread are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var updated = await conn.ExecuteAsync(new CommandDefinition("""
+            UPDATE geek_publishing.inbox_threads
+               SET unread_count = 0,
+                   updated_at = now()
+             WHERE workspace_id = @workspaceId
+               AND id = @threadId;
+            """, new { workspaceId, threadId }, cancellationToken: ct));
+
+        if (updated == 0) return NotFound<InboxThread>("No inbox thread has that id.");
+
+        var row = await conn.QuerySingleAsync<ThreadRow>(new CommandDefinition(
+            $"SELECT {ThreadColumns} FROM {ThreadFrom} WHERE t.workspace_id = @workspaceId AND t.id = @threadId;",
+            new { workspaceId, threadId },
+            cancellationToken: ct));
+
+        return Result<InboxThread>.Success(row.ToModel());
     }
 
     public async Task<Result<InboxThreadDetail>> GetThreadDetailAsync(Guid workspaceId, Guid threadId, CancellationToken ct = default)
@@ -759,11 +840,19 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
         public string? LatestSnippet { get; init; }
         public string? LatestAuthorName { get; init; }
         public int MessageCount { get; init; }
+        public string ChannelType { get; init; } = InboxChannelTypes.Comment;
+        public string? ParticipantExternalId { get; init; }
+        public string? ParticipantDisplayName { get; init; }
+        public DateTime? MessagingWindowExpiresAt { get; init; }
+        public DateTime? LastInboundAt { get; init; }
+        public int UnreadCount { get; init; }
 
         public InboxThread ToModel() => new(
             Id, WorkspaceId, AccountId, Platform, ExternalThreadId, PostId, ExternalPostId, Status,
             AssignedToUserId, Utc(SlaDueAt), Utc(SlaBreachedAt), LockedByUserId, Utc(LockedUntil),
-            Utc(LastMessageAt), Utc(CreatedAt), Utc(UpdatedAt), AccountDisplayName, LatestSnippet, LatestAuthorName, MessageCount);
+            Utc(LastMessageAt), Utc(CreatedAt), Utc(UpdatedAt), AccountDisplayName, LatestSnippet, LatestAuthorName, MessageCount,
+            string.IsNullOrWhiteSpace(ChannelType) ? InboxChannelTypes.Comment : ChannelType,
+            ParticipantExternalId, ParticipantDisplayName, Utc(MessagingWindowExpiresAt), Utc(LastInboundAt), UnreadCount);
     }
 
     private sealed class MessageRow
@@ -782,11 +871,18 @@ public sealed class InboxRepository(IDbConnectionFactory db, ILogger<InboxReposi
         public DateTime TextExpiresAt { get; init; }
         public DateTime AuthorExpiresAt { get; init; }
         public DateTime CreatedAt { get; init; }
+        public string MessageKind { get; init; } = InboxMessageKinds.Text;
+        public string AttachmentsJson { get; init; } = "[]";
+        public string? DeliveryStatus { get; init; }
+        public DateTime? ReadAt { get; init; }
 
         public InboxMessage ToModel() => new(
             Id, WorkspaceId, ThreadId, ExternalMessageId, Direction, AuthorExternalId,
             AuthorDisplayName, AuthorHeadline, BodyText, SentByUserId,
-            Utc(CreatedAtPlatform), Utc(TextExpiresAt), Utc(AuthorExpiresAt), Utc(CreatedAt));
+            Utc(CreatedAtPlatform), Utc(TextExpiresAt), Utc(AuthorExpiresAt), Utc(CreatedAt),
+            string.IsNullOrWhiteSpace(MessageKind) ? InboxMessageKinds.Text : MessageKind,
+            string.IsNullOrWhiteSpace(AttachmentsJson) ? "[]" : AttachmentsJson,
+            DeliveryStatus, Utc(ReadAt));
     }
 
     private sealed class AuditRow

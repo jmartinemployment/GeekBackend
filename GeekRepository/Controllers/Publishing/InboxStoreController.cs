@@ -34,10 +34,18 @@ public sealed class InboxStoreController(IInboxStore inbox) : ControllerBase
         [FromQuery] Guid? assignedToUserId,
         [FromQuery] bool slaBreachedOnly = false,
         [FromQuery] int limit = 100,
+        [FromQuery] string? channelType = null,
         CancellationToken ct = default)
     {
         if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
-        return ToAction(this, await inbox.ListThreadsAsync(workspaceId, status, platform, assignedToUserId, slaBreachedOnly, limit, ct));
+        return ToAction(this, await inbox.ListThreadsAsync(workspaceId, status, platform, assignedToUserId, slaBreachedOnly, limit, ct, channelType));
+    }
+
+    [HttpPost("threads/{threadId:guid}/read")]
+    public async Task<IActionResult> MarkThreadRead(Guid threadId, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return ToAction(this, await inbox.MarkThreadReadAsync(workspaceId, threadId, ct));
     }
 
     [HttpGet("threads/{threadId:guid}")]

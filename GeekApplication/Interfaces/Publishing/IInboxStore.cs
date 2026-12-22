@@ -22,7 +22,12 @@ public interface IInboxStore
         Guid? assignedToUserId = null,
         bool slaBreachedOnly = false,
         int limit = 100,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        string? channelType = null);
+
+    Task<Result<InboxThread>> MarkThreadReadAsync(
+        Guid workspaceId, Guid threadId, CancellationToken ct = default) =>
+        Task.FromResult(Result<InboxThread>.Failure("Mark read is not supported by this store.", GeekApplication.Models.Workspaces.StoreFailureCodes.NotConfigured));
 
     Task<Result<InboxThreadDetail>> GetThreadDetailAsync(
         Guid workspaceId, Guid threadId, CancellationToken ct = default);

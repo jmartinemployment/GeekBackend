@@ -198,16 +198,20 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
         SendAsync<UpsertInboxMessageResult>(workspaceId, HttpMethod.Post, "repo/publishing/inbox/messages", command, ct);
 
     async Task<Result<IReadOnlyList<InboxThread>>> IInboxStore.ListThreadsAsync(
-        Guid workspaceId, string? status, string? platform, Guid? assignedToUserId, bool slaBreachedOnly, int limit, CancellationToken ct)
+        Guid workspaceId, string? status, string? platform, Guid? assignedToUserId, bool slaBreachedOnly, int limit, CancellationToken ct, string? channelType)
     {
         var qs = new List<string> { $"limit={Num(limit)}" };
         if (!string.IsNullOrWhiteSpace(status)) qs.Add($"status={Uri.EscapeDataString(status)}");
         if (!string.IsNullOrWhiteSpace(platform)) qs.Add($"platform={Uri.EscapeDataString(platform)}");
+        if (!string.IsNullOrWhiteSpace(channelType)) qs.Add($"channelType={Uri.EscapeDataString(channelType)}");
         if (assignedToUserId is { } assignee) qs.Add($"assignedToUserId={assignee:D}");
         if (slaBreachedOnly) qs.Add("slaBreachedOnly=true");
         return AsReadOnly(await SendAsync<List<InboxThread>>(
             workspaceId, HttpMethod.Get, $"repo/publishing/inbox/threads?{string.Join("&", qs)}", null, ct).ConfigureAwait(false));
     }
+
+    Task<Result<InboxThread>> IInboxStore.MarkThreadReadAsync(Guid workspaceId, Guid threadId, CancellationToken ct) =>
+        SendAsync<InboxThread>(workspaceId, HttpMethod.Post, $"repo/publishing/inbox/threads/{threadId}/read", null, ct);
 
     Task<Result<InboxThreadDetail>> IInboxStore.GetThreadDetailAsync(Guid workspaceId, Guid threadId, CancellationToken ct) =>
         SendAsync<InboxThreadDetail>(workspaceId, HttpMethod.Get, $"repo/publishing/inbox/threads/{threadId}", null, ct);

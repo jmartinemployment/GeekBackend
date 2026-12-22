@@ -50,6 +50,9 @@ public interface IPlatformInboxClient
 
     Task<PlatformInboxResyncResult> ResyncAsync(PublishingSocialAccount account, CancellationToken ct);
 
+    Task<PlatformInboxResyncResult> ResyncDirectMessagesAsync(PublishingSocialAccount account, CancellationToken ct) =>
+        Task.FromResult(PlatformInboxResyncResult.Ok([]));
+
     Task<PlatformInboxReplyResult> SendReplyAsync(InboxThread thread, string replyText, CancellationToken ct);
 }
 
@@ -221,6 +224,113 @@ public sealed class MetaInboxClient(
         return PlatformInboxResyncResult.Ok(collected);
     }
 
+    public async Task<PlatformInboxResyncResult> ResyncDirectMessagesAsync(PublishingSocialAccount account, CancellationToken ct)
+    {
+        var usable = await tokens.GetAsync(account.Id, ct).ConfigureAwait(false);
+        if (!usable.IsSuccess)
+        {
+            var authRefused = MetaGraphClient.IsAuthOrPermissionRefusal(usable.ErrorCode, usable.Error)
+                || usable.ErrorCode is SocialFailureCodes.TokenInvalid or SocialFailureCodes.Forbidden;
+            return PlatformInboxResyncResult.Fail(usable.ErrorCode ?? SocialFailureCodes.PlatformUnavailable, usable.Error!, authRefused);
+        }
+
+        var platformParam = account.Platform == SocialAccountPlatforms.Instagram ? "instagram" : "messenger";
+        var res = await graph.GetAsync(
+            $"{account.PlatformAccountId}/conversations",
+            usable.Value!.AccessToken,
+            [
+                new("platform", platformParam),
+                new("fields", "id,updated_time,participants,messages.limit(20){id,message,from,to,created_time,attachments}"),
+                new("limit", "20"),
+            ],
+            ct).ConfigureAwait(false);
+
+        if (!res.IsSuccess)
+        {
+            return PlatformInboxResyncResult.Fail(
+                res.ErrorCode ?? SocialFailureCodes.PlatformUnavailable,
+                res.Error!,
+                MetaGraphClient.IsAuthOrPermissionRefusal(res.ErrorCode, res.Error));
+        }
+
+        var collected = new List<UpsertInboxMessageCommand>();
+        if (!res.Value.TryGetProperty("data", out var conversations) || conversations.ValueKind != JsonValueKind.Array)
+            return PlatformInboxResyncResult.Ok(collected);
+
+        var platform = account.Platform == SocialAccountPlatforms.Instagram ? InboxPlatforms.Instagram : InboxPlatforms.Facebook;
+        foreach (var convo in conversations.EnumerateArray())
+        {
+            string? participantId = null;
+            string? participantName = null;
+            if (convo.TryGetProperty("participants", out var parts) && parts.TryGetProperty("data", out var partData) && partData.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var p in partData.EnumerateArray())
+                {
+                    var pid = Str(p, "id");
+                    if (!string.IsNullOrWhiteSpace(pid) && !string.Equals(pid, account.PlatformAccountId, StringComparison.Ordinal))
+                    {
+                        participantId = pid;
+                        participantName = Str(p, "name") ?? Str(p, "username");
+                        break;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(participantId))
+                continue;
+
+            var threadKey = $"dm:{participantId}";
+            if (!convo.TryGetProperty("messages", out var msgsObj) || !msgsObj.TryGetProperty("data", out var msgs) || msgs.ValueKind != JsonValueKind.Array)
+                continue;
+
+            foreach (var msg in msgs.EnumerateArray())
+            {
+                var mid = Str(msg, "id");
+                if (string.IsNullOrWhiteSpace(mid)) continue;
+                var fromId = msg.TryGetProperty("from", out var f) ? Str(f, "id") : null;
+                var fromName = msg.TryGetProperty("from", out var f2) ? (Str(f2, "name") ?? Str(f2, "username")) : null;
+                var isOwn = string.Equals(fromId, account.PlatformAccountId, StringComparison.Ordinal);
+                var body = Str(msg, "message");
+                var kind = string.IsNullOrWhiteSpace(body) ? InboxMessageKinds.Attachment : InboxMessageKinds.Text;
+                var attachmentsJson = "[]";
+                if (msg.TryGetProperty("attachments", out var attObj) && attObj.TryGetProperty("data", out var attData) && attData.ValueKind == JsonValueKind.Array && attData.GetArrayLength() > 0)
+                {
+                    var sanitized = new List<object>();
+                    foreach (var a in attData.EnumerateArray())
+                    {
+                        string? url = null;
+                        if (a.TryGetProperty("image_data", out var img)) url = Str(img, "url");
+                        else if (a.TryGetProperty("video_data", out var vid)) url = Str(vid, "url");
+                        else url = Str(a, "file_url");
+                        sanitized.Add(new { type = Str(a, "mime_type") ?? "file", url, title = Str(a, "name") });
+                    }
+                    attachmentsJson = JsonSerializer.Serialize(sanitized);
+                }
+
+                collected.Add(new UpsertInboxMessageCommand(
+                    AccountId: account.Id,
+                    Platform: platform,
+                    ExternalThreadId: threadKey,
+                    ExternalMessageId: mid,
+                    Direction: isOwn ? InboxMessageDirections.Outbound : InboxMessageDirections.Inbound,
+                    ExternalPostId: null,
+                    AuthorExternalId: fromId,
+                    AuthorDisplayName: fromName,
+                    AuthorHeadline: null,
+                    BodyText: body,
+                    CreatedAtPlatform: ParseTimestamp(Str(msg, "created_time")),
+                    ChannelType: InboxChannelTypes.Dm,
+                    ParticipantExternalId: participantId,
+                    ParticipantDisplayName: participantName,
+                    MessageKind: kind,
+                    AttachmentsJson: attachmentsJson,
+                    DeliveryStatus: isOwn ? InboxDeliveryStatuses.Sent : null));
+            }
+        }
+
+        return PlatformInboxResyncResult.Ok(collected);
+    }
+
     public async Task<PlatformInboxReplyResult> SendReplyAsync(InboxThread thread, string replyText, CancellationToken ct)
     {
         var usable = await tokens.GetAsync(thread.AccountId, ct).ConfigureAwait(false);
@@ -229,6 +339,36 @@ public sealed class MetaInboxClient(
             var authRefused = MetaGraphClient.IsAuthOrPermissionRefusal(usable.ErrorCode, usable.Error)
                 || usable.ErrorCode is SocialFailureCodes.TokenInvalid or SocialFailureCodes.Forbidden;
             return PlatformInboxReplyResult.Fail(usable.ErrorCode ?? SocialFailureCodes.PlatformUnavailable, usable.Error!, authRefused);
+        }
+
+        if (thread.ChannelType == InboxChannelTypes.Dm)
+        {
+            var recipientId = !string.IsNullOrWhiteSpace(thread.ParticipantExternalId)
+                ? thread.ParticipantExternalId.Trim()
+                : thread.ExternalThreadId.StartsWith("dm:", StringComparison.Ordinal)
+                    ? thread.ExternalThreadId[3..].Trim()
+                    : "";
+            if (string.IsNullOrWhiteSpace(recipientId))
+                return PlatformInboxReplyResult.Fail(SocialFailureCodes.InvalidRequest, "This DM thread has no recipient ID.");
+
+            var payload = thread.Platform == InboxPlatforms.Facebook
+                ? (object)new { recipient = new { id = recipientId }, messaging_type = "RESPONSE", message = new { text = replyText } }
+                : new { recipient = new { id = recipientId }, message = new { text = replyText } };
+
+            var dmPath = thread.Platform == InboxPlatforms.Instagram ? "me/messages" : "me/messages";
+            var dmSent = await graph.PostJsonWriteAsync(dmPath, usable.Value!.AccessToken, payload, ct).ConfigureAwait(false);
+            if (!dmSent.IsSuccess)
+            {
+                return PlatformInboxReplyResult.Fail(
+                    dmSent.ErrorCode ?? SocialFailureCodes.PlatformUnavailable,
+                    dmSent.Error!,
+                    MetaGraphClient.IsAuthOrPermissionRefusal(dmSent.ErrorCode, dmSent.Error));
+            }
+
+            var messageId = Str(dmSent.Value, "message_id") ?? Str(dmSent.Value, "id");
+            if (string.IsNullOrWhiteSpace(messageId))
+                return PlatformInboxReplyResult.Fail(SocialFailureCodes.OutcomeUnknown, "Meta accepted the DM reply but returned no message id.");
+            return PlatformInboxReplyResult.Ok(messageId);
         }
 
         var path = thread.Platform == InboxPlatforms.Instagram

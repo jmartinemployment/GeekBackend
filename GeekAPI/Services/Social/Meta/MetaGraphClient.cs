@@ -69,6 +69,21 @@ public sealed partial class MetaGraphClient
     }
 
     /// <summary>
+    /// POST application/json write (used by Messenger and Instagram Direct Send API). One attempt, treated like <see cref="PostWriteAsync"/>.
+    /// </summary>
+    public async Task<Result<JsonElement>> PostJsonWriteAsync(
+        string path, SocialToken token, object body, CancellationToken ct)
+    {
+        var json = JsonSerializer.Serialize(body);
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{MetaOptions.GraphVersion}/{path.TrimStart('/')}")
+        {
+            Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Reveal());
+        return await SendAsync(request, write: true, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// POST multipart/form-data that uploads binary media bytes directly (such as a Facebook Page photo's <c>source</c> field),
     /// avoiding external URL-fetch failures like Meta error 324. One attempt, treated like <see cref="PostWriteAsync"/>.
     /// </summary>
