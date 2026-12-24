@@ -363,7 +363,7 @@ public sealed class UnifiedSocialInboxTests
 
         // client_guest refused 403
         var guestController = BuildController(inbox, client, GuestA);
-        var guestList = await guestController.ListThreads(null, null, null, false, 50, CancellationToken.None);
+        var guestList = await guestController.ListThreads(null, null, null, false, 50, ct: CancellationToken.None);
         Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(guestList).StatusCode);
 
         // Owner of WorkspaceA cannot open WorkspaceB thread -> 404
@@ -640,7 +640,7 @@ public sealed class UnifiedSocialInboxTests
         }
 
         public Task<Result<IReadOnlyList<InboxThread>>> ListThreadsAsync(
-            Guid workspaceId, string? status = null, string? platform = null, Guid? assignedToUserId = null, bool slaBreachedOnly = false, int limit = 100, CancellationToken ct = default) =>
+            Guid workspaceId, string? status = null, string? platform = null, Guid? assignedToUserId = null, bool slaBreachedOnly = false, int limit = 100, CancellationToken ct = default, string? channelType = null) =>
             Task.FromResult(Result<IReadOnlyList<InboxThread>>.Success(Threads.Values.Where(t => t.WorkspaceId == workspaceId).ToList()));
 
         public Task<Result<InboxThreadDetail>> GetThreadDetailAsync(Guid workspaceId, Guid threadId, CancellationToken ct = default) =>

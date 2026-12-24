@@ -422,7 +422,7 @@ public sealed class InboxTriageAgentTests
     {
         public Task<Result<IReadOnlyList<WebhookAccountTarget>>> FindWebhookAccountsAsync(string platform, string platformAccountId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Result<UpsertInboxMessageResult>> UpsertMessageAsync(Guid workspaceId, UpsertInboxMessageCommand command, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<Result<IReadOnlyList<InboxThread>>> ListThreadsAsync(Guid workspaceId, string? status = null, string? platform = null, Guid? assignedToUserId = null, bool slaBreachedOnly = false, int limit = 100, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<IReadOnlyList<InboxThread>>> ListThreadsAsync(Guid workspaceId, string? status = null, string? platform = null, Guid? assignedToUserId = null, bool slaBreachedOnly = false, int limit = 100, CancellationToken ct = default, string? channelType = null) => throw new NotSupportedException();
         public Task<Result<InboxThreadDetail>> GetThreadDetailAsync(Guid workspaceId, Guid threadId, CancellationToken ct = default) =>
             Task.FromResult(detail.Thread.WorkspaceId == workspaceId && detail.Thread.Id == threadId
                 ? Result<InboxThreadDetail>.Success(detail)
