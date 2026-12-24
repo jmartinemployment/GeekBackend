@@ -129,8 +129,13 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
         if (run is null) return NotFound(UnknownRun(id));
 
         run.FinishedAt = body.FinishedAt == default ? DateTimeOffset.UtcNow : body.FinishedAt;
-        run.Status = body.Status == NewsRunStatuses.Failed ? NewsRunStatuses.Failed : NewsRunStatuses.Completed;
-        run.Error = null;
+        run.Status = body.Status switch
+        {
+            NewsRunStatuses.Failed => NewsRunStatuses.Failed,
+            NewsRunStatuses.SkippedNoQualifyingItems => NewsRunStatuses.SkippedNoQualifyingItems,
+            _ => NewsRunStatuses.Completed,
+        };
+        run.Error = run.Status == NewsRunStatuses.Failed ? "Run failed." : null;
         if (body.Counts is not null)
         {
             ApplyCounts(run, body.Counts);

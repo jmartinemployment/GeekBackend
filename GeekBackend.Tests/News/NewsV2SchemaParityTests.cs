@@ -95,6 +95,25 @@ public class NewsV2SchemaParityTests
     public void The_v2_indexes_are_declared(string name) =>
         Assert.Contains($"CREATE INDEX IF NOT EXISTS {name}", Sql, StringComparison.Ordinal);
 
+    [Fact]
+    public void The_run_statuses_altered_in_0202_include_skipped_no_qualifying_items()
+    {
+        var match = Regex.Match(Sql, @"collection_runs_status_check\s+CHECK\s*\(status IN \(([^)]*)\)\)");
+        Assert.True(match.Success, "collection_runs_status_check constraint not found in 0202");
+        var scriptStatuses = Regex.Matches(match.Groups[1].Value, "'([^']+)'")
+            .Select(m => m.Groups[1].Value)
+            .OrderBy(v => v, StringComparer.Ordinal)
+            .ToArray();
+        var codeStatuses = new[]
+        {
+            NewsRunStatuses.Completed,
+            NewsRunStatuses.Failed,
+            NewsRunStatuses.Running,
+            NewsRunStatuses.SkippedNoQualifyingItems,
+        }.OrderBy(v => v, StringComparer.Ordinal).ToArray();
+        Assert.Equal(codeStatuses, scriptStatuses);
+    }
+
     private static string TableBody(string table)
     {
         var match = Regex.Match(Sql, $@"CREATE TABLE IF NOT EXISTS news\.{table}\s*\((.*?)\n\);", RegexOptions.Singleline);

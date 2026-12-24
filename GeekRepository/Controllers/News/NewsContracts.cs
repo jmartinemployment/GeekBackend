@@ -293,7 +293,9 @@ public sealed class NewsV2RawItemDto
     public string Content { get; set; } = "";
 
     [JsonPropertyName("metadata")]
-    public JsonElement? Metadata { get; set; }
+    public JsonElement Metadata { get; set; } = EmptyMetadata;
+
+    private static readonly JsonElement EmptyMetadata = JsonDocument.Parse("{}").RootElement.Clone();
 }
 
 public sealed class NewsV2FilterUnseenRequest

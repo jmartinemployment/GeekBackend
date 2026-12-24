@@ -49,3 +49,10 @@ CREATE TABLE IF NOT EXISTS news.news_editions (
 
 CREATE INDEX IF NOT EXISTS ix_news_editions_generated_at
     ON news.news_editions (generated_at DESC);
+
+ALTER TABLE news.collection_runs
+    DROP CONSTRAINT IF EXISTS collection_runs_status_check;
+
+ALTER TABLE news.collection_runs
+    ADD CONSTRAINT collection_runs_status_check
+    CHECK (status IN ('running', 'completed', 'failed', 'skipped_no_qualifying_items'));

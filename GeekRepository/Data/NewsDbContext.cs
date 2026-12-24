@@ -18,6 +18,7 @@ public static class NewsRunStatuses
     public const string Running = "running";
     public const string Completed = "completed";
     public const string Failed = "failed";
+    public const string SkippedNoQualifyingItems = "skipped_no_qualifying_items";
 }
 
 public static class NewsFeedResultStatuses

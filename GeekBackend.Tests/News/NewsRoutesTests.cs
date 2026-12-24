@@ -6,9 +6,11 @@ using System.Text.RegularExpressions;
 using GeekAPI.Auth;
 using GeekAPI.Controllers.News;
 using GeekRepository.Controllers.News;
+using GeekRepository.Data;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
+using Microsoft.EntityFrameworkCore;
 
 namespace GeekBackend.Tests.News;
 
@@ -165,6 +167,74 @@ public class NewsRoutesTests
                 "GET /repo/news/editions/latest",
             },
             recorder.Calls.Select(c => $"{c.Method} {c.PathAndQuery}"));
+    }
+
+    [Fact]
+    public async Task CompleteRun_preserves_skipped_no_qualifying_items_status()
+    {
+        var options = new DbContextOptionsBuilder<NewsDbContext>()
+            .UseInMemoryDatabase($"news-complete-{Guid.NewGuid():N}")
+            .Options;
+        var runId = Guid.NewGuid();
+        await using (var seed = new NewsDbContext(options))
+        {
+            seed.CollectionRuns.Add(new NewsCollectionRunRow
+            {
+                Id = runId,
+                StartedAt = DateTimeOffset.UtcNow,
+                Status = NewsRunStatuses.Running,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var db = new NewsDbContext(options);
+        var controller = new NewsController(db);
+        var result = await controller.CompleteRun(runId, new NewsRunCompleteRequest
+        {
+            Status = NewsRunStatuses.SkippedNoQualifyingItems,
+            SourcesFetched = 3,
+            RawItemsCount = 10,
+            QualifiedCount = 0,
+            EditionPublished = false,
+        }, CancellationToken.None);
+
+        Assert.IsType<NoContentResult>(result);
+        var saved = await db.CollectionRuns.SingleAsync(r => r.Id == runId);
+        Assert.Equal(NewsRunStatuses.SkippedNoQualifyingItems, saved.Status);
+        Assert.Null(saved.Error);
+    }
+
+    [Fact]
+    public async Task RecentItems_serializes_metadata_as_empty_object_never_null()
+    {
+        var options = new DbContextOptionsBuilder<NewsDbContext>()
+            .UseInMemoryDatabase($"news-recent-{Guid.NewGuid():N}")
+            .Options;
+        await using (var seed = new NewsDbContext(options))
+        {
+            seed.DiscoveredArticles.Add(new NewsDiscoveredArticleRow
+            {
+                Id = Guid.NewGuid(),
+                UrlHash = [1, 2, 3],
+                Topic = "ai",
+                FeedItemUrl = "https://example.com/item-1",
+                FeedId = Guid.NewGuid(),
+                RunId = Guid.NewGuid(),
+                DiscoveredAt = DateTimeOffset.UtcNow,
+                Status = NewsArticleStatuses.Discovered,
+                Headline = "Item 1",
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var db = new NewsDbContext(options);
+        var controller = new NewsController(db);
+        var ok = Assert.IsType<OkObjectResult>(await controller.RecentItems(72, CancellationToken.None));
+        var payload = Assert.IsType<NewsV2RecentItemsResponse>(ok.Value);
+        var item = Assert.Single(payload.Items);
+        Assert.Equal(JsonValueKind.Object, item.Metadata.ValueKind);
+        var json = JsonSerializer.Serialize(payload);
+        Assert.Contains("\"metadata\":{}", json, StringComparison.Ordinal);
     }
 
     [Fact]
