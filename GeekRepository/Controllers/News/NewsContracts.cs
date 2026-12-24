@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace GeekRepository.Controllers.News;
 
@@ -35,6 +36,9 @@ public sealed class NewsRunStartRequest
 {
     public Guid Id { get; set; }
     public DateTimeOffset StartedAt { get; set; }
+
+    [JsonPropertyName("edition_date")]
+    public string? EditionDate { get; set; }
 }
 
 /// <summary>POST repo/news/runs/{id}/complete.</summary>
@@ -42,6 +46,21 @@ public sealed class NewsRunCompleteRequest
 {
     public DateTimeOffset FinishedAt { get; set; }
     public NewsCounts? Counts { get; set; }
+
+    [JsonPropertyName("sources_fetched")]
+    public int? SourcesFetched { get; set; }
+
+    [JsonPropertyName("raw_items_count")]
+    public int? RawItemsCount { get; set; }
+
+    [JsonPropertyName("qualified_count")]
+    public int? QualifiedCount { get; set; }
+
+    [JsonPropertyName("edition_published")]
+    public bool? EditionPublished { get; set; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; set; }
 }
 
 /// <summary>POST repo/news/runs/{id}/fail.</summary>
@@ -202,4 +221,197 @@ public sealed class NewsBatchClaimedResponse
 public sealed class NewsBatchFinishRequest
 {
     public string? ClaimedBy { get; set; }
+}
+
+/// <summary>GET repo/news/runs/{id}.</summary>
+public sealed class NewsRunResponse
+{
+    [JsonPropertyName("id")]
+    public Guid Id { get; set; }
+
+    [JsonPropertyName("started_at")]
+    public DateTimeOffset StartedAt { get; set; }
+
+    [JsonPropertyName("finished_at")]
+    public DateTimeOffset? FinishedAt { get; set; }
+
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = "";
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+
+    [JsonPropertyName("feeds_read")]
+    public int FeedsRead { get; set; }
+
+    [JsonPropertyName("feeds_skipped")]
+    public int FeedsSkipped { get; set; }
+
+    [JsonPropertyName("items_seen")]
+    public int ItemsSeen { get; set; }
+
+    [JsonPropertyName("items_new")]
+    public int ItemsNew { get; set; }
+
+    [JsonPropertyName("verified")]
+    public int Verified { get; set; }
+
+    [JsonPropertyName("skipped")]
+    public int Skipped { get; set; }
+
+    [JsonPropertyName("handed_off")]
+    public int HandedOff { get; set; }
+
+    [JsonPropertyName("handoff_refused")]
+    public int HandoffRefused { get; set; }
+}
+
+public sealed class NewsV2RawItemDto
+{
+    [JsonPropertyName("id")]
+    public string? Id { get; set; }
+
+    [JsonPropertyName("source_name")]
+    public string? SourceName { get; set; }
+
+    [JsonPropertyName("source_kind")]
+    public string? SourceKind { get; set; }
+
+    [JsonPropertyName("title")]
+    public string? Title { get; set; }
+
+    [JsonPropertyName("url")]
+    public string? Url { get; set; }
+
+    [JsonPropertyName("published_at")]
+    public DateTimeOffset? PublishedAt { get; set; }
+
+    [JsonPropertyName("summary")]
+    public string Summary { get; set; } = "";
+
+    [JsonPropertyName("content")]
+    public string Content { get; set; } = "";
+
+    [JsonPropertyName("metadata")]
+    public JsonElement? Metadata { get; set; }
+}
+
+public sealed class NewsV2FilterUnseenRequest
+{
+    [JsonPropertyName("items")]
+    public List<NewsV2RawItemDto>? Items { get; set; }
+}
+
+public sealed class NewsV2FilterUnseenResponse
+{
+    [JsonPropertyName("unseen_ids")]
+    public List<string> UnseenIds { get; set; } = [];
+}
+
+public sealed class NewsV2RecentItemsResponse
+{
+    [JsonPropertyName("items")]
+    public List<NewsV2RawItemDto> Items { get; set; } = [];
+}
+
+public sealed class NewsV2ClusterDto
+{
+    [JsonPropertyName("id")]
+    public string? Id { get; set; }
+
+    [JsonPropertyName("topic")]
+    public string? Topic { get; set; }
+
+    [JsonPropertyName("items")]
+    public JsonElement Items { get; set; }
+
+    [JsonPropertyName("representative_title")]
+    public string? RepresentativeTitle { get; set; }
+
+    [JsonPropertyName("source_urls")]
+    public List<string>? SourceUrls { get; set; }
+}
+
+public sealed class NewsV2SaveClustersRequest
+{
+    [JsonPropertyName("clusters")]
+    public List<NewsV2ClusterDto>? Clusters { get; set; }
+
+    [JsonPropertyName("run_id")]
+    public string? RunId { get; set; }
+}
+
+public sealed class NewsV2ScoreDto
+{
+    [JsonPropertyName("cluster_id")]
+    public string? ClusterId { get; set; }
+
+    [JsonPropertyName("score")]
+    public double Score { get; set; }
+
+    [JsonPropertyName("rationale")]
+    public string? Rationale { get; set; }
+
+    [JsonPropertyName("is_duplicate")]
+    public bool IsDuplicate { get; set; }
+
+    [JsonPropertyName("is_rehash")]
+    public bool IsRehash { get; set; }
+
+    [JsonPropertyName("has_material_update")]
+    public bool HasMaterialUpdate { get; set; }
+
+    [JsonPropertyName("business_relevance")]
+    public double BusinessRelevance { get; set; }
+
+    [JsonPropertyName("buildability")]
+    public double Buildability { get; set; }
+}
+
+public sealed class NewsV2SaveScoresRequest
+{
+    [JsonPropertyName("scores")]
+    public List<NewsV2ScoreDto>? Scores { get; set; }
+
+    [JsonPropertyName("run_id")]
+    public string? RunId { get; set; }
+}
+
+public sealed class NewsV2SaveEditionRequest
+{
+    [JsonPropertyName("edition_date")]
+    public string? EditionDate { get; set; }
+
+    [JsonPropertyName("lead_article")]
+    public JsonElement LeadArticle { get; set; }
+
+    [JsonPropertyName("other_news")]
+    public JsonElement OtherNews { get; set; }
+
+    [JsonPropertyName("generated_at")]
+    public DateTimeOffset? GeneratedAt { get; set; }
+
+    [JsonPropertyName("run_id")]
+    public string? RunId { get; set; }
+}
+
+public sealed class NewsV2EditionResponse
+{
+    [JsonPropertyName("edition_date")]
+    public string EditionDate { get; set; } = "";
+
+    [JsonPropertyName("lead_article")]
+    public JsonElement LeadArticle { get; set; }
+
+    [JsonPropertyName("other_news")]
+    public JsonElement OtherNews { get; set; }
+
+    [JsonPropertyName("generated_at")]
+    public DateTimeOffset GeneratedAt { get; set; }
+}
+
+public sealed class NewsV2RecentEditionsResponse
+{
+    [JsonPropertyName("editions")]
+    public List<NewsV2EditionResponse> Editions { get; set; } = [];
 }

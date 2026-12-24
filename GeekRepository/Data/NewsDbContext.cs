@@ -136,6 +136,43 @@ public sealed class NewsBatchClaimRow
     public string Payload { get; set; } = "";
 }
 
+public sealed class NewsClusterRow
+{
+    public string Id { get; set; } = "";
+    public string? RunId { get; set; }
+    public string Topic { get; set; } = "";
+    public string RepresentativeTitle { get; set; } = "";
+    public string[] SourceUrls { get; set; } = [];
+    public string Items { get; set; } = "[]";
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class NewsClusterScoreRow
+{
+    public Guid Id { get; set; }
+    public string ClusterId { get; set; } = "";
+    public string? RunId { get; set; }
+    public double Score { get; set; }
+    public string Rationale { get; set; } = "";
+    public bool IsDuplicate { get; set; }
+    public bool IsRehash { get; set; }
+    public bool HasMaterialUpdate { get; set; }
+    public double BusinessRelevance { get; set; }
+    public double Buildability { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class NewsEditionRow
+{
+    public Guid Id { get; set; }
+    public string EditionDate { get; set; } = "";
+    public string? RunId { get; set; }
+    public string LeadArticle { get; set; } = "{}";
+    public string OtherNews { get; set; } = "[]";
+    public DateTimeOffset GeneratedAt { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
 /// <summary>
 /// The news schema, owned by GeekRepository. The aggregator's discovery and delivery state, served through
 /// repo/news/* to GeekAPI's api/news proxy. The aggregator never reaches Postgres itself.
@@ -156,6 +193,9 @@ public sealed class NewsDbContext(DbContextOptions<NewsDbContext> options) : DbC
     public DbSet<NewsDiscoveredArticleRow> DiscoveredArticles => Set<NewsDiscoveredArticleRow>();
     public DbSet<NewsArticleDeliveryRow> ArticleDeliveries => Set<NewsArticleDeliveryRow>();
     public DbSet<NewsBatchRow> Batches => Set<NewsBatchRow>();
+    public DbSet<NewsClusterRow> NewsClusters => Set<NewsClusterRow>();
+    public DbSet<NewsClusterScoreRow> NewsClusterScores => Set<NewsClusterScoreRow>();
+    public DbSet<NewsEditionRow> NewsEditions => Set<NewsEditionRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -203,6 +243,33 @@ public sealed class NewsDbContext(DbContextOptions<NewsDbContext> options) : DbC
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.CollectionRunId, x.Topic }).IsUnique();
             e.Property(x => x.Payload).HasColumnType("jsonb");
+        });
+
+        modelBuilder.Entity<NewsClusterRow>(e =>
+        {
+            e.ToTable("news_clusters", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.RunId);
+            e.HasIndex(x => x.CreatedAt);
+            e.Property(x => x.Items).HasColumnType("jsonb");
+        });
+
+        modelBuilder.Entity<NewsClusterScoreRow>(e =>
+        {
+            e.ToTable("news_cluster_scores", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.ClusterId);
+            e.HasIndex(x => x.RunId);
+        });
+
+        modelBuilder.Entity<NewsEditionRow>(e =>
+        {
+            e.ToTable("news_editions", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.EditionDate).IsUnique();
+            e.HasIndex(x => x.GeneratedAt);
+            e.Property(x => x.LeadArticle).HasColumnType("jsonb");
+            e.Property(x => x.OtherNews).HasColumnType("jsonb");
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

@@ -1,5 +1,7 @@
 using System.Data;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Dapper;
 using GeekRepository.Data;
@@ -66,28 +68,80 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
     {
         if (body is null) return BadRequest("A run is required.");
 
+        var isV2 = body.Id == Guid.Empty && !string.IsNullOrWhiteSpace(body.EditionDate);
+        var id = isV2 ? Guid.NewGuid() : body.Id;
+        var startedAt = isV2 && body.StartedAt == default ? DateTimeOffset.UtcNow : body.StartedAt;
+
         db.CollectionRuns.Add(new NewsCollectionRunRow
         {
-            Id = body.Id,
-            StartedAt = body.StartedAt,
+            Id = id,
+            StartedAt = startedAt,
             Status = NewsRunStatuses.Running,
         });
-        return await SaveAsync(ct);
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return isV2
+                ? Created($"/repo/news/runs/{id:D}", new { id = id.ToString("D") })
+                : NoContent();
+        }
+        catch (Exception ex) when (Refusal(ex) is { } refusal)
+        {
+            return refusal;
+        }
+    }
+
+    [HttpGet("runs/{id:guid}")]
+    public async Task<IActionResult> GetRun(Guid id, CancellationToken ct)
+    {
+        var run = await db.CollectionRuns.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.Id == id, ct);
+        if (run is null) return NotFound(UnknownRun(id));
+
+        return Ok(new NewsRunResponse
+        {
+            Id = run.Id,
+            StartedAt = run.StartedAt,
+            FinishedAt = run.FinishedAt,
+            Status = run.Status,
+            Error = run.Error,
+            FeedsRead = run.FeedsRead,
+            FeedsSkipped = run.FeedsSkipped,
+            ItemsSeen = run.ItemsSeen,
+            ItemsNew = run.ItemsNew,
+            Verified = run.Verified,
+            Skipped = run.Skipped,
+            HandedOff = run.HandedOff,
+            HandoffRefused = run.HandoffRefused,
+        });
     }
 
     [HttpPost("runs/{id:guid}/complete")]
     public async Task<IActionResult> CompleteRun(Guid id, [FromBody] NewsRunCompleteRequest? body, CancellationToken ct)
     {
         if (body is null) return BadRequest("A completion is required.");
-        if (body.Counts is null) return BadRequest(CountsRequired);
+
+        var isV2Summary = body.Counts is null && (body.Status is not null || body.SourcesFetched is not null);
+        if (body.Counts is null && !isV2Summary) return BadRequest(CountsRequired);
 
         var run = await db.CollectionRuns.FirstOrDefaultAsync(r => r.Id == id, ct);
         if (run is null) return NotFound(UnknownRun(id));
 
-        run.FinishedAt = body.FinishedAt;
-        run.Status = NewsRunStatuses.Completed;
+        run.FinishedAt = body.FinishedAt == default ? DateTimeOffset.UtcNow : body.FinishedAt;
+        run.Status = body.Status == NewsRunStatuses.Failed ? NewsRunStatuses.Failed : NewsRunStatuses.Completed;
         run.Error = null;
-        ApplyCounts(run, body.Counts);
+        if (body.Counts is not null)
+        {
+            ApplyCounts(run, body.Counts);
+        }
+        else
+        {
+            run.FeedsRead = body.SourcesFetched ?? 0;
+            run.ItemsSeen = body.RawItemsCount ?? 0;
+            run.Verified = body.QualifiedCount ?? 0;
+            run.HandedOff = body.EditionPublished == true ? 1 : 0;
+        }
         return await SaveAsync(ct);
     }
 
@@ -96,15 +150,14 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
     {
         if (body is null) return BadRequest("A failure is required.");
         if (body.Error is null) return BadRequest("A failed run needs its error.");
-        if (body.Counts is null) return BadRequest(CountsRequired);
 
         var run = await db.CollectionRuns.FirstOrDefaultAsync(r => r.Id == id, ct);
         if (run is null) return NotFound(UnknownRun(id));
 
-        run.FinishedAt = body.FinishedAt;
+        run.FinishedAt = body.FinishedAt == default ? DateTimeOffset.UtcNow : body.FinishedAt;
         run.Status = NewsRunStatuses.Failed;
         run.Error = body.Error;
-        ApplyCounts(run, body.Counts);
+        if (body.Counts is not null) ApplyCounts(run, body.Counts);
         return await SaveAsync(ct);
     }
 
@@ -396,6 +449,197 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
         }
     }
 
+    /// <summary>Filters a list of candidate v2 RawItems against seen URLs in discovered_articles.</summary>
+    [HttpPost("articles/filter-unseen")]
+    public async Task<IActionResult> FilterUnseen([FromBody] NewsV2FilterUnseenRequest? body, CancellationToken ct)
+    {
+        if (body?.Items is null) return BadRequest("items are required.");
+        if (body.Items.Count == 0) return Ok(new NewsV2FilterUnseenResponse());
+
+        var candidates = body.Items
+            .Where(i => !string.IsNullOrWhiteSpace(i.Id) && !string.IsNullOrWhiteSpace(i.Url))
+            .Select(i => (Id: i.Id!, Url: i.Url!.Trim(), Hash: Sha256Bytes(i.Url!.Trim())))
+            .ToList();
+
+        var hashes = candidates.Select(c => c.Hash).ToList();
+        var urls = candidates.Select(c => c.Url).Distinct(StringComparer.Ordinal).ToList();
+
+        var seenRows = await db.DiscoveredArticles.AsNoTracking()
+            .Where(a => hashes.Contains(a.UrlHash) || urls.Contains(a.FeedItemUrl) || (a.ResolvedUrl != null && urls.Contains(a.ResolvedUrl)))
+            .Select(a => new { a.UrlHash, a.FeedItemUrl, a.ResolvedUrl })
+            .ToListAsync(ct);
+
+        var seenUrls = new HashSet<string>(StringComparer.Ordinal);
+        var seenHashes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in seenRows)
+        {
+            seenHashes.Add(Convert.ToHexString(row.UrlHash));
+            seenUrls.Add(row.FeedItemUrl);
+            if (row.ResolvedUrl is not null) seenUrls.Add(row.ResolvedUrl);
+        }
+
+        var unseenIds = candidates
+            .Where(c => !seenHashes.Contains(Convert.ToHexString(c.Hash)) && !seenUrls.Contains(c.Url))
+            .Select(c => c.Id)
+            .ToList();
+
+        return Ok(new NewsV2FilterUnseenResponse { UnseenIds = unseenIds });
+    }
+
+    /// <summary>Returns recently discovered items mapped to Geek-News-v2's RawItem wire shape.</summary>
+    [HttpGet("items/recent")]
+    public async Task<IActionResult> RecentItems([FromQuery] int hours = 72, CancellationToken ct = default)
+    {
+        var clampedHours = Math.Clamp(hours, 1, 24 * 30);
+        var cutoff = DateTimeOffset.UtcNow.AddHours(-clampedHours);
+
+        var rows = await db.DiscoveredArticles.AsNoTracking()
+            .Where(a => a.DiscoveredAt >= cutoff)
+            .OrderByDescending(a => a.DiscoveredAt)
+            .Take(500)
+            .ToListAsync(ct);
+
+        var items = rows.Select(a => new NewsV2RawItemDto
+        {
+            Id = a.Id.ToString("D"),
+            SourceName = a.PublisherName ?? a.Topic,
+            SourceKind = a.SchemaType ?? "rss",
+            Title = a.Headline ?? "",
+            Url = a.ResolvedUrl ?? a.FeedItemUrl,
+            PublishedAt = a.DatePublished ?? a.DiscoveredAt,
+        }).ToList();
+
+        return Ok(new NewsV2RecentItemsResponse { Items = items });
+    }
+
+    /// <summary>Upserts Geek-News-v2 clusters.</summary>
+    [HttpPost("clusters")]
+    public async Task<IActionResult> SaveClusters([FromBody] NewsV2SaveClustersRequest? body, CancellationToken ct)
+    {
+        if (body?.Clusters is null) return BadRequest("clusters are required.");
+        if (body.Clusters.Count == 0) return NoContent();
+        if (ValidateClusters(body.Clusters) is { } problem) return BadRequest(problem);
+
+        var now = DateTimeOffset.UtcNow;
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            foreach (var cluster in body.Clusters)
+            {
+                var itemsJson = cluster.Items.ValueKind == JsonValueKind.Array
+                    ? cluster.Items.GetRawText()
+                    : "[]";
+                var sourceUrls = cluster.SourceUrls?.ToArray() ?? [];
+                var title = cluster.RepresentativeTitle ?? "";
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    insert into news.news_clusters
+                        (id, run_id, topic, representative_title, source_urls, items, created_at)
+                    values ({cluster.Id!}, {body.RunId}, {cluster.Topic!}, {title}, {sourceUrls}, {itemsJson}::jsonb, {now})
+                    on conflict (id) do update set
+                        run_id = excluded.run_id,
+                        topic = excluded.topic,
+                        representative_title = excluded.representative_title,
+                        source_urls = excluded.source_urls,
+                        items = excluded.items
+                    """, ct);
+            }
+            await tx.CommitAsync(ct);
+            return NoContent();
+        }
+        catch (Exception ex) when (Refusal(ex) is { } refusal)
+        {
+            return refusal;
+        }
+    }
+
+    /// <summary>Persists Geek-News-v2 cluster scores.</summary>
+    [HttpPost("scores")]
+    public async Task<IActionResult> SaveScores([FromBody] NewsV2SaveScoresRequest? body, CancellationToken ct)
+    {
+        if (body?.Scores is null) return BadRequest("scores are required.");
+        if (body.Scores.Count == 0) return NoContent();
+        if (ValidateScores(body.Scores) is { } problem) return BadRequest(problem);
+
+        var now = DateTimeOffset.UtcNow;
+        db.NewsClusterScores.AddRange(body.Scores.Select(s => new NewsClusterScoreRow
+        {
+            Id = Guid.NewGuid(),
+            ClusterId = s.ClusterId!,
+            RunId = body.RunId,
+            Score = s.Score,
+            Rationale = s.Rationale ?? "",
+            IsDuplicate = s.IsDuplicate,
+            IsRehash = s.IsRehash,
+            HasMaterialUpdate = s.HasMaterialUpdate,
+            BusinessRelevance = s.BusinessRelevance,
+            Buildability = s.Buildability,
+            CreatedAt = now,
+        }));
+        return await SaveAsync(ct);
+    }
+
+    /// <summary>Upserts a Geek-News-v2 newspaper edition by edition_date.</summary>
+    [HttpPost("editions")]
+    public async Task<IActionResult> SaveEdition([FromBody] NewsV2SaveEditionRequest? body, CancellationToken ct)
+    {
+        if (body is null) return BadRequest("An edition is required.");
+        if (ValidateEdition(body) is { } problem) return BadRequest(problem);
+
+        var now = DateTimeOffset.UtcNow;
+        var generatedAt = body.GeneratedAt ?? now;
+        var leadJson = body.LeadArticle.GetRawText();
+        var otherJson = body.OtherNews.ValueKind == JsonValueKind.Array ? body.OtherNews.GetRawText() : "[]";
+
+        try
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                insert into news.news_editions
+                    (id, edition_date, run_id, lead_article, other_news, generated_at, created_at)
+                values ({Guid.NewGuid()}, {body.EditionDate!}, {body.RunId}, {leadJson}::jsonb, {otherJson}::jsonb, {generatedAt.ToUniversalTime()}, {now})
+                on conflict (edition_date) do update set
+                    run_id = excluded.run_id,
+                    lead_article = excluded.lead_article,
+                    other_news = excluded.other_news,
+                    generated_at = excluded.generated_at
+                """, ct);
+            return NoContent();
+        }
+        catch (Exception ex) when (Refusal(ex) is { } refusal)
+        {
+            return refusal;
+        }
+    }
+
+    /// <summary>Returns the most recent Geek-News-v2 editions.</summary>
+    [HttpGet("editions/recent")]
+    public async Task<IActionResult> RecentEditions([FromQuery] int limit = 7, CancellationToken ct = default)
+    {
+        var clamped = Math.Clamp(limit, 1, 100);
+        var rows = await db.NewsEditions.AsNoTracking()
+            .OrderByDescending(e => e.EditionDate)
+            .ThenByDescending(e => e.GeneratedAt)
+            .Take(clamped)
+            .ToListAsync(ct);
+
+        return Ok(new NewsV2RecentEditionsResponse
+        {
+            Editions = rows.Select(ToEditionResponse).ToList(),
+        });
+    }
+
+    /// <summary>Returns the latest Geek-News-v2 edition, or 404 when none exists.</summary>
+    [HttpGet("editions/latest")]
+    public async Task<IActionResult> LatestEdition(CancellationToken ct)
+    {
+        var row = await db.NewsEditions.AsNoTracking()
+            .OrderByDescending(e => e.EditionDate)
+            .ThenByDescending(e => e.GeneratedAt)
+            .FirstOrDefaultAsync(ct);
+        if (row is null) return NotFound("No editions have been published yet.");
+
+        return Ok(ToEditionResponse(row));
+    }
+
     /// <summary>
     /// The refusal for a constraint the schema enforces, or null when the exception is not one: a database fault
     /// the caller should see as a 500.
@@ -535,6 +779,48 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
         if (metadata.AuthorNames is null) return "metadata.authorNames is required; an empty array when the page names no one.";
         if (string.IsNullOrWhiteSpace(metadata.JsonLd)) return "metadata.jsonLd is required.";
         return null;
+    }
+
+    public static string? ValidateClusters(IReadOnlyList<NewsV2ClusterDto> clusters)
+    {
+        foreach (var c in clusters)
+        {
+            if (string.IsNullOrWhiteSpace(c.Id)) return "Every cluster needs an id.";
+            if (string.IsNullOrWhiteSpace(c.Topic)) return "Every cluster needs a topic.";
+        }
+        return null;
+    }
+
+    public static string? ValidateScores(IReadOnlyList<NewsV2ScoreDto> scores)
+    {
+        foreach (var s in scores)
+        {
+            if (string.IsNullOrWhiteSpace(s.ClusterId)) return "Every score needs a cluster_id.";
+        }
+        return null;
+    }
+
+    public static string? ValidateEdition(NewsV2SaveEditionRequest edition)
+    {
+        if (string.IsNullOrWhiteSpace(edition.EditionDate)) return "edition_date is required.";
+        if (edition.LeadArticle.ValueKind != JsonValueKind.Object) return "lead_article must be an object.";
+        return null;
+    }
+
+    private static byte[] Sha256Bytes(string value) =>
+        SHA256.HashData(Encoding.UTF8.GetBytes(value));
+
+    private static NewsV2EditionResponse ToEditionResponse(NewsEditionRow row)
+    {
+        using var leadDoc = JsonDocument.Parse(row.LeadArticle);
+        using var otherDoc = JsonDocument.Parse(row.OtherNews);
+        return new NewsV2EditionResponse
+        {
+            EditionDate = row.EditionDate,
+            LeadArticle = leadDoc.RootElement.Clone(),
+            OtherNews = otherDoc.RootElement.Clone(),
+            GeneratedAt = row.GeneratedAt,
+        };
     }
 
     /// <summary>The since parameter: an ISO 8601 date or date-time. Without an offset it is read as UTC.</summary>

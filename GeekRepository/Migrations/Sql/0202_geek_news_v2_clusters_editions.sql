@@ -1,0 +1,51 @@
+-- 0202: Geek-News-v2 persistence tables in schema news (clusters, cluster scores, editions).
+--
+-- Geek-News-v2 persists clusters, editorial scores, and daily newspaper editions through GeekAPI's
+-- api/news/* proxy -> GeekRepository's repo/news/* endpoints. Zero direct database connections from Python.
+
+CREATE TABLE IF NOT EXISTS news.news_clusters (
+    id                   text PRIMARY KEY,
+    run_id               text NULL,
+    topic                text NOT NULL CHECK (topic <> ''),
+    representative_title text NOT NULL,
+    source_urls          text[] NOT NULL,
+    items                jsonb NOT NULL,
+    created_at           timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_news_clusters_run_id
+    ON news.news_clusters (run_id);
+CREATE INDEX IF NOT EXISTS ix_news_clusters_created_at
+    ON news.news_clusters (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS news.news_cluster_scores (
+    id                  uuid PRIMARY KEY,
+    cluster_id          text NOT NULL CHECK (cluster_id <> ''),
+    run_id              text NULL,
+    score               double precision NOT NULL,
+    rationale           text NOT NULL,
+    is_duplicate        boolean NOT NULL,
+    is_rehash           boolean NOT NULL,
+    has_material_update boolean NOT NULL,
+    business_relevance  double precision NOT NULL,
+    buildability        double precision NOT NULL,
+    created_at          timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_news_cluster_scores_cluster_id
+    ON news.news_cluster_scores (cluster_id);
+CREATE INDEX IF NOT EXISTS ix_news_cluster_scores_run_id
+    ON news.news_cluster_scores (run_id);
+
+CREATE TABLE IF NOT EXISTS news.news_editions (
+    id           uuid PRIMARY KEY,
+    edition_date text NOT NULL UNIQUE CHECK (edition_date <> ''),
+    run_id       text NULL,
+    lead_article jsonb NOT NULL,
+    other_news   jsonb NOT NULL,
+    generated_at timestamptz NOT NULL,
+    created_at   timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_news_editions_generated_at
+    ON news.news_editions (generated_at DESC);

@@ -40,6 +40,19 @@ public class NewsRoutesTests
     /// <summary>The batch queue's routes: the aggregator's queue, and the crawl machine's claim and finish.</summary>
     private static readonly string[] BatchRoutes = ["POST batches", "POST batches/claim", "POST batches/{id}/finish"];
 
+    /// <summary>Geek-News-v2 routes for clusters, scores, editions, unseen filtering, recent items, and run lookup.</summary>
+    private static readonly string[] V2Routes =
+    [
+        "GET runs/{id}",
+        "POST articles/filter-unseen",
+        "GET items/recent",
+        "POST clusters",
+        "POST scores",
+        "POST editions",
+        "GET editions/recent",
+        "GET editions/latest",
+    ];
+
     private static readonly string[] FeedRoutes = ["POST /repo/news/feeds", "GET /repo/news/feeds/enabled"];
 
     [Fact]
@@ -47,7 +60,7 @@ public class NewsRoutesTests
     {
         Assert.Equal("repo/news", RootOf(typeof(NewsController)));
         Assert.Equal(
-            Contract.Concat(BatchRoutes).OrderBy(r => r, StringComparer.Ordinal),
+            Contract.Concat(BatchRoutes).Concat(V2Routes).OrderBy(r => r, StringComparer.Ordinal),
             Declared(typeof(NewsController)).OrderBy(r => r, StringComparer.Ordinal));
     }
 
@@ -56,7 +69,7 @@ public class NewsRoutesTests
     {
         Assert.Equal("api/news", RootOf(typeof(NewsProxyController)));
         Assert.Equal(
-            Contract.Concat(BatchRoutes).OrderBy(r => r, StringComparer.Ordinal),
+            Contract.Concat(BatchRoutes).Concat(V2Routes).OrderBy(r => r, StringComparer.Ordinal),
             Declared(typeof(NewsProxyController)).OrderBy(r => r, StringComparer.Ordinal));
     }
 
@@ -92,6 +105,14 @@ public class NewsRoutesTests
     [InlineData("POST", "/api/news/batches")]
     [InlineData("POST", "/api/news/batches/claim")]
     [InlineData("POST", "/api/news/batches/3f2c0a6e-1b7d-4c1e-9a55-0c3d2e8f1a10/finish")]
+    [InlineData("GET", "/api/news/runs/3f2c0a6e-1b7d-4c1e-9a55-0c3d2e8f1a10")]
+    [InlineData("POST", "/api/news/articles/filter-unseen")]
+    [InlineData("GET", "/api/news/items/recent")]
+    [InlineData("POST", "/api/news/clusters")]
+    [InlineData("POST", "/api/news/scores")]
+    [InlineData("POST", "/api/news/editions")]
+    [InlineData("GET", "/api/news/editions/recent")]
+    [InlineData("GET", "/api/news/editions/latest")]
     public void The_contract_paths_match_a_declared_route_under_their_verb(string verb, string path)
     {
         // Routing matches a request by verb and path, so a route declared under another verb would not match here.
@@ -112,6 +133,37 @@ public class NewsRoutesTests
 
         Assert.Equal(
             FeedRoutes,
+            recorder.Calls.Select(c => $"{c.Method} {c.PathAndQuery}"));
+    }
+
+    [Fact]
+    public async Task V2_routes_are_forwarded_for_the_news_aggregator_with_exact_paths_and_queries()
+    {
+        var id = Guid.Parse("3f2c0a6e-1b7d-4c1e-9a55-0c3d2e8f1a10");
+        var recorder = new Recorder(HttpStatusCode.OK);
+        var proxy = NewProxy(recorder, Caller("geek-news-aggregator"));
+
+        await proxy.GetRun(id, CancellationToken.None);
+        await proxy.FilterUnseen(CancellationToken.None);
+        await proxy.RecentItems(48, CancellationToken.None);
+        await proxy.SaveClusters(CancellationToken.None);
+        await proxy.SaveScores(CancellationToken.None);
+        await proxy.SaveEdition(CancellationToken.None);
+        await proxy.RecentEditions(5, CancellationToken.None);
+        await proxy.LatestEdition(CancellationToken.None);
+
+        Assert.Equal(
+            new[]
+            {
+                $"GET /repo/news/runs/{id}",
+                "POST /repo/news/articles/filter-unseen",
+                "GET /repo/news/items/recent?hours=48",
+                "POST /repo/news/clusters",
+                "POST /repo/news/scores",
+                "POST /repo/news/editions",
+                "GET /repo/news/editions/recent?limit=5",
+                "GET /repo/news/editions/latest",
+            },
             recorder.Calls.Select(c => $"{c.Method} {c.PathAndQuery}"));
     }
 

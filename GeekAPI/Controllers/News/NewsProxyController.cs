@@ -41,6 +41,9 @@ public sealed class NewsProxyController(IHttpClientFactory httpClientFactory) : 
     [HttpPost("runs")]
     public Task StartRun(CancellationToken ct) => Forward(HttpMethod.Post, "runs", ct);
 
+    [HttpGet("runs/{id:guid}")]
+    public Task GetRun(Guid id, CancellationToken ct) => Forward(HttpMethod.Get, $"runs/{id:D}", ct);
+
     [HttpPost("runs/{id:guid}/complete")]
     public Task CompleteRun(Guid id, CancellationToken ct) => Forward(HttpMethod.Post, $"runs/{id:D}/complete", ct);
 
@@ -52,6 +55,29 @@ public sealed class NewsProxyController(IHttpClientFactory httpClientFactory) : 
 
     [HttpPost("articles")]
     public Task AddArticle(CancellationToken ct) => Forward(HttpMethod.Post, "articles", ct);
+
+    [HttpPost("articles/filter-unseen")]
+    public Task FilterUnseen(CancellationToken ct) => Forward(HttpMethod.Post, "articles/filter-unseen", ct);
+
+    [HttpGet("items/recent")]
+    public Task RecentItems([FromQuery] int hours = 72, CancellationToken ct = default) =>
+        Forward(HttpMethod.Get, $"items/recent?hours={hours}", ct);
+
+    [HttpPost("clusters")]
+    public Task SaveClusters(CancellationToken ct) => Forward(HttpMethod.Post, "clusters", ct);
+
+    [HttpPost("scores")]
+    public Task SaveScores(CancellationToken ct) => Forward(HttpMethod.Post, "scores", ct);
+
+    [HttpPost("editions")]
+    public Task SaveEdition(CancellationToken ct) => Forward(HttpMethod.Post, "editions", ct);
+
+    [HttpGet("editions/recent")]
+    public Task RecentEditions([FromQuery] int limit = 7, CancellationToken ct = default) =>
+        Forward(HttpMethod.Get, $"editions/recent?limit={limit}", ct);
+
+    [HttpGet("editions/latest")]
+    public Task LatestEdition(CancellationToken ct) => Forward(HttpMethod.Get, "editions/latest", ct);
 
     [HttpPost("articles/{id:guid}/resolved-url")]
     public Task ClaimResolvedUrl(Guid id, CancellationToken ct) => Forward(HttpMethod.Post, $"articles/{id:D}/resolved-url", ct);

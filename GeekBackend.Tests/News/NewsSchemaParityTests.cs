@@ -14,8 +14,8 @@ public class NewsSchemaParityTests
     private static readonly string[] AggregatorTables =
         ["article_deliveries", "collection_run_feeds", "collection_runs", "discovered_articles", "feeds"];
 
-    /// <summary>The batch queue (0119) is a sixth table in the same schema. NewsBatchSchemaParityTests reads its script.</summary>
-    private static readonly string[] ModelTables = [.. AggregatorTables, "batches"];
+    /// <summary>The batch queue (0119) and v2 tables (0202) live in the same schema.</summary>
+    private static readonly string[] ModelTables = [.. AggregatorTables, "batches", "news_cluster_scores", "news_clusters", "news_editions"];
 
     private static string Sql => Regex.Replace(
         File.ReadAllText(Path.GetFullPath(Path.Combine(
