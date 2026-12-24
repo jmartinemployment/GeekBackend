@@ -63,11 +63,39 @@ public sealed class NewsProxyController(IHttpClientFactory httpClientFactory) : 
     public Task RecentItems([FromQuery] int hours = 72, CancellationToken ct = default) =>
         Forward(HttpMethod.Get, $"items/recent?hours={hours}", ct);
 
+    [HttpPost("v2/runs/{id:guid}/feeds")]
+    public Task RecordV2FeedResult(Guid id, CancellationToken ct) =>
+        Forward(HttpMethod.Post, $"v2/runs/{id:D}/feeds", ct);
+
+    [HttpPost("v2/items")]
+    public Task SaveV2Items(CancellationToken ct) => Forward(HttpMethod.Post, "v2/items", ct);
+
+    [HttpPost("v2/items/filter-unseen")]
+    public Task FilterUnseenV2Items(CancellationToken ct) => Forward(HttpMethod.Post, "v2/items/filter-unseen", ct);
+
+    [HttpGet("v2/items/recent")]
+    public Task RecentV2Items([FromQuery] int hours = 72, CancellationToken ct = default) =>
+        Forward(HttpMethod.Get, $"v2/items/recent?hours={hours}", ct);
+
     [HttpPost("clusters")]
     public Task SaveClusters(CancellationToken ct) => Forward(HttpMethod.Post, "clusters", ct);
 
+    [HttpGet("clusters")]
+    public Task GetClusters([FromQuery(Name = "run_id")] string? runId, CancellationToken ct) =>
+        Forward(
+            HttpMethod.Get,
+            string.IsNullOrWhiteSpace(runId) ? "clusters" : $"clusters?run_id={Uri.EscapeDataString(runId)}",
+            ct);
+
     [HttpPost("scores")]
     public Task SaveScores(CancellationToken ct) => Forward(HttpMethod.Post, "scores", ct);
+
+    [HttpGet("scores")]
+    public Task GetScores([FromQuery(Name = "run_id")] string? runId, CancellationToken ct) =>
+        Forward(
+            HttpMethod.Get,
+            string.IsNullOrWhiteSpace(runId) ? "scores" : $"scores?run_id={Uri.EscapeDataString(runId)}",
+            ct);
 
     [HttpPost("editions")]
     public Task SaveEdition(CancellationToken ct) => Forward(HttpMethod.Post, "editions", ct);

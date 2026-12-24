@@ -632,6 +632,213 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
         });
     }
 
+    /// <summary>Records a v2 feed fetch result for a collection run.</summary>
+    [HttpPost("v2/runs/{id:guid}/feeds")]
+    public async Task<IActionResult> RecordV2FeedResult(Guid id, [FromBody] NewsV2RunFeedRequest? body, CancellationToken ct)
+    {
+        if (body is null) return BadRequest("A feed result is required.");
+        if (string.IsNullOrWhiteSpace(body.SourceName)) return BadRequest("source_name is required.");
+        if (string.IsNullOrWhiteSpace(body.Status)) return BadRequest("status is required.");
+        if (!await db.CollectionRuns.AnyAsync(r => r.Id == id, ct)) return NotFound(UnknownRun(id));
+
+        db.NewsV2RunFeeds.Add(new NewsV2RunFeedRow
+        {
+            Id = Guid.NewGuid(),
+            RunId = id,
+            SourceName = body.SourceName,
+            Status = body.Status,
+            ItemsCount = body.ItemsCount,
+            Error = body.Error,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+        return await SaveAsync(ct);
+    }
+
+    /// <summary>Batch upserts v2 RawItems into news.news_v2_items.</summary>
+    [HttpPost("v2/items")]
+    public async Task<IActionResult> SaveV2Items([FromBody] NewsV2SaveItemsRequest? body, CancellationToken ct)
+    {
+        if (body?.Items is null) return BadRequest("items are required.");
+        if (body.Items.Count == 0) return NoContent();
+        if (ValidateV2Items(body.Items) is { } problem) return BadRequest(problem);
+
+        var now = DateTimeOffset.UtcNow;
+        try
+        {
+            if (db.Database.IsRelational())
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(ct);
+                foreach (var item in body.Items)
+                {
+                    var url = item.Url!.Trim();
+                    var urlHash = Convert.ToHexString(Sha256Bytes(url));
+                    var metadataJson = item.Metadata.ValueKind == JsonValueKind.Object
+                        ? item.Metadata.GetRawText()
+                        : "{}";
+                    var publishedAt = item.PublishedAt?.ToUniversalTime();
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        insert into news.news_v2_items
+                            (id, source_name, source_kind, title, url, url_hash, published_at, summary, content, metadata, run_id, created_at)
+                        values ({item.Id!}, {item.SourceName!}, {item.SourceKind!}, {item.Title!}, {url}, {urlHash}, {publishedAt}, {item.Summary ?? ""}, {item.Content ?? ""}, {metadataJson}::jsonb, {body.RunId}, {now})
+                        on conflict (url_hash) do update set
+                            source_name = excluded.source_name,
+                            source_kind = excluded.source_kind,
+                            title = excluded.title,
+                            url = excluded.url,
+                            published_at = excluded.published_at,
+                            summary = excluded.summary,
+                            content = excluded.content,
+                            metadata = excluded.metadata,
+                            run_id = excluded.run_id
+                        """, ct);
+                }
+                await tx.CommitAsync(ct);
+                return NoContent();
+            }
+
+            foreach (var item in body.Items)
+            {
+                var url = item.Url!.Trim();
+                var urlHash = Convert.ToHexString(Sha256Bytes(url));
+                var metadataJson = item.Metadata.ValueKind == JsonValueKind.Object
+                    ? item.Metadata.GetRawText()
+                    : "{}";
+                var existing = await db.NewsV2Items.FirstOrDefaultAsync(x => x.UrlHash == urlHash || x.Id == item.Id!, ct);
+                if (existing is null)
+                {
+                    db.NewsV2Items.Add(new NewsV2ItemRow
+                    {
+                        Id = item.Id!,
+                        SourceName = item.SourceName!,
+                        SourceKind = item.SourceKind!,
+                        Title = item.Title!,
+                        Url = url,
+                        UrlHash = urlHash,
+                        PublishedAt = item.PublishedAt?.ToUniversalTime(),
+                        Summary = item.Summary ?? "",
+                        Content = item.Content ?? "",
+                        Metadata = metadataJson,
+                        RunId = body.RunId,
+                        CreatedAt = now,
+                    });
+                }
+                else
+                {
+                    existing.SourceName = item.SourceName!;
+                    existing.SourceKind = item.SourceKind!;
+                    existing.Title = item.Title!;
+                    existing.Url = url;
+                    existing.PublishedAt = item.PublishedAt?.ToUniversalTime();
+                    existing.Summary = item.Summary ?? "";
+                    existing.Content = item.Content ?? "";
+                    existing.Metadata = metadataJson;
+                    existing.RunId = body.RunId;
+                }
+            }
+            return await SaveAsync(ct);
+        }
+        catch (Exception ex) when (Refusal(ex) is { } refusal)
+        {
+            return refusal;
+        }
+    }
+
+    /// <summary>Filters a list of candidate v2 RawItems against seen URLs in news.news_v2_items.</summary>
+    [HttpPost("v2/items/filter-unseen")]
+    public async Task<IActionResult> FilterUnseenV2Items([FromBody] NewsV2FilterUnseenRequest? body, CancellationToken ct)
+    {
+        if (body?.Items is null) return BadRequest("items are required.");
+        if (body.Items.Count == 0) return Ok(new NewsV2FilterUnseenResponse());
+
+        var candidates = body.Items
+            .Where(i => !string.IsNullOrWhiteSpace(i.Id) && !string.IsNullOrWhiteSpace(i.Url))
+            .Select(i => (Id: i.Id!, Url: i.Url!.Trim(), Hash: Convert.ToHexString(Sha256Bytes(i.Url!.Trim()))))
+            .ToList();
+
+        var hashes = candidates.Select(c => c.Hash).Distinct(StringComparer.Ordinal).ToList();
+        var urls = candidates.Select(c => c.Url).Distinct(StringComparer.Ordinal).ToList();
+
+        var seenRows = await db.NewsV2Items.AsNoTracking()
+            .Where(a => hashes.Contains(a.UrlHash) || urls.Contains(a.Url))
+            .Select(a => new { a.UrlHash, a.Url })
+            .ToListAsync(ct);
+
+        var seenHashes = new HashSet<string>(seenRows.Select(r => r.UrlHash), StringComparer.Ordinal);
+        var seenUrls = new HashSet<string>(seenRows.Select(r => r.Url), StringComparer.Ordinal);
+
+        var unseenIds = candidates
+            .Where(c => !seenHashes.Contains(c.Hash) && !seenUrls.Contains(c.Url))
+            .Select(c => c.Id)
+            .ToList();
+
+        return Ok(new NewsV2FilterUnseenResponse { UnseenIds = unseenIds });
+    }
+
+    /// <summary>Returns recently stored v2 items with full RawItem fields.</summary>
+    [HttpGet("v2/items/recent")]
+    public async Task<IActionResult> RecentV2Items([FromQuery] int hours = 72, CancellationToken ct = default)
+    {
+        var clampedHours = Math.Clamp(hours, 1, 24 * 30);
+        var cutoff = DateTimeOffset.UtcNow.AddHours(-clampedHours);
+
+        var rows = await db.NewsV2Items.AsNoTracking()
+            .Where(a => a.CreatedAt >= cutoff)
+            .OrderByDescending(a => a.CreatedAt)
+            .Take(500)
+            .ToListAsync(ct);
+
+        var items = rows.Select(ToV2RawItemDto).ToList();
+        return Ok(new NewsV2RecentItemsResponse { Items = items });
+    }
+
+    /// <summary>Returns persisted Geek-News-v2 clusters, optionally filtered by run_id.</summary>
+    [HttpGet("clusters")]
+    public async Task<IActionResult> GetClusters([FromQuery(Name = "run_id")] string? runId, CancellationToken ct)
+    {
+        var query = db.NewsClusters.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(runId))
+            query = query.Where(c => c.RunId == runId);
+
+        var rows = await query
+            .OrderByDescending(c => c.CreatedAt)
+            .Take(200)
+            .ToListAsync(ct);
+
+        return Ok(new NewsV2ClustersResponse
+        {
+            Clusters = rows.Select(ToClusterDto).ToList(),
+        });
+    }
+
+    /// <summary>Returns persisted Geek-News-v2 cluster scores, optionally filtered by run_id.</summary>
+    [HttpGet("scores")]
+    public async Task<IActionResult> GetScores([FromQuery(Name = "run_id")] string? runId, CancellationToken ct)
+    {
+        var query = db.NewsClusterScores.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(runId))
+            query = query.Where(s => s.RunId == runId);
+
+        var rows = await query
+            .OrderByDescending(s => s.CreatedAt)
+            .Take(200)
+            .ToListAsync(ct);
+
+        return Ok(new NewsV2ScoresResponse
+        {
+            Scores = rows.Select(s => new NewsV2ScoreDto
+            {
+                ClusterId = s.ClusterId,
+                Score = s.Score,
+                Rationale = s.Rationale,
+                IsDuplicate = s.IsDuplicate,
+                IsRehash = s.IsRehash,
+                HasMaterialUpdate = s.HasMaterialUpdate,
+                BusinessRelevance = s.BusinessRelevance,
+                Buildability = s.Buildability,
+            }).ToList(),
+        });
+    }
+
     /// <summary>Returns the latest Geek-News-v2 edition, or 404 when none exists.</summary>
     [HttpGet("editions/latest")]
     public async Task<IActionResult> LatestEdition(CancellationToken ct)
@@ -810,6 +1017,49 @@ public sealed class NewsController(NewsDbContext db) : ControllerBase
         if (string.IsNullOrWhiteSpace(edition.EditionDate)) return "edition_date is required.";
         if (edition.LeadArticle.ValueKind != JsonValueKind.Object) return "lead_article must be an object.";
         return null;
+    }
+
+    public static string? ValidateV2Items(IReadOnlyList<NewsV2RawItemDto> items)
+    {
+        foreach (var item in items)
+        {
+            if (string.IsNullOrWhiteSpace(item.Id)) return "Every item needs an id.";
+            if (string.IsNullOrWhiteSpace(item.SourceName)) return "Every item needs a source_name.";
+            if (string.IsNullOrWhiteSpace(item.SourceKind)) return "Every item needs a source_kind.";
+            if (string.IsNullOrWhiteSpace(item.Title)) return "Every item needs a title.";
+            if (string.IsNullOrWhiteSpace(item.Url)) return "Every item needs a url.";
+        }
+        return null;
+    }
+
+    private static NewsV2RawItemDto ToV2RawItemDto(NewsV2ItemRow row)
+    {
+        using var metaDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(row.Metadata) ? "{}" : row.Metadata);
+        return new NewsV2RawItemDto
+        {
+            Id = row.Id,
+            SourceName = row.SourceName,
+            SourceKind = row.SourceKind,
+            Title = row.Title,
+            Url = row.Url,
+            PublishedAt = row.PublishedAt,
+            Summary = row.Summary,
+            Content = row.Content,
+            Metadata = metaDoc.RootElement.Clone(),
+        };
+    }
+
+    private static NewsV2ClusterDto ToClusterDto(NewsClusterRow row)
+    {
+        using var itemsDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(row.Items) ? "[]" : row.Items);
+        return new NewsV2ClusterDto
+        {
+            Id = row.Id,
+            Topic = row.Topic,
+            RepresentativeTitle = row.RepresentativeTitle,
+            SourceUrls = row.SourceUrls.ToList(),
+            Items = itemsDoc.RootElement.Clone(),
+        };
     }
 
     private static byte[] Sha256Bytes(string value) =>

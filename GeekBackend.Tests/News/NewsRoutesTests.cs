@@ -46,10 +46,16 @@ public class NewsRoutesTests
     private static readonly string[] V2Routes =
     [
         "GET runs/{id}",
+        "POST v2/runs/{id}/feeds",
+        "POST v2/items",
+        "POST v2/items/filter-unseen",
+        "GET v2/items/recent",
         "POST articles/filter-unseen",
         "GET items/recent",
         "POST clusters",
+        "GET clusters",
         "POST scores",
+        "GET scores",
         "POST editions",
         "GET editions/recent",
         "GET editions/latest",
@@ -108,10 +114,16 @@ public class NewsRoutesTests
     [InlineData("POST", "/api/news/batches/claim")]
     [InlineData("POST", "/api/news/batches/3f2c0a6e-1b7d-4c1e-9a55-0c3d2e8f1a10/finish")]
     [InlineData("GET", "/api/news/runs/3f2c0a6e-1b7d-4c1e-9a55-0c3d2e8f1a10")]
+    [InlineData("POST", "/api/news/v2/runs/3f2c0a6e-1b7d-4c1e-9a55-0c3d2e8f1a10/feeds")]
+    [InlineData("POST", "/api/news/v2/items")]
+    [InlineData("POST", "/api/news/v2/items/filter-unseen")]
+    [InlineData("GET", "/api/news/v2/items/recent")]
     [InlineData("POST", "/api/news/articles/filter-unseen")]
     [InlineData("GET", "/api/news/items/recent")]
     [InlineData("POST", "/api/news/clusters")]
+    [InlineData("GET", "/api/news/clusters")]
     [InlineData("POST", "/api/news/scores")]
+    [InlineData("GET", "/api/news/scores")]
     [InlineData("POST", "/api/news/editions")]
     [InlineData("GET", "/api/news/editions/recent")]
     [InlineData("GET", "/api/news/editions/latest")]
@@ -146,10 +158,16 @@ public class NewsRoutesTests
         var proxy = NewProxy(recorder, Caller("geek-news-aggregator"));
 
         await proxy.GetRun(id, CancellationToken.None);
+        await proxy.RecordV2FeedResult(id, CancellationToken.None);
+        await proxy.SaveV2Items(CancellationToken.None);
+        await proxy.FilterUnseenV2Items(CancellationToken.None);
+        await proxy.RecentV2Items(48, CancellationToken.None);
         await proxy.FilterUnseen(CancellationToken.None);
         await proxy.RecentItems(48, CancellationToken.None);
         await proxy.SaveClusters(CancellationToken.None);
+        await proxy.GetClusters("run-1", CancellationToken.None);
         await proxy.SaveScores(CancellationToken.None);
+        await proxy.GetScores("run-1", CancellationToken.None);
         await proxy.SaveEdition(CancellationToken.None);
         await proxy.RecentEditions(5, CancellationToken.None);
         await proxy.LatestEdition(CancellationToken.None);
@@ -158,15 +176,155 @@ public class NewsRoutesTests
             new[]
             {
                 $"GET /repo/news/runs/{id}",
+                $"POST /repo/news/v2/runs/{id}/feeds",
+                "POST /repo/news/v2/items",
+                "POST /repo/news/v2/items/filter-unseen",
+                "GET /repo/news/v2/items/recent?hours=48",
                 "POST /repo/news/articles/filter-unseen",
                 "GET /repo/news/items/recent?hours=48",
                 "POST /repo/news/clusters",
+                "GET /repo/news/clusters?run_id=run-1",
                 "POST /repo/news/scores",
+                "GET /repo/news/scores?run_id=run-1",
                 "POST /repo/news/editions",
                 "GET /repo/news/editions/recent?limit=5",
                 "GET /repo/news/editions/latest",
             },
             recorder.Calls.Select(c => $"{c.Method} {c.PathAndQuery}"));
+    }
+
+    [Fact]
+    public async Task V2_items_and_run_feeds_round_trip_full_fields()
+    {
+        var options = new DbContextOptionsBuilder<NewsDbContext>()
+            .UseInMemoryDatabase($"news-v2-items-{Guid.NewGuid():N}")
+            .Options;
+        var runId = Guid.NewGuid();
+        await using (var seed = new NewsDbContext(options))
+        {
+            seed.CollectionRuns.Add(new NewsCollectionRunRow
+            {
+                Id = runId,
+                StartedAt = DateTimeOffset.UtcNow,
+                Status = NewsRunStatuses.Running,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var db = new NewsDbContext(options);
+        var controller = new NewsController(db);
+
+        var feedResult = await controller.RecordV2FeedResult(runId, new NewsV2RunFeedRequest
+        {
+            SourceName = "OpenAI Blog",
+            Status = "ok",
+            ItemsCount = 3,
+        }, CancellationToken.None);
+        Assert.IsType<NoContentResult>(feedResult);
+
+        using var metaDoc = JsonDocument.Parse("""{"author":"Jane"}""");
+        var saveResult = await controller.SaveV2Items(new NewsV2SaveItemsRequest
+        {
+            RunId = runId.ToString("D"),
+            Items =
+            [
+                new NewsV2RawItemDto
+                {
+                    Id = "item-1",
+                    SourceName = "OpenAI Blog",
+                    SourceKind = "rss",
+                    Title = "Agent SDK",
+                    Url = "https://example.com/agent-sdk",
+                    PublishedAt = DateTimeOffset.UtcNow,
+                    Summary = "Short summary",
+                    Content = "Full content",
+                    Metadata = metaDoc.RootElement.Clone(),
+                }
+            ],
+        }, CancellationToken.None);
+        Assert.IsType<NoContentResult>(saveResult);
+
+        var filterOk = Assert.IsType<OkObjectResult>(await controller.FilterUnseenV2Items(new NewsV2FilterUnseenRequest
+        {
+            Items =
+            [
+                new NewsV2RawItemDto { Id = "item-1", Url = "https://example.com/agent-sdk" },
+                new NewsV2RawItemDto { Id = "item-2", Url = "https://example.com/new-story" },
+            ],
+        }, CancellationToken.None));
+        var filterPayload = Assert.IsType<NewsV2FilterUnseenResponse>(filterOk.Value);
+        Assert.Equal(["item-2"], filterPayload.UnseenIds);
+
+        var recentOk = Assert.IsType<OkObjectResult>(await controller.RecentV2Items(72, CancellationToken.None));
+        var recentPayload = Assert.IsType<NewsV2RecentItemsResponse>(recentOk.Value);
+        var recent = Assert.Single(recentPayload.Items);
+        Assert.Equal("Agent SDK", recent.Title);
+        Assert.Equal("Short summary", recent.Summary);
+        Assert.Equal("Full content", recent.Content);
+        Assert.Equal("Jane", recent.Metadata.GetProperty("author").GetString());
+    }
+
+    [Fact]
+    public async Task GetClusters_and_GetScores_filter_by_run_id()
+    {
+        var options = new DbContextOptionsBuilder<NewsDbContext>()
+            .UseInMemoryDatabase($"news-v2-cs-{Guid.NewGuid():N}")
+            .Options;
+        await using (var seed = new NewsDbContext(options))
+        {
+            seed.NewsClusters.AddRange(
+                new NewsClusterRow
+                {
+                    Id = "c1",
+                    RunId = "run-a",
+                    Topic = "Agents",
+                    RepresentativeTitle = "Cluster A",
+                    SourceUrls = ["https://example.com/a"],
+                    Items = "[]",
+                    CreatedAt = DateTimeOffset.UtcNow,
+                },
+                new NewsClusterRow
+                {
+                    Id = "c2",
+                    RunId = "run-b",
+                    Topic = "Other",
+                    RepresentativeTitle = "Cluster B",
+                    SourceUrls = ["https://example.com/b"],
+                    Items = "[]",
+                    CreatedAt = DateTimeOffset.UtcNow,
+                });
+            seed.NewsClusterScores.AddRange(
+                new NewsClusterScoreRow
+                {
+                    Id = Guid.NewGuid(),
+                    ClusterId = "c1",
+                    RunId = "run-a",
+                    Score = 8.5,
+                    Rationale = "Good",
+                    CreatedAt = DateTimeOffset.UtcNow,
+                },
+                new NewsClusterScoreRow
+                {
+                    Id = Guid.NewGuid(),
+                    ClusterId = "c2",
+                    RunId = "run-b",
+                    Score = 4.0,
+                    Rationale = "Low",
+                    CreatedAt = DateTimeOffset.UtcNow,
+                });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var db = new NewsDbContext(options);
+        var controller = new NewsController(db);
+
+        var clustersOk = Assert.IsType<OkObjectResult>(await controller.GetClusters("run-a", CancellationToken.None));
+        var clustersPayload = Assert.IsType<NewsV2ClustersResponse>(clustersOk.Value);
+        Assert.Equal("c1", Assert.Single(clustersPayload.Clusters).Id);
+
+        var scoresOk = Assert.IsType<OkObjectResult>(await controller.GetScores("run-a", CancellationToken.None));
+        var scoresPayload = Assert.IsType<NewsV2ScoresResponse>(scoresOk.Value);
+        Assert.Equal("c1", Assert.Single(scoresPayload.Scores).ClusterId);
     }
 
     [Fact]

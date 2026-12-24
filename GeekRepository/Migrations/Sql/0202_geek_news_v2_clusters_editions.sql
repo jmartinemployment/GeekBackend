@@ -50,6 +50,39 @@ CREATE TABLE IF NOT EXISTS news.news_editions (
 CREATE INDEX IF NOT EXISTS ix_news_editions_generated_at
     ON news.news_editions (generated_at DESC);
 
+CREATE TABLE IF NOT EXISTS news.news_v2_items (
+    id           text PRIMARY KEY,
+    source_name  text NOT NULL,
+    source_kind  text NOT NULL,
+    title        text NOT NULL,
+    url          text NOT NULL,
+    url_hash     text NOT NULL,
+    published_at timestamptz NULL,
+    summary      text NOT NULL DEFAULT '',
+    content      text NOT NULL DEFAULT '',
+    metadata     jsonb NOT NULL DEFAULT '{}'::jsonb,
+    run_id       text NULL,
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ix_news_v2_items_url_hash
+    ON news.news_v2_items (url_hash);
+CREATE INDEX IF NOT EXISTS ix_news_v2_items_created_at
+    ON news.news_v2_items (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS news.news_v2_run_feeds (
+    id          uuid PRIMARY KEY,
+    run_id      uuid NOT NULL,
+    source_name text NOT NULL,
+    status      text NOT NULL,
+    items_count int NOT NULL,
+    error       text NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ix_news_v2_run_feeds_run_id
+    ON news.news_v2_run_feeds (run_id);
+
 ALTER TABLE news.collection_runs
     DROP CONSTRAINT IF EXISTS collection_runs_status_check;
 

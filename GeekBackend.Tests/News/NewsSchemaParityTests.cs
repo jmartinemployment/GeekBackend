@@ -15,7 +15,8 @@ public class NewsSchemaParityTests
         ["article_deliveries", "collection_run_feeds", "collection_runs", "discovered_articles", "feeds"];
 
     /// <summary>The batch queue (0119) and v2 tables (0202) live in the same schema.</summary>
-    private static readonly string[] ModelTables = [.. AggregatorTables, "batches", "news_cluster_scores", "news_clusters", "news_editions"];
+    private static readonly string[] ModelTables =
+        [.. AggregatorTables, "batches", "news_cluster_scores", "news_clusters", "news_editions", "news_v2_items", "news_v2_run_feeds"];
 
     private static string Sql => Regex.Replace(
         File.ReadAllText(Path.GetFullPath(Path.Combine(

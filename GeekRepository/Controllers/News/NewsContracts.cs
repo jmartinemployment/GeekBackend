@@ -417,3 +417,39 @@ public sealed class NewsV2RecentEditionsResponse
     [JsonPropertyName("editions")]
     public List<NewsV2EditionResponse> Editions { get; set; } = [];
 }
+
+public sealed class NewsV2RunFeedRequest
+{
+    [JsonPropertyName("source_name")]
+    public string? SourceName { get; set; }
+
+    [JsonPropertyName("status")]
+    public string? Status { get; set; }
+
+    [JsonPropertyName("items_count")]
+    public int ItemsCount { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+}
+
+public sealed class NewsV2SaveItemsRequest
+{
+    [JsonPropertyName("items")]
+    public List<NewsV2RawItemDto>? Items { get; set; }
+
+    [JsonPropertyName("run_id")]
+    public string? RunId { get; set; }
+}
+
+public sealed class NewsV2ClustersResponse
+{
+    [JsonPropertyName("clusters")]
+    public List<NewsV2ClusterDto> Clusters { get; set; } = [];
+}
+
+public sealed class NewsV2ScoresResponse
+{
+    [JsonPropertyName("scores")]
+    public List<NewsV2ScoreDto> Scores { get; set; } = [];
+}

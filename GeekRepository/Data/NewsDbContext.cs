@@ -174,6 +174,33 @@ public sealed class NewsEditionRow
     public DateTimeOffset CreatedAt { get; set; }
 }
 
+public sealed class NewsV2ItemRow
+{
+    public string Id { get; set; } = "";
+    public string SourceName { get; set; } = "";
+    public string SourceKind { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string UrlHash { get; set; } = "";
+    public DateTimeOffset? PublishedAt { get; set; }
+    public string Summary { get; set; } = "";
+    public string Content { get; set; } = "";
+    public string Metadata { get; set; } = "{}";
+    public string? RunId { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class NewsV2RunFeedRow
+{
+    public Guid Id { get; set; }
+    public Guid RunId { get; set; }
+    public string SourceName { get; set; } = "";
+    public string Status { get; set; } = "";
+    public int ItemsCount { get; set; }
+    public string? Error { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
 /// <summary>
 /// The news schema, owned by GeekRepository. The aggregator's discovery and delivery state, served through
 /// repo/news/* to GeekAPI's api/news proxy. The aggregator never reaches Postgres itself.
@@ -197,6 +224,8 @@ public sealed class NewsDbContext(DbContextOptions<NewsDbContext> options) : DbC
     public DbSet<NewsClusterRow> NewsClusters => Set<NewsClusterRow>();
     public DbSet<NewsClusterScoreRow> NewsClusterScores => Set<NewsClusterScoreRow>();
     public DbSet<NewsEditionRow> NewsEditions => Set<NewsEditionRow>();
+    public DbSet<NewsV2ItemRow> NewsV2Items => Set<NewsV2ItemRow>();
+    public DbSet<NewsV2RunFeedRow> NewsV2RunFeeds => Set<NewsV2RunFeedRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -271,6 +300,22 @@ public sealed class NewsDbContext(DbContextOptions<NewsDbContext> options) : DbC
             e.HasIndex(x => x.GeneratedAt);
             e.Property(x => x.LeadArticle).HasColumnType("jsonb");
             e.Property(x => x.OtherNews).HasColumnType("jsonb");
+        });
+
+        modelBuilder.Entity<NewsV2ItemRow>(e =>
+        {
+            e.ToTable("news_v2_items", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.UrlHash).IsUnique();
+            e.HasIndex(x => x.CreatedAt);
+            e.Property(x => x.Metadata).HasColumnType("jsonb");
+        });
+
+        modelBuilder.Entity<NewsV2RunFeedRow>(e =>
+        {
+            e.ToTable("news_v2_run_feeds", Schema);
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.RunId);
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

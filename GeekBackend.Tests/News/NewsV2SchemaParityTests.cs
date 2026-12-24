@@ -9,7 +9,8 @@ namespace GeekBackend.Tests.News;
 /// </summary>
 public class NewsV2SchemaParityTests
 {
-    private static readonly string[] V2Tables = ["news_cluster_scores", "news_clusters", "news_editions"];
+    private static readonly string[] V2Tables =
+        ["news_cluster_scores", "news_clusters", "news_editions", "news_v2_items", "news_v2_run_feeds"];
 
     private static string Sql => Regex.Replace(
         File.ReadAllText(Path.GetFullPath(Path.Combine(
@@ -41,6 +42,8 @@ public class NewsV2SchemaParityTests
     [InlineData(typeof(NewsClusterRow), "news_clusters")]
     [InlineData(typeof(NewsClusterScoreRow), "news_cluster_scores")]
     [InlineData(typeof(NewsEditionRow), "news_editions")]
+    [InlineData(typeof(NewsV2ItemRow), "news_v2_items")]
+    [InlineData(typeof(NewsV2RunFeedRow), "news_v2_run_feeds")]
     public void Every_v2_table_is_mapped_in_the_news_schema_with_exact_columns(Type entityType, string table)
     {
         using var db = NewContext();
@@ -60,6 +63,8 @@ public class NewsV2SchemaParityTests
     [InlineData(typeof(NewsClusterRow), "news_clusters")]
     [InlineData(typeof(NewsClusterScoreRow), "news_cluster_scores")]
     [InlineData(typeof(NewsEditionRow), "news_editions")]
+    [InlineData(typeof(NewsV2ItemRow), "news_v2_items")]
+    [InlineData(typeof(NewsV2RunFeedRow), "news_v2_run_feeds")]
     public void Every_v2_table_has_the_primary_key_the_script_declares(Type entityType, string table)
     {
         using var db = NewContext();
@@ -92,8 +97,11 @@ public class NewsV2SchemaParityTests
     [InlineData("ix_news_cluster_scores_cluster_id")]
     [InlineData("ix_news_cluster_scores_run_id")]
     [InlineData("ix_news_editions_generated_at")]
+    [InlineData("ix_news_v2_items_url_hash")]
+    [InlineData("ix_news_v2_items_created_at")]
+    [InlineData("ix_news_v2_run_feeds_run_id")]
     public void The_v2_indexes_are_declared(string name) =>
-        Assert.Contains($"CREATE INDEX IF NOT EXISTS {name}", Sql, StringComparison.Ordinal);
+        Assert.Matches($@"CREATE (?:UNIQUE )?INDEX IF NOT EXISTS {Regex.Escape(name)}\b", Sql);
 
     [Fact]
     public void The_run_statuses_altered_in_0202_include_skipped_no_qualifying_items()
