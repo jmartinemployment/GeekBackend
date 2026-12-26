@@ -62,6 +62,9 @@ public sealed class MultiAgentMediaController(
     /// <summary>The file's path inside the library, relative to its location.</summary>
     public sealed record SavedRequest(string? LibraryName);
 
+    /// <summary>New display name for an existing media file.</summary>
+    public sealed record RenameRequest(string? Name);
+
     /// <summary>
     /// A token for one upload, of any kind staging takes, and the file's record, written before the token is answered. Refused when the
     /// type is not one the server takes, the size is not one an upload of its kind may be, the library name is not a path inside the
@@ -223,6 +226,23 @@ public sealed class MultiAgentMediaController(
 
         await staging.ClearIfDoneAsync(workspace.Id, mediaId, ct);
         return NoContent();
+    }
+
+    /// <summary>Renames one of the person's media files in place without re-uploading or changing its mediaId.</summary>
+    [HttpPatch("{mediaId:guid}")]
+    public async Task<IActionResult> Rename(Guid mediaId, [FromBody] RenameRequest? request, CancellationToken ct)
+    {
+        if (!settings.Configured) return Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        var name = NameOf(request?.Name);
+        if (name is null) return Failure("A valid file name is required.", StoreFailureCodes.InvalidRequest);
+
+        var (workspace, refusal) = await WorkspaceAsync(ct);
+        if (refusal is not null) return refusal;
+
+        var renamed = await staged.RenameAsync(workspace!.Id, mediaId, new RenameMediaCommand(name), ct);
+        return renamed.IsSuccess
+            ? Ok(renamed.Value)
+            : Failure(renamed.Error, renamed.ErrorCode);
     }
 
     /// <summary>

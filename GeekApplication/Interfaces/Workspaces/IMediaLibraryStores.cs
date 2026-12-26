@@ -64,6 +64,9 @@ public interface IStagedMediaStore
     /// </summary>
     Task<Result<StagedMedia>> MarkSavedAsync(Guid workspaceId, Guid mediaId, MarkSavedCommand command, CancellationToken ct = default);
 
+    /// <summary>Renames a file in place without moving or re-uploading it; not_found when no file of this workspace has that id.</summary>
+    Task<Result<StagedMedia>> RenameAsync(Guid workspaceId, Guid mediaId, RenameMediaCommand command, CancellationToken ct = default);
+
     /// <summary>
     /// Records the staged copy deleted. Only a file stored and saved may be; any other is a conflict. A file already recorded deleted
     /// keeps its first time.

@@ -174,6 +174,12 @@ internal sealed class StagedFiles : IStagedMediaStore
                 ? Result<StagedMedia>.Success(row)
                 : Result<StagedMedia>.Failure("That file is already saved in the library under another name.", StoreFailureCodes.Conflict));
 
+    public Task<Result<StagedMedia>> RenameAsync(Guid workspaceId, Guid mediaId, RenameMediaCommand command, CancellationToken ct = default) =>
+        Change("rename", workspaceId, mediaId, row =>
+            string.IsNullOrWhiteSpace(command?.Name)
+                ? Result<StagedMedia>.Failure("A file's name is required.", StoreFailureCodes.InvalidRequest)
+                : Result<StagedMedia>.Success(row with { Name = command.Name.Trim() }));
+
     public Task<Result<StagedMedia>> MarkStagingDeletedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct = default) =>
         Change("staging-deleted", workspaceId, mediaId, row => row.StagingDeletedAt is not null
             ? Result<StagedMedia>.Success(row)

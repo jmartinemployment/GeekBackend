@@ -251,6 +251,24 @@ public sealed partial class StagedMediaRepository(IDbConnectionFactory db, ILogg
             : "That file is not in the Media Library yet, so its staged copy is kept.");
     }
 
+    public async Task<Result<StagedMedia>> RenameAsync(Guid workspaceId, Guid mediaId, RenameMediaCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || mediaId == Guid.Empty) return Invalid<StagedMedia>("A workspace and a file are required.");
+        var trimmed = command?.Name?.Trim();
+        if (MediaLibraryLimits.TextProblem(trimmed, "A file's name", MediaLibraryLimits.MaxNameCharacters) is { } problem)
+            return Invalid<StagedMedia>(problem);
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<MediaRow>(new CommandDefinition($"""
+            UPDATE content_creator.media
+               SET name = @name
+             WHERE workspace_id = @workspaceId
+               AND id = @mediaId
+            RETURNING {Columns};
+            """, new { workspaceId, mediaId, name = trimmed }, cancellationToken: ct));
+        return row is null ? Missing() : Result<StagedMedia>.Success(row.ToModel());
+    }
+
     public async Task<Result<IReadOnlyList<StagedMedia>>> ListUnsavedAsync(Guid workspaceId, CancellationToken ct = default)
     {
         if (workspaceId == Guid.Empty) return Invalid<IReadOnlyList<StagedMedia>>("A workspace is required.");

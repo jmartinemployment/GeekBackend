@@ -211,6 +211,9 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
     Task<Result<StagedMedia>> IStagedMediaStore.MarkSavedAsync(Guid workspaceId, Guid mediaId, MarkSavedCommand command, CancellationToken ct) =>
         SendAsync<StagedMedia>(workspaceId, HttpMethod.Post, $"repo/media/{mediaId}/saved", command, ct);
 
+    Task<Result<StagedMedia>> IStagedMediaStore.RenameAsync(Guid workspaceId, Guid mediaId, RenameMediaCommand command, CancellationToken ct) =>
+        SendAsync<StagedMedia>(workspaceId, HttpMethod.Patch, $"repo/media/{mediaId}", command, ct);
+
     Task<Result<StagedMedia>> IStagedMediaStore.MarkStagingDeletedAsync(Guid workspaceId, Guid mediaId, CancellationToken ct) =>
         SendAsync<StagedMedia>(workspaceId, HttpMethod.Post, $"repo/media/{mediaId}/staging-deleted", null, ct);
 

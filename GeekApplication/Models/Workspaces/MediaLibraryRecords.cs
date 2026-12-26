@@ -55,6 +55,9 @@ public sealed record RecordDrawnMediaCommand(Guid MediaId, Guid? RunId, string K
 /// <summary>The app saved the file into the library under <see cref="LibraryName"/>, a path relative to the library's location.</summary>
 public sealed record MarkSavedCommand(string? LibraryName);
 
+/// <summary>Updates the file's display name in <c>content_creator.media</c> without moving or re-uploading the staged file.</summary>
+public sealed record RenameMediaCommand(string? Name);
+
 /// <summary>What a staged file is. Every rule about staging holds for every kind alike; the kind says only which folder it goes in.</summary>
 public static class MediaFileKinds
 {

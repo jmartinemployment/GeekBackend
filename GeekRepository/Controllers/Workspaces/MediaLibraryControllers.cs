@@ -108,6 +108,14 @@ public sealed class MediaLibraryStoreController(IMediaLibraryStore libraries, IS
         return command is null ? Missing(this, "A library name") : ToAction(this, await media.MarkSavedAsync(workspaceId, mediaId, command, ct));
     }
 
+    /// <summary>Renames a file in place; 404 when no file of this workspace has that id.</summary>
+    [HttpPatch("{mediaId:guid}")]
+    public async Task<IActionResult> Rename(Guid mediaId, [FromBody] RenameMediaCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A file name") : ToAction(this, await media.RenameAsync(workspaceId, mediaId, command, ct));
+    }
+
     /// <summary>409 for a file not yet stored and saved.</summary>
     [HttpPost("{mediaId:guid}/staging-deleted")]
     public async Task<IActionResult> StagingDeleted(Guid mediaId, CancellationToken ct)
