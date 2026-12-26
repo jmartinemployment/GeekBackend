@@ -500,4 +500,60 @@ public class HttpStoreClientsTests
         Assert.Equal((draft, YouTubePrivacies.Private, (bool?)false, (bool?)true),
             (scheduled.Value!.DraftId, scheduled.Value.YouTubePrivacy, scheduled.Value.YouTubeMadeForKids, scheduled.Value.YouTubeAlteredContent));
     }
+
+    private sealed class FlakyHandler(int failuresBeforeSuccess, Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public int Attempts { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Attempts += 1;
+            if (Attempts <= failuresBeforeSuccess)
+                throw new HttpRequestException("connection reset by peer");
+            return Task.FromResult(respond(request));
+        }
+    }
+
+    [Fact]
+    public async Task A_transient_network_drop_on_a_get_retries_and_succeeds()
+    {
+        var flaky = new FlakyHandler(2, _ => Json(new MediaLibrary(
+            Workspace, "/Volumes/Seagate/library", "VOL-1", DateTimeOffset.UnixEpoch, "Logos")));
+        var rig = Build(flaky, new StubHandler(_ => throw new InvalidOperationException("Not sent here.")));
+
+        var result = await ((IMediaLibraryStore)rig.Workspaces).GetAsync(Workspace);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal("/Volumes/Seagate/library", result.Value!.Location);
+        Assert.Equal(3, flaky.Attempts);
+    }
+
+    [Fact]
+    public async Task A_get_that_stays_unreachable_stops_after_bounded_retries_and_reports_unavailable()
+    {
+        var flaky = new FlakyHandler(10, _ => Json(Array.Empty<object>()));
+        var rig = Build(flaky, new StubHandler(_ => throw new InvalidOperationException("Not sent here.")));
+
+        var result = await ((IMediaLibraryStore)rig.Workspaces).GetAsync(Workspace);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(StoreFailureCodes.StoreUnavailable, result.ErrorCode);
+        Assert.Equal("GeekRepository could not be reached.", result.Error);
+        Assert.Equal(3, flaky.Attempts);
+    }
+
+    [Fact]
+    public async Task A_write_is_never_retried_when_the_network_drops()
+    {
+        var flaky = new FlakyHandler(1, _ => Json(new MediaLibrary(
+            Workspace, "/Volumes/Seagate/library", "VOL-1", DateTimeOffset.UnixEpoch, null)));
+        var rig = Build(flaky, new StubHandler(_ => throw new InvalidOperationException("Not sent here.")));
+
+        var result = await ((IMediaLibraryStore)rig.Workspaces).SetAsync(
+            Workspace, new SetMediaLibraryCommand("/Volumes/Seagate/library", "VOL-1"));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(StoreFailureCodes.StoreUnavailable, result.ErrorCode);
+        Assert.Equal(1, flaky.Attempts);
+    }
 }

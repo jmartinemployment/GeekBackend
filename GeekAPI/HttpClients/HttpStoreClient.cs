@@ -34,33 +34,52 @@ public abstract class HttpStoreClient(HttpClient http, ILogger logger)
         PropertyNameCaseInsensitive = true,
     };
 
+    private static readonly TimeSpan[] TransientGetRetryDelays =
+    [
+        TimeSpan.FromMilliseconds(150),
+        TimeSpan.FromMilliseconds(400),
+    ];
+
     // ----- Transport -----
 
     protected async Task<Result<T>> SendAsync<T>(Guid? workspaceId, HttpMethod method, string path, object? body, CancellationToken ct)
     {
-        try
-        {
-            using var request = new HttpRequestMessage(method, path);
-            if (workspaceId is { } workspace)
-            {
-                if (workspace == Guid.Empty) return Result<T>.Failure("A workspace is required.", StoreFailureCodes.InvalidRequest);
-                request.Headers.Add(HeaderName, workspace.ToString());
-            }
-            if (body is not null)
-                request.Content = new StringContent(JsonSerializer.Serialize(body, JsonOpts), Encoding.UTF8, "application/json");
+        if (workspaceId is { } checkWorkspace && checkWorkspace == Guid.Empty)
+            return Result<T>.Failure("A workspace is required.", StoreFailureCodes.InvalidRequest);
 
-            using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
-            return await ReadAsync<T>(response, method, path, ct).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex)
+        var maxRetries = method == HttpMethod.Get ? TransientGetRetryDelays.Length : 0;
+
+        for (var attempt = 0; ; attempt++)
         {
-            logger.LogError(ex, "GeekRepository unreachable for {Method} {Path}.", method.Method, Route(path));
-            return Unavailable<T>("GeekRepository could not be reached.");
-        }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
-        {
-            logger.LogError("GeekRepository timed out for {Method} {Path}.", method.Method, Route(path));
-            return Unavailable<T>("GeekRepository did not answer in time.");
+            try
+            {
+                using var request = new HttpRequestMessage(method, path);
+                if (workspaceId is { } workspace)
+                    request.Headers.Add(HeaderName, workspace.ToString());
+                if (body is not null)
+                    request.Content = new StringContent(JsonSerializer.Serialize(body, JsonOpts), Encoding.UTF8, "application/json");
+
+                using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+                return await ReadAsync<T>(response, method, path, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex) when (attempt < maxRetries && !ct.IsCancellationRequested)
+            {
+                var delay = TransientGetRetryDelays[attempt];
+                logger.LogWarning(ex,
+                    "GeekRepository transient connection drop for {Method} {Path} (attempt {Attempt}/{MaxAttempts}); retrying in {DelayMs}ms.",
+                    method.Method, Route(path), attempt + 1, maxRetries + 1, (int)delay.TotalMilliseconds);
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex)
+            {
+                logger.LogError(ex, "GeekRepository unreachable for {Method} {Path}.", method.Method, Route(path));
+                return Unavailable<T>("GeekRepository could not be reached.");
+            }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError("GeekRepository timed out for {Method} {Path}.", method.Method, Route(path));
+                return Unavailable<T>("GeekRepository did not answer in time.");
+            }
         }
     }
 

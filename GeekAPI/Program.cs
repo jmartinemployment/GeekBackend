@@ -95,11 +95,17 @@ var repositoryTokenSigner = GeekAPI.HttpClients.GeekRepositoryTokenSigner.FromEn
 builder.Services.AddSingleton(repositoryTokenSigner);
 builder.Services.AddTransient<GeekAPI.HttpClients.GeekRepositoryTokenHandler>();
 
+static SocketsHttpHandler CreateRepositorySocketsHandler() => new()
+{
+    PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
+};
+
 var repositoryClientBuilder = builder.Services.AddHttpClient("GeekRepository", client =>
 {
     client.BaseAddress = new Uri(repoUrl);
     client.Timeout = TimeSpan.FromMinutes(5);
-});
+}).ConfigurePrimaryHttpMessageHandler(CreateRepositorySocketsHandler);
 repositoryClientBuilder.AddHttpMessageHandler<GeekAPI.HttpClients.GeekRepositoryTokenHandler>();
 repositoryClientBuilder.AddHttpMessageHandler<GeekAPI.Auth.CateringBusinessHeaderHandler>();
 
@@ -116,7 +122,8 @@ builder.Services.AddHttpClient("GeekRepositoryInternal", client =>
 {
     client.BaseAddress = new Uri(repoUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
-}).AddHttpMessageHandler<GeekAPI.HttpClients.GeekRepositoryTokenHandler>();
+}).ConfigurePrimaryHttpMessageHandler(CreateRepositorySocketsHandler)
+  .AddHttpMessageHandler<GeekAPI.HttpClients.GeekRepositoryTokenHandler>();
 builder.Services.AddVoiceOnboarding();
 
 builder.Services.AddScoped<ICaseStudyRepository, HttpCaseStudyRepository>();
