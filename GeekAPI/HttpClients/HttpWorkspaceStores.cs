@@ -9,7 +9,7 @@ namespace GeekAPI.HttpClients;
 /// Media Library's location and the record of each staged file.
 /// </summary>
 public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceStores> logger)
-    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IWorkspaceMemberStore, IBrandBrainStore, IBrandMonitorStore, IAccountRuleStore, IMediaReferenceStore,
+    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IWorkspaceMemberStore, IWorkspaceInviteStore, IBrandBrainStore, IBrandMonitorStore, IAccountRuleStore, IMediaReferenceStore,
       IMediaLibraryStore, IStagedMediaStore
 {
     public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
@@ -42,10 +42,19 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
     public Task<Result<WorkspaceLogo>> ChooseLogoAsync(Guid workspaceId, string colour, ChooseWorkspaceLogoCommand command, CancellationToken ct = default) =>
         SendAsync<WorkspaceLogo>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/logos/{Uri.EscapeDataString(colour)}", command, ct);
 
-    // ----- Workspace Members -----
+    // ----- Workspace Members & Multi-Workspace -----
 
     public Task<Result<WorkspaceMembership>> GetMembershipForUserAsync(Guid userId, CancellationToken ct = default) =>
         SendAsync<WorkspaceMembership>(null, HttpMethod.Get, $"repo/workspaces/by-member/{userId}", null, ct);
+
+    public async Task<Result<IReadOnlyList<WorkspaceMembership>>> ListMembershipsForUserAsync(Guid userId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<WorkspaceMembership>>(null, HttpMethod.Get, $"repo/workspaces/by-member/{userId}/all", null, ct).ConfigureAwait(false));
+
+    public Task<Result<WorkspaceMembership>> GetMembershipForUserInWorkspaceAsync(Guid userId, Guid workspaceId, CancellationToken ct = default) =>
+        SendAsync<WorkspaceMembership>(null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/by-member/{userId}", null, ct);
+
+    public Task<Result<WorkspaceMembership>> CreateAdditionalWorkspaceAsync(CreateClientWorkspaceCommand command, CancellationToken ct = default) =>
+        SendAsync<WorkspaceMembership>(null, HttpMethod.Post, "repo/workspaces/client", command, ct);
 
     public async Task<Result<IReadOnlyList<WorkspaceMember>>> ListMembersAsync(Guid workspaceId, CancellationToken ct = default) =>
         AsReadOnly(await SendAsync<List<WorkspaceMember>>(null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/members", null, ct).ConfigureAwait(false));
@@ -55,6 +64,23 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
 
     public Task<Result<bool>> RemoveMemberAsync(Guid workspaceId, Guid userId, CancellationToken ct = default) =>
         SendAsync<bool>(null, HttpMethod.Delete, $"repo/workspaces/{workspaceId}/members/{userId}", null, ct);
+
+    // ----- Workspace Email Invites -----
+
+    public Task<Result<WorkspaceInvite>> CreateInviteAsync(Guid workspaceId, CreateWorkspaceInviteCommand command, CancellationToken ct = default) =>
+        SendAsync<WorkspaceInvite>(null, HttpMethod.Post, $"repo/workspaces/{workspaceId}/invites", command, ct);
+
+    public async Task<Result<IReadOnlyList<WorkspaceInvite>>> ListInvitesAsync(Guid workspaceId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<WorkspaceInvite>>(null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/invites", null, ct).ConfigureAwait(false));
+
+    public Task<Result<bool>> RevokeInviteAsync(Guid workspaceId, Guid inviteId, CancellationToken ct = default) =>
+        SendAsync<bool>(null, HttpMethod.Delete, $"repo/workspaces/{workspaceId}/invites/{inviteId}", null, ct);
+
+    public Task<Result<WorkspaceInvite>> GetByTokenHashAsync(string tokenHash, CancellationToken ct = default) =>
+        SendAsync<WorkspaceInvite>(null, HttpMethod.Get, $"repo/workspace-invites/by-hash/{Uri.EscapeDataString(tokenHash)}", null, ct);
+
+    public Task<Result<WorkspaceMembership>> AcceptInviteAsync(string tokenHash, AcceptWorkspaceInviteCommand command, CancellationToken ct = default) =>
+        SendAsync<WorkspaceMembership>(null, HttpMethod.Post, $"repo/workspace-invites/by-hash/{Uri.EscapeDataString(tokenHash)}/accept", command, ct);
 
     // ----- Brand Brain -----
 

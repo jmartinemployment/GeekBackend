@@ -38,7 +38,7 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
 
         await using var conn = await OpenAsync(db, ct);
         var row = await conn.QuerySingleOrDefaultAsync<WorkspaceRow>(new CommandDefinition(
-            $"SELECT {Columns} FROM geek_workspaces.workspaces WHERE owner_user_id = @ownerUserId;",
+            $"SELECT {Columns} FROM geek_workspaces.workspaces WHERE owner_user_id = @ownerUserId ORDER BY created_at ASC LIMIT 1;",
             new { ownerUserId }, cancellationToken: ct));
         return row is null ? NotFound<Workspace>("That person has no workspace yet.") : Result<Workspace>.Success(row.ToModel());
     }
@@ -67,6 +67,14 @@ public sealed class GeekWorkspaceRepository(IDbConnectionFactory db, ILogger<Gee
         {
             await using var conn = await OpenAsync(db, ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
+            var alreadyOwned = await conn.ExecuteScalarAsync<bool>(new CommandDefinition(
+                "SELECT EXISTS (SELECT 1 FROM geek_workspaces.workspaces WHERE owner_user_id = @OwnerUserId);",
+                new { command.OwnerUserId }, tx, cancellationToken: ct));
+            if (alreadyOwned)
+            {
+                logger.LogWarning("A repurposing workspace was refused: the owner already has one.");
+                return Conflict<Workspace>("That person already has a workspace.");
+            }
             var row = await conn.QuerySingleAsync<WorkspaceRow>(new CommandDefinition($"""
                 INSERT INTO geek_workspaces.workspaces (owner_user_id, name, demo)
                 VALUES (@OwnerUserId, @Name, @Demo)

@@ -36,6 +36,9 @@ internal static class StoreAnswers
     public static Guid? OwnerId(ClaimsPrincipal user) =>
         Guid.TryParse(user.FindFirstValue("sub") ?? user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && id != Guid.Empty ? id : null;
 
+    /// <summary>Optional request header naming the active workspace when a user belongs to multiple workspaces.</summary>
+    public const string WorkspaceIdHeader = "X-Workspace-Id";
+
     /// <summary>Human-readable actor label from JWT claims, never empty.</summary>
     public static string ActorDisplayName(ClaimsPrincipal user, Guid userId)
     {
@@ -51,6 +54,36 @@ internal static class StoreAnswers
         }
 
         return $"User {userId.ToString("D")[..8]}";
+    }
+
+    /// <summary>Signed-in user's email claim when present.</summary>
+    public static string? ActorEmail(ClaimsPrincipal user)
+    {
+        var raw = user.FindFirstValue("email") ?? user.FindFirstValue(ClaimTypes.Email);
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim();
+        return trimmed.Length > 256 ? trimmed[..256] : trimmed;
+    }
+
+    /// <summary>
+    /// Parses the optional <see cref="WorkspaceIdHeader"/> header. Missing or empty header yields <c>null</c> (default workspace);
+    /// a malformed non-UUID value fails closed with 400 InvalidRequest.
+    /// </summary>
+    public static bool TryRequestedWorkspaceId(ControllerBase controller, out Guid? workspaceId, out IActionResult? refusal)
+    {
+        workspaceId = null;
+        refusal = null;
+        var raw = controller.Request?.Headers[WorkspaceIdHeader].ToString();
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+
+        if (!Guid.TryParse(raw.Trim(), out var parsed) || parsed == Guid.Empty)
+        {
+            refusal = Failure(controller, "The X-Workspace-Id header must be a valid workspace UUID.", StoreFailureCodes.InvalidRequest);
+            return false;
+        }
+
+        workspaceId = parsed;
+        return true;
     }
 
     /// <summary>
@@ -71,6 +104,7 @@ internal static class StoreAnswers
 
     /// <summary>
     /// Resolves the signed-in user's workspace and membership role (multi-member RBAC) and verifies <paramref name="permission"/>.
+    /// Honors an explicit <see cref="WorkspaceIdHeader"/> only after proving the user is a member of that workspace (fail closed 403 otherwise).
     /// Falls back to owner lookup only when <paramref name="members"/> is omitted by legacy unit tests.
     /// </summary>
     public static async Task<(Workspace? Workspace, WorkspaceMember? Member, Guid UserId, IActionResult? Refusal)> WorkspaceMemberOfAsync(
@@ -83,14 +117,24 @@ internal static class StoreAnswers
         if (OwnerId(controller.User) is not { } userId)
             return (null, null, Guid.Empty, Failure(controller, "The token's subject is not a user id.", StoreFailureCodes.Forbidden));
 
+        if (!TryRequestedWorkspaceId(controller, out var requestedWorkspaceId, out var headerRefusal))
+            return (null, null, userId, headerRefusal);
+
         if (members is not null)
         {
-            var membership = await members.GetMembershipForUserAsync(userId, ct);
+            var membership = requestedWorkspaceId is { } explicitWorkspaceId
+                ? await members.GetMembershipForUserInWorkspaceAsync(userId, explicitWorkspaceId, ct)
+                : await members.GetMembershipForUserAsync(userId, ct);
             if (!membership.IsSuccess)
             {
-                return membership.ErrorCode == StoreFailureCodes.NotFound
-                    ? (null, null, userId, Failure(controller, "Create your workspace first.", StoreFailureCodes.Forbidden))
-                    : (null, null, userId, Failure(controller, membership.Error, membership.ErrorCode));
+                if (membership.ErrorCode == StoreFailureCodes.NotFound)
+                {
+                    var message = requestedWorkspaceId is not null
+                        ? "You do not have access to the requested workspace."
+                        : "Create your workspace first.";
+                    return (null, null, userId, Failure(controller, message, StoreFailureCodes.Forbidden));
+                }
+                return (null, null, userId, Failure(controller, membership.Error, membership.ErrorCode));
             }
 
             var member = membership.Value!.Member;
@@ -107,6 +151,9 @@ internal static class StoreAnswers
                 ? (null, null, userId, Failure(controller, "Create your workspace first.", StoreFailureCodes.Forbidden))
                 : (null, null, userId, Failure(controller, owned.Error, owned.ErrorCode));
         }
+
+        if (requestedWorkspaceId is { } targetId && owned.Value!.Id != targetId)
+            return (null, null, userId, Failure(controller, "You do not have access to the requested workspace.", StoreFailureCodes.Forbidden));
 
         var syntheticOwner = new WorkspaceMember(Guid.Empty, owned.Value!.Id, userId, WorkspaceRoles.Owner, userId, owned.Value.CreatedAt);
         return (owned.Value, syntheticOwner, userId, null);

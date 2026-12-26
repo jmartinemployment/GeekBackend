@@ -49,13 +49,21 @@ public sealed class WorkspaceController(
     {
         if (OwnerId(User) is not { } userId) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
         if (DemoSignIn.Of(User) is not { } demo) return Failure(this, DemoSignIn.NoEmail, StoreFailureCodes.Forbidden);
+        if (!TryRequestedWorkspaceId(this, out var requestedWorkspaceId, out var headerRefusal)) return headerRefusal!;
 
         Result<Workspace> workspace;
         string role = WorkspaceRoles.Owner;
         if (members is not null)
         {
-            var membership = await members.GetMembershipForUserAsync(userId, ct);
-            if (!membership.IsSuccess) return Failure(this, membership.Error, membership.ErrorCode);
+            var membership = requestedWorkspaceId is { } explicitId
+                ? await members.GetMembershipForUserInWorkspaceAsync(userId, explicitId, ct)
+                : await members.GetMembershipForUserAsync(userId, ct);
+            if (!membership.IsSuccess)
+            {
+                if (membership.ErrorCode == StoreFailureCodes.NotFound && requestedWorkspaceId is not null)
+                    return Failure(this, "You do not have access to the requested workspace.", StoreFailureCodes.Forbidden);
+                return Failure(this, membership.Error, membership.ErrorCode);
+            }
             role = membership.Value!.Member.Role;
             if (!WorkspaceRbac.Allows(role, WorkspacePermission.ViewWorkspace))
                 return Failure(this, WorkspaceRbac.RefusalFor(role, WorkspacePermission.ViewWorkspace), StoreFailureCodes.Forbidden);
@@ -65,6 +73,8 @@ public sealed class WorkspaceController(
         {
             workspace = await workspaces.GetByOwnerAsync(userId, ct);
             if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+            if (requestedWorkspaceId is { } targetId && workspace.Value!.Id != targetId)
+                return Failure(this, "You do not have access to the requested workspace.", StoreFailureCodes.Forbidden);
         }
 
         if (demo && !workspace.Value!.Demo)
@@ -84,6 +94,59 @@ public sealed class WorkspaceController(
         }
 
         return Ok(Answer(workspace.Value!, role));
+    }
+
+    /// <summary>Lists every workspace the signed-in user belongs to, with their role in each.</summary>
+    [HttpGet("all")]
+    public async Task<IActionResult> ListAll(CancellationToken ct)
+    {
+        if (OwnerId(User) is not { } userId) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
+
+        if (members is not null)
+        {
+            var listed = await members.ListMembershipsForUserAsync(userId, ct);
+            if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+            var views = listed.Value!
+                .Where(m => WorkspaceRbac.Allows(m.Member.Role, WorkspacePermission.ViewWorkspace))
+                .Select(m => Answer(m.Workspace, m.Member.Role))
+                .ToList();
+            return Ok(views);
+        }
+
+        var owned = await workspaces.GetByOwnerAsync(userId, ct);
+        if (!owned.IsSuccess)
+            return owned.ErrorCode == StoreFailureCodes.NotFound ? Ok(Array.Empty<object>()) : Failure(this, owned.Error, owned.ErrorCode);
+        return Ok(new[] { Answer(owned.Value!, WorkspaceRoles.Owner) });
+    }
+
+    /// <summary>Creates an additional isolated client workspace for an agency user and seeds their owner membership.</summary>
+    [HttpPost("client")]
+    public async Task<IActionResult> CreateClient([FromBody] CreateWorkspaceRequest? request, CancellationToken ct)
+    {
+        if (OwnerId(User) is not { } userId) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
+        if (DemoSignIn.Of(User) is not { } demo) return Failure(this, DemoSignIn.NoEmail, StoreFailureCodes.Forbidden);
+        if (demo) return Failure(this, "Demo accounts cannot create additional client workspaces.", StoreFailureCodes.Forbidden);
+        if (members is null) return Failure(this, "Multi-workspace management is unavailable.", StoreFailureCodes.InvalidRequest);
+
+        var name = request?.Name?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(name))
+            return Failure(this, "A client workspace name is required.", StoreFailureCodes.InvalidRequest);
+
+        var existing = await members.ListMembershipsForUserAsync(userId, ct);
+        if (!existing.IsSuccess) return Failure(this, existing.Error, existing.ErrorCode);
+        var canCreate = existing.Value!.Count == 0
+            || existing.Value!.Any(m => m.Member.Role is WorkspaceRoles.Owner or WorkspaceRoles.Admin);
+        if (!canCreate)
+            return Failure(this, "Only workspace owners and admins can create additional client workspaces.", StoreFailureCodes.Forbidden);
+
+        var created = await members.CreateAdditionalWorkspaceAsync(
+            new CreateClientWorkspaceCommand(userId, name, false, ActorDisplayName(User, userId), ActorEmail(User)),
+            ct);
+        if (!created.IsSuccess) return Failure(this, created.Error, created.ErrorCode);
+
+        var workspace = await MarkOperatorAsync(created.Value!.Workspace, ct);
+        if (!workspace.IsSuccess) return Failure(this, workspace.Error, workspace.ErrorCode);
+        return Ok(Answer(workspace.Value!, created.Value.Member.Role));
     }
 
     /// <summary>Where the workspace's Media Library is; 404 not_found when no location is set.</summary>

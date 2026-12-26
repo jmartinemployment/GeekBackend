@@ -20,7 +20,30 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
         user_id AS UserId,
         role AS Role,
         invited_by_user_id AS InvitedByUserId,
-        created_at AS CreatedAt
+        created_at AS CreatedAt,
+        display_name AS DisplayName,
+        email AS Email
+        """;
+
+    private const string MembershipJoinSelect = """
+        SELECT w.id AS WorkspaceId,
+               w.owner_user_id AS OwnerUserId,
+               w.name AS WorkspaceName,
+               w.storage_quota_bytes AS StorageQuotaBytes,
+               w.created_at AS WorkspaceCreatedAt,
+               w.demo AS Demo,
+               w.demo_filled_at AS DemoFilledAt,
+               w.operator_since AS OperatorSince,
+               w.ai_consent_accepted_at AS AiConsentAcceptedAt,
+               m.id AS MemberId,
+               m.user_id AS MemberUserId,
+               m.role AS MemberRole,
+               m.invited_by_user_id AS InvitedByUserId,
+               m.created_at AS MemberCreatedAt,
+               m.display_name AS MemberDisplayName,
+               m.email AS MemberEmail
+          FROM geek_workspaces.workspace_members m
+          JOIN geek_workspaces.workspaces w ON w.id = m.workspace_id
         """;
 
     public async Task<Result<WorkspaceMembership>> GetMembershipForUserAsync(Guid userId, CancellationToken ct = default)
@@ -28,23 +51,8 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
         if (userId == Guid.Empty) return Invalid<WorkspaceMembership>("A user id is required.");
 
         await using var conn = await OpenAsync(db, ct);
-        var row = await conn.QuerySingleOrDefaultAsync<MembershipJoinRow>(new CommandDefinition("""
-            SELECT w.id AS WorkspaceId,
-                   w.owner_user_id AS OwnerUserId,
-                   w.name AS WorkspaceName,
-                   w.storage_quota_bytes AS StorageQuotaBytes,
-                   w.created_at AS WorkspaceCreatedAt,
-                   w.demo AS Demo,
-                   w.demo_filled_at AS DemoFilledAt,
-                   w.operator_since AS OperatorSince,
-                   w.ai_consent_accepted_at AS AiConsentAcceptedAt,
-                   m.id AS MemberId,
-                   m.user_id AS MemberUserId,
-                   m.role AS MemberRole,
-                   m.invited_by_user_id AS InvitedByUserId,
-                   m.created_at AS MemberCreatedAt
-              FROM geek_workspaces.workspace_members m
-              JOIN geek_workspaces.workspaces w ON w.id = m.workspace_id
+        var row = await conn.QuerySingleOrDefaultAsync<MembershipJoinRow>(new CommandDefinition($"""
+            {MembershipJoinSelect}
              WHERE m.user_id = @userId
              ORDER BY CASE WHEN m.role = 'owner' THEN 0 ELSE 1 END, m.created_at ASC
              LIMIT 1;
@@ -55,13 +63,97 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
 
         // Fallback for any workspace created prior to backfill if the membership row has not yet been seeded.
         var owned = await conn.QuerySingleOrDefaultAsync<GeekWorkspaceRepository.WorkspaceRow>(new CommandDefinition(
-            $"SELECT {GeekWorkspaceRepository.Columns} FROM geek_workspaces.workspaces WHERE owner_user_id = @userId LIMIT 1;",
+            $"SELECT {GeekWorkspaceRepository.Columns} FROM geek_workspaces.workspaces WHERE owner_user_id = @userId ORDER BY created_at ASC LIMIT 1;",
             new { userId }, cancellationToken: ct));
         if (owned is null) return NotFound<WorkspaceMembership>("That person does not belong to a workspace yet.");
 
         var ws = owned.ToModel();
         var syntheticOwner = new WorkspaceMember(Guid.Empty, ws.Id, userId, WorkspaceRoles.Owner, userId, ws.CreatedAt);
         return Result<WorkspaceMembership>.Success(new WorkspaceMembership(ws, syntheticOwner));
+    }
+
+    public async Task<Result<IReadOnlyList<WorkspaceMembership>>> ListMembershipsForUserAsync(Guid userId, CancellationToken ct = default)
+    {
+        if (userId == Guid.Empty) return Invalid<IReadOnlyList<WorkspaceMembership>>("A user id is required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var rows = (await conn.QueryAsync<MembershipJoinRow>(new CommandDefinition($"""
+            {MembershipJoinSelect}
+             WHERE m.user_id = @userId
+             ORDER BY CASE WHEN m.role = 'owner' THEN 0 ELSE 1 END, w.created_at ASC, w.id ASC;
+            """, new { userId }, cancellationToken: ct))).ToList();
+
+        if (rows.Count > 0)
+            return Result<IReadOnlyList<WorkspaceMembership>>.Success(rows.Select(r => r.ToModel()).ToList());
+
+        var owned = (await conn.QueryAsync<GeekWorkspaceRepository.WorkspaceRow>(new CommandDefinition(
+            $"SELECT {GeekWorkspaceRepository.Columns} FROM geek_workspaces.workspaces WHERE owner_user_id = @userId ORDER BY created_at ASC;",
+            new { userId }, cancellationToken: ct))).ToList();
+        var fallback = owned.Select(row =>
+        {
+            var ws = row.ToModel();
+            return new WorkspaceMembership(ws, new WorkspaceMember(Guid.Empty, ws.Id, userId, WorkspaceRoles.Owner, userId, ws.CreatedAt));
+        }).ToList();
+        return Result<IReadOnlyList<WorkspaceMembership>>.Success(fallback);
+    }
+
+    public async Task<Result<WorkspaceMembership>> GetMembershipForUserInWorkspaceAsync(Guid userId, Guid workspaceId, CancellationToken ct = default)
+    {
+        if (userId == Guid.Empty || workspaceId == Guid.Empty)
+            return Invalid<WorkspaceMembership>("A workspace and user id are required.");
+
+        await using var conn = await OpenAsync(db, ct);
+        var row = await conn.QuerySingleOrDefaultAsync<MembershipJoinRow>(new CommandDefinition($"""
+            {MembershipJoinSelect}
+             WHERE m.user_id = @userId AND m.workspace_id = @workspaceId
+             LIMIT 1;
+            """, new { userId, workspaceId }, cancellationToken: ct));
+
+        if (row is not null)
+            return Result<WorkspaceMembership>.Success(row.ToModel());
+
+        var owned = await conn.QuerySingleOrDefaultAsync<GeekWorkspaceRepository.WorkspaceRow>(new CommandDefinition(
+            $"SELECT {GeekWorkspaceRepository.Columns} FROM geek_workspaces.workspaces WHERE id = @workspaceId AND owner_user_id = @userId LIMIT 1;",
+            new { userId, workspaceId }, cancellationToken: ct));
+        if (owned is null) return NotFound<WorkspaceMembership>("You do not belong to that workspace.");
+
+        var ws = owned.ToModel();
+        var syntheticOwner = new WorkspaceMember(Guid.Empty, ws.Id, userId, WorkspaceRoles.Owner, userId, ws.CreatedAt);
+        return Result<WorkspaceMembership>.Success(new WorkspaceMembership(ws, syntheticOwner));
+    }
+
+    public async Task<Result<WorkspaceMembership>> CreateAdditionalWorkspaceAsync(CreateClientWorkspaceCommand command, CancellationToken ct = default)
+    {
+        if (command is null) return Invalid<WorkspaceMembership>("A workspace is required.");
+        if (command.OwnerUserId == Guid.Empty) return Invalid<WorkspaceMembership>("An owner is required.");
+        if (Blank(command.Name)) return Invalid<WorkspaceMembership>("A name is required.");
+        var name = command.Name.Trim();
+        if (name.Length > 255) return Invalid<WorkspaceMembership>("A name is at most 255 characters.");
+        if (HasControl(name)) return Invalid<WorkspaceMembership>("A name cannot hold control characters.");
+
+        var displayName = NormalizeOptional(command.OwnerDisplayName, 160);
+        var email = NormalizeOptional(command.OwnerEmail, 256);
+
+        await using var conn = await OpenAsync(db, ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+
+        var wsRow = await conn.QuerySingleAsync<GeekWorkspaceRepository.WorkspaceRow>(new CommandDefinition($"""
+            INSERT INTO geek_workspaces.workspaces (owner_user_id, name, demo)
+            VALUES (@OwnerUserId, @Name, @Demo)
+            RETURNING {GeekWorkspaceRepository.Columns};
+            """,
+            new { command.OwnerUserId, Name = name, command.Demo }, tx, cancellationToken: ct));
+
+        var memberRow = await conn.QuerySingleAsync<MemberRow>(new CommandDefinition($"""
+            INSERT INTO geek_workspaces.workspace_members (workspace_id, user_id, role, invited_by_user_id, display_name, email)
+            VALUES (@WorkspaceId, @OwnerUserId, '{WorkspaceRoles.Owner}', @OwnerUserId, @DisplayName, @Email)
+            RETURNING {MemberColumns};
+            """,
+            new { WorkspaceId = wsRow.Id, command.OwnerUserId, DisplayName = displayName, Email = email }, tx, cancellationToken: ct));
+
+        await tx.CommitAsync(ct);
+        logger.LogInformation("Additional client workspace {WorkspaceId} was made for user {OwnerUserId}.", wsRow.Id, command.OwnerUserId);
+        return Result<WorkspaceMembership>.Success(new WorkspaceMembership(wsRow.ToModel(), memberRow.ToModel()));
     }
 
     public async Task<Result<IReadOnlyList<WorkspaceMember>>> ListMembersAsync(Guid workspaceId, CancellationToken ct = default)
@@ -90,6 +182,9 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
     {
         if (workspaceId == Guid.Empty) return Invalid<WorkspaceMember>("A workspace is required.");
         if (WorkspaceMemberLimits.Problem(command) is { } problem) return Invalid<WorkspaceMember>(problem);
+
+        var displayName = NormalizeOptional(command.DisplayName, 160);
+        var email = NormalizeOptional(command.Email, 256);
 
         try
         {
@@ -120,12 +215,14 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
             }
 
             var saved = await conn.QuerySingleAsync<MemberRow>(new CommandDefinition($"""
-                INSERT INTO geek_workspaces.workspace_members (workspace_id, user_id, role, invited_by_user_id)
-                VALUES (@workspaceId, @UserId, @Role, @InvitedByUserId)
+                INSERT INTO geek_workspaces.workspace_members (workspace_id, user_id, role, invited_by_user_id, display_name, email)
+                VALUES (@workspaceId, @UserId, @Role, @InvitedByUserId, @DisplayName, @Email)
                 ON CONFLICT (workspace_id, user_id)
-                DO UPDATE SET role = EXCLUDED.role
+                DO UPDATE SET role = EXCLUDED.role,
+                              display_name = COALESCE(EXCLUDED.display_name, geek_workspaces.workspace_members.display_name),
+                              email = COALESCE(EXCLUDED.email, geek_workspaces.workspace_members.email)
                 RETURNING {MemberColumns};
-                """, new { workspaceId, command.UserId, command.Role, command.InvitedByUserId }, tx, cancellationToken: ct));
+                """, new { workspaceId, command.UserId, command.Role, command.InvitedByUserId, DisplayName = displayName, Email = email }, tx, cancellationToken: ct));
 
             await tx.CommitAsync(ct);
             logger.LogInformation("Workspace {WorkspaceId} member {UserId} set to role {Role}.", workspaceId, command.UserId, command.Role);
@@ -174,7 +271,14 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
         return Result<bool>.Success(true);
     }
 
-    private sealed class MemberRow
+    private static string? NormalizeOptional(string? value, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        return trimmed.Length > maxLen ? trimmed[..maxLen] : trimmed;
+    }
+
+    internal sealed class MemberRow
     {
         public Guid Id { get; init; }
         public Guid WorkspaceId { get; init; }
@@ -182,8 +286,10 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
         public string Role { get; init; } = "";
         public Guid? InvitedByUserId { get; init; }
         public DateTime CreatedAt { get; init; }
+        public string? DisplayName { get; init; }
+        public string? Email { get; init; }
 
-        public WorkspaceMember ToModel() => new(Id, WorkspaceId, UserId, Role, InvitedByUserId, Utc(CreatedAt));
+        public WorkspaceMember ToModel() => new(Id, WorkspaceId, UserId, Role, InvitedByUserId, Utc(CreatedAt), DisplayName, Email);
     }
 
     private sealed class MembershipJoinRow
@@ -202,9 +308,11 @@ public sealed class WorkspaceMemberRepository(IDbConnectionFactory db, ILogger<W
         public string MemberRole { get; init; } = "";
         public Guid? InvitedByUserId { get; init; }
         public DateTime MemberCreatedAt { get; init; }
+        public string? MemberDisplayName { get; init; }
+        public string? MemberEmail { get; init; }
 
         public WorkspaceMembership ToModel() => new(
             new Workspace(WorkspaceId, OwnerUserId, WorkspaceName, StorageQuotaBytes, Utc(WorkspaceCreatedAt), Demo, Utc(DemoFilledAt), Utc(OperatorSince), Utc(AiConsentAcceptedAt)),
-            new WorkspaceMember(MemberId, WorkspaceId, MemberUserId, MemberRole, InvitedByUserId, Utc(MemberCreatedAt)));
+            new WorkspaceMember(MemberId, WorkspaceId, MemberUserId, MemberRole, InvitedByUserId, Utc(MemberCreatedAt), MemberDisplayName, MemberEmail));
     }
 }

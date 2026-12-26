@@ -112,13 +112,56 @@ public sealed record WorkspaceMember(
     Guid UserId,
     string Role,
     Guid? InvitedByUserId,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? DisplayName = null,
+    string? Email = null);
 
 /// <summary>Resolved workspace and membership row for a signed-in user.</summary>
 public sealed record WorkspaceMembership(Workspace Workspace, WorkspaceMember Member);
 
 /// <summary>Adds a member to a workspace or updates an existing member's role.</summary>
-public sealed record UpsertWorkspaceMemberCommand(Guid UserId, string Role, Guid InvitedByUserId);
+public sealed record UpsertWorkspaceMemberCommand(
+    Guid UserId,
+    string Role,
+    Guid InvitedByUserId,
+    string? DisplayName = null,
+    string? Email = null);
+
+/// <summary>Creates an additional client workspace for an agency owner and seeds owner membership.</summary>
+public sealed record CreateClientWorkspaceCommand(
+    Guid OwnerUserId,
+    string Name,
+    bool Demo = false,
+    string? OwnerDisplayName = null,
+    string? OwnerEmail = null);
+
+/// <summary>One email invitation to join a workspace (geek_workspaces.workspace_invites).</summary>
+public sealed record WorkspaceInvite(
+    Guid Id,
+    Guid WorkspaceId,
+    string Email,
+    string Role,
+    Guid InvitedByUserId,
+    DateTimeOffset ExpiresAt,
+    DateTimeOffset? AcceptedAt,
+    Guid? AcceptedByUserId,
+    DateTimeOffset? RevokedAt,
+    DateTimeOffset CreatedAt,
+    string? WorkspaceName = null);
+
+/// <summary>Creates a hashed single-use email invitation for a workspace.</summary>
+public sealed record CreateWorkspaceInviteCommand(
+    string Email,
+    string Role,
+    string TokenHash,
+    Guid InvitedByUserId,
+    DateTimeOffset ExpiresAt);
+
+/// <summary>Accepts an active email invitation for the signed-in user.</summary>
+public sealed record AcceptWorkspaceInviteCommand(
+    Guid UserId,
+    string? DisplayName = null,
+    string? Email = null);
 
 /// <summary>Deterministic validation for workspace membership commands.</summary>
 public static class WorkspaceMemberLimits
@@ -130,6 +173,45 @@ public static class WorkspaceMemberLimits
         if (command.InvitedByUserId == Guid.Empty) return "A valid inviting user id is required.";
         if (string.IsNullOrWhiteSpace(command.Role) || !WorkspaceRoles.All.Contains(command.Role))
             return $"Role must be one of: {string.Join(", ", WorkspaceRoles.All)}.";
+        if (command.DisplayName is not null && command.DisplayName.Trim().Length > 160)
+            return "Display name is at most 160 characters.";
+        if (command.Email is not null && command.Email.Trim().Length > 256)
+            return "Email is at most 256 characters.";
+        return null;
+    }
+}
+
+/// <summary>Deterministic validation for workspace email invitations.</summary>
+public static class WorkspaceInviteLimits
+{
+    public const int MaxEmailCharacters = 256;
+    public const int DefaultExpiryDays = 7;
+
+    public static string? EmailProblem(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email)) return "An email address is required.";
+        var trimmed = email.Trim();
+        if (trimmed.Length > MaxEmailCharacters) return $"Email is at most {MaxEmailCharacters} characters.";
+        var at = trimmed.IndexOf('@');
+        if (at <= 0 || at != trimmed.LastIndexOf('@') || at >= trimmed.Length - 3)
+            return "Enter a valid email address.";
+        var domain = trimmed[(at + 1)..];
+        if (!domain.Contains('.') || domain.StartsWith('.') || domain.EndsWith('.') || trimmed.Any(char.IsWhiteSpace))
+            return "Enter a valid email address.";
+        return null;
+    }
+
+    public static string? Problem(CreateWorkspaceInviteCommand? command)
+    {
+        if (command is null) return "An invitation is required.";
+        if (EmailProblem(command.Email) is { } emailProblem) return emailProblem;
+        if (string.IsNullOrWhiteSpace(command.Role) || !WorkspaceRoles.All.Contains(command.Role))
+            return $"Role must be one of: {string.Join(", ", WorkspaceRoles.All)}.";
+        if (string.IsNullOrWhiteSpace(command.TokenHash) || command.TokenHash.Trim().Length < 16)
+            return "A valid invitation token hash is required.";
+        if (command.InvitedByUserId == Guid.Empty) return "A valid inviting user id is required.";
+        if (command.ExpiresAt <= DateTimeOffset.UtcNow.AddMinutes(-1))
+            return "Invitation expiry must be in the future.";
         return null;
     }
 }

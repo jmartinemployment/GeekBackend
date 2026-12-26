@@ -20,6 +20,18 @@ public sealed class WorkspaceMembersStoreController(IWorkspaceMemberStore member
     public async Task<IActionResult> GetByMember(Guid userId, CancellationToken ct) =>
         ToAction(this, await members.GetMembershipForUserAsync(userId, ct));
 
+    [HttpGet("by-member/{userId:guid}/all")]
+    public async Task<IActionResult> ListByMember(Guid userId, CancellationToken ct) =>
+        ToAction(this, await members.ListMembershipsForUserAsync(userId, ct));
+
+    [HttpGet("{workspaceId:guid}/by-member/{userId:guid}")]
+    public async Task<IActionResult> GetByMemberInWorkspace(Guid workspaceId, Guid userId, CancellationToken ct) =>
+        ToAction(this, await members.GetMembershipForUserInWorkspaceAsync(userId, workspaceId, ct));
+
+    [HttpPost("client")]
+    public async Task<IActionResult> CreateClientWorkspace([FromBody] CreateClientWorkspaceCommand? command, CancellationToken ct) =>
+        command is null ? Missing(this, "A client workspace") : ToAction(this, await members.CreateAdditionalWorkspaceAsync(command, ct));
+
     [HttpGet("{workspaceId:guid}/members")]
     public async Task<IActionResult> List(Guid workspaceId, CancellationToken ct) =>
         ToAction(this, await members.ListMembersAsync(workspaceId, ct));

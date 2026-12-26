@@ -149,6 +149,7 @@ public static class ServiceRegistration
         services.AddScoped<IOperatorWorkspaces>(sp => sp.GetRequiredService<GeekWorkspaceRepository>());
         services.AddScoped<IWorkspaceLogoStore, WorkspaceLogoRepository>();
         services.AddScoped<IWorkspaceMemberStore, WorkspaceMemberRepository>();
+        services.AddScoped<IWorkspaceInviteStore, WorkspaceInviteRepository>();
         services.AddScoped<IBrandBrainStore, BrandBrainRepository>();
         services.AddScoped<IBrandMonitorStore, BrandMonitorRepository>();
         services.AddScoped<IAccountRuleStore, AccountRuleRepository>();

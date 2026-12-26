@@ -289,8 +289,11 @@ public sealed class PublicClientReviewController(
     IDraftApprovalStore approvals,
     DraftCopyValidator validator,
     IAgentRunNotifier notifier,
-    DrawnMedia? drawnMedia = null) : ControllerBase
+    DrawnMedia? drawnMedia = null,
+    IVpsMediaClient? vpsMedia = null) : ControllerBase
 {
+    private const long MaxPublicVideoPreviewBytes = 100L * 1024 * 1024;
+
     public sealed record ScopedDraftView(
         Guid Id,
         string Platform,
@@ -304,7 +307,10 @@ public sealed class PublicClientReviewController(
         DateTimeOffset? PlannedAt,
         bool HasGraphic,
         System.Text.Json.JsonElement? ValidationReport,
-        string? ValidationContentHash);
+        string? ValidationContentHash,
+        bool HasVideo = false,
+        bool HasCarouselPdf = false,
+        int CarouselSlideCount = 0);
 
     public sealed record PublicReviewView(
         string RecipientLabel,
@@ -338,32 +344,102 @@ public sealed class PublicClientReviewController(
             d.PlannedAt,
             d.PostType == PostTypes.Graphic && d.MediaId is not null,
             d.ValidationReport,
-            d.ValidationContentHash)).ToList();
+            d.ValidationContentHash,
+            HasVideo: (d.PostType == PostTypes.ShortVideo || d.PostType == PostTypes.VideoLongForm) && d.MediaId is not null,
+            HasCarouselPdf: d.PostType == PostTypes.CarouselPdf && d.MediaId is not null,
+            CarouselSlideCount: d.PostType == PostTypes.CarouselImages ? (d.SlideMediaIds?.Count ?? 0) : 0)).ToList();
 
         return Ok(new PublicReviewView(value.Link.RecipientLabel, value.Link.ExpiresAt, scoped, value.Comments));
+    }
+
+    private async Task<(ClientReviewLinkLookup? Link, AgentRunDraft? Draft, IActionResult? Refusal)> ResolveScopedDraftAsync(
+        string token, Guid draftId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(token) || token.Length < 16 || token.Length > 128)
+            return (null, null, Failure(this, "This review link is invalid, expired, or revoked.", StoreFailureCodes.NotFound));
+
+        var hash = DraftReviewController.HashReviewToken(token);
+        var lookup = await reviewLinks.GetByTokenHashAsync(hash, ct);
+        if (!lookup.IsSuccess) return (null, null, Failure(this, lookup.Error, lookup.ErrorCode));
+
+        var value = lookup.Value!;
+        if (!value.Link.DraftIds.Contains(draftId))
+            return (null, null, Failure(this, "That draft is not part of this review link.", StoreFailureCodes.NotFound));
+
+        var draft = value.Drafts.FirstOrDefault(d => d.Id == draftId);
+        if (draft is null)
+            return (null, null, Failure(this, "That draft is no longer available.", StoreFailureCodes.NotFound));
+
+        return (value, draft, null);
     }
 
     [HttpGet("{token}/drafts/{draftId:guid}/graphic.jpg")]
     public async Task<IActionResult> GetScopedGraphic(string token, Guid draftId, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(token) || token.Length < 16 || token.Length > 128)
-            return Failure(this, "This review link is invalid, expired, or revoked.", StoreFailureCodes.NotFound);
-
-        var hash = DraftReviewController.HashReviewToken(token);
-        var lookup = await reviewLinks.GetByTokenHashAsync(hash, ct);
-        if (!lookup.IsSuccess) return Failure(this, lookup.Error, lookup.ErrorCode);
-
-        var value = lookup.Value!;
-        if (!value.Link.DraftIds.Contains(draftId))
-            return Failure(this, "That draft is not part of this review link.", StoreFailureCodes.NotFound);
-
-        var draft = value.Drafts.FirstOrDefault(d => d.Id == draftId);
-        if (draft is null || draft.PostType != PostTypes.Graphic || draft.MediaId is not { } mediaId || drawnMedia is null)
+        var (value, draft, refusal) = await ResolveScopedDraftAsync(token, draftId, ct);
+        if (refusal is not null) return refusal;
+        if (draft!.PostType != PostTypes.Graphic || draft.MediaId is not { } mediaId)
             return Failure(this, "No graphic is available for that draft.", StoreFailureCodes.NotFound);
 
-        var jpeg = await drawnMedia.ReadAsync(value.Link.WorkspaceId, mediaId, MediaFileKinds.Image, ct);
+        var jpeg = drawnMedia is not null
+            ? await drawnMedia.ReadAsync(value!.Link.WorkspaceId, mediaId, MediaFileKinds.Image, ct)
+            : vpsMedia is not null
+                ? await vpsMedia.FetchAsync(value!.Link.WorkspaceId, mediaId, MediaUploadToken.MaxBytesFor(MediaFileKinds.Image), ct)
+                : GeekApplication.Results.Result<byte[]>.Failure("No media store configured.", StoreFailureCodes.NotFound);
         if (!jpeg.IsSuccess) return Failure(this, jpeg.Error, jpeg.ErrorCode);
+        Response.Headers.CacheControl = "no-store";
         return File(jpeg.Value!, RunGraphics.ContentType, $"review-graphic-{draftId:N}.jpg");
+    }
+
+    [HttpGet("{token}/drafts/{draftId:guid}/video")]
+    public async Task<IActionResult> GetScopedVideo(string token, Guid draftId, CancellationToken ct)
+    {
+        var (value, draft, refusal) = await ResolveScopedDraftAsync(token, draftId, ct);
+        if (refusal is not null) return refusal;
+        if ((draft!.PostType != PostTypes.ShortVideo && draft.PostType != PostTypes.VideoLongForm) || draft.MediaId is not { } mediaId || vpsMedia is null)
+            return Failure(this, "No video is available for that draft.", StoreFailureCodes.NotFound);
+
+        var video = await vpsMedia.FetchAsync(value!.Link.WorkspaceId, mediaId, MaxPublicVideoPreviewBytes, ct);
+        if (!video.IsSuccess) return Failure(this, video.Error, video.ErrorCode);
+        Response.Headers.CacheControl = "no-store";
+        return File(video.Value!, "video/mp4", enableRangeProcessing: true);
+    }
+
+    [HttpGet("{token}/drafts/{draftId:guid}/carousel.pdf")]
+    public async Task<IActionResult> GetScopedCarouselPdf(string token, Guid draftId, CancellationToken ct)
+    {
+        var (value, draft, refusal) = await ResolveScopedDraftAsync(token, draftId, ct);
+        if (refusal is not null) return refusal;
+        if (draft!.PostType != PostTypes.CarouselPdf || draft.MediaId is not { } mediaId)
+            return Failure(this, "No PDF carousel is available for that draft.", StoreFailureCodes.NotFound);
+
+        var pdf = vpsMedia is not null
+            ? await vpsMedia.FetchAsync(value!.Link.WorkspaceId, mediaId, MediaUploadToken.MaxBytesFor(MediaFileKinds.Pdf), ct)
+            : drawnMedia is not null
+                ? await drawnMedia.ReadAsync(value!.Link.WorkspaceId, mediaId, MediaFileKinds.Pdf, ct)
+                : GeekApplication.Results.Result<byte[]>.Failure("No media store configured.", StoreFailureCodes.NotFound);
+        if (!pdf.IsSuccess) return Failure(this, pdf.Error, pdf.ErrorCode);
+        Response.Headers.CacheControl = "no-store";
+        return File(pdf.Value!, "application/pdf", enableRangeProcessing: true);
+    }
+
+    [HttpGet("{token}/drafts/{draftId:guid}/slides/{slideIndex:int}.jpg")]
+    public async Task<IActionResult> GetScopedSlide(string token, Guid draftId, int slideIndex, CancellationToken ct)
+    {
+        var (value, draft, refusal) = await ResolveScopedDraftAsync(token, draftId, ct);
+        if (refusal is not null) return refusal;
+        if (draft!.PostType != PostTypes.CarouselImages || draft.SlideMediaIds is not { Count: > 0 } slides || slideIndex < 0 || slideIndex >= slides.Count)
+            return Failure(this, "No carousel slide is available at that index.", StoreFailureCodes.NotFound);
+
+        var slideId = slides[slideIndex];
+        var image = vpsMedia is not null
+            ? await vpsMedia.FetchAsync(value!.Link.WorkspaceId, slideId, MediaUploadToken.MaxBytesFor(MediaFileKinds.Image), ct)
+            : drawnMedia is not null
+                ? await drawnMedia.ReadAsync(value!.Link.WorkspaceId, slideId, MediaFileKinds.Image, ct)
+                : GeekApplication.Results.Result<byte[]>.Failure("No media store configured.", StoreFailureCodes.NotFound);
+        if (!image.IsSuccess) return Failure(this, image.Error, image.ErrorCode);
+        Response.Headers.CacheControl = "no-store";
+        return File(image.Value!, RunGraphics.ContentType);
     }
 
     [HttpPost("{token}")]
