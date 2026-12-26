@@ -148,26 +148,68 @@ public sealed class MultiAgentMediaController(
             }
         }
 
-        if (titleById.Count > 0)
+        items = items.Select(item =>
         {
-            items = items.Select(item =>
+            var name = item.Name;
+            if (titleById.TryGetValue(item.MediaId, out var rawTitle) && IsGenericVideoName(name))
             {
-                if (!titleById.TryGetValue(item.MediaId, out var rawTitle)) return item;
-                if (!IsGenericVideoName(item.Name)) return item;
                 var title = rawTitle.TrimEnd('.', '?', '!');
-                var ext = Path.GetExtension(item.Name);
+                var ext = Path.GetExtension(name);
                 if (string.IsNullOrEmpty(ext)) ext = ".mp4";
-                var suffix = item.Name.StartsWith("long_form", StringComparison.OrdinalIgnoreCase)
-                    || item.Name.StartsWith("longform", StringComparison.OrdinalIgnoreCase)
+                var suffix = name.StartsWith("long_form", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("longform", StringComparison.OrdinalIgnoreCase)
                     ? "Full Video"
-                    : item.Name.StartsWith("short_repurpose", StringComparison.OrdinalIgnoreCase)
+                    : name.StartsWith("short_repurpose", StringComparison.OrdinalIgnoreCase)
                         ? "Repurposed Video"
                         : "Short Video";
-                return item with { Name = $"{title} - {suffix}{ext}" };
-            }).ToList();
-        }
+                name = $"{title} - {suffix}{ext}";
+            }
+
+            var tag = ContentTypeTagFor(name, item.ContentType);
+            if (tag is not null && !HasContentTypeTag(name))
+            {
+                var ext = Path.GetExtension(name);
+                var baseName = string.IsNullOrEmpty(ext) ? name : name[..^ext.Length];
+                name = $"{baseName} {tag}{ext}";
+            }
+
+            return string.Equals(name, item.Name, StringComparison.Ordinal) ? item : item with { Name = name };
+        }).ToList();
 
         return Ok(new MediaView(items, stored.Value.UsedBytes, workspace.StorageQuotaBytes));
+    }
+
+    private static bool HasContentTypeTag(string name) =>
+        name.Contains("[FV]", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("[RV]", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("[PC]", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("[INFO]", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("[SV]", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("[MEME]", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("[TP]", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ContentTypeTagFor(string? name, string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        if (name.Contains("Full Video", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("long_form", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("longform", StringComparison.OrdinalIgnoreCase))
+            return "[FV]";
+        if (name.Contains("Repurposed Video", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("short_repurpose", StringComparison.OrdinalIgnoreCase))
+            return "[RV]";
+        if (name.Contains("Short Video", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("short_video", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("short-1080", StringComparison.OrdinalIgnoreCase))
+            return "[SV]";
+        if (name.Contains("Carousel", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(contentType, "application/pdf", StringComparison.OrdinalIgnoreCase))
+            return "[PC]";
+        if (name.Contains("Infographic", StringComparison.OrdinalIgnoreCase))
+            return "[INFO]";
+        if (name.Contains("Meme", StringComparison.OrdinalIgnoreCase))
+            return "[MEME]";
+        return null;
     }
 
     private static bool IsGenericVideoName(string? name) =>
