@@ -47,6 +47,14 @@ public sealed class PostsStoreController(IPostStore posts) : ControllerBase
         if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
         return ToAction(this, await posts.DeleteAsync(workspaceId, postId, ct));
     }
+
+    /// <summary>Moves a scheduled, failed, or not-sent post to a new future time; 409 while publishing or once published.</summary>
+    [HttpPut("{postId:guid}/schedule")]
+    public async Task<IActionResult> Reschedule(Guid postId, [FromBody] ReschedulePostCommand? command, CancellationToken ct)
+    {
+        if (!TryWorkspace(this, out var workspaceId, out var refusal)) return refusal;
+        return command is null ? Missing(this, "A new schedule time") : ToAction(this, await posts.RescheduleAsync(workspaceId, postId, command, ct));
+    }
 }
 
 /// <summary>repo/publishing/accounts: one workspace's connected accounts. A list never carries tokens; only GeekAPI's revoke reads them.</summary>

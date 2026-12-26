@@ -279,6 +279,99 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
             : Conflict<Post>($"The post is {current.Status}; only a scheduled, a failed or a not sent post is deleted.");
     }
 
+    /// <summary>
+    /// Reschedules a scheduled, failed, or not-sent post to a new future date/time in one transaction, verifying account health,
+    /// token expiry, and Reel lead time, resetting failed/not_sent status back to scheduled and clearing stale preparation/error fields.
+    /// </summary>
+    public async Task<Result<Post>> RescheduleAsync(Guid workspaceId, Guid postId, ReschedulePostCommand command, CancellationToken ct = default)
+    {
+        if (workspaceId == Guid.Empty || postId == Guid.Empty)
+            return Invalid<Post>("A workspace and a post are required.");
+        if (command is null || command.ScheduledFor == default)
+            return Invalid<Post>("A new date and time are required.");
+
+        var scheduledFor = command.ScheduledFor.ToUniversalTime();
+        try
+        {
+            await using var conn = await OpenAsync(db, ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+
+            var current = await conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition(
+                $"SELECT {Columns} FROM geek_publishing.posts WHERE id = @postId AND workspace_id = @workspaceId FOR UPDATE;",
+                new { workspaceId, postId }, tx, cancellationToken: ct));
+            if (current is null) return NotFound<Post>("No post has that id.");
+
+            if (current.Status is not (PostStatuses.Scheduled or PostStatuses.Failed or PostStatuses.NotSent))
+                return Conflict<Post>($"The post is {current.Status}; only a scheduled, failed, or not-sent post can be rescheduled.");
+
+            if (current.AccountId is { } accountId)
+            {
+                var account = await conn.QuerySingleOrDefaultAsync<AccountState>(new CommandDefinition("""
+                    SELECT platform AS Platform, status AS Status, status_reason AS StatusReason,
+                           refresh_token IS NOT NULL AS Renewable, access_expires_at AS AccessExpiresAt
+                      FROM geek_publishing.social_accounts
+                     WHERE id = @accountId AND workspace_id = @workspaceId
+                       FOR SHARE;
+                    """, new { workspaceId, accountId }, tx, cancellationToken: ct));
+                if (account is null)
+                    return Conflict<Post>("The account for this post is no longer connected. Reconnect it before rescheduling.");
+                if (account.Status != SocialAccountStatuses.Connected)
+                    return Conflict<Post>($"The account must be connected again: {account.StatusReason}");
+                if (!account.Renewable && Utc(account.AccessExpiresAt) is { } accessEnds && scheduledFor >= accessEnds)
+                    return Invalid<Post>(
+                        $"The account's access ends {accessEnds:yyyy-MM-dd HH:mm} UTC and {current.Platform} gave no way to renew it. Schedule the post before then, or connect the account again.");
+            }
+
+            var reel = PostTypes.IsReel(current.PostType, current.Platform);
+            var lead = reel ? PostTypes.ReelLead : TimeSpan.Zero;
+
+            var updated = await conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition($"""
+                UPDATE geek_publishing.posts
+                   SET scheduled_for = @scheduledFor,
+                       status = 'scheduled',
+                       error_message = NULL,
+                       failure_kind = NULL,
+                       claim_id = NULL,
+                       claimed_until = NULL,
+                       platform_media_id = NULL,
+                       prepared_at = NULL,
+                       updated_at = now()
+                 WHERE id = @postId
+                   AND workspace_id = @workspaceId
+                   AND status IN ('scheduled', 'failed', 'not_sent')
+                   AND @scheduledFor > now() + @lead
+                RETURNING {Columns};
+                """, new { workspaceId, postId, scheduledFor, lead }, tx, cancellationToken: ct));
+
+            if (updated is null)
+                return Invalid<Post>(reel
+                    ? $"A Reel is scheduled at least {PostTypes.ReelLead.TotalMinutes:0} minutes ahead, so Meta has time to prepare it."
+                    : "Choose a future date and time.");
+
+            await conn.ExecuteAsync(new CommandDefinition("""
+                UPDATE content_creator.agent_run_drafts
+                   SET publish_state = 'scheduled',
+                       publish_at = @scheduledFor,
+                       publish_note = NULL,
+                       updated_at = now()
+                 WHERE workspace_id = @workspaceId
+                   AND post_id = @postId;
+                """, new { workspaceId, postId, scheduledFor }, tx, cancellationToken: ct));
+
+            await tx.CommitAsync(ct);
+            return Result<Post>.Success(updated.ToModel());
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            return Conflict<Post>("This draft already has another post scheduled or being sent through that account.");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation)
+        {
+            logger.LogWarning("Rescheduling post {PostId} was refused by a check: constraint {Constraint}.", postId, ex.ConstraintName);
+            return Invalid<Post>("The new schedule time was refused by the database.");
+        }
+    }
+
     private static Task<PostRow?> ReadAsync(NpgsqlConnection conn, Guid workspaceId, Guid postId, CancellationToken ct) =>
         conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition(
             $"SELECT {Columns} FROM geek_publishing.posts WHERE id = @postId AND workspace_id = @workspaceId;",

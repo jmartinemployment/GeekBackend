@@ -31,6 +31,9 @@ public sealed class HttpPublishingStores(HttpClient http, ILogger<HttpPublishing
     Task<Result<Post>> IPostStore.DeleteAsync(Guid workspaceId, Guid postId, CancellationToken ct) =>
         SendAsync<Post>(workspaceId, HttpMethod.Delete, $"repo/publishing/posts/{postId}", null, ct);
 
+    Task<Result<Post>> IPostStore.RescheduleAsync(Guid workspaceId, Guid postId, ReschedulePostCommand command, CancellationToken ct) =>
+        SendAsync<Post>(workspaceId, HttpMethod.Put, $"repo/publishing/posts/{postId}/schedule", command, ct);
+
     // ----- The sender -----
 
     async Task<Result<IReadOnlyList<SenderPost>>> IPostSendingStore.ListForSenderAsync(CancellationToken ct) =>

@@ -74,6 +74,9 @@ public sealed record NewPostCommand(
     JsonElement? MediaPreflightJson = null,
     IReadOnlyList<Guid>? SlideMediaIds = null);
 
+/// <summary>Moves a scheduled, failed, or not-sent post to a new future time, resetting failed/not_sent back to scheduled.</summary>
+public sealed record ReschedulePostCommand(DateTimeOffset ScheduledFor);
+
 /// <summary>
 /// A YouTube Short's three answers, which are the person's own declarations and never defaulted: who can see it
 /// (<see cref="YouTubePrivacies"/>), whether it is made for kids (a legal declaration YouTube requires), and whether it shows realistic

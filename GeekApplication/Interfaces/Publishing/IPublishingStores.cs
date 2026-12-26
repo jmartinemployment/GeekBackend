@@ -1,4 +1,5 @@
 using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Workspaces;
 using GeekApplication.Results;
 
 namespace GeekApplication.Interfaces.Publishing;
@@ -23,6 +24,10 @@ public interface IPostStore
 
     /// <summary>Deletes a scheduled post (unscheduling it), a failed one or a not sent one; a conflict for one being sent or sent.</summary>
     Task<Result<Post>> DeleteAsync(Guid workspaceId, Guid postId, CancellationToken ct = default);
+
+    /// <summary>Moves a scheduled, failed, or not-sent post to a new future time, resetting failed/not_sent back to scheduled.</summary>
+    Task<Result<Post>> RescheduleAsync(Guid workspaceId, Guid postId, ReschedulePostCommand command, CancellationToken ct = default) =>
+        Task.FromResult(Result<Post>.Failure("Post rescheduling is unavailable.", StoreFailureCodes.InvalidRequest));
 }
 
 /// <summary>

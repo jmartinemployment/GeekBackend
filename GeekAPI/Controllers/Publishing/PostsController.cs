@@ -171,6 +171,31 @@ public sealed class PostsController(
         return Answer(this, deleted);
     }
 
+    public sealed record ReschedulePostRequest(DateTimeOffset? ScheduledFor);
+
+    /// <summary>
+    /// Moves a scheduled, failed, or not-sent post to a new future date and time, re-arming its publishing timer on this
+    /// instance and announcing the update on <c>/hubs/publishing</c>. 409 for a post being sent or already published.
+    /// </summary>
+    [HttpPut("{postId:guid}/schedule")]
+    public async Task<IActionResult> Reschedule(Guid postId, [FromBody] ReschedulePostRequest? request, CancellationToken ct)
+    {
+        var (workspace, _, _, refusal) = await WorkspaceMemberOfAsync(this, workspaces, members, WorkspacePermission.ScheduleApprovedDrafts, ct);
+        if (refusal is not null) return refusal;
+        if (request?.ScheduledFor is not { } scheduledFor || scheduledFor == default)
+            return Failure(this, "A new date and time are required.", StoreFailureCodes.InvalidRequest);
+
+        var rescheduled = await posts.RescheduleAsync(workspace!.Id, postId, new ReschedulePostCommand(scheduledFor), ct);
+        if (rescheduled.IsSuccess)
+        {
+            publishing.Forget(postId);
+            publishing.Watch(PublishSchedule.SenderOf(rescheduled.Value!));
+            await notifier.PostUpdatedAsync(workspace.Id, rescheduled.Value.Id, rescheduled.Value.Status, ct);
+        }
+
+        return Answer(this, rescheduled);
+    }
+
     /// <summary>
     /// Send now: sends a post now, through its account, before its time, and answers 200 with what the send left it: published (with the
     /// network's id), failed (with why and its kind), or not sent (a demo workspace's post). It takes a scheduled post, or a failed one
