@@ -481,6 +481,16 @@ public sealed class UnifiedCarouselRenderer(
         }
     }
 
+    private static readonly string[] GeekStyleGuideGrounds =
+    [
+        "#0B162A", // Navy
+        "#023059", // Blue
+        "#024059", // Teal
+        "#025E73", // Ocean
+        "#8C4E2A", // Teak
+        "#BF5934", // Clay
+    ];
+
     private static void ComposeSlide(
         IDocumentContainer document,
         CarouselBlueprintSlide slide,
@@ -494,9 +504,16 @@ public sealed class UnifiedCarouselRenderer(
         string titleFace,
         string textFace)
     {
-        var darkSurface = slide.LayoutType is CarouselLayoutTypes.Cover or CarouselLayoutTypes.Cta;
-        var bgHex = darkSurface ? tokens.PrimaryHex : tokens.BackgroundHex;
-        var inkHex = darkSurface ? WcagContrast.BestInkOn(tokens.PrimaryHex) : tokens.TextHex;
+        var isGeekPalette = string.Equals(tokens.PrimaryHex, "#0B162A", StringComparison.OrdinalIgnoreCase);
+        var darkSurface = isGeekPalette || slide.LayoutType is CarouselLayoutTypes.Cover or CarouselLayoutTypes.Cta;
+        var bgHex = isGeekPalette
+            ? GeekStyleGuideGrounds[(slideNumber - 1) % GeekStyleGuideGrounds.Length]
+            : darkSurface
+                ? tokens.PrimaryHex
+                : tokens.BackgroundHex;
+        var inkHex = darkSurface ? WcagContrast.BestInkOn(bgHex) : tokens.TextHex;
+        var headingInk = isGeekPalette ? inkHex : tokens.PrimaryHex;
+        var mutedInk = isGeekPalette ? inkHex : tokens.SecondaryHex;
         var accentInkHex = WcagContrast.BestInkOn(tokens.AccentHex);
         var margin = Math.Clamp(tokens.SafeMarginPx, BrandDesignTokens.MinSafeMarginPx, BrandDesignTokens.MaxSafeMarginPx);
         var logoBytes = darkSurface ? logos?.WhiteLogoBytes : logos?.BlackLogoBytes;
@@ -535,16 +552,16 @@ public sealed class UnifiedCarouselRenderer(
 
                     case CarouselLayoutTypes.StatCallout:
                         if (!string.IsNullOrWhiteSpace(slide.Headline))
-                            col.Item().Text(slide.Headline).FontFamily(titleFace, textFace).FontSize(Math.Max(CarouselBlueprintLimits.MinFontPt, step.BodyPt)).FontColor(tokens.SecondaryHex);
+                            col.Item().Text(slide.Headline).FontFamily(titleFace, textFace).FontSize(Math.Max(CarouselBlueprintLimits.MinFontPt, step.BodyPt)).FontColor(mutedInk);
                         col.Item().Text(slide.StatValue ?? string.Empty).FontFamily(titleFace, textFace).FontSize(step.HeadlinePt * 1.45f).FontColor(tokens.AccentHex).LineHeight(1.0f);
-                        col.Item().Width(120).Height(8).Background(tokens.PrimaryHex);
+                        col.Item().Width(120).Height(8).Background(isGeekPalette ? inkHex : tokens.PrimaryHex);
                         col.Item().Text(slide.StatLabel ?? string.Empty).FontFamily(titleFace, textFace).FontSize(step.BodyPt * 1.05f).FontColor(inkHex);
                         if (!string.IsNullOrWhiteSpace(slide.Body))
                             col.Item().Text(slide.Body).FontSize(step.BodyPt).FontColor(inkHex);
                         break;
 
                     case CarouselLayoutTypes.Comparison:
-                        col.Item().Text(slide.Headline).FontFamily(titleFace, textFace).FontSize(step.HeadlinePt).FontColor(tokens.PrimaryHex).LineHeight(1.1f);
+                        col.Item().Text(slide.Headline).FontFamily(titleFace, textFace).FontSize(step.HeadlinePt).FontColor(headingInk).LineHeight(1.1f);
                         col.Item().Table(table =>
                         {
                             table.ColumnsDefinition(columns =>
@@ -561,14 +578,14 @@ public sealed class UnifiedCarouselRenderer(
 
                             foreach (var row in slide.ComparisonRows ?? [])
                             {
-                                table.Cell().Border(1).BorderColor(tokens.SecondaryHex).Padding(16).Text(row.Left).FontSize(step.BodyPt).FontColor(inkHex);
-                                table.Cell().Border(1).BorderColor(tokens.SecondaryHex).Padding(16).Text(row.Right).FontSize(step.BodyPt).FontColor(inkHex);
+                                table.Cell().Border(1).BorderColor(mutedInk).Padding(16).Text(row.Left).FontSize(step.BodyPt).FontColor(inkHex);
+                                table.Cell().Border(1).BorderColor(mutedInk).Padding(16).Text(row.Right).FontSize(step.BodyPt).FontColor(inkHex);
                             }
                         });
                         break;
 
                     case CarouselLayoutTypes.BulletList:
-                        col.Item().Text(slide.Headline).FontFamily(titleFace, textFace).FontSize(step.HeadlinePt).FontColor(tokens.PrimaryHex).LineHeight(1.1f);
+                        col.Item().Text(slide.Headline).FontFamily(titleFace, textFace).FontSize(step.HeadlinePt).FontColor(headingInk).LineHeight(1.1f);
                         col.Item().Width(120).Height(8).Background(tokens.AccentHex);
                         foreach (var bullet in (slide.Bullets ?? []).Where(b => !string.IsNullOrWhiteSpace(b)))
                         {
@@ -583,13 +600,13 @@ public sealed class UnifiedCarouselRenderer(
 
                     case CarouselLayoutTypes.Quote:
                         if (!string.IsNullOrWhiteSpace(slide.Headline))
-                            col.Item().Text(slide.Headline).FontFamily(titleFace, textFace).FontSize(CarouselBlueprintLimits.MinFontPt).FontColor(tokens.SecondaryHex);
+                            col.Item().Text(slide.Headline).FontFamily(titleFace, textFace).FontSize(CarouselBlueprintLimits.MinFontPt).FontColor(mutedInk);
                         col.Item().BorderLeft(10).BorderColor(tokens.AccentHex).PaddingLeft(28).Column(q =>
                         {
                             q.Spacing(20);
                             var quote = (slide.QuoteText ?? slide.Body ?? string.Empty).Trim();
                             q.Item().Text($"\"{quote}\"").FontFamily(titleFace, textFace).FontSize(step.BodyPt * 1.15f).FontColor(inkHex).LineHeight(1.22f);
-                            q.Item().Text(slide.QuoteAttribution ?? string.Empty).FontSize(CarouselBlueprintLimits.MinFontPt).FontColor(tokens.SecondaryHex);
+                            q.Item().Text(slide.QuoteAttribution ?? string.Empty).FontSize(CarouselBlueprintLimits.MinFontPt).FontColor(mutedInk);
                         });
                         break;
 
