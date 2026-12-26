@@ -33,7 +33,8 @@ public sealed class MultiAgentMediaController(
     IMediaStaging staging,
     IVpsMediaClient media,
     MediaUploadTokenSigner signer,
-    RepurposingMediaSettings settings) : ControllerBase
+    RepurposingMediaSettings settings,
+    IAgentRunDraftStore? drafts = null) : ControllerBase
 {
     /// <summary>
     /// What the uploader sends before an upload: the file's name, its type and its exact size, and, when the app staged it from the
@@ -120,15 +121,35 @@ public sealed class MultiAgentMediaController(
         if (!stored.IsSuccess) return Failure(stored.Error, stored.ErrorCode);
 
         var items = stored.Value!.Media;
-        var uses = await references.ListStagedUsesAsync(workspace.Id, ct);
-        if (uses.IsSuccess && uses.Value!.Count > 0)
-        {
-            var titleById = uses.Value
-                .Where(u => u.Drafts.Any(d => !string.IsNullOrWhiteSpace(d.Title)))
-                .ToDictionary(
-                    u => u.MediaId,
-                    u => u.Drafts.First(d => !string.IsNullOrWhiteSpace(d.Title)).Title!.Trim());
+        var titleById = new Dictionary<Guid, string>();
 
+        var uses = await references.ListStagedUsesAsync(workspace.Id, ct);
+        if (uses.IsSuccess)
+        {
+            foreach (var u in uses.Value!)
+            {
+                var t = u.Drafts.FirstOrDefault(d => !string.IsNullOrWhiteSpace(d.Title))?.Title?.Trim();
+                if (!string.IsNullOrWhiteSpace(t)) titleById[u.MediaId] = t;
+            }
+        }
+
+        // Also cover legacy VPS-only videos that have a draft row in content_creator.drafts
+        // even when no row exists in content_creator.media.
+        if (drafts is not null)
+        {
+            var draftList = await drafts.ListAsync(workspace.Id, 200, ct);
+            if (draftList.IsSuccess)
+            {
+                foreach (var d in draftList.Value!)
+                {
+                    if (d.MediaId is { } mid && !titleById.ContainsKey(mid) && !string.IsNullOrWhiteSpace(d.Title))
+                        titleById[mid] = d.Title.Trim();
+                }
+            }
+        }
+
+        if (titleById.Count > 0)
+        {
             items = items.Select(item =>
             {
                 if (!titleById.TryGetValue(item.MediaId, out var rawTitle)) return item;
