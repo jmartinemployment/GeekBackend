@@ -117,10 +117,45 @@ public sealed class MultiAgentMediaController(
         if (refusal is not null) return refusal;
 
         var stored = await media.ListAsync(workspace!.Id, ct);
-        return stored.IsSuccess
-            ? Ok(new MediaView(stored.Value!.Media, stored.Value.UsedBytes, workspace.StorageQuotaBytes))
-            : Failure(stored.Error, stored.ErrorCode);
+        if (!stored.IsSuccess) return Failure(stored.Error, stored.ErrorCode);
+
+        var items = stored.Value!.Media;
+        var uses = await references.ListStagedUsesAsync(workspace.Id, ct);
+        if (uses.IsSuccess && uses.Value!.Count > 0)
+        {
+            var titleById = uses.Value
+                .Where(u => u.Drafts.Any(d => !string.IsNullOrWhiteSpace(d.Title)))
+                .ToDictionary(
+                    u => u.MediaId,
+                    u => u.Drafts.First(d => !string.IsNullOrWhiteSpace(d.Title)).Title!.Trim());
+
+            items = items.Select(item =>
+            {
+                if (!titleById.TryGetValue(item.MediaId, out var rawTitle)) return item;
+                if (!IsGenericVideoName(item.Name)) return item;
+                var title = rawTitle.TrimEnd('.', '?', '!');
+                var ext = Path.GetExtension(item.Name);
+                if (string.IsNullOrEmpty(ext)) ext = ".mp4";
+                var suffix = item.Name.StartsWith("long_form", StringComparison.OrdinalIgnoreCase)
+                    || item.Name.StartsWith("longform", StringComparison.OrdinalIgnoreCase)
+                    ? "Full Video"
+                    : item.Name.StartsWith("short_repurpose", StringComparison.OrdinalIgnoreCase)
+                        ? "Repurposed Video"
+                        : "Short Video";
+                return item with { Name = $"{title} - {suffix}{ext}" };
+            }).ToList();
+        }
+
+        return Ok(new MediaView(items, stored.Value.UsedBytes, workspace.StorageQuotaBytes));
     }
+
+    private static bool IsGenericVideoName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        (name.StartsWith("long_form-", StringComparison.OrdinalIgnoreCase)
+         || name.StartsWith("short_repurpose-", StringComparison.OrdinalIgnoreCase)
+         || name.StartsWith("short_video-", StringComparison.OrdinalIgnoreCase)
+         || string.Equals(name, "longform-1920x1080.mp4", StringComparison.OrdinalIgnoreCase)
+         || string.Equals(name, "short-1080x1920.mp4", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Streams one of the workspace's stored files (image, video, or PDF) for in-app preview thumbnails and media players.
