@@ -21,8 +21,11 @@ public sealed class YouTubeQuotaOptions
     /// <summary>Per-workspace fair-share daily upload cap so one workspace cannot starve others (default 20 uploads/day).</summary>
     public int WorkspaceMaxUploadsPerDay { get; set; } = 20;
 
-    /// <summary>Per-workspace fair-share daily unit cap (default 3,200 units/day = 2 full uploads on default 10k quota).</summary>
-    public int WorkspaceMaxUnitsPerDay { get; set; } = 3_200;
+    /// <summary>
+    /// Per-workspace fair-share daily unit cap (default 5,000 units/day = 3 full uploads at 4,800 units plus
+    /// 200 units headroom for thumbnails, metric checkpoints, and inbox syncs so 1-unit reads never block uploads).
+    /// </summary>
+    public int WorkspaceMaxUnitsPerDay { get; set; } = 5_000;
 
     /// <summary>YouTube Data API v3 <c>videos.insert</c> unit cost (official Google quota cost: 1,600 units).</summary>
     public int UploadUnitCost { get; set; } = 1_600;

@@ -299,6 +299,7 @@ public sealed class YouTubeLongFormAndQuotaTests
         var hook = new RecordingPublishHook();
         var setup = new Setup(
             quotaStore: quotaStore,
+            quotaOptions: new YouTubeQuotaOptions { WorkspaceMaxUnitsPerDay = 3_200 },
             publishHook: hook,
             videoProjects: new StubVideoProjects(VideoProjectId, ThumbMediaId));
 
@@ -310,6 +311,21 @@ public sealed class YouTubeLongFormAndQuotaTests
         Assert.DoesNotContain(setup.Google.Calls, c => c.Address.Contains("thumbnails/set", StringComparison.Ordinal));
         var hookCall = Assert.Single(hook.Calls);
         Assert.Equal($"https://www.youtube.com/watch?v={VideoId}", hookCall.WatchUrl);
+    }
+
+    [Fact]
+    public async Task YouTubeLongFormPublisher_allows_second_upload_after_metric_read_under_default_cap()
+    {
+        // Regression for 1601/3200 bug: 1 upload (1,600) + 1 metric read (1) must not block the 2nd upload under default 5,000 cap.
+        var quotaStore = new InMemoryQuotaStore(preUsedWorkspaceUploads: 1, preUsedWorkspaceUnits: 1_601);
+        var hook = new RecordingPublishHook();
+        var setup = new Setup(quotaStore: quotaStore, publishHook: hook);
+
+        var outcome = await setup.Publisher().PublishAsync(setup.LongFormPost(), CancellationToken.None);
+
+        Assert.Equal(PublishOutcome.Done(VideoId), outcome);
+        Assert.Equal(2, quotaStore.WorkspaceUploads(WorkspaceId));
+        Assert.Equal(3_201, quotaStore.WorkspaceUnits(WorkspaceId));
     }
 
     [Fact]
@@ -368,7 +384,11 @@ public sealed class YouTubeLongFormAndQuotaTests
         var quotaStore = new InMemoryQuotaStore(preUsedWorkspaceUploads: 2, preUsedWorkspaceUnits: 3_200);
         var hook = new RecordingPublishHook();
         var stepFailures = new RecordingStepFailures();
-        var setup = new Setup(quotaStore: quotaStore, publishHook: hook, stepFailures: stepFailures);
+        var setup = new Setup(
+            quotaStore: quotaStore,
+            quotaOptions: new YouTubeQuotaOptions { WorkspaceMaxUnitsPerDay = 3_200 },
+            publishHook: hook,
+            stepFailures: stepFailures);
 
         var outcome = await setup.Publisher().PublishAsync(setup.LongFormPost(), CancellationToken.None);
 
