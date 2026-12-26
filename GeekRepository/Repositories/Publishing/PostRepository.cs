@@ -170,6 +170,44 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
             var firstComment = Blank(command.FirstCommentText) ? null : command.FirstCommentText!.Trim();
             var firstCommentStatus = firstComment is null ? null : FirstCommentStatuses.Pending;
             var validationHash = Blank(command.ValidationContentHash) ? null : command.ValidationContentHash!.Trim();
+            var slideMediaIdsJson = command.SlideMediaIds is { Count: > 0 }
+                ? System.Text.Json.JsonSerializer.Serialize(command.SlideMediaIds)
+                : null;
+
+            // Serialize concurrent schedule requests targeting the same account so rapid double-submits
+            // creating two separate drafts cannot insert two identical active posts in the same minute.
+            await conn.ExecuteAsync(new CommandDefinition(
+                "SELECT pg_advisory_xact_lock(hashtext(@LockKey));",
+                new { LockKey = $"{workspaceId:N}:{command.AccountId:N}" },
+                tx, cancellationToken: ct));
+
+            var duplicateExists = await conn.ExecuteScalarAsync<bool>(new CommandDefinition("""
+                SELECT EXISTS (
+                    SELECT 1
+                      FROM geek_publishing.posts
+                     WHERE workspace_id = @workspaceId
+                       AND account_id = @AccountId
+                       AND status IN ('scheduled', 'publishing')
+                       AND post_type = @PostType
+                       AND body_text = @BodyText
+                       AND media_id IS NOT DISTINCT FROM @MediaId
+                       AND slide_media_ids IS NOT DISTINCT FROM @SlideMediaIds::jsonb
+                       AND ABS(EXTRACT(EPOCH FROM (scheduled_for - @ScheduledFor))) < 60
+                );
+                """,
+                new
+                {
+                    workspaceId,
+                    command.AccountId,
+                    command.PostType,
+                    command.BodyText,
+                    command.MediaId,
+                    SlideMediaIds = slideMediaIdsJson,
+                    ScheduledFor = scheduledFor,
+                },
+                tx, cancellationToken: ct));
+            if (duplicateExists)
+                return Conflict<Post>("An identical post is already scheduled or being sent through that account for that time.");
 
             var row = await conn.QuerySingleOrDefaultAsync<PostRow>(new CommandDefinition($"""
                 INSERT INTO geek_publishing.posts (
@@ -205,9 +243,7 @@ public sealed class PostRepository(IDbConnectionFactory db, ILogger<PostReposito
                     UtmParamsJson = JsonText(command.UtmParamsJson),
                     ValidationContentHash = validationHash,
                     MediaPreflightJson = JsonText(command.MediaPreflightJson),
-                    SlideMediaIds = command.SlideMediaIds is { Count: > 0 }
-                        ? System.Text.Json.JsonSerializer.Serialize(command.SlideMediaIds)
-                        : null,
+                    SlideMediaIds = slideMediaIdsJson,
                 },
                 tx, cancellationToken: ct));
             if (row is null)
