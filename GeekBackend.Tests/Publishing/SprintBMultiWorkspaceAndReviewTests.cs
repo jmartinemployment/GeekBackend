@@ -258,6 +258,43 @@ public sealed class SprintBMultiWorkspaceAndReviewTests
         Assert.Equal(404, StatusOf(await controller.GetScopedSlide(rawToken, slidesDraft.Id, 5, default)));
     }
 
+    [Fact]
+    public async Task Create_review_link_sends_optional_email_and_rejects_invalid_email()
+    {
+        var store = new InMemoryMultiWorkspaceStore();
+        var ws = store.AddWorkspace(AgencyOwnerId, "Beacon Marketing");
+        var draft = MakeDraft(ws.Id, Guid.NewGuid(), PostTypes.AuthorityPost, null, null);
+        var mailer = new FakeEmailSender();
+        var reviewLinkStore = new WritableFakeReviewLinkStore();
+
+        var controller = new DraftReviewController(
+            store,
+            store,
+            new StubDraftStore(draft),
+            new FakeApprovalStore(),
+            reviewLinkStore,
+            new GeekAPI.Services.ContentCreator.Guardrail.DraftCopyValidator(),
+            new NoOpAgentRunNotifier(),
+            approvedDrafts: null,
+            emailSender: mailer)
+        {
+            ControllerContext = SignedIn(AgencyOwnerId, "Jeff", "jeff@agency.com"),
+        };
+
+        // Invalid email fails closed with 400.
+        Assert.Equal(400, StatusOf(await controller.CreateReviewLink(
+            new DraftReviewController.CreateReviewLinkRequest([draft.Id], "Client", 7, "not-an-email"), default)));
+
+        // Valid email sends review link email and sets EmailSent = true.
+        var ok = Assert.IsType<OkObjectResult>(await controller.CreateReviewLink(
+            new DraftReviewController.CreateReviewLinkRequest([draft.Id], "Acme Client", 7, "client@acme.com", "https://portal.agency.com"), default));
+        var view = Assert.IsType<DraftReviewController.CreatedReviewLinkView>(ok.Value);
+        Assert.True(view.EmailSent);
+        Assert.Single(mailer.Sent);
+        Assert.Equal("client@acme.com", mailer.Sent[0].To);
+        Assert.Contains($"https://portal.agency.com{view.ReviewPath}", mailer.Sent[0].TextBody);
+    }
+
     private static AgentRunDraft MakeDraft(Guid wsId, Guid runId, string postType, Guid? mediaId, IReadOnlyList<Guid>? slides) =>
         new(
             Guid.NewGuid(),
@@ -480,5 +517,31 @@ public sealed class SprintBMultiWorkspaceAndReviewTests
             Task.FromResult(files.TryGetValue((workspaceId, mediaId), out var item)
                 ? Result<byte[]>.Success(item.Bytes)
                 : Result<byte[]>.Failure("Not found", StoreFailureCodes.NotFound));
+    }
+
+    private sealed class WritableFakeReviewLinkStore : IClientReviewLinkStore
+    {
+        public Task<Result<ClientReviewLink>> CreateAsync(Guid workspaceId, CreateClientReviewLinkCommand command, CancellationToken ct = default) =>
+            Task.FromResult(Result<ClientReviewLink>.Success(
+                new ClientReviewLink(Guid.NewGuid(), workspaceId, command.DraftIds, command.RecipientLabel, command.ExpiresAt, null, command.CreatedByUserId, DateTimeOffset.UtcNow)));
+        public Task<Result<IReadOnlyList<ClientReviewLink>>> ListAsync(Guid workspaceId, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<ClientReviewLink>>.Success((IReadOnlyList<ClientReviewLink>)[]));
+        public Task<Result<ClientReviewLinkLookup>> GetByTokenHashAsync(string tokenHash, CancellationToken ct = default) =>
+            Task.FromResult(Result<ClientReviewLinkLookup>.Failure("Not found", StoreFailureCodes.NotFound));
+        public Task<Result<ClientReviewLink>> RevokeAsync(Guid workspaceId, Guid linkId, CancellationToken ct = default) =>
+            Task.FromResult(Result<ClientReviewLink>.Failure("Not found", StoreFailureCodes.NotFound));
+    }
+
+    private sealed class StubDraftStore(params AgentRunDraft[] drafts) : IAgentRunDraftStore
+    {
+        public Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default) =>
+            Task.FromResult(Result<IReadOnlyList<AgentRunDraft>>.Success((IReadOnlyList<AgentRunDraft>)drafts.Where(d => d.WorkspaceId == workspaceId).Take(limit).ToList()));
+        public Task<Result<AgentRunDraft>> GetAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default) =>
+            Task.FromResult(drafts.FirstOrDefault(d => d.WorkspaceId == workspaceId && d.Id == draftId) is { } d
+                ? Result<AgentRunDraft>.Success(d)
+                : Result<AgentRunDraft>.Failure("Not found", StoreFailureCodes.NotFound));
+        public Task<Result<AgentRunDraft>> UpdateAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<EditedDraft>> UpdateWithAuditAsync(Guid workspaceId, Guid draftId, UpdateDraftCommand command, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<Result<AgentRunDraft>> DeleteAsync(Guid workspaceId, Guid draftId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 }

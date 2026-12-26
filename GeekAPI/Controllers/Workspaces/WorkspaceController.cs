@@ -119,6 +119,78 @@ public sealed class WorkspaceController(
         return Ok(new[] { Answer(owned.Value!, WorkspaceRoles.Owner) });
     }
 
+    public sealed record AgencyWorkspaceSummary(
+        Workspace Workspace,
+        string Role,
+        int ConnectedAccountsCount,
+        int NeedsReconnectCount,
+        int ScheduledPostsCount,
+        int FailedPostsCount,
+        int PendingReviewDraftsCount);
+
+    /// <summary>Multi-client agency roll-up: live account health, scheduled/failed posts, and pending approvals per workspace.</summary>
+    [HttpGet("agency-summary")]
+    public async Task<IActionResult> AgencySummary(
+        [FromServices] GeekApplication.Interfaces.Publishing.ISocialAccountStore accounts,
+        [FromServices] GeekApplication.Interfaces.Publishing.IPostStore posts,
+        [FromServices] GeekApplication.Interfaces.ContentCreator.MultiAgent.IAgentRunDraftStore drafts,
+        CancellationToken ct)
+    {
+        if (OwnerId(User) is not { } userId) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
+
+        IReadOnlyList<WorkspaceMembership> memberships;
+        if (members is not null)
+        {
+            var listed = await members.ListMembershipsForUserAsync(userId, ct);
+            if (!listed.IsSuccess) return Failure(this, listed.Error, listed.ErrorCode);
+            memberships = listed.Value!
+                .Where(m => WorkspaceRbac.Allows(m.Member.Role, WorkspacePermission.ViewWorkspace))
+                .Take(50)
+                .ToList();
+        }
+        else
+        {
+            var owned = await workspaces.GetByOwnerAsync(userId, ct);
+            if (!owned.IsSuccess)
+                return owned.ErrorCode == StoreFailureCodes.NotFound ? Ok(Array.Empty<AgencyWorkspaceSummary>()) : Failure(this, owned.Error, owned.ErrorCode);
+            memberships = [new WorkspaceMembership(owned.Value!, new WorkspaceMember(Guid.Empty, owned.Value!.Id, userId, WorkspaceRoles.Owner, userId, owned.Value.CreatedAt))];
+        }
+
+        var summaries = new List<AgencyWorkspaceSummary>(memberships.Count);
+        foreach (var item in memberships)
+        {
+            var wid = item.Workspace.Id;
+            var accountsTask = accounts.ListAsync(wid, ct);
+            var postsTask = posts.ListAsync(wid, null, 200, ct);
+            var draftsTask = drafts.ListAsync(wid, 200, ct);
+            await Task.WhenAll(accountsTask, postsTask, draftsTask);
+
+            var accList = accountsTask.Result.IsSuccess ? accountsTask.Result.Value! : [];
+            var postList = postsTask.Result.IsSuccess ? postsTask.Result.Value! : [];
+            var draftList = draftsTask.Result.IsSuccess ? draftsTask.Result.Value! : [];
+
+            var connected = accList.Count(a => string.Equals(a.Status, "connected", StringComparison.OrdinalIgnoreCase));
+            var needsReconnect = accList.Count(a => string.Equals(a.Status, "needs_reconnect", StringComparison.OrdinalIgnoreCase));
+            var scheduled = postList.Count(p => string.Equals(p.Status, GeekApplication.Models.Publishing.PostStatuses.Scheduled, StringComparison.OrdinalIgnoreCase));
+            var failed = postList.Count(p => string.Equals(p.Status, GeekApplication.Models.Publishing.PostStatuses.Failed, StringComparison.OrdinalIgnoreCase));
+            var pendingReview = draftList.Count(d =>
+                string.Equals(d.ReviewState, DraftReviewStates.Waiting, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(d.ReviewState, DraftReviewStates.InReview, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(d.ReviewState, DraftReviewStates.ChangesRequested, StringComparison.OrdinalIgnoreCase));
+
+            summaries.Add(new AgencyWorkspaceSummary(
+                item.Workspace,
+                item.Member.Role,
+                connected,
+                needsReconnect,
+                scheduled,
+                failed,
+                pendingReview));
+        }
+
+        return Ok(summaries);
+    }
+
     /// <summary>Creates an additional isolated client workspace for an agency user and seeds their owner membership.</summary>
     [HttpPost("client")]
     public async Task<IActionResult> CreateClient([FromBody] CreateWorkspaceRequest? request, CancellationToken ct)

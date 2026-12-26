@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using GeekAPI.Auth;
@@ -7,9 +8,11 @@ using GeekAPI.Services.ContentCreator.MultiAgent;
 using GeekAPI.Services.ContentCreator.MultiAgent.Media;
 using GeekApplication.Interfaces.ContentCreator.MultiAgent;
 using GeekApplication.Interfaces.Publishing;
+using GeekApplication.Interfaces.Voice;
 using GeekApplication.Interfaces.Workspaces;
 using GeekApplication.Models.ContentCreator.MultiAgent;
 using GeekApplication.Models.Publishing;
+using GeekApplication.Models.Voice;
 using GeekApplication.Models.Workspaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -31,7 +34,9 @@ public sealed class DraftReviewController(
     IClientReviewLinkStore reviewLinks,
     DraftCopyValidator validator,
     IAgentRunNotifier notifier,
-    ApprovedDrafts? approvedDrafts = null) : ControllerBase
+    ApprovedDrafts? approvedDrafts = null,
+    IEmailSender? emailSender = null,
+    IConfiguration? configuration = null) : ControllerBase
 {
     public sealed record RequestChangesRequest(string? Comment);
 
@@ -39,9 +44,14 @@ public sealed class DraftReviewController(
 
     public sealed record ResolveCommentRequest(bool Resolved);
 
-    public sealed record CreateReviewLinkRequest(IReadOnlyList<Guid>? DraftIds, string? RecipientLabel, int? ExpiresInDays = 7);
+    public sealed record CreateReviewLinkRequest(
+        IReadOnlyList<Guid>? DraftIds,
+        string? RecipientLabel,
+        int? ExpiresInDays = 7,
+        string? RecipientEmail = null,
+        string? AppOrigin = null);
 
-    public sealed record CreatedReviewLinkView(ClientReviewLink Link, string Token, string ReviewPath);
+    public sealed record CreatedReviewLinkView(ClientReviewLink Link, string Token, string ReviewPath, bool EmailSent = false);
 
     /// <summary>
     /// Submits a draft for review (waiting or changes_requested -> in_review).
@@ -228,6 +238,10 @@ public sealed class DraftReviewController(
         if (days < 1 || days > DraftApprovalLimits.MaxReviewLinkDays)
             return Failure(this, $"Expiration must be between 1 and {DraftApprovalLimits.MaxReviewLinkDays} days.", StoreFailureCodes.InvalidRequest);
 
+        var recipientEmail = string.IsNullOrWhiteSpace(request.RecipientEmail) ? null : request.RecipientEmail.Trim().ToLowerInvariant();
+        if (recipientEmail is not null && WorkspaceInviteLimits.EmailProblem(recipientEmail) is { } emailProblem)
+            return Failure(this, emailProblem, StoreFailureCodes.InvalidRequest);
+
         var rawToken = GenerateOpaqueToken();
         var tokenHash = HashReviewToken(rawToken);
         var expiresAt = DateTimeOffset.UtcNow.AddDays(days);
@@ -244,7 +258,74 @@ public sealed class DraftReviewController(
         var created = await reviewLinks.CreateAsync(workspace!.Id, command, ct);
         if (!created.IsSuccess) return Answer(this, created);
 
-        return Ok(new CreatedReviewLinkView(created.Value!, rawToken, $"/review/{rawToken}"));
+        var reviewPath = $"/review/{rawToken}";
+        var emailSent = recipientEmail is not null
+            && await TrySendReviewLinkEmailAsync(workspace.Name, recipientEmail, created.Value!, reviewPath, request.AppOrigin, ct);
+
+        return Ok(new CreatedReviewLinkView(created.Value!, rawToken, reviewPath, emailSent));
+    }
+
+    private async Task<bool> TrySendReviewLinkEmailAsync(
+        string workspaceName, string recipientEmail, ClientReviewLink link, string reviewPath, string? appOrigin, CancellationToken ct)
+    {
+        if (emailSender is null) return false;
+
+        var baseUrl = ResolveOrigin(appOrigin);
+        var reviewUrl = baseUrl is not null ? $"{baseUrl.TrimEnd('/')}{reviewPath}" : reviewPath;
+        var safeWorkspace = WebUtility.HtmlEncode(workspaceName);
+        var safeLabel = WebUtility.HtmlEncode(link.RecipientLabel);
+        var safeUrl = WebUtility.HtmlEncode(reviewUrl);
+        var postCount = link.DraftIds.Count;
+        var postWord = postCount == 1 ? "post" : "posts";
+
+        var subject = $"Ready for review: {postCount} {postWord} from {workspaceName}";
+        var textBody = $"""
+            Hi {link.RecipientLabel},
+
+            {workspaceName} shared {postCount} {postWord} for your review and approval.
+
+            Open your review portal:
+            {reviewUrl}
+
+            This link expires on {link.ExpiresAt:MMM d, yyyy 'at' HH:mm 'UTC'}.
+            """;
+        var htmlBody = $"""
+            <p>Hi {safeLabel},</p>
+            <p><strong>{safeWorkspace}</strong> shared {postCount} {postWord} for your review and approval.</p>
+            <p><a href="{safeUrl}" style="display:inline-block;padding:10px 18px;background:#0b162a;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;">Review &amp; Approve Posts</a></p>
+            <p style="font-size:13px;color:#555;">Or open this direct link:<br />{safeUrl}</p>
+            <p style="font-size:12px;color:#777;">Expires on {link.ExpiresAt:MMM d, yyyy 'at' HH:mm 'UTC'}.</p>
+            """;
+
+        try
+        {
+            var sent = await emailSender.SendAsync(new EmailMessage(recipientEmail, subject, textBody, htmlBody, "client_review_link"), ct);
+            return sent.IsSuccess;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private string? ResolveOrigin(string? appOrigin)
+    {
+        if (!string.IsNullOrWhiteSpace(appOrigin)
+            && Uri.TryCreate(appOrigin.Trim(), UriKind.Absolute, out var originUri)
+            && (originUri.Scheme == Uri.UriSchemeHttps || originUri.Scheme == Uri.UriSchemeHttp))
+        {
+            return originUri.GetLeftPart(UriPartial.Authority);
+        }
+
+        var configured = configuration?["GEEK_SOCIAL_BASE_URL"] ?? configuration?["PUBLIC_APP_URL"];
+        if (!string.IsNullOrWhiteSpace(configured)
+            && Uri.TryCreate(configured.Trim(), UriKind.Absolute, out var configUri)
+            && (configUri.Scheme == Uri.UriSchemeHttps || configUri.Scheme == Uri.UriSchemeHttp))
+        {
+            return configUri.GetLeftPart(UriPartial.Authority);
+        }
+
+        return null;
     }
 
     [HttpGet("api/publishing/review-links")]
