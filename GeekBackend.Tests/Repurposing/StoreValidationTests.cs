@@ -316,11 +316,14 @@ public sealed class StoreValidationTests
         Assert.False(PostTypes.Fits(PostTypes.Article, PostPlatforms.YouTube));
         Assert.True(PostTypes.Fits(PostTypes.AuthorityPost, PostPlatforms.Facebook));
         Assert.False(PostTypes.Fits(PostTypes.AuthorityPost, PostPlatforms.Instagram));
+        Assert.True(PostTypes.Fits(PostTypes.AuthorityPost, PostPlatforms.Threads));
+        Assert.True(PostTypes.Fits(PostTypes.CarouselImages, PostPlatforms.Threads));
+        Assert.True(PostTypes.Fits(PostTypes.ShortVideo, PostPlatforms.Threads));
         // Google Business Profile takes the daily posts' graphics (0127), copied out until an account of it can be connected.
         Assert.Equal(
-            [PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.Instagram, PostPlatforms.MetaAds, PostPlatforms.GoogleAds, PostPlatforms.GoogleBusiness],
+            [PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.Instagram, PostPlatforms.Threads, PostPlatforms.MetaAds, PostPlatforms.GoogleAds, PostPlatforms.GoogleBusiness],
             PostPlatforms.All.Where(place => PostTypes.Fits(PostTypes.Graphic, place)).OrderBy(place => Array.IndexOf(
-                [PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.Instagram, PostPlatforms.MetaAds, PostPlatforms.GoogleAds, PostPlatforms.GoogleBusiness], place)));
+                [PostPlatforms.LinkedIn, PostPlatforms.Facebook, PostPlatforms.Instagram, PostPlatforms.Threads, PostPlatforms.MetaAds, PostPlatforms.GoogleAds, PostPlatforms.GoogleBusiness], place)));
         Assert.True(PostTypes.TakesHashtags(PostTypes.AuthorityPost, PostPlatforms.LinkedIn));
         Assert.False(PostTypes.TakesHashtags(PostTypes.AuthorityPost, PostPlatforms.Facebook));
         Assert.False(PostTypes.TakesHashtags(PostTypes.Graphic, PostPlatforms.LinkedIn));

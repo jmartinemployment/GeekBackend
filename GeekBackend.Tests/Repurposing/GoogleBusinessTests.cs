@@ -67,7 +67,7 @@ public sealed class GoogleBusinessTests
     public void It_returns_to_the_Google_clients_registered_youtube_callback_and_adds_no_callback_of_its_own()
     {
         Assert.Equal($"{AppUrl}/connect/youtube/callback", Configured().RedirectFor(SocialAccountPlatforms.GoogleBusiness).AbsoluteUri);
-        Assert.Equal(["meta", "linkedin", "linkedin-profile", "youtube"], PublishingPlatformSettings.Callbacks);
+        Assert.Equal(["meta", "threads", "linkedin", "linkedin-profile", "youtube"], PublishingPlatformSettings.Callbacks);
     }
 
     [Fact]

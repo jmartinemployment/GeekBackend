@@ -927,7 +927,7 @@ public sealed class RepurposingAccountsRoutesTests
         Assert.Equal(SocialAccountPlatforms.All.OrderBy(p => p, StringComparer.Ordinal), connectors.All.Select(c => c.Platform).OrderBy(p => p, StringComparer.Ordinal));
         Assert.All(SocialAccountPlatforms.All, platform => Assert.Null(connectors.For(platform)!.Missing()));
         Assert.Equal(
-            new[] { SocialAccountPlatforms.GoogleBusiness, SocialAccountPlatforms.LinkedInMember, SocialAccountPlatforms.LinkedInOrganization, SocialAccountPlatforms.YouTube },
+            new[] { SocialAccountPlatforms.GoogleBusiness, SocialAccountPlatforms.LinkedInMember, SocialAccountPlatforms.LinkedInOrganization, SocialAccountPlatforms.Threads, SocialAccountPlatforms.YouTube },
             SocialAccountPlatforms.All.Where(p => connectors.RenewerFor(p) is not null).OrderBy(p => p, StringComparer.Ordinal));
         Assert.Equal(
             new[] { SocialAccountPlatforms.GoogleBusiness, SocialAccountPlatforms.YouTube },

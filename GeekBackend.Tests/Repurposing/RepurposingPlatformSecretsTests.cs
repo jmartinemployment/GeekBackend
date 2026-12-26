@@ -56,6 +56,7 @@ public sealed class RepurposingPlatformSecretsTests
     [Theory]
     [InlineData(SocialAccountPlatforms.Facebook, "https://geek-social.geekatyourspot.com/connect/meta/callback")]
     [InlineData(SocialAccountPlatforms.Instagram, "https://geek-social.geekatyourspot.com/connect/meta/callback")]
+    [InlineData(SocialAccountPlatforms.Threads, "https://geek-social.geekatyourspot.com/connect/threads/callback")]
     [InlineData(SocialAccountPlatforms.LinkedInOrganization, "https://geek-social.geekatyourspot.com/connect/linkedin/callback")]
     [InlineData(SocialAccountPlatforms.LinkedInMember, "https://geek-social.geekatyourspot.com/connect/linkedin-profile/callback")]
     [InlineData(SocialAccountPlatforms.YouTube, "https://geek-social.geekatyourspot.com/connect/youtube/callback")]
@@ -72,7 +73,7 @@ public sealed class RepurposingPlatformSecretsTests
     public void Every_platform_Geek_Social_v2_connects_has_a_callback_and_Facebook_and_Instagram_share_Metas()
     {
         Assert.Equal(SocialAccountPlatforms.All.Order(StringComparer.Ordinal), PublishingPlatformSettings.CallbackOf.Keys.Order(StringComparer.Ordinal));
-        Assert.Equal(["linkedin", "linkedin-profile", "meta", "youtube"], PublishingPlatformSettings.Callbacks.Order(StringComparer.Ordinal));
+        Assert.Equal(["linkedin", "linkedin-profile", "meta", "threads", "youtube"], PublishingPlatformSettings.Callbacks.Order(StringComparer.Ordinal));
         Assert.Equal(
             [SocialAccountPlatforms.Facebook, SocialAccountPlatforms.Instagram],
             PublishingPlatformSettings.CallbackOf.Where(pair => pair.Value == "meta").Select(pair => pair.Key).Order(StringComparer.Ordinal));

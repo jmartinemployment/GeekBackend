@@ -28,6 +28,8 @@ internal static class PlatformTestKit
     public const string MetaAppId = "META-APP";
     public const string MetaSecret = "PRIVATE-META-SECRET";
     public const string MetaConfig = "V2-CONFIG";
+    public const string ThreadsAppId = "THREADS-APP";
+    public const string ThreadsSecret = "PRIVATE-THREADS-SECRET";
     public const string LinkedInId = "LI-CLIENT";
     public const string LinkedInSecret = "PRIVATE-LI-SECRET";
     public const string LinkedInMemberId = "LI-MEMBER-CLIENT";
@@ -38,7 +40,7 @@ internal static class PlatformTestKit
     public static Func<string, string?> Env(params (string Name, string? Value)[] values) =>
         name => values.LastOrDefault(v => v.Name == name).Value;
 
-    /// <summary>Every variable set: Geek-Social-v2's three, Meta's configuration, and GeekSocial's four apps.</summary>
+    /// <summary>Every variable set: Geek-Social-v2's three, Meta's configuration, Threads, and GeekSocial's four apps.</summary>
     public static (string Name, string? Value)[] Everything(string encryptionKey = "") =>
     [
         (PublishingPlatformSettings.EncryptionKeyVariable, encryptionKey.Length > 0 ? encryptionKey : $"a:{Convert.ToBase64String(KeyA)}"),
@@ -47,6 +49,8 @@ internal static class PlatformTestKit
         (PublishingPlatformSettings.MetaLoginConfigVariable, MetaConfig),
         (MetaOptions.AppIdVariable, MetaAppId),
         (MetaOptions.AppSecretVariable, MetaSecret),
+        (ThreadsOptions.AppIdVariable, ThreadsAppId),
+        (ThreadsOptions.AppSecretVariable, ThreadsSecret),
         (LinkedInOptions.ClientIdVariable, LinkedInId),
         (LinkedInOptions.ClientSecretVariable, LinkedInSecret),
         (LinkedInMemberOptions.ClientIdVariable, LinkedInMemberId),

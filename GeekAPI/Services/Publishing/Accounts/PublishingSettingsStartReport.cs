@@ -23,11 +23,11 @@ public sealed class PublishingSettingsStartReport(PublishingPlatformSettings set
         logger.LogInformation(
             "Connected accounts at GeekAPI's start: set up {Configured}; token keys loaded {KeysLoaded} ({KeyCount}); state key loaded {StateKeyLoaded}; "
             + "web app address set {AppUrlSet}; Meta app set {MetaApp}; Meta login configuration set {MetaLoginConfig}; LinkedIn Pages app set {LinkedInPages}; "
-            + "LinkedIn profile app set {LinkedInProfile}; YouTube app set {YouTube}.",
+            + "LinkedIn profile app set {LinkedInProfile}; YouTube app set {YouTube}; Threads app set {Threads}.",
             settings.Configured, settings.EncryptionKeys.Count > 0, settings.EncryptionKeys.Count, settings.StateKey is not null,
             settings.AppUrl is not null, settings.Meta.AppId is not null && settings.Meta.AppSecret is not null,
             settings.MetaLoginConfigId is not null, settings.LinkedInPages.Missing() is null, settings.LinkedInProfile.Missing() is null,
-            settings.YouTube.Missing() is null);
+            settings.YouTube.Missing() is null, settings.Threads.Missing() is null);
 
         // The addresses are not secret, and each must equal, character for character, one registered with the platform's app.
         if (settings.Configured)

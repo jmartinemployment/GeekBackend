@@ -36,7 +36,9 @@ public static class AccountRuleLimits
     /// The kinds of account a rule is kept for (migration 0124's <c>ck_account_rules_kind</c>). A Google Business Profile account takes
     /// the daily graphic as it was drawn, so it has no rule.
     /// </summary>
-    public static IReadOnlyList<string> RuledKinds { get; } = SocialAccountPlatforms.All.Where(k => k != SocialAccountPlatforms.GoogleBusiness).ToList();
+    public static IReadOnlyList<string> RuledKinds { get; } = SocialAccountPlatforms.All
+        .Where(k => k is not (SocialAccountPlatforms.GoogleBusiness or SocialAccountPlatforms.Threads))
+        .ToList();
 
     /// <summary>Why the rule cannot be kept, or null when it can.</summary>
     public static string? Problem(string? kind, SetAccountRuleCommand? rule)

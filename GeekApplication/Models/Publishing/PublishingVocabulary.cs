@@ -41,11 +41,12 @@ public static class SocialAccountPlatforms
     public const string YouTube = "youtube";
     public const string Facebook = "facebook";
     public const string Instagram = "instagram";
+    public const string Threads = "threads";
     public const string LinkedInOrganization = "linkedin_organization";
     public const string LinkedInMember = "linkedin_member";
     public const string GoogleBusiness = PostPlatforms.GoogleBusiness;
 
-    public static readonly IReadOnlyList<string> All = [YouTube, Facebook, Instagram, LinkedInOrganization, LinkedInMember, GoogleBusiness];
+    public static readonly IReadOnlyList<string> All = [YouTube, Facebook, Instagram, Threads, LinkedInOrganization, LinkedInMember, GoogleBusiness];
 
     /// <summary>The network (<see cref="PostPlatforms"/>) a post sent through an account of <paramref name="platform"/> goes to.</summary>
     public static string Network(string platform) =>
@@ -71,6 +72,7 @@ public static class PostPlatforms
     public const string YouTube = "youtube";
     public const string Facebook = "facebook";
     public const string Instagram = "instagram";
+    public const string Threads = "threads";
     public const string MetaAds = "meta_ads";
     public const string GoogleAds = "google_ads";
 
@@ -81,10 +83,10 @@ public static class PostPlatforms
     public const string GoogleBusiness = "google_business";
 
     /// <summary>Every place a draft may be written for.</summary>
-    public static readonly IReadOnlyList<string> All = [LinkedIn, YouTube, Facebook, Instagram, MetaAds, GoogleAds, GoogleBusiness];
+    public static readonly IReadOnlyList<string> All = [LinkedIn, YouTube, Facebook, Instagram, Threads, MetaAds, GoogleAds, GoogleBusiness];
 
     /// <summary>The networks a post goes to: every place but the two ad places.</summary>
-    public static readonly IReadOnlyList<string> Posted = [LinkedIn, YouTube, Facebook, Instagram, GoogleBusiness];
+    public static readonly IReadOnlyList<string> Posted = [LinkedIn, YouTube, Facebook, Instagram, Threads, GoogleBusiness];
 
     /// <summary>The ad places, whose drafts are copied out and never scheduled.</summary>
     public static readonly IReadOnlyList<string> Ads = [MetaAds, GoogleAds];
@@ -208,12 +210,12 @@ public static class PostTypes
     public static bool Fits(string postType, string platform) => postType switch
     {
         Article or CarouselPdf => platform == PostPlatforms.LinkedIn,
-        CarouselImages => platform is PostPlatforms.Instagram or PostPlatforms.Facebook,
-        AuthorityPost => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook,
+        CarouselImages => platform is PostPlatforms.Instagram or PostPlatforms.Facebook or PostPlatforms.Threads,
+        AuthorityPost => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook or PostPlatforms.Threads,
         ShortScript => platform == PostPlatforms.YouTube,
-        ShortVideo => platform is PostPlatforms.YouTube or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.LinkedIn,
+        ShortVideo => platform is PostPlatforms.YouTube or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.LinkedIn or PostPlatforms.Threads,
         VideoLongForm => platform == PostPlatforms.YouTube,
-        Graphic => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.MetaAds or PostPlatforms.GoogleAds
+        Graphic => platform is PostPlatforms.LinkedIn or PostPlatforms.Facebook or PostPlatforms.Instagram or PostPlatforms.Threads or PostPlatforms.MetaAds or PostPlatforms.GoogleAds
             or PostPlatforms.GoogleBusiness,
         _ => false,
     };

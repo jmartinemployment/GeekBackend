@@ -64,6 +64,11 @@ public static partial class MediaPreflightInspector
     public const long GoogleBusinessMaxImageBytes = 10L * 1024 * 1024;
     public const int GoogleBusinessMaxSummaryCharacters = 1500;
 
+    public const int ThreadsMaxCharacters = 500;
+    public const long ThreadsMaxImageBytes = 8L * 1024 * 1024;
+    public const int ThreadsCarouselMinSlides = 2;
+    public const int ThreadsCarouselMaxSlides = 20;
+
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
     public static MediaPreflightReport Evaluate(MediaPreflightInput input, DateTimeOffset? nowUtc = null)
@@ -90,13 +95,16 @@ public static partial class MediaPreflightInspector
             case PostPlatforms.GoogleBusiness:
                 EvaluateGoogleBusiness(input, checks, violations);
                 break;
+            case PostPlatforms.Threads:
+                EvaluateThreads(input, checks, violations);
+                break;
             default:
                 checks.Add("platform_supported");
                 violations.Add(new MediaPreflightViolation("UNSUPPORTED_PLATFORM", $"Platform {input.Platform} is not publishable."));
                 break;
         }
 
-        if (input.PostType == PostTypes.Graphic && input.Platform != PostPlatforms.Instagram)
+        if (input.PostType == PostTypes.Graphic && input.Platform is not (PostPlatforms.Instagram or PostPlatforms.Threads))
         {
             checks.Add("ad_no_caption_links");
             if (!string.IsNullOrWhiteSpace(input.BodyText) && CaptionUrlPattern().IsMatch(input.BodyText))
@@ -467,6 +475,49 @@ public static partial class MediaPreflightInspector
                     "GBP_IMAGE_TOO_LARGE",
                     $"Google Business Profile images must be at most {GoogleBusinessMaxImageBytes:N0} bytes (10 MB); got {asset.ByteLength.Value:N0} bytes."));
             }
+        }
+    }
+
+    private static void EvaluateThreads(
+        MediaPreflightInput input,
+        List<string> checks,
+        List<MediaPreflightViolation> violations)
+    {
+        checks.Add("threads_specs");
+        if (input.PostType is not (PostTypes.AuthorityPost or PostTypes.Graphic or PostTypes.CarouselImages or PostTypes.ShortVideo))
+        {
+            violations.Add(new MediaPreflightViolation(
+                "THREADS_POST_TYPE_INVALID",
+                $"Threads publishes text posts, graphics, photo carousels, and short videos; got {input.PostType}."));
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(input.BodyText) && input.BodyText.Length > ThreadsMaxCharacters)
+        {
+            violations.Add(new MediaPreflightViolation(
+                "THREADS_TEXT_TOO_LONG",
+                $"Threads posts must be at most {ThreadsMaxCharacters} characters; got {input.BodyText.Length}."));
+        }
+
+        if (input.PostType is PostTypes.Graphic or PostTypes.ShortVideo && input.RequireMediaId && input.MediaId is null)
+            violations.Add(new MediaPreflightViolation("THREADS_MEDIA_REQUIRED", $"A Threads {input.PostType} requires a media file on the media server."));
+
+        if (input.PostType == PostTypes.CarouselImages)
+        {
+            var count = input.SlideMediaIds?.Count ?? 0;
+            if (count > 0 && count is < ThreadsCarouselMinSlides or > ThreadsCarouselMaxSlides)
+            {
+                violations.Add(new MediaPreflightViolation(
+                    "THREADS_CAROUSEL_COUNT",
+                    $"Threads carousels require between {ThreadsCarouselMinSlides} and {ThreadsCarouselMaxSlides} images; got {count}."));
+            }
+        }
+
+        if (input.PostType == PostTypes.Graphic && input.Asset is { ByteLength: > ThreadsMaxImageBytes } asset)
+        {
+            violations.Add(new MediaPreflightViolation(
+                "THREADS_IMAGE_TOO_LARGE",
+                $"Threads images must be at most {ThreadsMaxImageBytes:N0} bytes (8 MB); got {asset.ByteLength.Value:N0} bytes."));
         }
     }
 

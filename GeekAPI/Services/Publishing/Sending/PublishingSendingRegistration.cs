@@ -58,6 +58,11 @@ public static class PublishingSendingRegistration
         services.AddSingleton<IPostPublisher, InstagramCarouselPublisher>();
         // A daily graphic for Google Business Profile, as a local post through a connected location (9 Dec 2026).
         services.AddSingleton<IPostPublisher, GoogleBusinessGraphicPublisher>();
+        // Meta Threads: text posts, single images, multi-image carousels, and short videos.
+        services.AddSingleton<IPostPublisher, ThreadsTextPostPublisher>();
+        services.AddSingleton<IPostPublisher, ThreadsGraphicPublisher>();
+        services.AddSingleton<IPostPublisher, ThreadsCarouselPublisher>();
+        services.AddSingleton<IPostPublisher, ThreadsShortVideoPublisher>();
         services.AddSingleton<PostPublishers>();
         services.AddSingleton<PostSendWork>();
         services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<PostSendWork>());

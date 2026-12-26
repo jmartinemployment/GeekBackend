@@ -57,6 +57,13 @@ public static class PublishingAccountsRegistration
         services.AddScoped<IPlatformConnector>(sp =>
             new MetaPagesConnector(SocialAccountPlatforms.Instagram, settings, sp.GetRequiredService<MetaGraphClient>()));
 
+        // Meta Threads signs in through its own Threads API app and refreshes its 60-day long-lived token automatically.
+        services.AddHttpClient<ThreadsClient>(client => client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
+        services.AddScoped(sp => new ThreadsConnector(
+            settings.Threads, sp.GetRequiredService<ThreadsClient>(), sp.GetRequiredService<TimeProvider>()));
+        services.AddScoped<IPlatformConnector>(sp => sp.GetRequiredService<ThreadsConnector>());
+        services.AddScoped<IPlatformTokenRenewer>(sp => sp.GetRequiredService<ThreadsConnector>());
+
         services.AddScoped<PlatformConnectors>();
         services.AddScoped<AccountConnectService>();
         services.AddScoped<AccountTokenProvider>();

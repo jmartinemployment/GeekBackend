@@ -1257,6 +1257,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         PostPlatforms.Instagram => "Instagram",
         PostPlatforms.YouTube => "YouTube",
         PostPlatforms.GoogleBusiness => "Google Business Profile",
+        PostPlatforms.Threads => "Threads",
         var other => other,
     };
 

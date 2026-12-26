@@ -121,6 +121,7 @@ public static partial class UnifiedCopyGuardrail
         {
             PostPlatforms.Instagram => 2200,
             PostPlatforms.GoogleBusiness => 1500,
+            PostPlatforms.Threads => 500,
             PostPlatforms.LinkedIn => 3000,
             PostPlatforms.Facebook => 3000,
             PostPlatforms.YouTube => MaxYouTubeDescriptionCharacters,
