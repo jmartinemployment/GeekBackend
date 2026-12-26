@@ -150,6 +150,7 @@ public static class ServiceRegistration
         services.AddScoped<IWorkspaceLogoStore, WorkspaceLogoRepository>();
         services.AddScoped<IWorkspaceMemberStore, WorkspaceMemberRepository>();
         services.AddScoped<IWorkspaceInviteStore, WorkspaceInviteRepository>();
+        services.AddScoped<IAgencyPortalStore, AgencyPortalRepository>();
         services.AddScoped<IBrandBrainStore, BrandBrainRepository>();
         services.AddScoped<IBrandMonitorStore, BrandMonitorRepository>();
         services.AddScoped<IAccountRuleStore, AccountRuleRepository>();

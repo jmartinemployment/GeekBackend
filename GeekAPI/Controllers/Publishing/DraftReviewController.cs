@@ -371,7 +371,8 @@ public sealed class PublicClientReviewController(
     DraftCopyValidator validator,
     IAgentRunNotifier notifier,
     DrawnMedia? drawnMedia = null,
-    IVpsMediaClient? vpsMedia = null) : ControllerBase
+    IVpsMediaClient? vpsMedia = null,
+    GeekAPI.Services.Publishing.Notifications.PublishingAlertMailer? alertMailer = null) : ControllerBase
 {
     private const long MaxPublicVideoPreviewBytes = 100L * 1024 * 1024;
 
@@ -557,6 +558,8 @@ public sealed class PublicClientReviewController(
             var added = await approvals.AddCommentAsync(value.Link.WorkspaceId, draft.Id, commentCmd, ct);
             if (!added.IsSuccess) return Answer(this, added);
             await notifier.DraftUpdatedAsync(value.Link.WorkspaceId, draft.Id, ct);
+            if (alertMailer is not null)
+                await alertMailer.SendClientReviewActionAlertAsync(value.Link.WorkspaceId, draft, "comment", actorLabel, request.Comment, ct);
             return Ok(added.Value);
         }
 
@@ -575,6 +578,8 @@ public sealed class PublicClientReviewController(
             var changed = await approvals.TransitionReviewAsync(value.Link.WorkspaceId, draft.Id, cmd, ct);
             if (!changed.IsSuccess) return Answer(this, changed);
             await notifier.DraftUpdatedAsync(value.Link.WorkspaceId, draft.Id, ct);
+            if (alertMailer is not null)
+                await alertMailer.SendClientReviewActionAlertAsync(value.Link.WorkspaceId, draft, "request_changes", actorLabel, request.Comment, ct);
             return Ok(changed.Value);
         }
 
@@ -605,6 +610,8 @@ public sealed class PublicClientReviewController(
             var approved = await approvals.TransitionReviewAsync(value.Link.WorkspaceId, draft.Id, cmd, ct);
             if (!approved.IsSuccess) return Answer(this, approved);
             await notifier.DraftUpdatedAsync(value.Link.WorkspaceId, draft.Id, ct);
+            if (alertMailer is not null)
+                await alertMailer.SendClientReviewActionAlertAsync(value.Link.WorkspaceId, draft, "approve", actorLabel, request.Comment, ct);
             // Client magic links NEVER schedule or publish directly; a workspace member schedules/releases.
             return Ok(approved.Value);
         }

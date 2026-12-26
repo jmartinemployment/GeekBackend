@@ -9,7 +9,7 @@ namespace GeekAPI.HttpClients;
 /// Media Library's location and the record of each staged file.
 /// </summary>
 public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceStores> logger)
-    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IWorkspaceMemberStore, IWorkspaceInviteStore, IBrandBrainStore, IBrandMonitorStore, IAccountRuleStore, IMediaReferenceStore,
+    : HttpStoreClient(http, logger), IWorkspaceStore, IOperatorWorkspaces, IWorkspaceLogoStore, IWorkspaceMemberStore, IWorkspaceInviteStore, IAgencyPortalStore, IBrandBrainStore, IBrandMonitorStore, IAccountRuleStore, IMediaReferenceStore,
       IMediaLibraryStore, IStagedMediaStore
 {
     public Task<Result<Workspace>> GetByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
@@ -81,6 +81,41 @@ public sealed class HttpWorkspaceStores(HttpClient http, ILogger<HttpWorkspaceSt
 
     public Task<Result<WorkspaceMembership>> AcceptInviteAsync(string tokenHash, AcceptWorkspaceInviteCommand command, CancellationToken ct = default) =>
         SendAsync<WorkspaceMembership>(null, HttpMethod.Post, $"repo/workspace-invites/by-hash/{Uri.EscapeDataString(tokenHash)}/accept", command, ct);
+
+    // ----- Multi-Domain White-Label Portals, Billing & Alerts -----
+
+    public Task<Result<AgencyPortal>> GetPortalByOwnerAsync(Guid ownerUserId, CancellationToken ct = default) =>
+        SendAsync<AgencyPortal>(null, HttpMethod.Get, $"repo/agency-portals/by-owner/{ownerUserId}", null, ct);
+
+    public Task<Result<AgencyPortal>> UpsertPortalAsync(Guid ownerUserId, UpsertAgencyPortalCommand command, CancellationToken ct = default) =>
+        SendAsync<AgencyPortal>(null, HttpMethod.Put, $"repo/agency-portals/by-owner/{ownerUserId}", command, ct);
+
+    public Task<Result<AgencyPortal>> UpdateSubscriptionAsync(Guid ownerUserId, UpdateAgencySubscriptionCommand command, CancellationToken ct = default) =>
+        SendAsync<AgencyPortal>(null, HttpMethod.Put, $"repo/agency-portals/by-owner/{ownerUserId}/subscription", command, ct);
+
+    public Task<Result<PublicPortalBrand>> GetPublicBrandByHostAsync(string host, CancellationToken ct = default) =>
+        SendAsync<PublicPortalBrand>(null, HttpMethod.Get, $"repo/agency-portals/public-brand?host={Uri.EscapeDataString(host)}", null, ct);
+
+    public async Task<Result<IReadOnlyList<AgencyPortalAlias>>> ListAliasesAsync(Guid portalId, CancellationToken ct = default) =>
+        AsReadOnly(await SendAsync<List<AgencyPortalAlias>>(null, HttpMethod.Get, $"repo/agency-portals/{portalId}/aliases", null, ct).ConfigureAwait(false));
+
+    public Task<Result<AgencyPortalAlias>> UpsertAliasAsync(Guid portalId, UpsertPortalAliasCommand command, CancellationToken ct = default) =>
+        SendAsync<AgencyPortalAlias>(null, HttpMethod.Post, $"repo/agency-portals/{portalId}/aliases", command, ct);
+
+    public Task<Result<AgencyPortalAlias>> MarkAliasVerifiedAsync(Guid portalId, string host, bool setPrimary, CancellationToken ct = default) =>
+        SendAsync<AgencyPortalAlias>(null, HttpMethod.Post, $"repo/agency-portals/{portalId}/aliases/verify", new { host, setPrimary }, ct);
+
+    public Task<Result<bool>> RemoveAliasAsync(Guid portalId, string host, CancellationToken ct = default) =>
+        SendAsync<bool>(null, HttpMethod.Delete, $"repo/agency-portals/{portalId}/aliases/{Uri.EscapeDataString(host)}", null, ct);
+
+    public Task<Result<WorkspaceAlertSettings>> GetAlertSettingsAsync(Guid workspaceId, CancellationToken ct = default) =>
+        SendAsync<WorkspaceAlertSettings>(null, HttpMethod.Get, $"repo/workspaces/{workspaceId}/alerts", null, ct);
+
+    public Task<Result<WorkspaceAlertSettings>> UpsertAlertSettingsAsync(Guid workspaceId, UpsertWorkspaceAlertSettingsCommand command, CancellationToken ct = default) =>
+        SendAsync<WorkspaceAlertSettings>(null, HttpMethod.Put, $"repo/workspaces/{workspaceId}/alerts", command, ct);
+
+    public Task<Result<bool>> MarkReportSentAsync(Guid workspaceId, CancellationToken ct = default) =>
+        SendAsync<bool>(null, HttpMethod.Post, $"repo/workspaces/{workspaceId}/alerts/report-sent", null, ct);
 
     // ----- Brand Brain -----
 

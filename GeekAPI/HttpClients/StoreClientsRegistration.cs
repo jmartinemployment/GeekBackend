@@ -20,6 +20,7 @@ public static class StoreClientsRegistration
         services.AddScoped<IWorkspaceLogoStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IWorkspaceMemberStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IWorkspaceInviteStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
+        services.AddScoped<IAgencyPortalStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IBrandBrainStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IBrandMonitorStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
         services.AddScoped<IAccountRuleStore>(sp => sp.GetRequiredService<HttpWorkspaceStores>());
@@ -59,6 +60,8 @@ public static class StoreClientsRegistration
         services.AddScoped<IListeningIdeasStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<IStrategyReportStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
         services.AddScoped<ISmartQueueStore>(sp => sp.GetRequiredService<HttpPublishingStores>());
+        services.AddScoped<GeekAPI.Services.Workspaces.SocialPortalAliasService>();
+        services.AddScoped<GeekAPI.Services.Publishing.Notifications.PublishingAlertMailer>();
         return services;
     }
 }

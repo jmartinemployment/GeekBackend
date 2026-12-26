@@ -472,6 +472,15 @@ public sealed class PostSendWork(IServiceScopeFactory scopes, PostPublishers pub
             else logger.LogWarning("Post {PostId} failed: {Error}", post.Id, outcome.Error);
             await notifier.PostUpdatedAsync(post.WorkspaceId, post.Id, finished.Value!.Status, ct).ConfigureAwait(false);
 
+            if (status == PostStatuses.Failed)
+            {
+                var alertMailer = scope.ServiceProvider.GetService<GeekAPI.Services.Publishing.Notifications.PublishingAlertMailer>();
+                if (alertMailer is not null)
+                {
+                    await alertMailer.SendFailedPostAlertAsync(post.WorkspaceId, finished.Value!, outcome.Error, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+
             // Enqueue the 5 single-shot metric checkpoints (t_1h..t_30d) on Scheduler.cs for non-demo published posts (zero polling).
             if (!notSent && outcome.Done && !string.IsNullOrWhiteSpace(finished.Value.PlatformPostId))
             {

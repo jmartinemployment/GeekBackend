@@ -193,7 +193,10 @@ public sealed class WorkspaceController(
 
     /// <summary>Creates an additional isolated client workspace for an agency user and seeds their owner membership.</summary>
     [HttpPost("client")]
-    public async Task<IActionResult> CreateClient([FromBody] CreateWorkspaceRequest? request, CancellationToken ct)
+    public async Task<IActionResult> CreateClient(
+        [FromBody] CreateWorkspaceRequest? request,
+        [FromServices] IAgencyPortalStore? portals = null,
+        CancellationToken ct = default)
     {
         if (OwnerId(User) is not { } userId) return Failure(this, "The token's subject is not a user id.", StoreFailureCodes.Forbidden);
         if (DemoSignIn.Of(User) is not { } demo) return Failure(this, DemoSignIn.NoEmail, StoreFailureCodes.Forbidden);
@@ -210,6 +213,24 @@ public sealed class WorkspaceController(
             || existing.Value!.Any(m => m.Member.Role is WorkspaceRoles.Owner or WorkspaceRoles.Admin);
         if (!canCreate)
             return Failure(this, "Only workspace owners and admins can create additional client workspaces.", StoreFailureCodes.Forbidden);
+
+        if (portals is not null)
+        {
+            var portalResult = await portals.GetPortalByOwnerAsync(userId, ct);
+            if (portalResult.IsSuccess && portalResult.Value is { } portal)
+            {
+                var tier = AgencyPlanCatalog.For(portal.PlanCode);
+                var ownedCount = existing.Value!.Count(m => m.Workspace.OwnerUserId == userId);
+                if (ownedCount >= tier.MaxWorkspaces)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new
+                    {
+                        error = $"Your {tier.DisplayName} plan includes up to {tier.MaxWorkspaces} client workspace(s). Upgrade your plan to add more clients.",
+                        code = AgencyPortalController.PlanLimitReachedCode,
+                    });
+                }
+            }
+        }
 
         var created = await members.CreateAdditionalWorkspaceAsync(
             new CreateClientWorkspaceCommand(userId, name, false, ActorDisplayName(User, userId), ActorEmail(User)),
