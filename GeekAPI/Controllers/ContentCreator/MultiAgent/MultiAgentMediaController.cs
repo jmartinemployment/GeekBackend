@@ -120,6 +120,52 @@ public sealed class MultiAgentMediaController(
     }
 
     /// <summary>
+    /// Streams one of the workspace's stored files (image, video, or PDF) for in-app preview thumbnails and media players.
+    /// Scoped to the caller's workspace; never exposes the media server URL or signed fetch token to the browser.
+    /// </summary>
+    [HttpGet("{mediaId:guid}/preview")]
+    public async Task<IActionResult> Preview(Guid mediaId, CancellationToken ct)
+    {
+        if (!settings.Configured) return Failure(RepurposingMediaSettings.Unconfigured, StoreFailureCodes.NotConfigured);
+        var (workspace, refusal) = await WorkspaceAsync(ct);
+        if (refusal is not null) return refusal;
+
+        string? contentType = null;
+        var stagedRecord = await staged.GetAsync(workspace!.Id, mediaId, ct);
+        if (stagedRecord.IsSuccess)
+        {
+            if (stagedRecord.Value!.StagingDeletedAt is not null)
+                return Failure("That file is no longer on the media server.", StoreFailureCodes.NotFound);
+            contentType = stagedRecord.Value.ContentType;
+        }
+        else if (stagedRecord.ErrorCode != StoreFailureCodes.NotFound)
+        {
+            return Failure(stagedRecord.Error, stagedRecord.ErrorCode);
+        }
+
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            var listed = await media.ListAsync(workspace.Id, ct);
+            if (!listed.IsSuccess) return Failure(listed.Error, listed.ErrorCode);
+            var matched = listed.Value!.Media.FirstOrDefault(m => m.MediaId == mediaId);
+            if (matched is null) return Failure("That file was not found on the media server.", StoreFailureCodes.NotFound);
+            contentType = matched.ContentType;
+        }
+
+        var maxBytes = contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+            ? MediaUploadToken.MaxBytesFor(MediaFileKinds.Image)
+            : contentType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase)
+                ? MediaUploadToken.MaxBytesFor(MediaFileKinds.Pdf)
+                : 100L * 1024 * 1024;
+
+        var fetched = await media.FetchAsync(workspace.Id, mediaId, maxBytes, ct);
+        if (!fetched.IsSuccess) return Failure(fetched.Error, fetched.ErrorCode);
+
+        Response.Headers.CacheControl = "private, max-age=300";
+        return File(fetched.Value!, contentType, enableRangeProcessing: true);
+    }
+
+    /// <summary>
     /// Every file the media server has whole that is not yet in the Media Library, a person's included (one sent from outside the
     /// library is saved too, so nothing exists only in staging), oldest first. Each says the library folder the app puts it in and
     /// carries the signed, one-hour address to fetch it from.

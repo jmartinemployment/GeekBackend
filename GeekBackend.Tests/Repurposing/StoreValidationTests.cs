@@ -274,6 +274,29 @@ public sealed class StoreValidationTests
     }
 
     [Fact]
+    public void Manual_carousel_pdf_and_multi_image_carousel_drafts_validate_against_stored_media_rules()
+    {
+        var slide1 = Guid.NewGuid();
+        var slide2 = Guid.NewGuid();
+
+        Assert.Null(AgentRunDraftRepository.NewDraftProblem(Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, media: Media)));
+        Assert.Equal("A carousel names its PDF on the media server.",
+            AgentRunDraftRepository.NewDraftProblem(Post(PostPlatforms.LinkedIn, PostTypes.CarouselPdf)));
+
+        Assert.Null(AgentRunDraftRepository.NewDraftProblem(
+            Post(PostPlatforms.Instagram, PostTypes.CarouselImages, media: slide1) with { SlideMediaIds = [slide1, slide2] }));
+        Assert.Null(AgentRunDraftRepository.NewDraftProblem(
+            Post(PostPlatforms.Facebook, PostTypes.CarouselImages, media: slide1) with { SlideMediaIds = [slide1, slide2] }));
+
+        Assert.Equal("A photo carousel takes 2 to 10 slide images.",
+            AgentRunDraftRepository.NewDraftProblem(Post(PostPlatforms.Instagram, PostTypes.CarouselImages) with { SlideMediaIds = [slide1] }));
+        Assert.Equal("Every carousel slide media id must be a non-empty UUID.",
+            AgentRunDraftRepository.NewDraftProblem(Post(PostPlatforms.Instagram, PostTypes.CarouselImages) with { SlideMediaIds = [slide1, Guid.Empty] }));
+        Assert.Equal("Only a carousel has slides.",
+            AgentRunDraftRepository.NewDraftProblem(Post(PostPlatforms.LinkedIn, PostTypes.AuthorityPost) with { SlideMediaIds = [slide1, slide2] }));
+    }
+
+    [Fact]
     public Task A_workflow_completes_with_at_least_one_draft() =>
         AssertInvalid(Workflows().CompleteWithDraftsAsync(Workflow, new CompleteAgentRunCommand(Lock, [])));
 

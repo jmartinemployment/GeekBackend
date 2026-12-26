@@ -146,7 +146,8 @@ public sealed record NewAgentRunDraft(
     JsonElement? Hashtags = null,
     string? LinkUrl = null,
     JsonElement? Graphic = null,
-    Guid? PictureMediaId = null);
+    Guid? PictureMediaId = null,
+    IReadOnlyList<Guid>? SlideMediaIds = null);
 
 // ----- Steps -----
 
@@ -299,7 +300,8 @@ public sealed record CreateStandaloneDraftCommand(
     string? ValidationContentHash = null,
     JsonElement? RenderPreflightJson = null,
     Guid? SourceVideoProjectId = null,
-    bool AwaitingYouTubeUrl = false);
+    bool AwaitingYouTubeUrl = false,
+    IReadOnlyList<Guid>? SlideMediaIds = null);
 
 /// <summary>
 /// Resolves a dependent video Short draft's <c>awaiting_youtube_url</c> state once its source video project has published to YouTube,

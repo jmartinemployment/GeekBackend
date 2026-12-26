@@ -252,7 +252,11 @@ public sealed class RepurposingMediaTests
     {
         public Task<Result<bool>> AnnounceReadyAsync(CancellationToken ct) => throw new NotSupportedException();
         public Task<Result<bool>> UploadAsync(Guid workspaceId, Guid mediaId, string contentType, byte[] bytes, long quotaBytes, string name, CancellationToken ct) => throw new NotSupportedException();
-        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct) => throw new NotSupportedException();
+        public Dictionary<Guid, byte[]> StoredBytes { get; } = [];
+        public Task<Result<byte[]>> FetchAsync(Guid workspaceId, Guid mediaId, long maxBytes, CancellationToken ct) =>
+            Task.FromResult(StoredBytes.TryGetValue(mediaId, out var data)
+                ? Result<byte[]>.Success(data)
+                : Result<byte[]>.Failure("Not found.", StoreFailureCodes.NotFound));
         public List<(Guid Workspace, Guid Media)> Deleted { get; } = [];
         public List<Guid> Listed { get; } = [];
 
@@ -444,6 +448,30 @@ public sealed class RepurposingMediaTests
     public void A_file_name_keeps_only_the_name(string given, string kept)
     {
         Assert.Equal(kept, MultiAgentMediaController.NameOf(given));
+    }
+
+    [Fact]
+    public async Task Preview_streams_workspace_media_bytes_with_cache_header_and_refuses_deleted_or_unconfigured()
+    {
+        var server = new Server();
+        var staged = new StagedFiles();
+        var imageFile = staged.Put(StagedFiles.File(Workspace, contentType: "image/jpeg", savedAs: "images/card.jpg"));
+        var jpegBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 };
+        server.StoredBytes[imageFile.Id] = jpegBytes;
+
+        var routes = Routes(server, new References(false), staged: staged);
+        var ok = Assert.IsType<FileContentResult>(await routes.Preview(imageFile.Id, CancellationToken.None));
+        Assert.Equal("image/jpeg", ok.ContentType);
+        Assert.Equal(jpegBytes, ok.FileContents);
+        Assert.True(ok.EnableRangeProcessing);
+        Assert.Equal("private, max-age=300", routes.Response.Headers.CacheControl.ToString());
+
+        var deletedFile = staged.Put(StagedFiles.File(Workspace, contentType: "image/jpeg", stagingDeleted: true));
+        var gone = await routes.Preview(deletedFile.Id, CancellationToken.None);
+        Assert.Equal((StatusCodes.Status404NotFound, StoreFailureCodes.NotFound), Refusal(gone));
+
+        var unconfigured = await Routes(server, new References(false), Unconfigured(), staged: staged).Preview(imageFile.Id, CancellationToken.None);
+        Assert.Equal((StatusCodes.Status503ServiceUnavailable, StoreFailureCodes.NotConfigured), Refusal(unconfigured));
     }
 
     // ----- The internal routes -----

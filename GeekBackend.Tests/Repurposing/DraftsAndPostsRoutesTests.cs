@@ -106,6 +106,19 @@ public class DraftsAndPostsRoutesTests
                 ? Result<AgentRunDraft>.Success(Current)
                 : Result<AgentRunDraft>.Failure("No draft has that id.", StoreFailureCodes.NotFound)));
 
+        public List<CreateStandaloneDraftCommand> StandaloneCreated { get; } = [];
+
+        public Task<Result<AgentRunDraft>> CreateStandaloneAsync(Guid workspaceId, CreateStandaloneDraftCommand command, CancellationToken ct = default)
+        {
+            StandaloneCreated.Add(command);
+            var now = DateTimeOffset.UtcNow;
+            var created = new AgentRunDraft(
+                Guid.NewGuid(), workspaceId, null, AgentRunDraftMethods.Repurpose, command.Platform, command.PostType,
+                command.Title, command.BodyText, command.MediaId, null, command.Hashtags, now, now,
+                LinkUrl: command.LinkUrl, ReviewState: command.ReviewState, SlideMediaIds: command.SlideMediaIds);
+            return Task.FromResult(Result<AgentRunDraft>.Success(created));
+        }
+
         public Task<Result<IReadOnlyList<AgentRunDraft>>> ListAsync(Guid workspaceId, int limit, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
@@ -1094,5 +1107,41 @@ public class DraftsAndPostsRoutesTests
 
         var copied = Assert.Single(posts.Created);
         Assert.Equal((graphic.MediaId, false), (copied.MediaId, copied.DrawnForAccount));
+    }
+
+    [Fact]
+    public async Task CreateDraft_supports_manual_linkedin_carousel_pdf_and_meta_multi_image_carousels()
+    {
+        var drafts = new OneDraft(Carousel());
+        var routes = Runs(drafts: drafts);
+        var pdfId = Guid.NewGuid();
+        var slide1 = Guid.NewGuid();
+        var slide2 = Guid.NewGuid();
+
+        var missingPdf = await routes.CreateDraft(
+            new MultiAgentRunsController.CreateDraftRequest(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, "Deck", "Swipe through.", MediaId: null),
+            default);
+        Assert.Equal(400, StatusOf(missingPdf));
+
+        var pdfCreated = Assert.IsType<ObjectResult>(await routes.CreateDraft(
+            new MultiAgentRunsController.CreateDraftRequest(PostPlatforms.LinkedIn, PostTypes.CarouselPdf, "Deck", "Swipe through.", MediaId: pdfId),
+            default));
+        Assert.Equal(StatusCodes.Status201Created, pdfCreated.StatusCode);
+        var pdfDraft = Assert.IsType<AgentRunDraft>(pdfCreated.Value);
+        Assert.Equal(pdfId, pdfDraft.MediaId);
+
+        var oneSlide = await routes.CreateDraft(
+            new MultiAgentRunsController.CreateDraftRequest(PostPlatforms.Instagram, PostTypes.CarouselImages, "IG", "Two slides min.", SlideMediaIds: [slide1]),
+            default);
+        Assert.Equal(400, StatusOf(oneSlide));
+
+        var igCreated = Assert.IsType<ObjectResult>(await routes.CreateDraft(
+            new MultiAgentRunsController.CreateDraftRequest(PostPlatforms.Instagram, PostTypes.CarouselImages, "IG", "Swipe both.", SlideMediaIds: [slide1, slide2]),
+            default));
+        Assert.Equal(StatusCodes.Status201Created, igCreated.StatusCode);
+        var igDraft = Assert.IsType<AgentRunDraft>(igCreated.Value);
+        Assert.Equal(slide1, igDraft.MediaId);
+        Assert.Equal([slide1, slide2], igDraft.SlideMediaIds);
+        Assert.Equal(2, drafts.StandaloneCreated.Count);
     }
 }

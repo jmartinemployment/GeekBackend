@@ -82,7 +82,8 @@ public sealed class MultiAgentRunsController(
         Guid? MediaId = null,
         JsonElement? Hashtags = null,
         string? LinkUrl = null,
-        string? FirstCommentText = null);
+        string? FirstCommentText = null,
+        IReadOnlyList<Guid>? SlideMediaIds = null);
 
     // ----- Runs -----
 
@@ -190,10 +191,31 @@ public sealed class MultiAgentRunsController(
             return Failure(this, $"A draft's kind is one of {string.Join(", ", PostTypes.All)}.", StoreFailureCodes.InvalidRequest);
         if (!PostTypes.Fits(postType, platform))
             return Failure(this, $"A {postType} is not written for {platform}.", StoreFailureCodes.InvalidRequest);
-        if (PostTypes.IsCarousel(postType))
-            return Failure(this, "Use the carousel workflow to create a carousel draft.", StoreFailureCodes.InvalidRequest);
         if (string.IsNullOrWhiteSpace(request.BodyText))
             return Failure(this, "Post text is required.", StoreFailureCodes.InvalidRequest);
+
+        Guid? mediaId = request.MediaId;
+        IReadOnlyList<Guid>? slideMediaIds = null;
+        if (postType == PostTypes.CarouselPdf)
+        {
+            if (mediaId is null || mediaId == Guid.Empty)
+                return Failure(this, "A PDF carousel requires a PDF file on the media server.", StoreFailureCodes.InvalidRequest);
+            if (request.SlideMediaIds is { Count: > 0 })
+                return Failure(this, "A PDF carousel uses a single PDF file, not slide image ids.", StoreFailureCodes.InvalidRequest);
+        }
+        else if (postType == PostTypes.CarouselImages)
+        {
+            if (request.SlideMediaIds is not { Count: >= 2 and <= 10 } slides)
+                return Failure(this, "A photo carousel requires between 2 and 10 slide images.", StoreFailureCodes.InvalidRequest);
+            if (slides.Any(id => id == Guid.Empty))
+                return Failure(this, "Every carousel slide media id must be a non-empty UUID.", StoreFailureCodes.InvalidRequest);
+            slideMediaIds = slides;
+            mediaId ??= slides[0];
+        }
+        else if (request.SlideMediaIds is { Count: > 0 })
+        {
+            return Failure(this, "Only a photo carousel takes slide images.", StoreFailureCodes.InvalidRequest);
+        }
 
         var title = string.IsNullOrWhiteSpace(request.Title) ? null : request.Title.Trim();
         var bodyText = request.BodyText.Trim();
@@ -217,7 +239,7 @@ public sealed class MultiAgentRunsController(
             title,
             bodyText,
             callout: null,
-            request.MediaId,
+            mediaId,
             carouselSlides: null,
             linkUrl,
             ct);
@@ -245,13 +267,14 @@ public sealed class MultiAgentRunsController(
                 PostType: postType,
                 Title: title,
                 BodyText: bodyText,
-                MediaId: request.MediaId,
+                MediaId: mediaId,
                 Hashtags: request.Hashtags,
                 LinkUrl: linkUrl,
                 ReviewState: DraftReviewStates.Approved,
                 ValidationReport: DraftCopyValidator.ToJson(report),
                 ValidationContentHash: report.ContentHash,
-                RenderPreflightJson: renderPreflightJson),
+                RenderPreflightJson: renderPreflightJson,
+                SlideMediaIds: slideMediaIds),
             ct);
         if (!created.IsSuccess)
             return Answer(this, created);

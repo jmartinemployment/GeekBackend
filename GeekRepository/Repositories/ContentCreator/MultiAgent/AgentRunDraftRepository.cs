@@ -306,7 +306,8 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
             command.Hashtags,
             command.LinkUrl,
             command.Graphic,
-            command.PictureMediaId));
+            command.PictureMediaId,
+            command.SlideMediaIds));
         if (validationError is not null)
             return Invalid<AgentRunDraft>(validationError);
         if (!DraftReviewStates.All.Contains(command.ReviewState))
@@ -314,18 +315,22 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         if (command.SourceVideoProjectId == Guid.Empty)
             return Invalid<AgentRunDraft>("A video project id cannot be empty.");
 
+        var slideMediaJson = command.SlideMediaIds is { Count: > 0 }
+            ? System.Text.Json.JsonSerializer.Serialize(command.SlideMediaIds)
+            : null;
+
         try
         {
             await using var conn = await OpenAsync(db, ct);
             var row = await conn.QuerySingleAsync<DraftRow>(new CommandDefinition($"""
                 INSERT INTO content_creator.agent_run_drafts (
                     workspace_id, run_id, method, platform, post_type, title, body_text, media_id,
-                    carousel_slides, hashtags, link_url, graphic, picture_media_id, review_state, reviewed_at,
+                    carousel_slides, slide_media_ids, hashtags, link_url, graphic, picture_media_id, review_state, reviewed_at,
                     validation_report, validation_content_hash, render_preflight_json,
                     source_video_project_id, awaiting_youtube_url)
                 VALUES (
                     @workspaceId, NULL, '{AgentRunDraftMethods.Repurpose}', @Platform, @PostType, @Title, @BodyText, @MediaId,
-                    NULL, @Hashtags::jsonb, @LinkUrl, @Graphic::jsonb, @PictureMediaId, @ReviewState,
+                    NULL, @SlideMediaIds::jsonb, @Hashtags::jsonb, @LinkUrl, @Graphic::jsonb, @PictureMediaId, @ReviewState,
                     CASE WHEN @ReviewState = '{DraftReviewStates.Approved}' THEN now() ELSE NULL END,
                     @ValidationReport::jsonb, @ValidationContentHash, @RenderPreflightJson::jsonb,
                     @SourceVideoProjectId, @AwaitingYouTubeUrl)
@@ -339,6 +344,7 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
                     Title = Blank(command.Title) ? null : command.Title!.Trim(),
                     command.BodyText,
                     command.MediaId,
+                    SlideMediaIds = slideMediaJson,
                     Hashtags = JsonText(command.Hashtags),
                     LinkUrl = Blank(command.LinkUrl) ? null : command.LinkUrl!.Trim(),
                     Graphic = JsonText(command.Graphic),
@@ -1320,8 +1326,35 @@ public sealed class AgentRunDraftRepository(IDbConnectionFactory db, ILogger<Age
         if (draft.BodyText.Contains('\0')) return "A draft's text cannot hold a NUL character.";
         if (TitleProblem(draft.Title) is { } titleProblem) return titleProblem;
         var isCarousel = PostTypes.IsCarousel(draft.PostType);
-        if (isCarousel != IsJsonArray(draft.CarouselSlides))
-            return isCarousel ? "A carousel's slides are a JSON array." : "Only a carousel has slides.";
+        if (!isCarousel)
+        {
+            if ((draft.CarouselSlides is { } nonCarouselSlides && IsJson(nonCarouselSlides)) || draft.SlideMediaIds is { Count: > 0 })
+                return "Only a carousel has slides.";
+        }
+        else
+        {
+            if (draft.CarouselSlides is { } cs && IsJson(cs) && !IsJsonArray(cs))
+                return "A carousel's slides are a JSON array.";
+            if (draft.PostType == PostTypes.CarouselPdf)
+            {
+                if (!IsJsonArray(draft.CarouselSlides) && draft.MediaId is null)
+                    return "A carousel names its PDF on the media server.";
+            }
+            else if (draft.PostType == PostTypes.CarouselImages)
+            {
+                if (draft.SlideMediaIds is { Count: > 0 } slideIds)
+                {
+                    if (slideIds.Count is < 2 or > 10)
+                        return "A photo carousel takes 2 to 10 slide images.";
+                    if (slideIds.Any(id => id == Guid.Empty))
+                        return "Every carousel slide media id must be a non-empty UUID.";
+                }
+                else if (!IsJsonArray(draft.CarouselSlides))
+                {
+                    return "A carousel requires 2 to 10 slide images or slide text.";
+                }
+            }
+        }
         if (draft.Hashtags is { } tags && IsJson(tags))
         {
             if (!PostTypes.TakesHashtags(draft.PostType, draft.Platform)) return "Only a LinkedIn post has hashtags.";
