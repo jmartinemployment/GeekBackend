@@ -96,6 +96,32 @@ public sealed class PublishingPolishSprint4Tests
         Assert.Equal("https://geekatyourspot.com/pricing", UtmLinkBuilder.Build("  https://geekatyourspot.com/pricing  ", (JsonElement?)null, PostPlatforms.Facebook, DraftId));
     }
 
+    [Fact]
+    public void UtmLinkBuilder_standardizes_values_and_supports_canonical_and_short_keys()
+    {
+        var normalized = UtmLinkBuilder.NormalizeForStorage(
+            "https://geekatyourspot.com/book",
+            new UtmParams(Source: "  LinkedIn Page ", Medium: " Organic Social ", Campaign: " Q4 Launch 2026 ", Content: " Hero CTA ", Term: " Small Business "),
+            PostPlatforms.GoogleBusiness,
+            DraftId);
+
+        Assert.NotNull(normalized);
+        var built = UtmLinkBuilder.Build("https://geekatyourspot.com/book", normalized, PostPlatforms.GoogleBusiness, DraftId);
+        Assert.NotNull(built);
+        Assert.Contains("utm_source=linkedin-page", built, StringComparison.Ordinal);
+        Assert.Contains("utm_medium=organic-social", built, StringComparison.Ordinal);
+        Assert.Contains("utm_campaign=q4-launch-2026", built, StringComparison.Ordinal);
+        Assert.Contains("utm_content=hero-cta", built, StringComparison.Ordinal);
+        Assert.Contains("utm_term=small-business", built, StringComparison.Ordinal);
+
+        // ParseParams reads both canonical utm_* and short keys and standardizes their values.
+        using var shortDoc = JsonDocument.Parse("""{"source":"Google Business","medium":"Local Post","campaign":"Winter Promo"}""");
+        var parsed = UtmLinkBuilder.ParseParams(shortDoc.RootElement);
+        Assert.Equal("google-business", parsed.Source);
+        Assert.Equal("local-post", parsed.Medium);
+        Assert.Equal("winter-promo", parsed.Campaign);
+    }
+
     // ----- 3. MediaPreflightInspector limits across all 4 channels -----
 
     [Fact]

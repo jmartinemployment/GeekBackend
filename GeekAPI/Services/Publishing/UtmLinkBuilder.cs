@@ -156,7 +156,9 @@ public static class UtmLinkBuilder
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
         var trimmed = value.Trim();
-        return trimmed.Any(char.IsControl) ? null : trimmed;
+        if (trimmed.Any(char.IsControl)) return null;
+        var normalized = System.Text.RegularExpressions.Regex.Replace(trimmed, @"\s+", "-").ToLowerInvariant();
+        return normalized.Length == 0 ? null : normalized;
     }
 
     private static string NormalizePlatformSource(string platform) => platform.Trim().ToLowerInvariant() switch

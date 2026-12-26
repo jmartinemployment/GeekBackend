@@ -50,7 +50,8 @@ public sealed partial class GoogleBusinessGraphicPublisher(IServiceScopeFactory 
         var usable = await scope.ServiceProvider.GetRequiredService<AccountTokenProvider>().GetAsync(post.Account.Id, ct).ConfigureAwait(false);
         if (!usable.IsSuccess) return PublishFailures.NotSent($"The Google Business Profile account's sign-in could not be used: {usable.Error}");
 
-        var body = JsonSerializer.Serialize(Body(post.Post.BodyText, post.Post.LinkUrl, address.Value!), Json);
+        var link = UtmLinkBuilder.Build(post.Post.LinkUrl, post.Post.UtmParamsJson, post.Post.Platform, post.Post.DraftId);
+        var body = JsonSerializer.Serialize(Body(post.Post.BodyText, link, address.Value!), Json);
         var answer = await scope.ServiceProvider.GetRequiredService<GoogleBusinessClient>()
             .CreateAsync(GoogleBusinessClient.Address(GoogleBusinessClient.LocalPostsHost, $"v4/{location}/localPosts"), body, usable.Value!.AccessToken, ct)
             .ConfigureAwait(false);

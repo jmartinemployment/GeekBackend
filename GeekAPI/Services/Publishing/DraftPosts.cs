@@ -127,7 +127,12 @@ public sealed class DraftPosts(
         }
 
         var contentHash = UnifiedCopyGuardrail.ComputeContentHash(draft.Platform, "bodyText", draft.BodyText);
-        var normalizedUtm = UtmLinkBuilder.NormalizeForStorage(draft.LinkUrl, utmParams, draft.Platform, draft.Id);
+        var effectiveUtm = utmParams is not null
+            ? (string.IsNullOrWhiteSpace(utmParams.Campaign) && !string.IsNullOrWhiteSpace(draft.Campaign)
+                ? utmParams with { Campaign = draft.Campaign }
+                : utmParams)
+            : (!string.IsNullOrWhiteSpace(draft.Campaign) ? new UtmParams(Campaign: draft.Campaign) : null);
+        var normalizedUtm = UtmLinkBuilder.NormalizeForStorage(draft.LinkUrl, effectiveUtm, draft.Platform, draft.Id);
         var preflightJson = BuildPostMediaPreflightJson(draft, preflight);
 
         var created = await posts.CreateAsync(workspaceId, new NewPostCommand(

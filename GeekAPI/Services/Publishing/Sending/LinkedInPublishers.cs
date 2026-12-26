@@ -282,7 +282,8 @@ public sealed class LinkedInCarouselPublisher(IServiceScopeFactory scopes) : IPo
             .UploadAsync(author.Value!, pdf.Value!, usable.Value.AccessToken, ct).ConfigureAwait(false);
         if (!uploaded.IsSuccess) return PublishFailures.NotSent(uploaded.Error!);
 
-        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, []), uploaded.Value!, title.Title!);
+        var link = UtmLinkBuilder.Build(post.Post.LinkUrl, post.Post.UtmParamsJson, post.Post.Platform, post.Post.DraftId);
+        var body = LinkedInPosting.Body(author.Value!, LinkedInPosting.Commentary(post.Post.BodyText, [], link), uploaded.Value!, title.Title!);
         var created = await LinkedInPosting.CreateAsync(scope.ServiceProvider.GetRequiredService<LinkedInClient>(), body, usable.Value.AccessToken, "carousel", ct)
             .ConfigureAwait(false);
         return created.Published && created.PlatformPostId is { } postUrn
