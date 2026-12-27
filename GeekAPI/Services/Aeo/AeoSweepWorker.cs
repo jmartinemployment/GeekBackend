@@ -110,9 +110,6 @@ public sealed class AeoSweepWorker(
 
     private async Task EnqueueWeeklySweepsAsync(CancellationToken ct)
     {
-        if (_trackedSites.IsEmpty)
-            return;
-
         await using var scope = scopeFactory.CreateAsyncScope();
         var repo = scope.ServiceProvider.GetRequiredService<IAeoRepository>();
         var collectors = scope.ServiceProvider.GetServices<IAeoEngineCollector>()
@@ -122,7 +119,17 @@ public sealed class AeoSweepWorker(
         if (collectors.Count == 0)
             return;
 
+        var scheduledSites = await repo.ListWeeklyScheduledSitesAsync(ct);
+        var sitesToRun = new Dictionary<Guid, string>();
+        foreach (var s in scheduledSites)
+            sitesToRun[s.Id] = s.OwnerUserId;
         foreach (var (siteId, ownerUserId) in _trackedSites)
+            sitesToRun.TryAdd(siteId, ownerUserId);
+
+        if (sitesToRun.Count == 0)
+            return;
+
+        foreach (var (siteId, ownerUserId) in sitesToRun)
         {
             if (ct.IsCancellationRequested) break;
             try
@@ -190,20 +197,27 @@ public sealed class AeoSweepWorker(
         await PublishProgressAsync(run, ct);
 
         var brandVariants = BuildBrandVariants(site);
+        var existingGaps = await repo.ListGapActionsAsync(site.Id, status: null, ct);
+        var gapsByPromptId = existingGaps
+            .Where(g => g.PromptId.HasValue)
+            .GroupBy(g => g.PromptId!.Value)
+            .ToDictionary(g => g.Key, g => g.First());
 
         try
         {
             foreach (var prompt in prompts)
             {
+                ct.ThrowIfCancellationRequested();
                 var anyMissingMentionOrCitation = false;
 
                 foreach (var engineName in engines)
                 {
+                    ct.ThrowIfCancellationRequested();
                     collectors.TryGetValue(engineName, out var collector);
 
                     for (var sampleIndex = 0; sampleIndex < sampleCount; sampleIndex++)
                     {
-                        if (ct.IsCancellationRequested) break;
+                        ct.ThrowIfCancellationRequested();
 
                         var result = await ExecuteSingleSampleAsync(
                             repo,
@@ -234,9 +248,24 @@ public sealed class AeoSweepWorker(
 
                 if (anyMissingMentionOrCitation)
                 {
-                    await repo.UpsertGapActionAsync(
+                    var existingId = Guid.Empty;
+                    var existingStatus = "open";
+                    if (gapsByPromptId.TryGetValue(prompt.Id, out var existing))
+                    {
+                        if (string.Equals(existing.Status, "done", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(existing.Status, "dismissed", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        existingId = existing.Id;
+                        existingStatus = existing.Status;
+                    }
+
+                    var upserted = await repo.UpsertGapActionAsync(
                         new AeoGapAction
                         {
+                            Id = existingId,
                             SiteId = site.Id,
                             PromptId = prompt.Id,
                             Title = $"Improve AI visibility for: {Truncate(prompt.PromptText, 80)}",
@@ -245,9 +274,11 @@ public sealed class AeoSweepWorker(
                             Priority = string.Equals(prompt.BuyingStage, "decision", StringComparison.OrdinalIgnoreCase)
                                 ? "high"
                                 : "medium",
-                            Status = "open"
+                            Status = existingStatus
                         },
                         ct);
+
+                    gapsByPromptId[prompt.Id] = upserted;
                 }
             }
 

@@ -32,6 +32,10 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         return Ok(await repo.ListSitesAsync(ownerUserId, ct));
     }
 
+    [HttpGet("sites/scheduled")]
+    public async Task<ActionResult<IReadOnlyList<AeoSite>>> ListWeeklyScheduledSites(CancellationToken ct = default) =>
+        Ok(await repo.ListWeeklyScheduledSitesAsync(ct));
+
     [HttpGet("sites/{siteId:guid}")]
     public async Task<ActionResult<AeoSite>> GetSite(
         Guid siteId,

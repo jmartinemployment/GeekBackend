@@ -46,6 +46,28 @@ public sealed class AeoRepository(IDbConnectionFactory db) : IAeoRepository
         return rows.Select(static r => r.ToModel()).ToList();
     }
 
+    public async Task<IReadOnlyList<AeoSite>> ListWeeklyScheduledSitesAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        var rows = await conn.QueryAsync<SiteRow>(new CommandDefinition(
+            """
+            SELECT id AS Id,
+                   owner_user_id AS OwnerUserId,
+                   domain AS Domain,
+                   brand_name AS BrandName,
+                   brand_variants::text AS BrandVariantsJson,
+                   competitors::text AS CompetitorsJson,
+                   created_at AS CreatedAt,
+                   updated_at AS UpdatedAt
+              FROM geek_aeo.sites
+             WHERE weekly_schedule_enabled = TRUE
+             ORDER BY created_at DESC;
+            """,
+            cancellationToken: ct));
+
+        return rows.Select(static r => r.ToModel()).ToList();
+    }
+
     public async Task<AeoSite?> GetSiteAsync(Guid siteId, string ownerUserId, CancellationToken ct = default)
     {
         if (siteId == Guid.Empty || string.IsNullOrWhiteSpace(ownerUserId))

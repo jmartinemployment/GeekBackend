@@ -10,6 +10,7 @@ public interface IAeoRepository
 {
     // Sites (scoped by ownerUserId)
     Task<IReadOnlyList<AeoSite>> ListSitesAsync(string ownerUserId, CancellationToken ct = default);
+    Task<IReadOnlyList<AeoSite>> ListWeeklyScheduledSitesAsync(CancellationToken ct = default);
     Task<AeoSite?> GetSiteAsync(Guid siteId, string ownerUserId, CancellationToken ct = default);
     Task<AeoSite> CreateSiteAsync(AeoSite site, CancellationToken ct = default);
     Task<AeoSite?> UpdateSiteAsync(AeoSite site, CancellationToken ct = default);

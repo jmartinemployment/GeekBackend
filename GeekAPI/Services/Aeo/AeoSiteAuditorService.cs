@@ -64,10 +64,11 @@ public sealed partial class AeoSiteAuditorService(
         }
 
         var prompts = await repo.ListPromptsAsync(site.Id, activeOnly: true, ct);
+        var baseUri = new Uri($"https://{domain}/");
         var targetUrls = prompts
-            .Select(p => p.TargetUrl)
-            .Where(u => !string.IsNullOrWhiteSpace(u))
-            .Select(u => u!.Trim())
+            .Select(p => ResolveTargetUrl(p.TargetUrl, baseUri))
+            .Where(u => u is not null)
+            .Select(u => u!)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(MaxTargetUrlsPerAudit)
             .ToList();
@@ -390,6 +391,14 @@ public sealed partial class AeoSiteAuditorService(
 
     private async Task CreateGapActionsFromFindingsAsync(Guid siteId, List<AeoAuditFinding> findings, CancellationToken ct)
     {
+        var existingGaps = await repo.ListGapActionsAsync(siteId, status: null, ct);
+        var existingByKey = new Dictionary<(string Title, string TargetUrl), AeoGapAction>();
+        foreach (var gap in existingGaps)
+        {
+            var key = (gap.Title.Trim().ToUpperInvariant(), (gap.TargetUrl ?? string.Empty).Trim().ToUpperInvariant());
+            existingByKey.TryAdd(key, gap);
+        }
+
         foreach (var finding in findings.Where(f => !f.Passed && f.Check != "third_party_profile"))
         {
             var (title, priority) = finding.Check switch
@@ -405,18 +414,49 @@ public sealed partial class AeoSiteAuditorService(
                 _ => ($"Fix {finding.Check}", "medium")
             };
 
-            await repo.UpsertGapActionAsync(
+            var key = (title.Trim().ToUpperInvariant(), (finding.Url ?? string.Empty).Trim().ToUpperInvariant());
+            var existingId = Guid.Empty;
+            if (existingByKey.TryGetValue(key, out var existing))
+            {
+                if (string.Equals(existing.Status, "done", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(existing.Status, "dismissed", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                existingId = existing.Id;
+            }
+
+            var upserted = await repo.UpsertGapActionAsync(
                 new AeoGapAction
                 {
+                    Id = existingId,
                     SiteId = siteId,
                     Title = title,
                     Description = finding.Detail,
                     TargetUrl = finding.Url,
                     Priority = priority,
-                    Status = "open"
+                    Status = existing?.Status ?? "open"
                 },
                 ct);
+
+            existingByKey[key] = upserted;
         }
+    }
+
+    internal static string? ResolveTargetUrl(string? rawTargetUrl, Uri baseUri)
+    {
+        if (string.IsNullOrWhiteSpace(rawTargetUrl))
+            return null;
+
+        var trimmed = rawTargetUrl.Trim();
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var abs) &&
+            (abs.Scheme == Uri.UriSchemeHttp || abs.Scheme == Uri.UriSchemeHttps))
+        {
+            return abs.ToString();
+        }
+
+        return Uri.TryCreate(baseUri, trimmed, out var resolved) ? resolved.ToString() : null;
     }
 
     private async Task<string?> FetchTextAsync(HttpClient client, string url, CancellationToken ct)

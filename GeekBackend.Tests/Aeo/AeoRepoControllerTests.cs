@@ -154,6 +154,9 @@ public sealed class AeoRepoControllerTests
         public Task<IReadOnlyList<AeoSite>> ListSitesAsync(string ownerUserId, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<AeoSite>>(Array.Empty<AeoSite>());
 
+        public Task<IReadOnlyList<AeoSite>> ListWeeklyScheduledSitesAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<AeoSite>>(Array.Empty<AeoSite>());
+
         public Task<AeoSite?> GetSiteAsync(Guid siteId, string ownerUserId, CancellationToken ct = default) =>
             Task.FromResult<AeoSite?>(null);
 

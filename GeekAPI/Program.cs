@@ -482,7 +482,9 @@ builder.Services.AddAuthorizationBuilder()
     {
         policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
         policy.RequireAuthenticatedUser();
-        policy.RequireAssertion(context => GeekAPI.Auth.AeoAuthConstants.IsOperatorOrAdmin(context.User));
+        policy.RequireAssertion(context =>
+            GeekAPI.Auth.AeoAuthConstants.IsOperatorOrAdmin(context.User) &&
+            GeekAPI.Auth.AeoAuthConstants.GetOwnerUserId(context.User) is not null);
     });
 
 static void CateringPolicy(Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder policy, params string[] scopes)

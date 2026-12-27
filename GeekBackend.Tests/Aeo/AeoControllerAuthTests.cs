@@ -48,13 +48,14 @@ public sealed class AeoControllerAuthTests
     }
 
     [Theory]
-    [InlineData(null, false)]
-    [InlineData("user", false)]
-    [InlineData("viewer", false)]
-    [InlineData("operator", true)]
-    [InlineData("admin", true)]
-    [InlineData("superuser", true)]
-    public async Task Operator_policy_allows_only_operator_or_admin_roles(string? role, bool expectedAllowed)
+    [InlineData(null, "user-123", false)]
+    [InlineData("user", "user-123", false)]
+    [InlineData("viewer", "user-123", false)]
+    [InlineData("operator", null, false)]
+    [InlineData("operator", "user-123", true)]
+    [InlineData("admin", "user-123", true)]
+    [InlineData("superuser", "user-123", true)]
+    public async Task Operator_policy_allows_only_operator_or_admin_roles_with_sub(string? role, string? sub, bool expectedAllowed)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -62,13 +63,17 @@ public sealed class AeoControllerAuthTests
             .AddPolicy(AeoAuthConstants.OperatorPolicy, policy =>
             {
                 policy.RequireAuthenticatedUser();
-                policy.RequireAssertion(ctx => AeoAuthConstants.IsOperatorOrAdmin(ctx.User));
+                policy.RequireAssertion(ctx =>
+                    AeoAuthConstants.IsOperatorOrAdmin(ctx.User) &&
+                    AeoAuthConstants.GetOwnerUserId(ctx.User) is not null);
             });
 
         await using var provider = services.BuildServiceProvider();
         var auth = provider.GetRequiredService<IAuthorizationService>();
 
-        var claims = new List<Claim> { new("sub", "user-123") };
+        var claims = new List<Claim>();
+        if (sub is not null)
+            claims.Add(new Claim("sub", sub));
         if (role is not null)
             claims.Add(new Claim("role", role));
 
@@ -172,6 +177,9 @@ public sealed class AeoControllerAuthTests
         public Task<IReadOnlyList<AeoSite>> ListSitesAsync(string ownerUserId, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<AeoSite>>(
                 sites.Where(s => string.Equals(s.OwnerUserId, ownerUserId, StringComparison.Ordinal)).ToList());
+
+        public Task<IReadOnlyList<AeoSite>> ListWeeklyScheduledSitesAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<AeoSite>>(sites);
 
         public Task<AeoSite?> GetSiteAsync(Guid siteId, string ownerUserId, CancellationToken ct = default) =>
             Task.FromResult(sites.FirstOrDefault(s =>

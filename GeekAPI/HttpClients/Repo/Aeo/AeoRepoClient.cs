@@ -23,6 +23,13 @@ public sealed class AeoRepoClient(IHttpClientFactory httpClientFactory) : IAeoRe
         return await response.Content.ReadFromJsonAsync<List<AeoSite>>(ct) ?? [];
     }
 
+    public async Task<IReadOnlyList<AeoSite>> ListWeeklyScheduledSitesAsync(CancellationToken ct = default)
+    {
+        using var response = await CreateClient().GetAsync("repo/aeo/sites/scheduled", ct);
+        await EnsureSuccessAsync(response, ct);
+        return await response.Content.ReadFromJsonAsync<List<AeoSite>>(ct) ?? [];
+    }
+
     public async Task<AeoSite?> GetSiteAsync(Guid siteId, string ownerUserId, CancellationToken ct = default)
     {
         using var response = await CreateClient().GetAsync(

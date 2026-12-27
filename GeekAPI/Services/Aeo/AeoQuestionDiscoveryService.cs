@@ -85,7 +85,7 @@ public sealed class AeoQuestionDiscoveryService(
                 TaskClass: LlmTaskClass.Extraction),
             ct);
 
-        var parsed = ParseDiscoveredQuestions(completion.Content, site.Id, targetCount);
+        var parsed = ParseDiscoveredQuestions(completion.Content, site, targetCount, isBranded: false);
         if (parsed.Count == 0)
             return [];
 
@@ -165,7 +165,11 @@ public sealed class AeoQuestionDiscoveryService(
         return sb.ToString();
     }
 
-    internal static List<AeoPrompt> ParseDiscoveredQuestions(string json, Guid siteId, int maxCount)
+    internal static List<AeoPrompt> ParseDiscoveredQuestions(
+        string json,
+        AeoSite site,
+        int maxCount,
+        bool isBranded = false)
     {
         var payload = JsonSerializer.Deserialize<DiscoveryPayload>(json, JsonOpts);
         if (payload?.Questions is null || payload.Questions.Count == 0)
@@ -180,6 +184,9 @@ public sealed class AeoQuestionDiscoveryService(
                 continue;
 
             var text = item.PromptText.Trim();
+            if (!isBranded && ContainsBrandOrDomain(text, site.BrandName, site.Domain))
+                continue;
+
             if (!seen.Add(text))
                 continue;
 
@@ -188,7 +195,7 @@ public sealed class AeoQuestionDiscoveryService(
 
             results.Add(new AeoPrompt
             {
-                SiteId = siteId,
+                SiteId = site.Id,
                 PromptText = text,
                 Topic = topic,
                 BuyingStage = stage,
@@ -202,6 +209,23 @@ public sealed class AeoQuestionDiscoveryService(
         }
 
         return results;
+    }
+
+    private static bool ContainsBrandOrDomain(string text, string brandName, string domain)
+    {
+        if (!string.IsNullOrWhiteSpace(brandName) &&
+            text.Contains(brandName.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(domain) &&
+            text.Contains(domain.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     private static string NormalizeStage(string? stage) =>

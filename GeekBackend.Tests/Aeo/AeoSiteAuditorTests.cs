@@ -197,6 +197,129 @@ public sealed class AeoSiteAuditorTests
         Assert.Contains(repo.UpsertedGaps, g => g.Title.Contains("GPTBot", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task AuditSiteAsync_resolves_relative_target_urls_against_site_domain()
+    {
+        var siteId = Guid.NewGuid();
+        var site = new AeoSite
+        {
+            Id = siteId,
+            OwnerUserId = "user-1",
+            Domain = "example.com",
+            BrandName = "Example"
+        };
+
+        var repo = new InMemoryAuditRepo
+        {
+            Prompts =
+            [
+                new AeoPrompt
+                {
+                    Id = Guid.NewGuid(),
+                    SiteId = siteId,
+                    PromptText = "Pricing?",
+                    TargetUrl = "/pricing",
+                    IsActive = true
+                }
+            ]
+        };
+
+        var requestedUrls = new List<string>();
+        var handler = new StubHttpHandler(req =>
+        {
+            requestedUrls.Add(req.RequestUri!.ToString());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><body><div>Ok</div></body></html>", Encoding.UTF8, "text/html")
+            };
+        });
+
+        var auditor = new AeoSiteAuditorService(
+            repo,
+            new StubHttpClientFactory(new HttpClient(handler)),
+            NullLogger<AeoSiteAuditorService>.Instance);
+
+        var snapshot = await auditor.AuditSiteAsync(site);
+
+        Assert.Contains("https://example.com/pricing", requestedUrls);
+        Assert.Equal(1, snapshot.PagesChecked);
+    }
+
+    [Fact]
+    public async Task AuditSiteAsync_reuses_open_gap_ids_and_skips_done_or_dismissed_gaps()
+    {
+        var siteId = Guid.NewGuid();
+        var site = new AeoSite
+        {
+            Id = siteId,
+            OwnerUserId = "user-1",
+            Domain = "example.com",
+            BrandName = "Example"
+        };
+
+        var openGapId = Guid.NewGuid();
+        var doneGapId = Guid.NewGuid();
+        var repo = new InMemoryAuditRepo
+        {
+            Prompts =
+            [
+                new AeoPrompt
+                {
+                    Id = Guid.NewGuid(),
+                    SiteId = siteId,
+                    PromptText = "Best cloud platform?",
+                    TargetUrl = "https://example.com/guide",
+                    IsActive = true
+                }
+            ]
+        };
+        repo.UpsertedGaps.Add(new AeoGapAction
+        {
+            Id = openGapId,
+            SiteId = siteId,
+            Title = "Allow GPTBot in robots.txt",
+            TargetUrl = "https://example.com/robots.txt",
+            Status = "open"
+        });
+        repo.UpsertedGaps.Add(new AeoGapAction
+        {
+            Id = doneGapId,
+            SiteId = siteId,
+            Title = "Add FAQPage JSON-LD schema",
+            TargetUrl = "https://example.com/guide",
+            Status = "done"
+        });
+
+        var handler = new StubHttpHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.EndsWith("/robots.txt", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("User-agent: GPTBot\nDisallow: /\n", Encoding.UTF8, "text/plain")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><body><div>Short text</div></body></html>", Encoding.UTF8, "text/html")
+            };
+        });
+
+        var auditor = new AeoSiteAuditorService(
+            repo,
+            new StubHttpClientFactory(new HttpClient(handler)),
+            NullLogger<AeoSiteAuditorService>.Instance);
+
+        await auditor.AuditSiteAsync(site);
+
+        Assert.Single(repo.UpsertedGaps, g => g.Id == openGapId);
+        Assert.Single(repo.UpsertedGaps, g => g.Id == doneGapId);
+        Assert.DoesNotContain(repo.UpsertedGaps, g =>
+            g.Title == "Add FAQPage JSON-LD schema" && g.Id != doneGapId);
+    }
+
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
@@ -224,14 +347,28 @@ public sealed class AeoSiteAuditorTests
             return Task.FromResult(snapshot);
         }
 
+        public Task<IReadOnlyList<AeoGapAction>> ListGapActionsAsync(Guid siteId, string? status = null, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<AeoGapAction>>(
+                UpsertedGaps.Where(g => g.SiteId == siteId && (status is null || string.Equals(g.Status, status, StringComparison.OrdinalIgnoreCase))).ToList());
+
         public Task<AeoGapAction> UpsertGapActionAsync(AeoGapAction action, CancellationToken ct = default)
         {
-            if (action.Id == Guid.Empty) action.Id = Guid.NewGuid();
-            UpsertedGaps.Add(action);
+            if (action.Id == Guid.Empty)
+            {
+                action.Id = Guid.NewGuid();
+                UpsertedGaps.Add(action);
+            }
+            else
+            {
+                var idx = UpsertedGaps.FindIndex(g => g.Id == action.Id);
+                if (idx >= 0) UpsertedGaps[idx] = action;
+                else UpsertedGaps.Add(action);
+            }
             return Task.FromResult(action);
         }
 
         public Task<IReadOnlyList<AeoSite>> ListSitesAsync(string ownerUserId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<AeoSite>> ListWeeklyScheduledSitesAsync(CancellationToken ct = default) => throw new NotImplementedException();
         public Task<AeoSite?> GetSiteAsync(Guid siteId, string ownerUserId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<AeoSite> CreateSiteAsync(AeoSite site, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<AeoSite?> UpdateSiteAsync(AeoSite site, CancellationToken ct = default) => throw new NotImplementedException();
@@ -252,7 +389,6 @@ public sealed class AeoSiteAuditorTests
         public Task<IReadOnlyList<AeoScoreSummary>> GetScoreSummariesAsync(Guid siteId, string? conditionsHash = null, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<AeoAuditSnapshot?> GetLatestAuditSnapshotAsync(Guid siteId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<IReadOnlyList<AeoAuditSnapshot>> ListAuditSnapshotsAsync(Guid siteId, int limit = 20, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<IReadOnlyList<AeoGapAction>> ListGapActionsAsync(Guid siteId, string? status = null, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> UpdateGapActionStatusAsync(Guid actionId, Guid siteId, string status, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<IReadOnlyList<AeoChangeTag>> ListChangeTagsAsync(Guid siteId, int limit = 50, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<AeoChangeTag> CreateChangeTagAsync(AeoChangeTag tag, CancellationToken ct = default) => throw new NotImplementedException();
