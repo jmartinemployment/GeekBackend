@@ -1,8 +1,10 @@
 using GeekApplication.Interfaces.Aeo;
 using GeekApplication.Models.Aeo;
 using GeekRepository.Auth;
+using GeekRepository.Repositories.Aeo;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Npgsql;
 
 namespace GeekRepository.Controllers.Aeo;
 
@@ -48,11 +50,14 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         [FromBody] AeoSite? site,
         CancellationToken ct = default)
     {
-        if (site is null || string.IsNullOrWhiteSpace(site.OwnerUserId) || string.IsNullOrWhiteSpace(site.Domain))
-            return BadRequest("A valid site with ownerUserId and domain is required.");
+        if (ValidateSite(site) is { } error)
+            return BadRequest(error);
 
-        var created = await repo.CreateSiteAsync(site, ct);
-        return CreatedAtAction(nameof(GetSite), new { siteId = created.Id, ownerUserId = created.OwnerUserId }, created);
+        return await ExecuteAsync<AeoSite>(async () =>
+        {
+            var created = await repo.CreateSiteAsync(site!, ct);
+            return CreatedAtAction(nameof(GetSite), new { siteId = created.Id, ownerUserId = created.OwnerUserId }, created);
+        });
     }
 
     [HttpPut("sites/{siteId:guid}")]
@@ -61,12 +66,15 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         [FromBody] AeoSite? site,
         CancellationToken ct = default)
     {
-        if (site is null || string.IsNullOrWhiteSpace(site.OwnerUserId))
-            return BadRequest("A valid site with ownerUserId is required.");
+        if (ValidateSite(site) is { } error)
+            return BadRequest(error);
 
-        site.Id = siteId;
-        var updated = await repo.UpdateSiteAsync(site, ct);
-        return updated is null ? NotFound() : Ok(updated);
+        site!.Id = siteId;
+        return await ExecuteAsync<AeoSite>(async () =>
+        {
+            var updated = await repo.UpdateSiteAsync(site, ct);
+            return updated is null ? NotFound() : Ok(updated);
+        });
     }
 
     [HttpDelete("sites/{siteId:guid}")]
@@ -105,8 +113,11 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         if (prompt is null || prompt.SiteId == Guid.Empty || string.IsNullOrWhiteSpace(prompt.PromptText))
             return BadRequest("A valid prompt with siteId and promptText is required.");
 
-        var created = await repo.CreatePromptAsync(prompt, ct);
-        return CreatedAtAction(nameof(GetPrompt), new { promptId = created.Id }, created);
+        return await ExecuteAsync<AeoPrompt>(async () =>
+        {
+            var created = await repo.CreatePromptAsync(prompt, ct);
+            return CreatedAtAction(nameof(GetPrompt), new { promptId = created.Id }, created);
+        });
     }
 
     [HttpPut("sites/{siteId:guid}/prompts/upsert")]
@@ -118,7 +129,8 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         if (prompts is null)
             return BadRequest("Prompts list is required.");
 
-        return Ok(await repo.UpsertPromptsAsync(siteId, prompts, ct));
+        return await ExecuteAsync<IReadOnlyList<AeoPrompt>>(async () =>
+            Ok(await repo.UpsertPromptsAsync(siteId, prompts, ct)));
     }
 
     [HttpPut("sites/{siteId:guid}/prompts/{promptId:guid}")]
@@ -128,13 +140,16 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         [FromBody] AeoPrompt? prompt,
         CancellationToken ct = default)
     {
-        if (prompt is null)
-            return BadRequest("Prompt is required.");
+        if (prompt is null || string.IsNullOrWhiteSpace(prompt.PromptText))
+            return BadRequest("Prompt with promptText is required.");
 
         prompt.Id = promptId;
         prompt.SiteId = siteId;
-        var updated = await repo.UpdatePromptAsync(prompt, ct);
-        return updated is null ? NotFound() : Ok(updated);
+        return await ExecuteAsync<AeoPrompt>(async () =>
+        {
+            var updated = await repo.UpdatePromptAsync(prompt, ct);
+            return updated is null ? NotFound() : Ok(updated);
+        });
     }
 
     [HttpDelete("sites/{siteId:guid}/prompts/{promptId:guid}")]
@@ -154,8 +169,11 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         if (run is null || run.SiteId == Guid.Empty)
             return BadRequest("A valid sweep run with siteId is required.");
 
-        var created = await repo.CreateSweepRunAsync(run, ct);
-        return CreatedAtAction(nameof(GetSweepRun), new { runId = created.Id }, created);
+        return await ExecuteAsync<AeoSweepRun>(async () =>
+        {
+            var created = await repo.CreateSweepRunAsync(run, ct);
+            return CreatedAtAction(nameof(GetSweepRun), new { runId = created.Id }, created);
+        });
     }
 
     [HttpGet("sweeps/{runId:guid}")]
@@ -170,7 +188,7 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         Guid siteId,
         [FromQuery] int limit = 20,
         CancellationToken ct = default) =>
-        Ok(await repo.ListSweepRunsAsync(siteId, limit, ct));
+        Ok(await repo.ListSweepRunsAsync(siteId, Math.Clamp(limit, 1, AeoRepository.MaxListLimit), ct));
 
     [HttpPut("sweeps/{runId:guid}")]
     public async Task<IActionResult> UpdateSweepRun(
@@ -208,7 +226,8 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         if (result is null || result.SweepRunId == Guid.Empty || result.SiteId == Guid.Empty || result.PromptId == Guid.Empty)
             return BadRequest("A valid sweep result with sweepRunId, siteId, and promptId is required.");
 
-        return Ok(await repo.InsertSweepResultAsync(result, ct));
+        return await ExecuteAsync<AeoSweepResult>(async () =>
+            Ok(await repo.InsertSweepResultAsync(result, ct)));
     }
 
     [HttpGet("sweeps/{runId:guid}/results")]
@@ -223,14 +242,18 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         [FromQuery] string? conditionsHash = null,
         [FromQuery] int limit = 500,
         CancellationToken ct = default) =>
-        Ok(await repo.ListSweepResultsBySiteAsync(siteId, conditionsHash, limit, ct));
+        Ok(await repo.ListSweepResultsBySiteAsync(
+            siteId,
+            NormalizeOptionalFilter(conditionsHash),
+            Math.Clamp(limit, 1, AeoRepository.MaxListLimit),
+            ct));
 
     [HttpGet("sites/{siteId:guid}/scores")]
     public async Task<ActionResult<IReadOnlyList<AeoScoreSummary>>> GetScoreSummaries(
         Guid siteId,
         [FromQuery] string? conditionsHash = null,
         CancellationToken ct = default) =>
-        Ok(await repo.GetScoreSummariesAsync(siteId, conditionsHash, ct));
+        Ok(await repo.GetScoreSummariesAsync(siteId, NormalizeOptionalFilter(conditionsHash), ct));
 
     // ----- Audit snapshots -----
 
@@ -242,7 +265,8 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         if (snapshot is null || snapshot.SiteId == Guid.Empty)
             return BadRequest("A valid audit snapshot with siteId is required.");
 
-        return Ok(await repo.InsertAuditSnapshotAsync(snapshot, ct));
+        return await ExecuteAsync<AeoAuditSnapshot>(async () =>
+            Ok(await repo.InsertAuditSnapshotAsync(snapshot, ct)));
     }
 
     [HttpGet("sites/{siteId:guid}/audits/latest")]
@@ -259,7 +283,7 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         Guid siteId,
         [FromQuery] int limit = 20,
         CancellationToken ct = default) =>
-        Ok(await repo.ListAuditSnapshotsAsync(siteId, limit, ct));
+        Ok(await repo.ListAuditSnapshotsAsync(siteId, Math.Clamp(limit, 1, AeoRepository.MaxListLimit), ct));
 
     // ----- Gap actions -----
 
@@ -268,7 +292,7 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         Guid siteId,
         [FromQuery] string? status = null,
         CancellationToken ct = default) =>
-        Ok(await repo.ListGapActionsAsync(siteId, status, ct));
+        Ok(await repo.ListGapActionsAsync(siteId, NormalizeOptionalFilter(status), ct));
 
     [HttpPost("gaps")]
     public async Task<ActionResult<AeoGapAction>> UpsertGapAction(
@@ -278,7 +302,8 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         if (action is null || action.SiteId == Guid.Empty || string.IsNullOrWhiteSpace(action.Title))
             return BadRequest("A valid gap action with siteId and title is required.");
 
-        return Ok(await repo.UpsertGapActionAsync(action, ct));
+        return await ExecuteAsync<AeoGapAction>(async () =>
+            Ok(await repo.UpsertGapActionAsync(action, ct)));
     }
 
     [HttpPatch("sites/{siteId:guid}/gaps/{actionId:guid}/status")]
@@ -291,7 +316,7 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         if (request is null || string.IsNullOrWhiteSpace(request.Status))
             return BadRequest("Status is required.");
 
-        return await repo.UpdateGapActionStatusAsync(actionId, siteId, request.Status, ct)
+        return await repo.UpdateGapActionStatusAsync(actionId, siteId, request.Status.Trim(), ct)
             ? NoContent()
             : NotFound();
     }
@@ -303,7 +328,7 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         Guid siteId,
         [FromQuery] int limit = 50,
         CancellationToken ct = default) =>
-        Ok(await repo.ListChangeTagsAsync(siteId, limit, ct));
+        Ok(await repo.ListChangeTagsAsync(siteId, Math.Clamp(limit, 1, AeoRepository.MaxListLimit), ct));
 
     [HttpPost("change-tags")]
     public async Task<ActionResult<AeoChangeTag>> CreateChangeTag(
@@ -313,7 +338,8 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         if (tag is null || tag.SiteId == Guid.Empty || string.IsNullOrWhiteSpace(tag.Title))
             return BadRequest("A valid change tag with siteId and title is required.");
 
-        return Ok(await repo.CreateChangeTagAsync(tag, ct));
+        return await ExecuteAsync<AeoChangeTag>(async () =>
+            Ok(await repo.CreateChangeTagAsync(tag, ct)));
     }
 
     [HttpDelete("sites/{siteId:guid}/change-tags/{tagId:guid}")]
@@ -322,4 +348,46 @@ public sealed class AeoRepoController(IAeoRepository repo) : ControllerBase
         Guid tagId,
         CancellationToken ct = default) =>
         await repo.DeleteChangeTagAsync(tagId, siteId, ct) ? NoContent() : NotFound();
+
+    // ----- Helpers -----
+
+    private static string? ValidateSite(AeoSite? site)
+    {
+        if (site is null ||
+            string.IsNullOrWhiteSpace(site.OwnerUserId) ||
+            string.IsNullOrWhiteSpace(site.Domain) ||
+            string.IsNullOrWhiteSpace(site.BrandName))
+        {
+            return "A valid site with ownerUserId, domain, and brandName is required.";
+        }
+
+        return null;
+    }
+
+    private static string? NormalizeOptionalFilter(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private async Task<ActionResult<T>> ExecuteAsync<T>(Func<Task<ActionResult<T>>> action)
+    {
+        try
+        {
+            return await action();
+        }
+        catch (AeoConflictException ex)
+        {
+            return Conflict(ex.Message);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(ex.Message);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            return Conflict("The requested change conflicts with an existing record.");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+        {
+            return NotFound("Referenced site, prompt, or sweep run was not found.");
+        }
+    }
 }
