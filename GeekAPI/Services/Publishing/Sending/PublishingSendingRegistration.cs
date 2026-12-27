@@ -63,6 +63,10 @@ public static class PublishingSendingRegistration
         services.AddSingleton<IPostPublisher, ThreadsGraphicPublisher>();
         services.AddSingleton<IPostPublisher, ThreadsCarouselPublisher>();
         services.AddSingleton<IPostPublisher, ThreadsShortVideoPublisher>();
+        // Instagram Direct (Instagram API with Instagram Login, no Facebook Page required).
+        services.AddSingleton<IPostPublisher, InstagramDirectGraphicPublisher>();
+        services.AddSingleton<IPostPublisher, InstagramDirectCarouselPublisher>();
+        services.AddSingleton<IPostPublisher, InstagramDirectReelPublisher>();
         services.AddSingleton<PostPublishers>();
         services.AddSingleton<PostSendWork>();
         services.AddSingleton<IScheduledWork>(sp => sp.GetRequiredService<PostSendWork>());

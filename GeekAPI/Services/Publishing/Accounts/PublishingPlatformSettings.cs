@@ -91,6 +91,8 @@ public sealed partial class PublishingPlatformSettings
 
     public ThreadsOptions Threads { get; }
 
+    public InstagramDirectOptions InstagramDirect { get; }
+
     /// <summary>The old names found set at start and what was done with each, for the start's warnings. Never a value.</summary>
     public IReadOnlyList<LegacyVariable> LegacyVariables { get; }
 
@@ -101,7 +103,8 @@ public sealed partial class PublishingPlatformSettings
 
     private PublishingPlatformSettings(
         Uri? appUrl, IReadOnlyList<SealingKey> encryptionKeys, byte[]? stateKey, MetaOptions meta, string? metaLoginConfigId,
-        LinkedInPagesApp linkedInPages, LinkedInProfileApp linkedInProfile, YouTubeOptions youTube, ThreadsOptions threads, IReadOnlyList<LegacyVariable> legacy)
+        LinkedInPagesApp linkedInPages, LinkedInProfileApp linkedInProfile, YouTubeOptions youTube, ThreadsOptions threads,
+        InstagramDirectOptions instagramDirect, IReadOnlyList<LegacyVariable> legacy)
     {
         AppUrl = appUrl;
         EncryptionKeys = encryptionKeys;
@@ -112,6 +115,7 @@ public sealed partial class PublishingPlatformSettings
         LinkedInProfile = linkedInProfile;
         YouTube = youTube;
         Threads = threads;
+        InstagramDirect = instagramDirect;
         LegacyVariables = legacy;
     }
 
@@ -123,12 +127,14 @@ public sealed partial class PublishingPlatformSettings
     /// GeekSocial's had: a sign-in returning there is told apart by the platform in its signed state (<see cref="ConnectStateSigner.PlatformOf"/>).
     /// Google Business Profile signs in through the same Google OAuth client as YouTube (<see cref="GoogleBusinessConnector"/>), so it
     /// returns to that client's registered address, YouTube's callback, and is told apart the same way (9 Dec 2026).
-    /// Threads uses its own Meta Threads API app and callback (<c>/connect/threads/callback</c>).
+    /// Threads uses its own Meta Threads API app and callback (<c>/connect/threads/callback</c>), and direct Instagram Login uses
+    /// <c>/connect/instagram/callback</c>.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CallbackOf = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [SocialAccountPlatforms.Facebook] = "meta",
         [SocialAccountPlatforms.Instagram] = "meta",
+        [SocialAccountPlatforms.InstagramDirect] = "instagram",
         [SocialAccountPlatforms.Threads] = "threads",
         [SocialAccountPlatforms.LinkedInOrganization] = "linkedin",
         [SocialAccountPlatforms.LinkedInMember] = "linkedin-profile",
@@ -213,7 +219,7 @@ public sealed partial class PublishingPlatformSettings
     }
 
     private PublishingPlatformSettings WithLegacy(IReadOnlyList<LegacyVariable> legacy) =>
-        new(AppUrl, EncryptionKeys, StateKey, Meta, MetaLoginConfigId, LinkedInPages, LinkedInProfile, YouTube, Threads, legacy);
+        new(AppUrl, EncryptionKeys, StateKey, Meta, MetaLoginConfigId, LinkedInPages, LinkedInProfile, YouTube, Threads, InstagramDirect, legacy);
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
@@ -256,6 +262,7 @@ public sealed partial class PublishingPlatformSettings
         var linkedInProfile = LinkedInProfileApp.From(readEnvironment);
         var youTube = YouTubeOptions.From(readEnvironment);
         var threads = ThreadsOptions.From(readEnvironment);
+        var instagramDirect = InstagramDirectOptions.From(readEnvironment);
 
         var encryption = Read(EncryptionKeyVariable);
         var state = Read(StateKeyVariable);
@@ -269,7 +276,7 @@ public sealed partial class PublishingPlatformSettings
                     + "Set all three, or unset it.");
             }
 
-            return new PublishingPlatformSettings(null, [], null, meta, null, linkedInPages, linkedInProfile, youTube, threads, legacy);
+            return new PublishingPlatformSettings(null, [], null, meta, null, linkedInPages, linkedInProfile, youTube, threads, instagramDirect, legacy);
         }
 
         var missing = new[] { (EncryptionKeyVariable, encryption), (StateKeyVariable, state), (AppUrlVariable, url) }
@@ -293,6 +300,7 @@ public sealed partial class PublishingPlatformSettings
         HalfSet(readEnvironment, LinkedInMemberOptions.ClientIdVariable, LinkedInMemberOptions.ClientSecretVariable);
         HalfSet(readEnvironment, YouTubeOptions.ClientIdVariable, YouTubeOptions.ClientSecretVariable);
         HalfSet(readEnvironment, ThreadsOptions.AppIdVariable, ThreadsOptions.AppSecretVariable);
+        HalfSet(readEnvironment, InstagramDirectOptions.AppIdVariable, InstagramDirectOptions.AppSecretVariable);
         if (metaLoginConfig is not null && (meta.AppId is null || meta.AppSecret is null))
         {
             throw new InvalidOperationException(
@@ -300,7 +308,7 @@ public sealed partial class PublishingPlatformSettings
                 + "Set Meta's app, or unset it.");
         }
 
-        return new PublishingPlatformSettings(appUrl, keys, stateKey, meta, metaLoginConfig, linkedInPages, linkedInProfile, youTube, threads, legacy);
+        return new PublishingPlatformSettings(appUrl, keys, stateKey, meta, metaLoginConfig, linkedInPages, linkedInProfile, youTube, threads, instagramDirect, legacy);
     }
 
     /// <summary>

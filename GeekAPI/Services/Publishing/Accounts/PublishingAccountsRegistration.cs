@@ -64,6 +64,13 @@ public static class PublishingAccountsRegistration
         services.AddScoped<IPlatformConnector>(sp => sp.GetRequiredService<ThreadsConnector>());
         services.AddScoped<IPlatformTokenRenewer>(sp => sp.GetRequiredService<ThreadsConnector>());
 
+        // Instagram API with Instagram Login connects Creator and Business accounts directly without a Facebook Page.
+        services.AddHttpClient<InstagramDirectClient>(client => client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
+        services.AddScoped(sp => new InstagramDirectConnector(
+            settings.InstagramDirect, sp.GetRequiredService<InstagramDirectClient>(), sp.GetRequiredService<TimeProvider>()));
+        services.AddScoped<IPlatformConnector>(sp => sp.GetRequiredService<InstagramDirectConnector>());
+        services.AddScoped<IPlatformTokenRenewer>(sp => sp.GetRequiredService<InstagramDirectConnector>());
+
         services.AddScoped<PlatformConnectors>();
         services.AddScoped<AccountConnectService>();
         services.AddScoped<AccountTokenProvider>();

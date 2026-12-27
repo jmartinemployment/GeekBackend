@@ -37,7 +37,7 @@ public static class AccountRuleLimits
     /// the daily graphic as it was drawn, so it has no rule.
     /// </summary>
     public static IReadOnlyList<string> RuledKinds { get; } = SocialAccountPlatforms.All
-        .Where(k => k is not (SocialAccountPlatforms.GoogleBusiness or SocialAccountPlatforms.Threads))
+        .Where(k => k is not (SocialAccountPlatforms.GoogleBusiness or SocialAccountPlatforms.Threads or SocialAccountPlatforms.InstagramDirect))
         .ToList();
 
     /// <summary>Why the rule cannot be kept, or null when it can.</summary>

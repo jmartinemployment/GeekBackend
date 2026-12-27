@@ -41,16 +41,21 @@ public static class SocialAccountPlatforms
     public const string YouTube = "youtube";
     public const string Facebook = "facebook";
     public const string Instagram = "instagram";
+    public const string InstagramDirect = "instagram_direct";
     public const string Threads = "threads";
     public const string LinkedInOrganization = "linkedin_organization";
     public const string LinkedInMember = "linkedin_member";
     public const string GoogleBusiness = PostPlatforms.GoogleBusiness;
 
-    public static readonly IReadOnlyList<string> All = [YouTube, Facebook, Instagram, Threads, LinkedInOrganization, LinkedInMember, GoogleBusiness];
+    public static readonly IReadOnlyList<string> All = [YouTube, Facebook, Instagram, InstagramDirect, Threads, LinkedInOrganization, LinkedInMember, GoogleBusiness];
 
     /// <summary>The network (<see cref="PostPlatforms"/>) a post sent through an account of <paramref name="platform"/> goes to.</summary>
-    public static string Network(string platform) =>
-        platform is LinkedInOrganization or LinkedInMember ? PostPlatforms.LinkedIn : platform;
+    public static string Network(string platform) => platform switch
+    {
+        LinkedInOrganization or LinkedInMember => PostPlatforms.LinkedIn,
+        InstagramDirect => PostPlatforms.Instagram,
+        _ => platform,
+    };
 }
 
 /// <summary>A connected account's state. One that must be connected again says why.</summary>
