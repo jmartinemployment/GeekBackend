@@ -477,7 +477,13 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.KitchenOrDriverPolicy, policy => CateringPolicy(policy,
         GeekAPI.Auth.CateringAuthConstants.KitchenScope, GeekAPI.Auth.CateringAuthConstants.DriverScope))
     .AddPolicy(GeekAPI.Auth.CateringAuthConstants.AnyStaffPolicy, policy => CateringPolicy(policy,
-        GeekAPI.Auth.CateringAuthConstants.SalesScope, GeekAPI.Auth.CateringAuthConstants.KitchenScope, GeekAPI.Auth.CateringAuthConstants.DriverScope));
+        GeekAPI.Auth.CateringAuthConstants.SalesScope, GeekAPI.Auth.CateringAuthConstants.KitchenScope, GeekAPI.Auth.CateringAuthConstants.DriverScope))
+    .AddPolicy(GeekAPI.Auth.AeoAuthConstants.OperatorPolicy, policy =>
+    {
+        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+        policy.RequireAuthenticatedUser();
+        policy.RequireAssertion(context => GeekAPI.Auth.AeoAuthConstants.IsOperatorOrAdmin(context.User));
+    });
 
 static void CateringPolicy(Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder policy, params string[] scopes)
 {
@@ -543,6 +549,22 @@ builder.Services.AddWorkflow(builder.Configuration,
     sp => new GeekRepositoryPersistenceStore(
         sp.GetRequiredService<IHttpClientFactory>(),
         sp.GetRequiredService<ILogger<GeekRepositoryPersistenceStore>>()));
+
+// Geek-AEO: isolated geek_aeo repository client, engine collectors, discovery, auditor, and sweep worker.
+builder.Services.AddHttpClient("aeo-audit", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("GeekAeoAuditor/1.0 (+https://geekatyourspot.com)");
+});
+builder.Services.AddScoped<GeekApplication.Interfaces.Aeo.IAeoRepository, GeekAPI.HttpClients.Repo.Aeo.AeoRepoClient>();
+builder.Services.AddScoped<GeekApplication.Interfaces.Aeo.IAeoEngineCollector, GeekAPI.Services.Aeo.Collectors.OpenAiAeoCollector>();
+builder.Services.AddScoped<GeekApplication.Interfaces.Aeo.IAeoEngineCollector, GeekAPI.Services.Aeo.Collectors.GeminiAeoCollector>();
+builder.Services.AddScoped<GeekApplication.Interfaces.Aeo.IAeoEngineCollector, GeekAPI.Services.Aeo.Collectors.ClaudeAeoCollector>();
+builder.Services.AddScoped<GeekApplication.Interfaces.Aeo.IAeoEngineCollector, GeekAPI.Services.Aeo.Collectors.PerplexityAeoCollector>();
+builder.Services.AddScoped<GeekAPI.Services.Aeo.AeoQuestionDiscoveryService>();
+builder.Services.AddScoped<GeekAPI.Services.Aeo.AeoSiteAuditorService>();
+builder.Services.AddSingleton<GeekAPI.Services.Aeo.AeoSweepWorker>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<GeekAPI.Services.Aeo.AeoSweepWorker>());
 
 var app = builder.Build();
 
@@ -622,6 +644,7 @@ app.MapControllers();
 app.MapHub<GeekCrawlerRealtimeHub>("/hubs/geek-crawler-realtime");
 app.MapHub<WorkflowRealtimeHub>("/hubs/workflow-realtime");
 app.MapHub<GeekAPI.Controllers.Social.Hubs.SocialRealtimeHub>("/hubs/social-realtime");
+app.MapHub<GeekAPI.Controllers.Aeo.Hubs.AeoRealtimeHub>(GeekAPI.Controllers.Aeo.Hubs.AeoRealtimeHub.Path);
 // Publishing's hub closes a connection when its token expires, so none outlives the sign-in it was opened with.
 app.MapHub<GeekAPI.Controllers.Publishing.Hubs.PublishingHub>(GeekAPI.Controllers.Publishing.Hubs.PublishingHub.Path,
     options => options.CloseOnAuthenticationExpiration = true);
