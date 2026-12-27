@@ -2,12 +2,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using GeekApplication.Interfaces;
+using GeekApplication.Interfaces.Aeo;
 using GeekApplication.Interfaces.ContentCreator;
 using GeekApplication.Interfaces.ContentWriterV3;
 using GeekApplication.Interfaces.ContentWriterV4;
 using GeekApplication.Interfaces.Social;
 using GeekRepository.Infrastructure;
 using GeekRepository.Repositories;
+using GeekRepository.Repositories.Aeo;
 using GeekRepository.Repositories.Blog;
 using GeekRepository.Repositories.Content;
 using GeekRepository.Repositories.ContentCreator;
@@ -185,6 +187,9 @@ public static class ServiceRegistration
         services.AddScoped<IListeningIdeasStore, ListeningIdeasRepository>();
         services.AddScoped<IStrategyReportStore, StrategyReportRepository>();
         services.AddScoped<ISmartQueueStore, SmartQueueRepository>();
+
+        // Geek AEO v2 (geek_aeo), over Dapper.
+        services.AddScoped<IAeoRepository, AeoRepository>();
 
         return services;
     }
